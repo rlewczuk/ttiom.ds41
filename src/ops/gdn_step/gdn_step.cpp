@@ -35,7 +35,7 @@ constexpr std::uint32_t kTile = 4096;  // an fp32 tile
 CoreCoord core_at(std::uint32_t i, const CoreCoord& grid) { return {i / grid.y, i % grid.y}; }
 
 // CB indices and pages (fp32 tiles unless raw); the counts are the largest any table needs (S = 1: 4 V tiles a row,
-// 16 state tiles a unit).
+// 16 state tiles a unit). Inputs are double-buffered: cb_s0 holds two units' state, cb_wqk two key heads' weights.
 enum Cb : std::uint32_t {
     cb_tqk = 0,
     cb_tv,
@@ -43,14 +43,8 @@ enum Cb : std::uint32_t {
     cb_wv,
     cb_s0,
     cb_ring,
-    cb_gb,
-    cb_one,
     cb_qk,
-    cb_v,
-    cb_d,
-    cb_sd,
-    cb_u,
-    cb_snew,
+    cb_vrep,
     cb_out = 16,
     cb_state_out,
     cb_units_c,
@@ -63,35 +57,29 @@ struct CbPages {
     std::uint32_t pages;
 };
 constexpr CbPages kTileCbs[] = {
-    {cb_tqk, 16},
-    {cb_tv, 8},
-    {cb_wqk, 8},
-    {cb_wv, 4},
-    {cb_s0, 16},
+    {cb_tqk, 4},
+    {cb_tv, 2},
+    {cb_wqk, 4},
+    {cb_wv, 2},
+    {cb_s0, 32},
     {cb_ring, 16},
-    {cb_gb, 4},
-    {cb_one, 1},
-    {cb_qk, 8},
-    {cb_v, 4},
-    {cb_d, 1},
-    {cb_sd, 4},
-    {cb_u, 1},
-    {cb_snew, 4},
+    {cb_qk, 2},
+    {cb_vrep, 1},
     {cb_out, 2},
     {cb_state_out, 8},
 };
-constexpr std::uint32_t kComputeInputs = cb_snew + 1;  // cb_tqk … cb_snew: read by compute, unpacked to Dest fp32
+constexpr std::uint32_t kComputeInputs = cb_vrep + 1;  // cb_tqk … cb_vrep: read by compute, unpacked to Dest fp32
 
-// The reader's scratch (kernels/reader.cpp: table, g and β, 12 qkv tiles, 4 conv_w rows, a 35-row window of 384
-// fp32 channels, then one 3-row history slot a unit), with 64 B for the alignment.
+// The reader's scratch (kernels/reader.cpp: table, g and β, 12 qkv tiles, 4 conv_w rows, a 35-row window of 384 fp32
+// channels, then one 3-row history slot a unit), with 64 B for the alignment.
 std::uint32_t scratch_bytes(std::uint32_t max_units) {
     constexpr std::uint32_t row = 384 * 4;
     return 512 + (14 * kTile) + (4 * row) + (35 * row) + (max_units * 3 * row) + 64;
 }
 std::uint32_t units_bytes(std::uint32_t max_units) { return ((16 + (32 * max_units) + 63) / 64) * 64; }
 
-// The writer's scratch: its bf16 row with 64 B for the alignment.
-constexpr std::uint32_t kWscratchBytes = 128 + 64;
+// The writer's scratch: its bf16 row (64 B), 4 KiB of q, k conv_w slices, a tile of zeros, 64 B for the alignment.
+constexpr std::uint32_t kWscratchBytes = 64 + 4096 + 4096 + 64;
 
 std::uint32_t l1_bytes(std::uint32_t max_units) {
     std::uint32_t tiles = 0;
@@ -134,14 +122,12 @@ struct GdnStepDeviceOperation {
             const std::uint32_t channels = args.qkv.logical_shape()[3];
             const std::uint32_t max_units = detail::gdn_max_units(hv, cores);
             std::vector<std::pair<std::uint32_t, std::uint32_t>> coords;
-            std::vector<CoreRange> ranges;
             for (std::uint32_t i = 0; i < cores; ++i) {
                 const CoreCoord v = dev->worker_core_from_logical_core(core_at(i, grid));
                 coords.emplace_back(static_cast<std::uint32_t>(v.x), static_cast<std::uint32_t>(v.y));
-                ranges.emplace_back(core_at(i, grid), core_at(i, grid));
             }
             const detail::Mxfp4Rect rect = detail::mxfp4_mcast_rect(coords, static_cast<std::uint32_t>(grid.y));
-            const CoreRangeSet all(ranges);
+            const CoreRangeSet all(CoreRange({0, 0}, {grid.x - 1, grid.y - 1}));  // every core: one range, multicast
 
             ProgramDescriptor desc;
             auto add_cb = [&](std::uint32_t index, tt::DataFormat fmt, std::uint32_t size, std::uint32_t page) {
@@ -165,8 +151,8 @@ struct GdnStepDeviceOperation {
             add_cb(cb_units_w, tt::DataFormat::UInt32, units_bytes(max_units), units_bytes(max_units));
             add_cb(cb_scratch, tt::DataFormat::UInt32, scratch_bytes(max_units), scratch_bytes(max_units));
             add_cb(cb_wscratch, tt::DataFormat::UInt32, kWscratchBytes, kWscratchBytes);
-            constexpr std::uint32_t sem_count = 0, sem_go = 1, sem_one = 2;
-            for (const std::uint32_t id : {sem_count, sem_go, sem_one}) {
+            constexpr std::uint32_t sem_count = 0, sem_go = 1, sem_one = 2, sem_fed = 3;
+            for (const std::uint32_t id : {sem_count, sem_go, sem_one, sem_fed}) {
                 desc.semaphores.push_back(SemaphoreDescriptor{.id = id, .core_ranges = all, .initial_value = 0});
             }
 
@@ -194,16 +180,13 @@ struct GdnStepDeviceOperation {
                 cb_wqk,
                 cb_wv,
                 cb_s0,
-                cb_gb,
-                cb_one,
                 cb_units_c,
                 cb_units_w,
                 cb_scratch,
                 sem_count,
                 sem_go,
                 sem_one,
-                16,
-                8,
+                sem_fed,
                 page(args.conv_w),
                 page(args.parts),
                 page(args.conv_state)};
@@ -215,30 +198,27 @@ struct GdnStepDeviceOperation {
 
             KernelDescriptor writer = kernel(gdn_step_kernels::writer);
             writer.compile_time_args = {
-                hv, cores, out.dtype() == DataType::BFLOAT16 ? 1U : 0U, cb_out, cb_state_out, cb_units_w, cb_wscratch};
+                hv,
+                cores,
+                out.dtype() == DataType::BFLOAT16 ? 1U : 0U,
+                cb_out,
+                cb_state_out,
+                cb_units_w,
+                cb_wscratch,
+                hk,
+                args.conv_w.dtype() == DataType::BFLOAT16 ? 1U : 0U,
+                cb_wqk,
+                page(args.conv_w),
+                cb_s0,
+                sem_fed};
             TensorAccessorArgs(*out.buffer()).append_to(writer.compile_time_args);
             TensorAccessorArgs(*args.state.buffer()).append_to(writer.compile_time_args);
+            TensorAccessorArgs(*args.conv_w.buffer()).append_to(writer.compile_time_args);
             writer.config = WriterConfigDescriptor{};
 
             KernelDescriptor compute = kernel(gdn_step_kernels::compute);
             compute.compile_time_args = {
-                cb_tqk,
-                cb_tv,
-                cb_wqk,
-                cb_wv,
-                cb_s0,
-                cb_ring,
-                cb_gb,
-                cb_one,
-                cb_qk,
-                cb_v,
-                cb_d,
-                cb_sd,
-                cb_u,
-                cb_snew,
-                cb_out,
-                cb_state_out,
-                cb_units_c};
+                cb_tqk, cb_tv, cb_wqk, cb_wv, cb_s0, cb_ring, cb_qk, cb_vrep, cb_out, cb_state_out, cb_units_c};
             ComputeConfigDescriptor cc{
                 .math_fidelity = MathFidelity::HiFi4,
                 .fp32_dest_acc_en = true,
@@ -271,7 +251,7 @@ struct GdnStepDeviceOperation {
                      rect.y0,
                      rect.x1,
                      rect.y1});
-                writer.emplace_runtime_args(c, {out.buffer(), args.state.buffer(), i});
+                writer.emplace_runtime_args(c, {out.buffer(), args.state.buffer(), args.conv_w.buffer(), i});
             }
             desc.kernels.push_back(std::move(reader));
             desc.kernels.push_back(std::move(writer));

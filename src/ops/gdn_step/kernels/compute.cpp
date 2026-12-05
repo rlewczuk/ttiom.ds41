@@ -3,36 +3,39 @@
 // gdn_step's compute, fp32 Dest (full sync: 8 tiles), every CB it reads unpacked to Dest in fp32, every step on the
 // SFPU: nothing passes through srcA, so nothing is rounded to TF32. Started from TTNN's
 // fused_recurrent_gated_delta_rule.cpp (ttnn/cpp/ttnn/operations/transformer/fused_recurrent_gated_delta_rule/device/
-// kernels/, tt-metal 670c211f1e): its per-token loop and S ring carry over; the math is rewritten on the SFPU.
+// kernels/, tt-metal 670c211f1e): its per-token loop and S ring carry over; the math is SFPU passes over Dest entries.
 //
-// Per unit (from cb_units_c, the reader's), per row:
-//   conv     taps ⊙ weights; q, k in column form (channel r in row r): one-tree row_sum into column 0; v in row form
-//            (channel c in column c): sfpu_reduce column sum into row 0; SiLU
-//   norm     q, k: Σ_b x_b² in order b = 0..3, column sum into (0, 0), + 1e-6, rsqrt, x_b · it (row broadcast),
-//            q also · 128^(−1/2)                                            → cb_qk (q̂ 0-3, k̂ 4-7, column form)
-//   decay    exp(g) in column 0                                             → cb_d
-//   per V tile column j (state tiles S_b = k block b):
-//     A1  S_d,b = S_b ⊙ bcast_col(d)                                       → cb_sd
-//     A2  w = column sum of Σ_b S_d,b ⊙ bcast_col(k̂_b) (b in order); u = (v − w) · β   (row 0)  → cb_u
-//     B   S'_b = S_d,b + (1 ⊙ bcast_row(u)) ⊙ bcast_col(k̂_b)               → cb_snew, the ring (rows after),
-//                                                                             cb_state_out (row commit)
-//     C   o = column sum of Σ_b S'_b ⊙ bcast_col(q̂_b) (row 0)             → cb_out (fp32)
-// Row 0 of every row-form tile and column 0 of every column-form tile hold the values; the rest is never read into
-// them. Each value's operations do not depend on its step row, core or strip: the bits of a part's rows depend only
-// on its inputs. The inits run before every SFPU call, since the ops share SFPU state.
+// Dest entries: an SFPLOAD of entry e = 8f + 2b + p of an fp32 tile (f its face) holds rows 4b … 4b + 3 of face f, one
+// row a subvector (lanes 8i … 8i + 7: row 4b + i), the 8 columns of parity p (lane 8i + m: column 2m + p). The reader
+// lays every tile out for that view (reader.cpp):
+//   taps / weights (row tiles)           entry 8cf + 2t + p, row j: tap j, lanes: channel 32t + 16cf + 2m + p
+//                                        (q, k: t 0-3; v: t < nv, g in entry 16 and β in entry 24, every lane)
+//   state S_b (k block b)                as stored: row 16rf + 4q + i of entry 8(2rf + cf) + 2q + p is k row
+//                                        32b + 16rf + 4q + i
+// Per row of a unit (prep, once): the q, k conv: taps ⊙ weights, the 4 tap rows summed ((r0 + r1) + (r2 + r3), via
+// SFPTRANSP) into 8 compact entries (one channel a lane); SiLU; the norm Σ x² over the entries in order, the rows and
+// the lanes, + 1e-6, rsqrt, x · it (q also · 128^(−1/2)), spread so that entry n of q̂ / k̂ ("rep") holds the
+// channel of state entry n's row i in every lane of row i. The v conv: the 4 tap rows summed the same way, SiLU (v
+// rep: entry 8cf + 2t + p, every row). exp(g). Out: cb_qk (q̂, k̂) and
+// cb_vrep (v rep with exp(g) and β). A one-row unit of the same part and key head as the unit before (record word
+// 7) reuses its q̂, k̂: they are the same values.
+// Per V tile column j (one Dest section): for each column group (cf, p), over the 32 state entries (b, rf, q) in order:
+//   A  S_d = S ⊙ exp(g);  acc_w += S_d ⊙ k̂            then w = the rows' sum of acc_w
+//   u = (v − w) · β
+//   B  S' = S_d + k̂ ⊙ u;  acc_o += S' ⊙ q̂             then o = the rows' sum of acc_o, in row 0 of tile 7
+// S' goes to the ring (rows after) and cb_state_out (row commit), o to cb_out. The sums run the same for every lane,
+// row, unit, core and strip, so the bits of a part's rows depend only on its inputs.
 #include <cstdint>
 
 #include "api/compute/cb_api.h"
 #include "api/compute/common.h"
 #include "api/compute/compute_kernel_api.h"
-#include "api/compute/eltwise_binary_sfpu.h"
-#include "api/compute/eltwise_unary/binop_with_scalar.h"
 #include "api/compute/eltwise_unary/eltwise_unary.h"
 #include "api/compute/eltwise_unary/exp.h"
 #include "api/compute/eltwise_unary/rsqrt.h"
 #include "api/compute/pack.h"
-#include "api/compute/sfpu_binary_bcast.h"
 #include "api/compute/tile_move_copy.h"
+#include "api/debug/kernel_profiler.hpp"
 
 constexpr uint32_t cb_tqk = get_compile_time_arg_val(0);
 constexpr uint32_t cb_tv = get_compile_time_arg_val(1);
@@ -40,20 +43,22 @@ constexpr uint32_t cb_wqk = get_compile_time_arg_val(2);
 constexpr uint32_t cb_wv = get_compile_time_arg_val(3);
 constexpr uint32_t cb_s0 = get_compile_time_arg_val(4);
 constexpr uint32_t cb_ring = get_compile_time_arg_val(5);
-constexpr uint32_t cb_gb = get_compile_time_arg_val(6);
-constexpr uint32_t cb_one = get_compile_time_arg_val(7);
-constexpr uint32_t cb_qk = get_compile_time_arg_val(8);
-constexpr uint32_t cb_v = get_compile_time_arg_val(9);
-constexpr uint32_t cb_d = get_compile_time_arg_val(10);
-constexpr uint32_t cb_sd = get_compile_time_arg_val(11);
-constexpr uint32_t cb_u = get_compile_time_arg_val(12);
-constexpr uint32_t cb_snew = get_compile_time_arg_val(13);
-constexpr uint32_t cb_out = get_compile_time_arg_val(14);
-constexpr uint32_t cb_state_out = get_compile_time_arg_val(15);
-constexpr uint32_t cb_units = get_compile_time_arg_val(16);
+constexpr uint32_t cb_qk = get_compile_time_arg_val(6);
+constexpr uint32_t cb_vrep = get_compile_time_arg_val(7);
+constexpr uint32_t cb_out = get_compile_time_arg_val(8);
+constexpr uint32_t cb_state_out = get_compile_time_arg_val(9);
+constexpr uint32_t cb_units = get_compile_time_arg_val(10);
 
-constexpr uint32_t eps_bits = 0x358637BDU;    // fp32(1e-6)
-constexpr uint32_t scale_bits = 0x3DB504F3U;  // fp32(128^(−1/2))
+namespace gdn_dest {
+constexpr int T = 32;  // Dest entries an fp32 tile
+
+// Prep's Dest tiles: q taps → q̂, k taps → k̂, their weights, v taps → v rep, v weights, q and k compact, norms; g
+// (v prep: tile 7).
+constexpr int tq = 0, tk = 1, twq = 2, twk = 3, tv = 4, twv = 5, tc = 6, tn = 7, tg = 7;
+// A column's: S_0 … S_3 in 0-3, then q̂, k̂, v rep, out (o in entries 0, 1, 8, 9; scratch from entry 16).
+constexpr int cq = 4, ck = 5, cv = 6, co = 7;
+constexpr int e_g = 16, e_beta = 24;  // in the v tile
+}  // namespace gdn_dest
 
 #ifdef TRISC_MATH
 namespace ttiom_gdn_step {
@@ -61,28 +66,226 @@ namespace ttiom_gdn_step {
 using sfpi::dst_reg;
 using sfpi::vFloat;
 
-// Each row's sum of its 32 values into column 0 of that row, one fp32 tree for every row. Copied from
-// src/ops/block_norm/kernels/compute.cpp (embedded kernels cannot include a sibling's), which has the why.
-inline void row_sum() {
-#pragma GCC unroll 2
-    for (int pair = 0; pair < 32; pair += 16) {
-#pragma GCC unroll 4
-        for (int g = 0; g < 8; g += 2) {
-            const int left = pair + g;
-            const int right = pair + 8 + g;
-            vFloat s = (vFloat(dst_reg[left]) + vFloat(dst_reg[left + 1])) +
-                       (vFloat(dst_reg[right]) + vFloat(dst_reg[right + 1]));
-            vFloat t = sfpi::subvec_shflror1(s);
-            t = sfpi::subvec_shflror1(t);
-            t = sfpi::subvec_shflror1(t);
-            t = sfpi::subvec_shflror1(t);
-            s = s + t;
-            t = sfpi::subvec_shflror1(s);
-            t = sfpi::subvec_shflror1(t);
-            s = s + t;
-            dst_reg[left] = s + sfpi::subvec_shflror1(s);
-        }
+using namespace gdn_dest;
+
+// Each of the four vectors a … d summed over its 4 rows, (r0 + r1) + (r2 + r3) in every lane, into every row of
+// a2 … d2.
+sfpi_inline void rows_sum(int a, int b, int c, int d, int a2, int b2, int c2, int d2) {
+    vFloat x0 = dst_reg[a], x1 = dst_reg[b], x2 = dst_reg[c], x3 = dst_reg[d];
+    vFloat x4 = 0.0f, x5 = 0.0f, x6 = 0.0f, x7 = 0.0f;
+    sfpi::subvec_transp(x0, x1, x2, x3, x4, x5, x6, x7);  // x_i row k: vector k's row i
+    const vFloat t = (x0 + x1) + (x2 + x3);               // row k: vector k's sum
+    x0 = t;
+    x1 = t;
+    x2 = t;
+    x3 = t;
+    sfpi::subvec_transp(x0, x1, x2, x3, x4, x5, x6, x7);  // x_i: vector i's sum in every row
+    dst_reg[a2] = x0;
+    dst_reg[b2] = x1;
+    dst_reg[c2] = x2;
+    dst_reg[d2] = x3;
+}
+
+// x rotated right by k lanes in each row (lane l takes lane l − k).
+template <int k>
+sfpi_inline vFloat ror(vFloat x) {
+#pragma GCC unroll 7
+    for (int i = 0; i < k; ++i) {
+        x = sfpi::subvec_shflror1(x);
     }
+    return x;
+}
+
+// vConstTileId holds twice the lane: (it & 15) / 2 is the lane in its row.
+sfpi_inline sfpi::vInt lane() { return sfpi::vConstTileId & 15; }
+
+// Lane m of each row in all 8 lanes of the row (zeros elsewhere added: exact).
+template <int m>
+sfpi_inline vFloat spread(vFloat x) {
+    vFloat b = 0.0f;
+    v_if(lane() == 2 * m) { b = x; }
+    v_endif;
+    b = b + ror<1>(b);
+    b = b + ror<2>(b);
+    return b + ror<4>(b);
+}
+
+// The q and k conv (row tiles, as v's: tap j of tile column t in row 4t + j of faces 0, 1): per tile column t, the
+// taps ⊙ weights of its 4 entries (row 2f + p of the result: face f, parity p) summed over the 4 rows
+// ((r0 + r1) + (r2 + r3), via SFPTRANSP) into compact entry t (q) or 4 + t (k) of tile tc: row 2f + p, lane m holds
+// channel 32t + 16f + 2m + p.
+template <int t = 0>
+inline void conv() {
+    constexpr int e[4] = {2 * t, (2 * t) + 1, (2 * t) + 8, (2 * t) + 9};
+#pragma GCC unroll 4
+    for (int i = 0; i < 4; ++i) {
+        dst_reg[(tq * T) + e[i]] = vFloat(dst_reg[(tq * T) + e[i]]) * vFloat(dst_reg[(twq * T) + e[i]]);
+        dst_reg[(tk * T) + e[i]] = vFloat(dst_reg[(tk * T) + e[i]]) * vFloat(dst_reg[(twk * T) + e[i]]);
+    }
+    vFloat x0 = dst_reg[(tq * T) + e[0]], x1 = dst_reg[(tq * T) + e[1]], x2 = dst_reg[(tq * T) + e[2]],
+           x3 = dst_reg[(tq * T) + e[3]];
+    vFloat x4 = dst_reg[(tk * T) + e[0]], x5 = dst_reg[(tk * T) + e[1]], x6 = dst_reg[(tk * T) + e[2]],
+           x7 = dst_reg[(tk * T) + e[3]];
+    sfpi::subvec_transp(x0, x1, x2, x3, x4, x5, x6, x7);  // x_i row r: entry r's tap i
+    dst_reg[(tc * T) + t] = (x0 + x1) + (x2 + x3);
+    dst_reg[(tc * T) + 4 + t] = (x4 + x5) + (x6 + x7);
+    if constexpr (t < 3) {
+        conv<t + 1>();
+    }
+}
+
+template <int t>
+sfpi_inline void conv_v_column() {
+    constexpr int e = (tv * T) + (2 * t), w = (twv * T) + (2 * t);
+    dst_reg[e] = vFloat(dst_reg[e]) * vFloat(dst_reg[w]);
+    dst_reg[e + 1] = vFloat(dst_reg[e + 1]) * vFloat(dst_reg[w + 1]);
+    dst_reg[e + 8] = vFloat(dst_reg[e + 8]) * vFloat(dst_reg[w + 8]);
+    dst_reg[e + 9] = vFloat(dst_reg[e + 9]) * vFloat(dst_reg[w + 9]);
+    rows_sum(e, e + 1, e + 8, e + 9, e, e + 1, e + 8, e + 9);
+}
+
+// The v conv of tile columns 0 … nv − 1 into tile tv; g to tile tg.
+inline void conv_v(uint32_t nv) {
+    conv_v_column<0>();
+    if (nv > 1) {
+        conv_v_column<1>();
+    }
+    if (nv > 2) {
+        conv_v_column<2>();
+        conv_v_column<3>();
+    }
+    dst_reg[tg * T] = vFloat(dst_reg[(tv * T) + e_g]);
+}
+
+// Σ x² of q and k (compact, after SiLU): over their 4 entries in order, then the rows ((r0 + r1) + (r2 + r3)), then
+// the lanes (((l7 + l6) + (l5 + l4)) + ((l3 + l2) + (l1 + l0)), from lane 7), + 1e-6, into entries 0, 1 of tile tn.
+inline void norm_sums() {
+    vFloat sq = 0.0f, sk = 0.0f;
+#pragma GCC unroll 4
+    for (int a = 0; a < 4; ++a) {
+        const vFloat q = dst_reg[(tc * T) + a];
+        const vFloat k = dst_reg[(tc * T) + 4 + a];
+        sq = sq + (q * q);
+        sk = sk + (k * k);
+    }
+    dst_reg[(tn * T) + 2] = sq;
+    dst_reg[(tn * T) + 3] = sk;
+    rows_sum((tn * T) + 2, (tn * T) + 3, (tn * T) + 4, (tn * T) + 5, tn * T, (tn * T) + 1, (tn * T) + 4, (tn * T) + 5);
+    const vFloat eps = 1e-6f;
+#pragma GCC unroll 2
+    for (int h = 0; h < 2; ++h) {
+        vFloat x = dst_reg[(tn * T) + h];
+        x = x + ror<1>(x);
+        x = x + ror<2>(x);
+        x = x + ror<4>(x);
+        dst_reg[(tn * T) + h] = spread<7>(x) + eps;
+    }
+}
+
+// Rep entries 8b + 4rf + qq (row i: channel 32b + 16rf + 4qq + i, the k row of the state entries 8b + 4rf + qq) of
+// the tile at `base` from compact entry b's values c. R_rf has rows (c₂ᵣ, c₂ᵣ₊₁, d₂ᵣ, d₂ᵣ₊₁) (r = rf, d = c one lane
+// to the left), built by two SFPTRANSPs; rep entry (rf, qq) is R_rf's lane 2qq in every lane of each row.
+template <int qq = 0>
+sfpi_inline void rep_lanes(int e, vFloat r0, vFloat r1) {
+    dst_reg[e + qq] = spread<2 * qq>(r0);
+    dst_reg[e + 4 + qq] = spread<2 * qq>(r1);
+    if constexpr (qq < 3) {
+        rep_lanes<qq + 1>(e, r0, r1);
+    }
+}
+
+// (Dest entries 8-23 of tile tn are its scratch: the SFPU's 8 registers hold one SFPTRANSP's operands and no more.)
+constexpr int scratch = (tn * T) + 8;
+
+sfpi_inline void rep(int e, vFloat c) {
+    dst_reg[scratch] = c;
+    dst_reg[scratch + 1] = ror<7>(c);  // lane l: c's lane l + 1
+    {
+        vFloat x0 = dst_reg[scratch], x1 = 0.0f, x2 = 0.0f, x3 = 0.0f;
+        vFloat x4 = dst_reg[scratch + 1], x5 = 0.0f, x6 = 0.0f, x7 = 0.0f;
+        sfpi::subvec_transp(x0, x1, x2, x3, x4, x5, x6, x7);  // x_i: (c_i, 0, 0, 0); x_(4+i): (d_i, 0, 0, 0)
+        dst_reg[scratch + 8] = x0;
+        dst_reg[scratch + 9] = x1;
+        dst_reg[scratch + 10] = x4;
+        dst_reg[scratch + 11] = x5;
+        dst_reg[scratch + 12] = x2;
+        dst_reg[scratch + 13] = x3;
+        dst_reg[scratch + 14] = x6;
+        dst_reg[scratch + 15] = x7;
+    }
+    vFloat y0 = dst_reg[scratch + 8], y1 = dst_reg[scratch + 9], y2 = dst_reg[scratch + 10], y3 = dst_reg[scratch + 11];
+    vFloat y4 = dst_reg[scratch + 12], y5 = dst_reg[scratch + 13], y6 = dst_reg[scratch + 14],
+           y7 = dst_reg[scratch + 15];
+    sfpi::subvec_transp(y0, y1, y2, y3, y4, y5, y6, y7);  // y0: R_0, y4: R_1
+    dst_reg[scratch + 2] = y0;
+    dst_reg[scratch + 3] = y4;
+    rep_lanes(e, dst_reg[scratch + 2], dst_reg[scratch + 3]);
+}
+
+// q̂ = (q · 1/‖q‖) · 128^(−1/2), k̂ = k · 1/‖k‖, from compact entries b (q) and 4 + b (k) to rep tiles tq, tk.
+template <int b = 0>
+inline void norm_apply() {
+    const vFloat scale = __builtin_bit_cast(float, 0x3DB504F3U);  // fp32(128^(−1/2))
+    rep((tq * T) + (8 * b), (vFloat(dst_reg[(tc * T) + b]) * vFloat(dst_reg[tn * T])) * scale);
+    rep((tk * T) + (8 * b), vFloat(dst_reg[(tc * T) + 4 + b]) * vFloat(dst_reg[(tn * T) + 1]));
+    if constexpr (b < 3) {
+        norm_apply<b + 1>();
+    }
+}
+
+inline void decay_out() { dst_reg[(tv * T) + e_g] = vFloat(dst_reg[tg * T]); }
+
+// The delta rule on one V tile column (v rep entries 8cf + 2j + p of tile cv).
+template <int j>
+inline void column() {
+    const vFloat d = dst_reg[(cv * T) + e_g];
+#pragma GCC unroll 4
+    for (int g = 0; g < 4; ++g) {
+        const int cf = g >> 1, p = g & 1;
+        vFloat acc = 0.0f;
+#pragma GCC unroll 32
+        for (int n = 0; n < 32; ++n) {
+            const int b = n >> 3, rf = (n >> 2) & 1, q = n & 3;
+            const int e = (b * T) + (8 * ((2 * rf) + cf)) + (2 * q) + p;
+            const vFloat s = vFloat(dst_reg[e]) * d;
+            dst_reg[e] = s;
+            acc = acc + (s * vFloat(dst_reg[(ck * T) + n]));
+        }
+        dst_reg[(co * T) + 16 + g] = acc;
+    }
+    rows_sum(
+        (co * T) + 16,
+        (co * T) + 17,
+        (co * T) + 18,
+        (co * T) + 19,
+        (co * T) + 16,
+        (co * T) + 17,
+        (co * T) + 18,
+        (co * T) + 19);
+    const vFloat beta = dst_reg[(cv * T) + e_beta];
+#pragma GCC unroll 4
+    for (int g = 0; g < 4; ++g) {
+        const int cf = g >> 1, p = g & 1;
+        const vFloat v = dst_reg[(cv * T) + (8 * cf) + (2 * j) + p];
+        dst_reg[(co * T) + 20 + g] = (v - vFloat(dst_reg[(co * T) + 16 + g])) * beta;
+    }
+#pragma GCC unroll 4
+    for (int g = 0; g < 4; ++g) {
+        const int cf = g >> 1, p = g & 1;
+        const vFloat u = dst_reg[(co * T) + 20 + g];
+        vFloat acc = 0.0f;
+#pragma GCC unroll 32
+        for (int n = 0; n < 32; ++n) {
+            const int b = n >> 3, rf = (n >> 2) & 1, q = n & 3;
+            const int e = (b * T) + (8 * ((2 * rf) + cf)) + (2 * q) + p;
+            const vFloat s = vFloat(dst_reg[e]) + (vFloat(dst_reg[(ck * T) + n]) * u);
+            dst_reg[e] = s;
+            acc = acc + (s * vFloat(dst_reg[(cq * T) + n]));
+        }
+        dst_reg[(co * T) + 24 + g] = acc;
+    }
+    rows_sum(
+        (co * T) + 24, (co * T) + 25, (co * T) + 26, (co * T) + 27, co * T, (co * T) + 1, (co * T) + 8, (co * T) + 9);
 }
 
 }  // namespace ttiom_gdn_step
@@ -90,40 +293,13 @@ inline void row_sum() {
 
 namespace {
 
-inline void load(uint32_t cb, uint32_t tile, uint32_t dst) {
-    copy_init(cb);
-    copy_tile(cb, tile, dst);
+#ifdef TRISC_MATH
+template <typename F, typename... A>
+inline void sfpu(F f, A... a) {
+    ckernel::llk_math_eltwise_unary_sfpu_init<SfpuType::unused, DST_ACCUM_MODE>();
+    _llk_math_eltwise_unary_sfpu_params_(f, 0, VectorMode::None, a...);
 }
-
-inline void mul(uint32_t a, uint32_t b, uint32_t out) {
-    mul_binary_tile_init();
-    mul_binary_tile(a, b, out);
-}
-
-inline void add(uint32_t a, uint32_t b, uint32_t out) {
-    add_binary_tile_init();
-    add_binary_tile(a, b, out);
-}
-
-inline void mul_col(uint32_t data, uint32_t col) {
-    sfpu_mul_bcast_col_init();
-    sfpu_mul_bcast_col(data, col);
-}
-
-inline void mul_row(uint32_t data, uint32_t row) {
-    sfpu_mul_bcast_row_init();
-    sfpu_mul_bcast_row(data, row);
-}
-
-inline void column_sum(uint32_t d) {
-    sfpu_reduce_init<PoolType::SUM, DataFormat::Float32>();
-    sfpu_reduce<PoolType::SUM, DataFormat::Float32, ReduceDim::REDUCE_COL>(d);
-}
-
-inline void silu(uint32_t d) {
-    silu_tile_init();
-    silu_tile(d);
-}
+#endif
 
 inline void pack(uint32_t first, uint32_t n, uint32_t cb) {
     cb_reserve_back(cb, n);
@@ -133,151 +309,89 @@ inline void pack(uint32_t first, uint32_t n, uint32_t cb) {
     cb_push_back(cb, n);
 }
 
-// Conv, SiLU and norm of q (blocks 0-3 of the taps) or k (4-7), into cb_qk.
-inline void conv_norm(uint32_t first, bool q) {
+// The row's q̂, k̂ into cb_qk.
+inline void prep_qk() {
+    DeviceZoneScopedN("c-prep-qk");
+    using namespace gdn_dest;
     tile_regs_acquire();
-    for (uint32_t b = 0; b < 4; ++b) {
-        load(cb_tqk, first + b, b);
-        load(cb_wqk, first + b, 4);
-        mul(b, 4, b);
-        MATH((ckernel::llk_math_eltwise_unary_sfpu_init<SfpuType::unused, DST_ACCUM_MODE>()));
-        MATH((_llk_math_eltwise_unary_sfpu_params_(ttiom_gdn_step::row_sum, b, VectorMode::None)));
-        silu(b);
-    }
-    for (uint32_t b = 0; b < 4; ++b) {
-        mul(b, b, 4 + b);
-    }
-    add(4, 5, 4);
-    add(4, 6, 4);
-    add(4, 7, 4);
-    column_sum(4);
-    binop_with_scalar_tile_init();
-    add_unary_tile(4, eps_bits);
-    rsqrt_tile_init();
-    rsqrt_tile(4);
-    for (uint32_t b = 0; b < 4; ++b) {
-        mul_row(b, 4);
-    }
-    if (q) {
-        binop_with_scalar_tile_init();
-        for (uint32_t b = 0; b < 4; ++b) {
-            mul_unary_tile(b, scale_bits);
-        }
+    copy_init(cb_tqk);
+    copy_tile(cb_tqk, 0, tq);
+    copy_tile(cb_tqk, 1, tk);
+    copy_init(cb_wqk);
+    copy_tile(cb_wqk, 0, twq);
+    copy_tile(cb_wqk, 1, twk);
+    {
+        DeviceZoneScopedN("c-qk-math");
+        MATH((sfpu(ttiom_gdn_step::conv<>)));
+        silu_tile_init();
+        MATH((_llk_math_eltwise_unary_sfpu_params_(
+            ckernel::sfpu::calculate_silu<DST_ACCUM_MODE, 8>, tc, VectorMode::None)));
+        MATH((sfpu(ttiom_gdn_step::norm_sums)));
+        rsqrt_tile_init();
+        MATH((_llk_math_eltwise_unary_sfpu_params_(
+            ckernel::sfpu::calculate_rsqrt<APPROX, 2, DST_ACCUM_MODE, false>, tn, VectorMode::None)));
+        MATH((sfpu(ttiom_gdn_step::norm_apply<>)));
     }
     tile_regs_commit();
     tile_regs_wait();
-    pack(0, 4, cb_qk);
+    pack(tq, 2, cb_qk);
     tile_regs_release();
 }
 
-// Conv and SiLU of the nv v tiles, into cb_v; exp(g) into cb_d.
-inline void conv_v(uint32_t nv) {
-    for (uint32_t t = 0; t < nv; ++t) {
-        tile_regs_acquire();
-        load(cb_tv, t, 0);
-        load(cb_wv, t, 1);
-        mul(0, 1, 0);
-        column_sum(0);
-        silu(0);
-        tile_regs_commit();
-        tile_regs_wait();
-        pack(0, 1, cb_v);
-        tile_regs_release();
-    }
+// The row's v rep with exp(g) and β into cb_vrep.
+inline void prep_v(uint32_t nv) {
+    DeviceZoneScopedN("c-prep-v");
+    using namespace gdn_dest;
     tile_regs_acquire();
-    load(cb_gb, 0, 0);
+    copy_init(cb_tv);
+    copy_tile(cb_tv, 0, tv);
+    copy_init(cb_wv);
+    copy_tile(cb_wv, 0, twv);
+    MATH((sfpu(ttiom_gdn_step::conv_v, nv)));
+    silu_tile_init();
+    MATH((
+        _llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::calculate_silu<DST_ACCUM_MODE, 16>, tv, VectorMode::None)));
     exp_tile_init<false>();
-    exp_tile<false>(0);
+    exp_tile<false, false, InputClamping::ClampToNegative, 1>(tg, VectorMode::None);
+    MATH((sfpu(ttiom_gdn_step::decay_out)));
     tile_regs_commit();
     tile_regs_wait();
-    pack(0, 1, cb_d);
+    pack(tv, 1, cb_vrep);
     tile_regs_release();
 }
 
 // The delta rule on V tile column j: state tiles from src (popped), S' to the ring and/or state_out, o to cb_out.
 inline void column(uint32_t j, uint32_t src, bool ring, bool store) {
-    // A1: decay
+    DeviceZoneScopedN("c-column");
+    using namespace gdn_dest;
     cb_wait_front(src, 4);
     tile_regs_acquire();
+    copy_init(src);
     for (uint32_t b = 0; b < 4; ++b) {
-        load(src, b, b);
+        copy_tile(src, b, b);
     }
-    load(cb_d, 0, 4);
-    for (uint32_t b = 0; b < 4; ++b) {
-        mul_col(b, 4);
-    }
-    tile_regs_commit();
-    tile_regs_wait();
-    pack(0, 4, cb_sd);
-    tile_regs_release();
-    cb_pop_front(src, 4);
-
-    // A2: u = (v − Σ_b column sums of S_d,b ⊙ k̂_b) · β
-    cb_wait_front(cb_sd, 4);
-    tile_regs_acquire();
-    for (uint32_t b = 0; b < 4; ++b) {
-        load(cb_sd, b, b);
-        load(cb_qk, 4 + b, 4 + b);
-        mul_col(b, 4 + b);
-    }
-    add(0, 1, 0);
-    add(0, 2, 0);
-    add(0, 3, 0);
-    column_sum(0);
-    load(cb_v, j, 1);
-    sub_binary_tile_init();
-    sub_binary_tile(1, 0, 1);
-    load(cb_gb, 1, 2);
-    mul_col(1, 2);
-    tile_regs_commit();
-    tile_regs_wait();
-    pack(1, 1, cb_u);
-    tile_regs_release();
-
-    // B: S'_b = S_d,b + k̂_b uᵀ
-    cb_wait_front(cb_u, 1);
-    tile_regs_acquire();
-    for (uint32_t b = 0; b < 4; ++b) {
-        load(cb_sd, b, b);
-    }
-    load(cb_u, 0, 4);
-    for (uint32_t b = 0; b < 4; ++b) {
-        load(cb_one, 0, 5);
-        mul_row(5, 4);
-        load(cb_qk, 4 + b, 6);
-        mul_col(5, 6);
-        add(b, 5, b);
+    copy_init(cb_qk);
+    copy_tile(cb_qk, 0, cq);
+    copy_tile(cb_qk, 1, ck);
+    copy_init(cb_vrep);
+    copy_tile(cb_vrep, 0, cv);
+    switch (j) {
+        case 0: MATH((sfpu(ttiom_gdn_step::column<0>))); break;
+        case 1: MATH((sfpu(ttiom_gdn_step::column<1>))); break;
+        case 2: MATH((sfpu(ttiom_gdn_step::column<2>))); break;
+        default: MATH((sfpu(ttiom_gdn_step::column<3>))); break;
     }
     tile_regs_commit();
     tile_regs_wait();
-    pack(0, 4, cb_snew);
     if (ring) {
         pack(0, 4, cb_ring);
     }
     if (store) {
         pack(0, 4, cb_state_out);
     }
+    pack(co, 1, cb_out);
     tile_regs_release();
-    cb_pop_front(cb_u, 1);
-    cb_pop_front(cb_sd, 4);
-
-    // C: o = Σ_b column sums of S'_b ⊙ q̂_b
-    cb_wait_front(cb_snew, 4);
-    tile_regs_acquire();
-    for (uint32_t b = 0; b < 4; ++b) {
-        load(cb_snew, b, b);
-        load(cb_qk, b, 4 + b);
-        mul_col(b, 4 + b);
-    }
-    add(0, 1, 0);
-    add(0, 2, 0);
-    add(0, 3, 0);
-    column_sum(0);
-    tile_regs_commit();
-    tile_regs_wait();
-    pack(0, 1, cb_out);
-    tile_regs_release();
-    cb_pop_front(cb_snew, 4);
+    cb_pop_front(src, 4);
 }
 
 }  // namespace
@@ -287,36 +401,43 @@ void kernel_main() {
     cb_wait_front(cb_units, 1);
     const uint32_t count = read_tile_value(cb_units, 0, 0);
     const uint32_t nv = 4 / read_tile_value(cb_units, 0, 1);
-    cb_wait_front(cb_one, 1);
+    const auto field = [](uint32_t n, uint32_t i) { return read_tile_value(cb_units, 0, 4 + (8 * n) + i); };
     for (uint32_t n = 0; n < count; ++n) {
-        const uint32_t rows = read_tile_value(cb_units, 0, 4 + (8 * n) + 2);
-        const uint32_t commit = read_tile_value(cb_units, 0, 4 + (8 * n) + 3);
-        cb_wait_front(cb_wqk, 8);
-        cb_wait_front(cb_wv, nv);
+        const uint32_t rows = field(n, 2);
+        const uint32_t commit = field(n, 3);
+        const bool shared = field(n, 7) != 0;                     // q̂, k̂ of the unit before (one row)
+        const bool keep = n + 1 < count && field(n + 1, 7) != 0;  // q̂, k̂ for the unit after
+        if (field(n, 6) != 0) {                                   // a new key head: its q, k weights
+            if (n > 0) {
+                cb_pop_front(cb_wqk, 2);
+            }
+            cb_wait_front(cb_wqk, 2);
+        }
+        cb_wait_front(cb_wv, 1);
         for (uint32_t r = 0; r < rows; ++r) {
-            cb_wait_front(cb_tqk, 8);
-            cb_wait_front(cb_tv, nv);
-            cb_wait_front(cb_gb, 2);
-            conv_norm(0, true);
-            conv_norm(4, false);
-            conv_v(nv);
-            cb_pop_front(cb_tqk, 8);
-            cb_pop_front(cb_tv, nv);
-            cb_wait_front(cb_qk, 8);
-            cb_wait_front(cb_v, nv);
-            cb_wait_front(cb_d, 1);
+            if (!shared) {
+                cb_wait_front(cb_tqk, 2);
+                prep_qk();
+                cb_pop_front(cb_tqk, 2);
+            }
+            cb_wait_front(cb_tv, 1);
+            prep_v(nv);
+            cb_pop_front(cb_tv, 1);
+            cb_wait_front(cb_qk, 2);
+            cb_wait_front(cb_vrep, 1);
             const uint32_t src = r == 0 ? cb_s0 : cb_ring;
             for (uint32_t j = 0; j < nv; ++j) {
                 column(j, src, r + 1 < rows, r + 1 == commit);
             }
-            cb_pop_front(cb_qk, 8);
-            cb_pop_front(cb_v, nv);
-            cb_pop_front(cb_d, 1);
-            cb_pop_front(cb_gb, 2);
+            cb_pop_front(cb_vrep, 1);
+            if (!keep) {
+                cb_pop_front(cb_qk, 2);
+            }
         }
-        cb_pop_front(cb_wqk, 8);
-        cb_pop_front(cb_wv, nv);
+        cb_pop_front(cb_wv, 1);
     }
-    cb_pop_front(cb_one, 1);
+    if (count > 0) {
+        cb_pop_front(cb_wqk, 2);
+    }
     cb_pop_front(cb_units, 1);
 }
