@@ -2,8 +2,10 @@
 
 #pragma once
 
-// The expected values of test/data/tokenizer/cases.jsonl (gen_cases.py), read
-// once; the Tokenizer of the ISTA shard, built once; the timing gate.
+// The expected values of test/data/tokenizer/cases.jsonl (gen_cases.py) and of
+// test/data/tokenizer/qwen4/cases.jsonl (gen_cases_qwen4.py), each read once; the
+// Tokenizers of the ISTA shard and of the qwen4_tokenizer_fixture GGUF, built
+// once; the timing gate.
 
 #include <chrono>
 #include <cstddef>
@@ -28,7 +30,8 @@ struct EncodeCase {
     std::string name;
     std::string text;
     std::vector<std::int32_t> ids;
-    std::vector<std::size_t> pieces;  // UTF-8 byte lengths
+    std::vector<std::int32_t> plain;  // encode_plain's ids: `ids` unless the line has its own
+    std::vector<std::size_t> pieces;  // UTF-8 byte lengths (DeepSeek's cases only)
     std::string decoded;
 };
 
@@ -79,11 +82,14 @@ inline Cases read_cases(const std::string& path) {
                      r[2].get<std::vector<std::vector<std::size_t>>>()});
             }
         } else if (j.contains("text")) {
+            auto ids = j["ids"].get<std::vector<std::int32_t>>();
+            auto plain = j.contains("plain") ? j["plain"].get<std::vector<std::int32_t>>() : ids;
             cases.encode.push_back(
                 {j["name"].get<std::string>(),
                  j["text"].get<std::string>(),
-                 j["ids"].get<std::vector<std::int32_t>>(),
-                 j["pieces"].get<std::vector<std::size_t>>(),
+                 std::move(ids),
+                 std::move(plain),
+                 j.contains("pieces") ? j["pieces"].get<std::vector<std::size_t>>() : std::vector<std::size_t>{},
                  j["decoded"].get<std::string>()});
         } else if (j.contains("ids")) {
             cases.decode.push_back(
@@ -98,6 +104,17 @@ inline Cases read_cases(const std::string& path) {
 inline const Cases& cases() {
     static const Cases all = read_cases(TTIOM_TOKENIZER_CASES);
     return all;
+}
+
+inline const Cases& qwen4_cases() {
+    static const Cases all = read_cases(TTIOM_TOKENIZER_QWEN4_CASES);
+    return all;
+}
+
+// The Tokenizer of qwen4_tokenizer_fixture's GGUF (ttiom.convert.qwen4_tokenizer).
+inline const ttiom::Tokenizer& qwen4_tokenizer() {
+    static const ttiom::Tokenizer loaded{ttiom::gguf::Reader(TTIOM_QWEN4_TOKENIZER_GGUF)};
+    return loaded;
 }
 
 // The Tokenizer of $TTIOM_ISTA_DIR's IQ2_XS shard 1, and how long its

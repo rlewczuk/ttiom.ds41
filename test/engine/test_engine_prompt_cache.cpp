@@ -377,6 +377,7 @@ TEST_SUITE("prompt_cache") {
             bool is_special(std::int32_t id) const override { return id != 1000 && b.is_special(id); }
             std::string token_bytes(std::int32_t id) const override { return id == 1000 ? "cd" : b.token_bytes(id); }
             std::unique_ptr<ttiom::engine::PieceDecoder> decoder() const override { return b.decoder(); }
+            std::size_t join_start(std::string_view t) const override { return b.join_start(t); }
         } pair;
         const Parts split{{std::string("xc"), std::string("dy")}};
         CHECK(boundary_positions(split, Ids{3 + 'x', 1000, 3 + 'y'}, pair) == std::vector<std::int64_t>{0, 1, 3});
@@ -486,6 +487,21 @@ TEST_SUITE("prompt_cache") {
         CHECK_FALSE(
             pre_token_point(ttiom::protocol::Tokens{some}, some, std::vector<std::int64_t>{0, 1, 2, 3}, codec, 3));
         CHECK_FALSE(pre_token_point(ttiom::protocol::Text{"ab"}, some, {}, codec, 0));
+
+        // Qwen4's codec: a digit is a pre-token, so Q is at the last digit ("12345", JoyAI: "45").
+        const ttiom::engine::TokenizerCodec qwen(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer());
+        const Parts digits{{Special{"<|im_end|>"}, std::string("x 12345")}};
+        const Ids qwen_ids = [&] {
+            Ids ids{*qwen.special("<|im_end|>")};
+            const Ids r = qwen.encode_plain("x 12345");
+            ids.insert(ids.end(), r.begin(), r.end());
+            return ids;
+        }();
+        REQUIRE(qwen_ids.size() == 8);
+        const std::vector<std::int64_t> qwen_pos = boundary_positions(digits, qwen_ids, qwen);
+        CHECK(pre_token_point(digits, qwen_ids, qwen_pos, qwen, 2) == 7);
+        const Parts joyai_digits{{Special{"<think>"}, std::string("x 12345")}};
+        CHECK(q_of(joyai_digits, 2) == 6);
     }
 
     TEST_CASE("Defaults: ready carries ns and the fake's 4 GiB host Tier") {

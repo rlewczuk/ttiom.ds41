@@ -5,8 +5,9 @@
 // authors: llm_symbol, llm_bigram_bpe, llama_priority_queue (L242-280),
 // llm_tokenizer_bpe_session (L603-853) and tokenizer_st_partition
 // (L3632-3749). Changed: a small Vocab struct replaces llama_vocab; the session
-// tokenizes one raw fragment with the JoyAI pre-tokenizer only (no other
-// pre-types, BOS/EOS, ignore_merges or byte fallback); the partition has no
+// tokenizes one raw fragment with the pre-tokenizer and BPE rule of a
+// PreTokenizer entry (token_ids: llama.cpp's ignore_merges with tiktoken's
+// ranks; no BOS/EOS or byte fallback); the partition has no
 // LSTRIP/RSTRIP or parse_special and works on offsets into one string_view;
 // namespace ttiom::tokenizer_detail. See THIRD_PARTY_NOTICES.md.
 
@@ -27,6 +28,25 @@ namespace ttiom::tokenizer_detail {
 using token_id = std::int32_t;
 inline constexpr token_id TOKEN_NULL = -1;
 
+// How BPE ranks a pair of adjacent symbols.
+enum class BpeRule {
+    merges,     // the rank of "left right" in tokenizer.ggml.merges (HF tokenizers)
+    token_ids,  // the id of the concatenation when it is a base token, and a piece that is one stays whole (tiktoken)
+};
+
+// A pre-tokenizer, by its tokenizer.ggml.pre value: the split (UTF-8 byte lengths of the pieces), the safe join
+// bound (Tokenizer::join_start) and the BPE rule.
+struct PreTokenizer {
+    std::string_view name;
+    std::vector<size_t> (*split)(std::string_view text);
+    size_t (*join_start)(std::string_view text);
+    BpeRule rule;
+};
+
+// The entry for tokenizer.ggml.pre, or nullptr; pre_tokenizer_names() lists them.
+const PreTokenizer* find_pre_tokenizer(std::string_view name);
+std::string pre_tokenizer_names();
+
 // The vocabulary as llama_vocab provides it to the BPE code.
 struct Vocab {
     struct Hash {
@@ -37,10 +57,12 @@ struct Vocab {
 
     std::vector<std::string> id_to_text;
     Map text_to_id;
-    Map bpe_ranks;                      // "left right" -> rank
+    Map bpe_ranks;                      // "left right" -> rank (BpeRule::merges)
+    std::vector<bool> is_base;          // NORMAL (type 1): may come out of a merge (BpeRule::token_ids)
     std::vector<token_id> special_ids;  // CONTROL and USER_DEFINED, longest text first
 
     token_id text_to_token(std::string_view text) const;
+    token_id text_to_base_token(std::string_view text) const;  // TOKEN_NULL unless a base token
     int find_bpe_rank(std::string_view left, std::string_view right) const;
 };
 
@@ -86,7 +108,7 @@ struct llm_bigram_bpe {
 };
 
 struct llm_tokenizer_bpe_session {
-    explicit llm_tokenizer_bpe_session(const Vocab& vocab) : vocab(vocab) {}
+    llm_tokenizer_bpe_session(const Vocab& vocab, const PreTokenizer& pre) : vocab(vocab), pre(pre) {}
 
     // Pre-tokenizes, byte-encodes and merges `text`, which holds no added
     // token, appending the token IDs to `output`.
@@ -96,6 +118,7 @@ private:
     void add_new_bigram(int left, int right);
 
     const Vocab& vocab;
+    const PreTokenizer& pre;
 
     std::vector<llm_symbol> symbols;
     llm_bigram_bpe::queue work_queue;

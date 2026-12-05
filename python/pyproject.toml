@@ -10,6 +10,7 @@ dependencies = [
     "pyarrow==26.0.1",
     "safetensors>=0.7",
     "sympy>=1.14.0",
+    "tiktoken==0.14.0",
     "tokenizers>=0.23.3",
     "torch>=2.10",
     "xxhash==4.0.2",

@@ -78,7 +78,7 @@ def test_accessor_requires_its_option(env, accessor, name):
         getattr(paths, accessor)()
 
 
-def test_names_are_the_six_path_options_in_readme_order():
+def test_names_are_the_path_options_in_readme_order():
     assert paths.NAMES == (
         "TTIOM_MODEL_DIR",
         "TTIOM_DATA_DIR",
@@ -86,4 +86,5 @@ def test_names_are_the_six_path_options_in_readme_order():
         "TTIOM_DEVICE_RESET",
         "TTIOM_CHECKPOINT_DIR",
         "TTIOM_ISTA_DIR",
+        "TTIOM_QWEN4_CHECKPOINT_DIR",
     )

@@ -1,0 +1,20 @@
+"a  b   c    d"
+"a \n b \n\n c"
+"line one\r\nline two\r\n\r\nline four"
+"lone\rcarriage\rreturns\r"
+"\r\r\n\n\r"
+"tabs\tbetween\t\twords\t\t\t"
+"\t\tindented\n\t\t\tdeeper\n"
+"    four\n        eight\n"
+"x y   z  "
+"x　y　　"
+"a  b  "
+"end with spaces   "
+"end with newline\n"
+"end with mixed \t \n "
+"  .,  !!  ??\n\n"
+" +=\n x+\r\n\r\ny"
+"\n\n\n"
+" "
+"\t"
+"word.\n\nNext"

@@ -147,6 +147,7 @@ public:
         cv_.wait(lock, [this] { return open_; });
         return byte_codec.decoder();
     }
+    std::size_t join_start(std::string_view t) const override { return byte_codec.join_start(t); }
     void wait_entered() const {
         std::unique_lock lock(mutex_);
         cv_.wait(lock, [this] { return entered_; });

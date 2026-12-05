@@ -183,7 +183,7 @@ std::optional<std::int64_t> pre_token_point(
     }
     // pos[a] is exact: a special or the prompt start comes before item a. s is a pre-token boundary, so with a
     // canonical encoding a token ends there.
-    const std::size_t s = ttiom::join_start(run);
+    const std::size_t s = codec.join_start(run);
     auto q = static_cast<std::size_t>(pos[a]);
     for (std::size_t bytes = 0; q < ids.size();) {
         bytes += codec.token_bytes(ids[q]).size();

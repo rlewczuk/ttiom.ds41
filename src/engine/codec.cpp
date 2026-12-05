@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "tokenizer/unicode.h"
 #include "tokenizer/utf8.hpp"
 
 namespace ttiom::engine {
@@ -149,6 +150,8 @@ std::string ByteCodec::token_bytes(std::int32_t id) const {
 
 std::unique_ptr<PieceDecoder> ByteCodec::decoder() const { return std::make_unique<BytePieceDecoder>(); }
 
+std::size_t ByteCodec::join_start(std::string_view text) const { return tokenizer_detail::joyai_join_start(text); }
+
 TokenizerCodec::TokenizerCodec(Tokenizer tokenizer) : tokenizer_(std::move(tokenizer)) {}
 
 std::vector<std::int32_t> TokenizerCodec::encode(std::string_view text) const { return tokenizer_.encode(text); }
@@ -169,5 +172,7 @@ std::string TokenizerCodec::token_bytes(std::int32_t id) const { return tokenize
 std::unique_ptr<PieceDecoder> TokenizerCodec::decoder() const {
     return std::make_unique<TokenizerPieceDecoder>(tokenizer_);
 }
+
+std::size_t TokenizerCodec::join_start(std::string_view text) const { return tokenizer_.join_start(text); }
 
 }  // namespace ttiom::engine

@@ -41,6 +41,7 @@ std::runtime_error bad_vocab(const gguf::Reader& shard, const std::string& reaso
 }  // namespace
 
 struct Tokenizer::Impl {
+    const tokenizer_detail::PreTokenizer* pre = nullptr;
     Vocab vocab;
     std::vector<TokenType> types;
     std::vector<std::string> bytes;  // what each token stands for
@@ -57,14 +58,21 @@ struct Tokenizer::Impl {
 Tokenizer::Tokenizer(const gguf::Reader& shard) {
     const auto model = shard.get<std::string>("tokenizer.ggml.model");
     const auto pre = shard.get<std::string>("tokenizer.ggml.pre");
-    if (model != "gpt2" || pre != "joyai-llm") {
-        throw bad_vocab(shard, "model '" + model + "' with pre '" + pre + "'; only gpt2 with joyai-llm is supported");
+    const tokenizer_detail::PreTokenizer* pre_tokenizer = tokenizer_detail::find_pre_tokenizer(pre);
+    if (model != "gpt2" || pre_tokenizer == nullptr) {
+        throw bad_vocab(
+            shard,
+            "model '" + model + "' with pre '" + pre + "'; only gpt2 with " + tokenizer_detail::pre_tokenizer_names() +
+                " is supported");
     }
+    const bool by_merges = pre_tokenizer->rule == tokenizer_detail::BpeRule::merges;
     auto impl = std::make_unique<Impl>();
+    impl->pre = pre_tokenizer;
     Vocab& vocab = impl->vocab;
     vocab.id_to_text = shard.get_array<std::string>("tokenizer.ggml.tokens");
     const auto types = shard.get_array<std::int32_t>("tokenizer.ggml.token_type");
-    const auto merges = shard.get_array<std::string>("tokenizer.ggml.merges");
+    // Under BpeRule::token_ids the rank is the token id: merges are neither needed nor read.
+    const auto merges = by_merges ? shard.get_array<std::string>("tokenizer.ggml.merges") : std::vector<std::string>{};
     const std::size_t n = vocab.id_to_text.size();
     if (types.size() != n) {
         throw bad_vocab(shard, std::to_string(types.size()) + " token types for " + std::to_string(n) + " tokens");
@@ -74,6 +82,7 @@ Tokenizer::Tokenizer(const gguf::Reader& shard) {
     }
 
     vocab.text_to_id.reserve(n);
+    vocab.is_base.assign(n, false);
     impl->types.resize(n);
     for (std::size_t id = 0; id < n; ++id) {
         if (!vocab.text_to_id.emplace(vocab.id_to_text[id], static_cast<TokenId>(id)).second) {
@@ -82,7 +91,9 @@ Tokenizer::Tokenizer(const gguf::Reader& shard) {
         if (types[id] == TYPE_CONTROL || types[id] == TYPE_USER_DEFINED) {
             impl->types[id] = types[id] == TYPE_CONTROL ? TokenType::control : TokenType::user_defined;
             vocab.special_ids.push_back(static_cast<TokenId>(id));
-        } else if (types[id] != TYPE_NORMAL) {
+        } else if (types[id] == TYPE_NORMAL) {
+            vocab.is_base[id] = true;
+        } else {
             throw bad_vocab(shard, "token " + std::to_string(id) + " has type " + std::to_string(types[id]));
         }
     }
@@ -158,7 +169,7 @@ std::vector<TokenId> Tokenizer::encode(std::string_view text) const {
     tokenizer_detail::tokenizer_st_partition(impl_->vocab, text, fragments);
 
     std::vector<TokenId> ids;
-    tokenizer_detail::llm_tokenizer_bpe_session session(impl_->vocab);
+    tokenizer_detail::llm_tokenizer_bpe_session session(impl_->vocab, *impl_->pre);
     for (const auto& fragment : fragments) {
         if (fragment.type == tokenizer_detail::FRAGMENT_BUFFER_VARIANT_TYPE_TOKEN) {
             ids.push_back(fragment.token);
@@ -173,7 +184,7 @@ std::vector<TokenId> Tokenizer::encode(std::string_view text) const {
 std::vector<TokenId> Tokenizer::encode_plain(std::string_view text) const {
     tokenizer_detail::check_utf8(text, "Tokenizer::encode_plain");
     std::vector<TokenId> ids;
-    tokenizer_detail::llm_tokenizer_bpe_session(impl_->vocab).tokenize(text, ids);
+    tokenizer_detail::llm_tokenizer_bpe_session(impl_->vocab, *impl_->pre).tokenize(text, ids);
     return ids;
 }
 
@@ -234,6 +245,6 @@ std::optional<TokenId> Tokenizer::find(std::string_view text) const {
 TokenId Tokenizer::bos() const { return impl_->bos; }
 TokenId Tokenizer::eos() const { return impl_->eos; }
 
-std::size_t join_start(std::string_view text) { return tokenizer_detail::joyai_join_start(text); }
+std::size_t Tokenizer::join_start(std::string_view text) const { return impl_->pre->join_start(text); }
 
 }  // namespace ttiom

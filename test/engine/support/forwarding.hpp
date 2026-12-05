@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -53,6 +54,7 @@ public:
     bool is_special(std::int32_t id) const override { return bytes_.is_special(id); }
     std::string token_bytes(std::int32_t id) const override { return bytes_.token_bytes(id); }
     std::unique_ptr<ttiom::engine::PieceDecoder> decoder() const override { return bytes_.decoder(); }
+    std::size_t join_start(std::string_view text) const override { return bytes_.join_start(text); }
 
     // True once an encode is blocked on the marker; false after the timeout.
     bool wait_entered(std::chrono::duration<double> timeout = std::chrono::seconds(5)) const {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Encode speed on one thread, and the stack the corpus needs (suite speed).
+// Encode speed on one thread, and the stack the corpus needs (suite speed; suite
+// qwen4-speed the same on Qwen4's tokenizer and cases).
 // The limits hold only where timing_enforced() says so; elsewhere the times are
 // only printed. A 64 KiB single-character run must scale linearly at any load
 // (its time against 16 encodes of its 1/16 prefix), and encode in 0.1 s on a
@@ -30,6 +31,8 @@ namespace {
 
 using ttiom::test::tokenizer::cases;
 using ttiom::test::tokenizer::ista_tokenizer;
+using ttiom::test::tokenizer::qwen4_cases;
+using ttiom::test::tokenizer::qwen4_tokenizer;
 using ttiom::test::tokenizer::timing_enforced;
 
 template <class F>
@@ -152,29 +155,83 @@ void linear_encode(std::string_view text) {
     g_sink = acc;
 }
 
+// The speed cases, on a tokenizer and its cases.
+void corpus_speed(const ttiom::Tokenizer& t, const ttiom::test::tokenizer::Cases& all) {
+    std::string text;
+    std::size_t tokens = 0;
+    while (tokens < 140'000) {  // HF's count per case; joining cases changes it slightly
+        for (const auto& c : all.encode) {
+            if (!is_run(c.name)) {
+                text += c.text;
+                tokens += c.ids.size();
+            }
+        }
+    }
+    std::vector<ttiom::TokenId> ids;
+    int timings = 0;
+    const double s = best_seconds([&] { ids = t.encode(text); }, 1.0, timings);
+    MESSAGE(ids.size() << " tokens from " << text.size() << " bytes in " << s << " s (best of " << timings << ")");
+    CHECK(ids.size() >= 131'072);
+    if (timing_enforced()) {
+        CHECK(s <= 1.0);
+    }
+}
+
+void run_speed(const ttiom::Tokenizer& t, const ttiom::test::tokenizer::Cases& all) {
+    const MachineState m = machine_state();
+    const bool check_limit = timing_enforced() && m.quiet();
+    int runs = 0;
+    for (const auto& c : all.encode) {
+        if (!is_run(c.name)) {
+            continue;
+        }
+        ++runs;
+        CHECK(t.encode(c.text) == c.ids);
+        const RunTiming r =
+            time_run([&](std::string_view s) { return t.encode(s); }, c.text, check_limit, timing_enforced() ? 5 : 1);
+        MESSAGE(
+            c.name << ": " << c.ids.size() << " tokens in " << r.full << " s, " << kParts << " x 1/" << kParts << " in "
+                   << r.linear << " s, ratio " << r.ratio() << " (best of " << r.timings << "); 1-min load " << m.load1
+                   << ", io full avg60 " << m.io_full60 << ", " << m.cores << " cores; " << kRunLimit << " s limit "
+                   << std::string(check_limit ? "checked" : "not checked"));
+        if (timing_enforced()) {
+            CHECK(r.ratio() <= kMaxRatio);
+        }
+        if (check_limit) {
+            CHECK(r.full <= kRunLimit);
+        }
+    }
+    CHECK(runs == 4);
+}
+
+void stack_check(const ttiom::Tokenizer& t, const ttiom::test::tokenizer::Cases& all) {
+    struct Job {
+        const ttiom::Tokenizer* t;
+        const ttiom::test::tokenizer::Cases* all;
+        std::size_t mismatches = 0;
+    } job{&t, &all};
+    pthread_attr_t attr;
+    REQUIRE(pthread_attr_init(&attr) == 0);
+    REQUIRE(pthread_attr_setstacksize(&attr, std::size_t{256} * 1024) == 0);
+    pthread_t thread;
+    const auto run = [](void* arg) -> void* {
+        auto* j = static_cast<Job*>(arg);
+        for (const auto& c : j->all->encode) {
+            j->mismatches += j->t->encode(c.text) == c.ids ? 0 : 1;
+        }
+        return nullptr;
+    };
+    REQUIRE(pthread_create(&thread, &attr, run, &job) == 0);
+    REQUIRE(pthread_join(thread, nullptr) == 0);
+    pthread_attr_destroy(&attr);
+    CHECK(job.mismatches == 0);
+}
+
 }  // namespace
 
 TEST_SUITE("speed") {
     TEST_CASE("speed: the corpus repeated to 131,072 tokens encodes in 1 s") {
-        const auto& t = ista_tokenizer().tokenizer;
-        std::string text;
-        std::size_t tokens = 0;
-        while (tokens < 140'000) {  // HF's count per case; joining cases changes it slightly
-            for (const auto& c : cases().encode) {
-                if (!is_run(c.name)) {
-                    text += c.text;
-                    tokens += c.ids.size();
-                }
-            }
-        }
-        std::vector<ttiom::TokenId> ids;
-        int timings = 0;
-        const double s = best_seconds([&] { ids = t.encode(text); }, 1.0, timings);
-        MESSAGE(ids.size() << " tokens from " << text.size() << " bytes in " << s << " s (best of " << timings << ")");
-        CHECK(ids.size() >= 131'072);
-        if (timing_enforced()) {
-            CHECK(s <= 1.0);
-        }
+        corpus_speed(ista_tokenizer().tokenizer, cases());
     }
 
     TEST_CASE("speed: the run guard catches a quadratic encode") {
@@ -192,54 +249,20 @@ TEST_SUITE("speed") {
 
     // The 0.1 s holds on a quiet machine; the linear scaling at any load.
     TEST_CASE("speed: each 64 KiB single-character run encodes in 0.1 s") {
-        const auto& t = ista_tokenizer().tokenizer;
-        const MachineState m = machine_state();
-        const bool check_limit = timing_enforced() && m.quiet();
-        int runs = 0;
-        for (const auto& c : cases().encode) {
-            if (!is_run(c.name)) {
-                continue;
-            }
-            ++runs;
-            CHECK(t.encode(c.text) == c.ids);
-            const RunTiming r = time_run(
-                [&](std::string_view s) { return t.encode(s); }, c.text, check_limit, timing_enforced() ? 5 : 1);
-            MESSAGE(
-                c.name << ": " << c.ids.size() << " tokens in " << r.full << " s, " << kParts << " x 1/" << kParts
-                       << " in " << r.linear << " s, ratio " << r.ratio() << " (best of " << r.timings
-                       << "); 1-min load " << m.load1 << ", io full avg60 " << m.io_full60 << ", " << m.cores
-                       << " cores; " << kRunLimit << " s limit "
-                       << std::string(check_limit ? "checked" : "not checked"));
-            if (timing_enforced()) {
-                CHECK(r.ratio() <= kMaxRatio);
-            }
-            if (check_limit) {
-                CHECK(r.full <= kRunLimit);
-            }
-        }
-        CHECK(runs == 4);
+        run_speed(ista_tokenizer().tokenizer, cases());
     }
 
-    TEST_CASE("speed: every case encodes on a 256 KiB stack") {
-        const auto& t = ista_tokenizer().tokenizer;
-        struct Job {
-            const ttiom::Tokenizer* t;
-            std::size_t mismatches = 0;
-        } job{&t};
-        pthread_attr_t attr;
-        REQUIRE(pthread_attr_init(&attr) == 0);
-        REQUIRE(pthread_attr_setstacksize(&attr, std::size_t{256} * 1024) == 0);
-        pthread_t thread;
-        const auto run = [](void* arg) -> void* {
-            auto* j = static_cast<Job*>(arg);
-            for (const auto& c : cases().encode) {
-                j->mismatches += j->t->encode(c.text) == c.ids ? 0 : 1;
-            }
-            return nullptr;
-        };
-        REQUIRE(pthread_create(&thread, &attr, run, &job) == 0);
-        REQUIRE(pthread_join(thread, nullptr) == 0);
-        pthread_attr_destroy(&attr);
-        CHECK(job.mismatches == 0);
+    TEST_CASE("speed: every case encodes on a 256 KiB stack") { stack_check(ista_tokenizer().tokenizer, cases()); }
+}
+
+TEST_SUITE("qwen4-speed") {
+    TEST_CASE("qwen4 speed: the corpus repeated to 131,072 tokens encodes in 1 s") {
+        corpus_speed(qwen4_tokenizer(), qwen4_cases());
     }
+
+    TEST_CASE("qwen4 speed: each 64 KiB single-character run encodes in 0.1 s") {
+        run_speed(qwen4_tokenizer(), qwen4_cases());
+    }
+
+    TEST_CASE("qwen4 speed: every case encodes on a 256 KiB stack") { stack_check(qwen4_tokenizer(), qwen4_cases()); }
 }
