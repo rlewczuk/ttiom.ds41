@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ttiom.convert.engram on the mini sources, read back with gguf-py, safetensors and xxhash directly; as `model`
-tests, on the real sources. Expected values come from docs/formats.md § Engram File, not from engram.py."""
+"""ttiom.convert.engram over DeepSeek's Engram sources (ttiom.deepseek.convert.engram) on the mini sources, read back
+with gguf-py, safetensors and xxhash directly; as `model` tests, on the real sources. Expected values come from
+docs/formats.md § Engram File, not from engram.py."""
 
 import copy
+import dataclasses
 import filecmp
 import inspect
 import json
@@ -24,12 +26,21 @@ from ttiom.convert import engram
 from ttiom.convert.engram import EngramMismatch
 from ttiom.convert.gguf import combine_pieces, lohi
 from ttiom.convert.plan import make_plan
-from ttiom.convert.sources import KV, Checkpoint, Ista
+from ttiom.deepseek.convert import engram as ds_engram
+from ttiom.deepseek.convert import sources as ds_sources
+from ttiom.deepseek.convert.rules import RULES
+from ttiom.deepseek.convert.sources import KV, Checkpoint, Ista, Sources
 
 
 @pytest.fixture(scope="module")
 def sources(mini_checkpoint, mini_ista):
-    return Checkpoint(mini_checkpoint), Ista(mini_ista)
+    return ds_sources.load(mini_checkpoint, mini_ista)
+
+
+def _src(checkpoint: Checkpoint, ista: Ista, config_inference: str | None = None) -> Sources:
+    """DeepSeek's Sources of a (perhaps edited) checkpoint and ISTA; config_inference: its text, None: the file's."""
+    text = config_inference if config_inference is not None else checkpoint.text(ds_sources.INFERENCE_CONFIG)
+    return Sources(checkpoint, ds_sources.config(checkpoint.dir), text, ista)
 
 
 Q = gguf.GGMLQuantizationType
@@ -64,10 +75,8 @@ def _with_ista_key(ista: Ista, key: str, kv: KV | None) -> Ista:
     return out
 
 
-def _with_config(checkpoint: Checkpoint, **changes) -> Checkpoint:
-    out = copy.copy(checkpoint)
-    out.config_inference = json.dumps({**json.loads(checkpoint.config_inference), **changes})
-    return out
+def _with_config(src: Sources, **changes) -> Sources:
+    return dataclasses.replace(src, config_inference=json.dumps({**json.loads(src.config_inference), **changes}))
 
 
 def _with_shape(checkpoint: Checkpoint, name: str, shape: tuple[int, ...]) -> Checkpoint:
@@ -78,16 +87,16 @@ def _with_shape(checkpoint: Checkpoint, name: str, shape: tuple[int, ...]) -> Ch
 
 def test_interfaces():
     functions = {
-        "write_header": ["path", "plan", "checkpoint", "ista"],
-        "check_keys": ["plan", "checkpoint", "ista"],
-        "hash_tables": ["checkpoint", "ista"],
-        "piece_count": ["entry", "piece"],
-        "write_rows": ["path", "entry", "checkpoint", "pieces", "piece", "chunk_blocks"],
-        "write_tensor": ["path", "entry", "checkpoint", "ista"],
-        "patch_checksums": ["path", "plan", "digests"],
+        "write_header": (engram, ["path", "plan", "rules", "src"]),
+        "check_keys": (ds_engram, ["plan", "src"]),
+        "hash_tables": (ds_engram, ["checkpoint", "ista"]),
+        "piece_count": (engram, ["entry", "piece"]),
+        "write_rows": (engram, ["path", "entry", "checkpoint", "pieces", "piece", "chunk_blocks"]),
+        "write_tensor": (engram, ["path", "entry", "rules", "src"]),
+        "patch_checksums": (engram, ["path", "plan", "digests"]),
     }
-    for name, params in functions.items():
-        assert list(inspect.signature(getattr(engram, name)).parameters) == params, name
+    for name, (module, params) in functions.items():
+        assert list(inspect.signature(getattr(module, name)).parameters) == params, name
     params = inspect.signature(engram.write_rows).parameters
     assert params["piece"].default == 1 << 28 and params["chunk_blocks"].default == engram.CHUNK_BLOCKS
     assert inspect.signature(engram.piece_count).parameters["piece"].default == 1 << 28
@@ -96,7 +105,7 @@ def test_interfaces():
 
 
 def test_check_keys_passes_on_true_sources(mini_plan, sources):
-    engram.check_keys(mini_plan, *sources)
+    ds_engram.check_keys(mini_plan, sources)
 
 
 @pytest.mark.parametrize(
@@ -109,25 +118,26 @@ def test_check_keys_passes_on_true_sources(mini_plan, sources):
     ],
 )
 def test_check_keys_names_the_mismatch(mini_plan, sources, case, item):
-    checkpoint, ista = sources
+    checkpoint, ista = sources.checkpoint, sources.ista
+    config_inference = None
     if case == "ista_n_heads":
         kv = ista.engram_keys[item]
         ista = _with_ista_key(ista, item, kv._replace(value=kv.value + 1))
     elif case == "ista_pad_removed":
         ista = _with_ista_key(ista, item, None)
     elif case == "config_pad_id":
-        checkpoint = _with_config(checkpoint, engram_pad_id=3)
+        config_inference = _with_config(sources, engram_pad_id=3).config_inference
     else:
         rows, width = checkpoint.tensors[item].shape
         checkpoint = _with_shape(checkpoint, item, (rows + 1, width))
     with pytest.raises(EngramMismatch) as e:
-        engram.check_keys(mini_plan, checkpoint, ista)
+        ds_engram.check_keys(mini_plan, _src(checkpoint, ista, config_inference))
     assert item in e.value.item and item in str(e.value)
 
 
 def test_hash_tables_equal_ista(sources):
-    checkpoint, ista = sources
-    tables = engram.hash_tables(checkpoint, ista)
+    checkpoint, ista = sources.checkpoint, sources.ista
+    tables = ds_engram.hash_tables(checkpoint, ista)
     assert list(tables) == list(HASH_TABLES)
     for name, data in tables.items():
         ttype, ne, payload = ista.engram_tensor(name)
@@ -135,7 +145,7 @@ def test_hash_tables_equal_ista(sources):
         assert isinstance(data, bytes)
     # docs/formats.md § Engram File § Tensors: I32 [vocab] and I64 [24, 2], [24, 2], [4, 2]
     assert [ista.engram_tensor(n)[:2] for n in HASH_TABLES] == [
-        (Q.I32, (checkpoint.args.vocab_size,)),
+        (Q.I32, (sources.args.vocab_size,)),
         (Q.I64, (24, 2)),
         (Q.I64, (24, 2)),
         (Q.I64, (4, 2)),
@@ -152,25 +162,25 @@ def test_hash_tables_equal_ista(sources):
 def test_hash_tables_name_the_first_differing_element(mini_checkpoint, mini_ista, tmp_path, name, byte, item):
     ista = _ista_copy(mini_ista, tmp_path / "ista", (name, byte))
     with pytest.raises(EngramMismatch) as e:
-        engram.hash_tables(Checkpoint(mini_checkpoint), ista)
+        ds_engram.hash_tables(Checkpoint(mini_checkpoint), ista)
     assert e.value.item == item
     assert e.value.expected == e.value.found ^ 1
 
 
 def test_hash_tables_are_computed_once_per_sources(mini_checkpoint, mini_ista, tmp_path, monkeypatch):
     checkpoint, ista = Checkpoint(mini_checkpoint), _ista_copy(mini_ista, tmp_path / "ista")
-    first = engram.hash_tables(checkpoint, ista)
+    first = ds_engram.hash_tables(checkpoint, ista)
 
     def refuse(*args, **kwargs):
         raise AssertionError("the hash was rebuilt")
 
-    monkeypatch.setattr(engram, "NgramHash", refuse)
-    assert engram.hash_tables(checkpoint, ista) == first
+    monkeypatch.setattr(ds_engram, "NgramHash", refuse)
+    assert ds_engram.hash_tables(checkpoint, ista) == first
 
 
 def test_write_header_writes_a_sparse_file_of_the_planned_size(mini_plan, sources, tmp_path):
     path = tmp_path / "engram.gguf"
-    engram.write_header(path, mini_plan, *sources)
+    engram.write_header(path, mini_plan, RULES, sources)
     reader = gguf.GGUFReader(path)
     assert int(reader.data_offset) == 65536
     assert [t.name for t in reader.tensors] == [e.name for e in mini_plan.engram]
@@ -191,6 +201,7 @@ def test_write_header_writes_a_sparse_file_of_the_planned_size(mini_plan, source
 )
 def test_write_header_writes_nothing_on_a_mismatch(mini_plan, mini_checkpoint, mini_ista, tmp_path, case, item):
     checkpoint, ista = Checkpoint(mini_checkpoint), Ista(mini_ista)
+    config_inference = None
     if case == "primes":
         ista = _ista_copy(mini_ista, tmp_path / "ista", (item, 7 * 8))
     elif case == "token_map":
@@ -201,13 +212,13 @@ def test_write_header_writes_nothing_on_a_mismatch(mini_plan, mini_checkpoint, m
     elif case == "ista_pad_removed":
         ista = _with_ista_key(ista, item, None)
     elif case == "config_pad_id":
-        checkpoint = _with_config(checkpoint, engram_pad_id=0)
+        config_inference = _with_config(_src(checkpoint, ista), engram_pad_id=0).config_inference
     else:
         rows, width = checkpoint.tensors[item].shape
         checkpoint = _with_shape(checkpoint, item, (rows - 1, width))
     path = tmp_path / "engram.gguf"
     with pytest.raises(EngramMismatch) as e:
-        engram.write_header(path, mini_plan, checkpoint, ista)
+        engram.write_header(path, mini_plan, RULES, _src(checkpoint, ista, config_inference))
     assert item in e.value.item
     assert not path.exists()
 
@@ -230,12 +241,12 @@ def _thirds(n: int) -> list[range]:
 
 def test_row_tables_hold_weight_then_scale_rows_in_zeroed_blocks(mini_plan, mini_checkpoint, sources, tmp_path):
     path = tmp_path / "engram.gguf"
-    engram.write_header(path, mini_plan, *sources)
+    engram.write_header(path, mini_plan, RULES, sources)
     for entry in _row_tables(mini_plan):
-        engram.write_tensor(path, entry, sources[0], sources[1])
+        engram.write_tensor(path, entry, RULES, sources)
     for entry in _row_tables(mini_plan):
         weight_name, scale_name = entry.sources
-        with safe_open(mini_checkpoint / sources[0].tensors[weight_name].file, "pt") as f:
+        with safe_open(mini_checkpoint / sources.checkpoint.tensors[weight_name].file, "pt") as f:
             weight = f.get_tensor(weight_name).view(torch.uint8).numpy()
             scale = f.get_tensor(scale_name).view(torch.uint8).numpy()
         rows = len(weight)
@@ -250,11 +261,11 @@ def test_row_tables_hold_weight_then_scale_rows_in_zeroed_blocks(mini_plan, mini
 
 
 def test_split_tables_equal_one_write_tensor_per_table(mini_plan, sources, tmp_path):
-    checkpoint, ista = sources
+    checkpoint = sources.checkpoint
     split, whole = tmp_path / "split.gguf", tmp_path / "whole.gguf"
     piece = 8 * 4096
     for path in (split, whole):
-        engram.write_header(path, mini_plan, checkpoint, ista)
+        engram.write_header(path, mini_plan, RULES, sources)
     for entry in _row_tables(mini_plan):
         n = engram.piece_count(entry, piece)
         assert n == -(-entry.bytes // piece) and n > 3
@@ -263,7 +274,7 @@ def test_split_tables_equal_one_write_tensor_per_table(mini_plan, sources, tmp_p
             got = engram.write_rows(split, entry, checkpoint, pieces, piece=piece, chunk_blocks=2)
             assert len(got) == len(pieces)
             digests.update(zip(pieces, got, strict=True))
-        digest = engram.write_tensor(whole, entry, checkpoint, ista)
+        digest = engram.write_tensor(whole, entry, RULES, sources)
 
         payload = _payload(split, entry)
         pieced = [xxhash.xxh3_128_digest(payload[i : i + piece]) for i in range(0, len(payload), piece)]
@@ -275,9 +286,9 @@ def test_split_tables_equal_one_write_tensor_per_table(mini_plan, sources, tmp_p
 
 
 def test_write_rows_peak_memory_is_bounded_by_its_chunk(mini_plan, sources, tmp_path):
-    checkpoint, ista = sources
+    checkpoint = sources.checkpoint
     path = tmp_path / "engram.gguf"
-    engram.write_header(path, mini_plan, checkpoint, ista)
+    engram.write_header(path, mini_plan, RULES, sources)
     entry = _row_tables(mini_plan)[1]
     tracemalloc.start()
     try:
@@ -295,20 +306,20 @@ def test_write_rows_peak_memory_is_bounded_by_its_chunk(mini_plan, sources, tmp_
 )
 def test_write_rows_refuses_bad_pieces(mini_plan, sources, tmp_path, pieces, piece):
     path = tmp_path / "engram.gguf"
-    engram.write_header(path, mini_plan, *sources)
+    engram.write_header(path, mini_plan, RULES, sources)
     with pytest.raises(ValueError):
-        engram.write_rows(path, _row_tables(mini_plan)[0], sources[0], pieces, piece=piece)
+        engram.write_rows(path, _row_tables(mini_plan)[0], sources.checkpoint, pieces, piece=piece)
 
 
 @pytest.fixture(scope="module")
 def mini_file(mini_plan, sources, tmp_path_factory):
     """The mini Engram File, its tensors written in a shuffled order, and the digests write_tensor returned."""
     path = tmp_path_factory.mktemp("engram") / "engram.gguf"
-    engram.write_header(path, mini_plan, *sources)
+    engram.write_header(path, mini_plan, RULES, sources)
     entries = list(mini_plan.engram)
     random.Random(0).shuffle(entries)
     assert entries != list(mini_plan.engram)
-    digests = {e.name: engram.write_tensor(path, e, *sources) for e in entries}
+    digests = {e.name: engram.write_tensor(path, e, RULES, sources) for e in entries}
     engram.patch_checksums(path, mini_plan, digests)
     return path, digests
 
@@ -356,27 +367,27 @@ def test_mini_file_tensors_and_payloads(mini_plan, mini_file, sources):
         payload = _payload(path, entry)
         assert entry.bytes <= P and digests[entry.name] == xxhash.xxh3_128_digest(payload), entry.name
         if entry.rows is None:
-            assert payload == sources[1].engram_tensor(entry.name)[2], entry.name
+            assert payload == sources.ista.engram_tensor(entry.name)[2], entry.name
 
 
 def test_write_tensor_is_idempotent(mini_plan, mini_file, sources):
     path, digests = mini_file
     before = path.read_bytes()
     for entry in (mini_plan.engram[1], mini_plan.engram[3]):
-        assert engram.write_tensor(path, entry, *sources) == digests[entry.name]
+        assert engram.write_tensor(path, entry, RULES, sources) == digests[entry.name]
     assert path.read_bytes() == before
 
 
 def test_write_tensor_needs_the_header(mini_plan, sources, tmp_path):
     with pytest.raises(FileNotFoundError):
-        engram.write_tensor(tmp_path / "engram.gguf", mini_plan.engram[2], *sources)
+        engram.write_tensor(tmp_path / "engram.gguf", mini_plan.engram[2], RULES, sources)
     assert not (tmp_path / "engram.gguf").exists()
 
 
 @pytest.mark.parametrize("change", ["missing", "extra"])
 def test_patch_checksums_refuses_other_names(mini_plan, sources, tmp_path, change):
     path = tmp_path / "engram.gguf"
-    engram.write_header(path, mini_plan, *sources)
+    engram.write_header(path, mini_plan, RULES, sources)
     digests = {e.name: bytes(16) for e in mini_plan.engram}
     if change == "missing":
         del digests[mini_plan.engram[4].name]
@@ -388,17 +399,17 @@ def test_patch_checksums_refuses_other_names(mini_plan, sources, tmp_path, chang
 
 @pytest.fixture(scope="module")
 def real():
-    """(checkpoint, ista, plan) of the real sources, built once."""
-    checkpoint, ista = Checkpoint(paths.checkpoint_dir()), Ista(paths.ista_dir())
-    return checkpoint, ista, make_plan(checkpoint, ista)
+    """(sources, plan) of the real sources, built once."""
+    src = ds_sources.load(paths.checkpoint_dir(), paths.ista_dir())
+    return src, make_plan(RULES, src)
 
 
 @pytest.mark.model
 @pytest.mark.needs("TTIOM_CHECKPOINT_DIR", "TTIOM_ISTA_DIR")
 def test_real_keys_and_hash_tables_pass(real):
-    checkpoint, ista, plan = real
-    engram.check_keys(plan, checkpoint, ista)
-    tables = engram.hash_tables(checkpoint, ista)
+    src, plan = real
+    ds_engram.check_keys(plan, src)
+    tables = ds_engram.hash_tables(src.checkpoint, src.ista)
     # docs/formats.md § Engram File § Tensors
     assert {name: len(data) for name, data in tables.items()} == dict(
         zip(HASH_TABLES, (517120, 384, 384, 64), strict=True)
@@ -408,7 +419,8 @@ def test_real_keys_and_hash_tables_pass(real):
 @pytest.mark.model
 @pytest.mark.needs("TTIOM_CHECKPOINT_DIR", "TTIOM_ISTA_DIR", "TTIOM_MODEL_DIR")
 def test_real_write_rows_of_eight_pieces(real, capsys):
-    checkpoint, _, plan = real
+    src, plan = real
+    checkpoint = src.checkpoint
     entry = plan.engram[0]
     assert entry.name == "layers.1.engram.rows"
     rows = 8 * 983040  # 8 pieces of 65,536 blocks of 15 rows (spec § Row tables)

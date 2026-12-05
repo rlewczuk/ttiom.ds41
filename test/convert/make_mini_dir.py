@@ -12,7 +12,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from ttiom.convert import testing
+from ttiom.deepseek.convert import testing
 
 
 def main(argv: list[str]) -> int:

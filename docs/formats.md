@@ -92,7 +92,7 @@ One checksum serves every file, tensor and journal entry: **pieced XXH3-128**.
 
 ## Model Directory
 
-One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` (`TTIOM_MODEL_DIR`). A complete one holds these files; `host-pack.gguf` is optional, and the IQ2_XS Host Form requires it (§ Manifest):
+One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` (`TTIOM_MODEL_DIR`). Which files a Model's directory holds, in which order and at which major versions, comes from that Model's converter rules (`ModelRules.files`, `docs/MODELS.md` § 6.4); the table is DeepSeek's set (`ttiom.deepseek.convert.rules`). A complete DeepSeek directory holds these files; `host-pack.gguf` is optional, and the IQ2_XS Host Form requires it (§ Manifest):
 
 | File | Role | Written by | In the manifest |
 |---|---|---|---|
@@ -115,7 +115,7 @@ One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` 
 - A directory without `manifest.json` is incomplete. CONVERT writes it last, atomically (written to `.ttiom-manifest.json.tmp`, full-checked as § Full check says, synced, renamed), so a crashed or failed build is never mistaken for a finished one.
 - **Reserved prefix `.ttiom-`.** Files whose names start with `.ttiom-` belong to tools: CONVERT's journal and temporaries, or a future tool's state. No format file will ever use the prefix. Both checks and the manifest ignore these files; the engine reads only `.ttiom-reader-calibration.json` (`docs/architecture.md` § 10.4) and ignores the rest. They are hidden from `ls`.
 - Any other file the manifest does not list is ignored too.
-- **Hyperparameters** come from the Device Pack: the checkpoint's `config.json` and `inference/config.json`, stored verbatim as the string keys `ttiom-pack.config.hf` and `ttiom-pack.config.inference`. The engine parses the second with nlohmann json; its field names are those of `inference/model.py`'s `ModelArgs`.
+- **Hyperparameters** come from the Device Pack: checkpoint files stored verbatim as string keys, which ones per Model (`ModelRules.config_keys`). DeepSeek: `config.json` and `inference/config.json` as `ttiom-pack.config.hf` and `ttiom-pack.config.inference`; the engine parses the second with nlohmann json, its field names those of `inference/model.py`'s `ModelArgs`. A Model reads only its own keys.
 - **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9). Qwen4's tokenizer (pre-tokenizer `qwen4`, written by `ttiom.convert.qwen4_tokenizer` from the checkpoint's `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`; which Model Directory file carries it is not settled yet) has the keys `tokenizer.ggml.model` = `gpt2`, `pre` = `qwen4`, `tokens` (248,320: base ids 0–248,043 as GPT-2's byte-to-unicode form of their tiktoken bytes, the 276 specials as their raw text, unnamed slots `<|reserved_token_<id>|>`), `token_type` (1 base, 3 for `special: true` and reserved slots, 4 for `special: false`: the FIM, repo and file tokens), `bos_token_id` 248,044 (`<|endoftext|>`; nothing prepends it) and `eos_token_id` 248,046 (`<|im_end|>`), and no `merges`: a pair's rank is the id of its concatenation (tiktoken's rule).
 - **The CPU-side embedding** is the Pack tensor `embed.weight`: bf16, row-major, `[129280, 5120]`, the last tensor of the Pack.
 
@@ -949,7 +949,7 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 | Field | Meaning |
 |---|---|
 | `format`, `version` | the manifest's magic and version |
-| `model` | the model name, as in the Pack's, the Coded Pack's and the Engram File's `general.name` |
+| `model` | the model name, as in the Pack's, the Coded Pack's and the Engram File's `general.name`; it selects the Model whose rules (file set, versions, shape) `ttiom-convert verify` checks the directory against, and a name no rules know fails the quick check |
 | `created` | UTC creation time, RFC 3339 |
 | `converter` | the converter version, as in the GGUF files' `<arch>.converter` |
 | `checksum.algorithm`, `checksum.piece_bytes` | `xxh3-128` pieced in 268,435,456-byte pieces (§ Checksum) |

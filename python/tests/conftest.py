@@ -526,3 +526,48 @@ def pytest_sessionfinish(session, exitstatus):
     # A selection that matches nothing, such as -m model on a tree without model tests, passes.
     if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
         session.exitstatus = pytest.ExitCode.OK
+
+
+# The converter's mini sources (python/tests/convert and python/tests/deepseek), written once per machine while ttiom's
+# Python stays the same (cached_dir: otherwise ~45 MB and the shards per run). Tests that change files copy them first.
+# Each fixture imports inside its body: this conftest must not import torch for every test.
+
+
+@pytest.fixture(scope="session")
+def mini_checkpoint(cached_dir):
+    from ttiom.deepseek.convert import testing
+
+    return cached_dir("mini_checkpoint", testing.write_mini_checkpoint)
+
+
+@pytest.fixture(scope="session")
+def mini_ista(mini_checkpoint, cached_dir):
+    from ttiom.deepseek.convert import testing
+
+    return cached_dir("mini_ista", lambda out: testing.write_mini_ista(out, mini_checkpoint))
+
+
+@pytest.fixture(scope="session")
+def mini_plan(mini_checkpoint, mini_ista):
+    """The plan of the default mini sources, with the committed Usage Profile."""
+    from ttiom.convert.plan import make_plan
+    from ttiom.deepseek.convert import sources
+    from ttiom.deepseek.convert.rules import RULES
+
+    return make_plan(RULES, sources.load(mini_checkpoint, mini_ista))
+
+
+@pytest.fixture(scope="session")
+def coded_base(cached_dir):
+    """build_mini_dir at test_build.py's shape, without its Host Pack: base/checkpoint, base/ista, base/profile and
+    base/model, the base of test_coded_pack.py and of test_host.py's host-result. The converter names the commit and so
+    enters the manifest and the plan hash."""
+    from ttiom.convert import plan
+    from ttiom.deepseek.convert import testing
+
+    shape = testing.MiniShape(experts=2, hidden=256, hc_mult=1)
+    return cached_dir(
+        "coded-base",
+        lambda out: testing.build_mini_dir(out, shape, host_pack=False),
+        extra=f"{shape!r} {plan.converter()}",
+    )

@@ -14,16 +14,18 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from ttiom.convert import testing
 from ttiom.convert.plan import make_plan
-from ttiom.convert.sources import Checkpoint, Ista
-from ttiom.convert.testing import MiniShape, mini_args
+from ttiom.convert.testing import copy_sparse
+from ttiom.deepseek.convert import sources as ds_sources
+from ttiom.deepseek.convert import testing
+from ttiom.deepseek.convert.rules import RULES
+from ttiom.deepseek.convert.testing import MiniShape, mini_args
 from ttiom.ref import tokenizer
 from ttiom.ref.engram import EngramLayout, build_compressed_token_map
 from ttiom.ref.ista import shard_files
 from ttiom.ref.weights import CheckpointSource, checkpoint_layout
 
-from ..ref.formats_doc import section
+from ...ref.formats_doc import section
 
 
 def test_mini_shape_defaults_and_engram_rows():
@@ -109,7 +111,7 @@ def test_hc_mult_1_gives_sources_the_plan_accepts(cached_dir, tmp_path):
         # dim * (hc + 1), (max_ngram - 1) * engram heads * engram head dim
         assert f.get_slice("layers.0.engram.wkv.weight").get_shape() == [512, 6144]
     profile = testing.write_mini_profile(tmp_path / "usage-profile", HC1)
-    plan = make_plan(Checkpoint(sources / "checkpoint"), Ista(sources / "ista"), profile)
+    plan = make_plan(RULES, ds_sources.load(sources / "checkpoint", sources / "ista"), profile)
     assert plan.shape == testing.model_shape(HC1)
 
 
@@ -452,7 +454,7 @@ def _size(root) -> int:
 
 # Writes the default mini sources three times (~144 MiB), so opt-in (docs/TESTING_MANUAL.md § Test disk writes); the
 # default test below keeps its crucial aspect, determinism. Run: set -a; . .cswd/machine.env; set +a; uv run --project
-# python pytest -m long python/tests/convert/test_testing.py -k deterministic
+# python pytest -m long python/tests/deepseek/convert/test_testing.py -k deterministic
 @pytest.mark.long
 def test_writers_are_deterministic_fast_and_small(tmp_path):
     start = time.perf_counter()
@@ -482,7 +484,7 @@ def test_copy_sparse_gives_the_same_bytes_writing_only_the_data_extents(disk_tmp
         f.seek(10 << 20)
         f.write(b"middle")
         f.truncate(20 << 20)  # ends in a hole
-    testing.copy_sparse(src, dst)
+    copy_sparse(src, dst)
     assert dst.read_bytes() == src.read_bytes()
     assert os.stat(dst).st_blocks * 512 <= 64 * 1024
 

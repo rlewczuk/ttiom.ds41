@@ -5,18 +5,22 @@ import argparse
 import sys
 
 from ttiom import paths
-from ttiom.convert import build, host, strata, verify
+from ttiom.convert import build, registry, strata, verify
 
-# Each module has add_parser(subparsers) -> ArgumentParser and run(args) -> int.
-COMMANDS = (build, host, strata, verify)
 DEFAULT = "build"
+
+
+def commands() -> tuple:
+    """The subcommands: build, each registered Model's own (DeepSeek's host-pack), strata-profile, verify. Each module
+    has add_parser(subparsers) -> ArgumentParser and run(args) -> int."""
+    return (build, *(m for rules in registry.known() for m in rules.commands), strata, verify)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Exit codes: 0 success, 1 failure, 2 usage error."""
     parser = argparse.ArgumentParser(prog="ttiom-convert", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
-    for module in COMMANDS:
+    for module in commands():
         module.add_parser(sub).set_defaults(run=module.run)
     argv = list(sys.argv[1:] if argv is None else argv)
     # build is assumed unless a subcommand is named; -h first keeps the list of subcommands.

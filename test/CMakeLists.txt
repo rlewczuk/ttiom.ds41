@@ -57,7 +57,8 @@ if(UV_EXECUTABLE)
   # pytest_long stays on the disk: its fixtures would take ~4.5 GB of RAM there (the user's choice).
   set(pytest_fast ${pytest_nosync} -o tmp_path_retention_policy=failed -o tmp_path_retention_count=1)
   # Four entries, so that the Quickcheck's parallel host phase (ctest -j 4) overlaps them: pytest_host_convert runs
-  # python/tests/convert, pytest_host_eval python/tests/eval, pytest_host_ref python/tests/ref, pytest_host the rest
+  # python/tests/convert and python/tests/deepseek (the converter's DeepSeek rules), pytest_host_eval
+  # python/tests/eval, pytest_host_ref python/tests/ref, pytest_host the rest
   # (--ignore, so a new directory falls into it); together exactly the old single entry's items. All in one checkout
   # share pytest's numbered base dirs safely (each session locks its own; _sweep_dead_sessions keeps live ones).
   # The host phase is its longest parallel chain plus the sum of the RUN_SERIAL entries (~37 s quiet), since ctest
@@ -70,9 +71,11 @@ if(UV_EXECUTABLE)
   # COST: ctest starts them first, before it has times of its own.
   set(pytest_host_args ${pytest_fast} -m "not device and not model and not long")
   ttiom_add_test(NAME pytest_host COMMAND ${pytest_host_args} --ignore=python/tests/convert
-                 --ignore=python/tests/eval --ignore=python/tests/ref
+                 --ignore=python/tests/deepseek --ignore=python/tests/eval --ignore=python/tests/ref
                  LABEL host TIMEOUT 450 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
-  foreach(dir convert eval ref)
+  ttiom_add_test(NAME pytest_host_convert COMMAND ${pytest_host_args} python/tests/convert python/tests/deepseek
+                 LABEL host TIMEOUT 450 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+  foreach(dir eval ref)
     ttiom_add_test(NAME pytest_host_${dir} COMMAND ${pytest_host_args} python/tests/${dir}
                    LABEL host TIMEOUT 450 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
   endforeach()
@@ -87,7 +90,7 @@ if(UV_EXECUTABLE)
   set(profile python/tests/ref/test_profile.py)
   set(profile_deselects --deselect ${profile}::test_resume_on_the_gpu
                         --deselect ${profile}::test_source_ref_equals_the_hook)
-  # ~2.0 GiB under TMPDIR, all of it convert/test_engram.py::test_real_write_rows_of_eight_pieces; 798 s, no lock.
+  # ~2.0 GiB under TMPDIR, all of it deepseek/convert/test_engram.py::test_real_write_rows_of_eight_pieces; 798 s, no lock.
   ttiom_add_test(NAME pytest_model COMMAND ${pytest} -m "model and not ram" -rs --durations=0 ${profile_deselects}
                  LABEL model WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
   # The model pytests marked ram, holding the ram lock (002-ENGINE/EVAL/PYTEST-MODEL-RAM-LOCK): REF on the CPU over

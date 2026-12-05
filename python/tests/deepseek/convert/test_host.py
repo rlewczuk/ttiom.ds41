@@ -18,18 +18,21 @@ import gguf
 import numpy as np
 import pytest
 
-from ttiom.convert import build, host, journal, plan, step, testing, verify
+from ttiom.convert import build, journal, plan, step, testing, verify
 from ttiom.convert.gguf import cs, cs_file
 from ttiom.convert.plan import PlanError
+from ttiom.deepseek.convert import host
+from ttiom.deepseek.convert import testing as ds_testing
+from ttiom.deepseek.convert.sources import shard_name
 
-from . import forked
-from .forked import fork_cli, unlink_semaphores
+from ...convert import forked
+from ...convert.forked import fork_cli, unlink_semaphores
 
 Q = gguf.GGMLQuantizationType
-SHAPE = testing.MiniShape(experts=2, hidden=256, hc_mult=1)  # coded-base's
+SHAPE = ds_testing.MiniShape(experts=2, hidden=256, hc_mult=1)  # coded-base's
 D = 16_777_216
 HOST, MANIFEST, JOURNAL = "host-pack.gguf", "manifest.json", ".ttiom-host-pack.journal"
-SHARDS = [verify.shard_name(i) for i in range(4)]
+SHARDS = [shard_name(i) for i in range(4)]
 S = {Q.IQ2_XXS: 66, Q.IQ2_XS: 74, Q.IQ2_S: 82, Q.IQ3_XXS: 98}  # § Host Variants, bytes per 256-value block
 N_RECORDS = SHAPE.layers * SHAPE.experts
 
@@ -38,7 +41,7 @@ def _pad(x: int) -> int:
     return -(-x // 4096) * 4096
 
 
-forkserver_workers = forked.forkserver_workers("ttiom.convert.host")
+forkserver_workers = forked.forkserver_workers("ttiom.deepseek.convert.host")
 
 
 @pytest.fixture
@@ -158,7 +161,7 @@ def result(result_root) -> Path:
 
 
 def _shape() -> verify.ModelShape:
-    return verify.ModelShape(**testing.model_shape(SHAPE))
+    return verify.ModelShape(**ds_testing.model_shape(SHAPE))
 
 
 def _expected(model: Path) -> list[dict]:
@@ -500,10 +503,10 @@ def test_build_runs_the_step_also_when_up_to_date(coded_base, tmp_path, hollow):
     model = _link_model(tmp_path / "model", coded_base / "model", copy=(MANIFEST, journal.NAME))
     summary = build.build(
         coded_base / "checkpoint",
-        coded_base / "ista",
         model,
         2,
         False,
+        dirs={"ista": coded_base / "ista"},
         profile=coded_base / "profile" / "usage-profile.shipped",
     )
     assert not summary.up_to_date and summary.files[HOST] == (model / HOST).stat().st_size

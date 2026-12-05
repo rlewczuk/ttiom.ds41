@@ -25,7 +25,7 @@ from .mp_addresses import short_unix_addresses
 SEM_PREFIX = "mp-ttiomtest-"
 
 
-def forkserver_workers(module: str):
+def forkserver_workers(*modules: str):
     """A module-scoped autouse fixture: the in-process builds take their workers from a forkserver that imports
     `module` (and torch) once for the test module, instead of spawning interpreters that import it again for every
     build (~0.75 s each, quiet, plus their teardown). The killed runs still spawn, in processes of their own."""
@@ -33,7 +33,7 @@ def forkserver_workers(module: str):
     @pytest.fixture(scope="module", autouse=True, name="forkserver_workers")
     def fixture():
         preload = multiprocessing.forkserver._forkserver._preload_modules
-        multiprocessing.set_forkserver_preload([module])  # not pytest's __main__
+        multiprocessing.set_forkserver_preload(list(modules))  # not pytest's __main__
         # The listener's default address, $TMPDIR/pymp-*/listener-*, is too long for sun_path in a checkout with a
         # long name; the socket is unlinked by _stop(), before its directory goes.
         with short_unix_addresses():

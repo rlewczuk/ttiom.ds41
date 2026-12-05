@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The real Model Directory in $TTIOM_MODEL_DIR against its sources (002-ENGINE/CONVERT/REAL-BUILD acceptance 2), run as
-  set -a; . .cswd/machine.env; set +a; uv run --project python pytest -m model -s python/tests/convert/test_model.py
+"""The real Model Directory in $TTIOM_MODEL_DIR against its sources (002-ENGINE/CONVERT/REAL-BUILD acceptance 2),
+run as
+  set -a; . .cswd/machine.env; set +a
+  uv run --project python pytest -m model -s python/tests/deepseek/convert/test_model.py
 (each test under 16 GB of anonymous RSS, the mapped GGUF pages aside). The content tests call checks.py, BUILD's
 checks that the mini directory's test_build.py runs by default; the layout test takes its numbers from
 docs/formats.md, never from plan, pack or build. Each test skips while the directory has no manifest.json."""
@@ -29,26 +31,26 @@ def model_dir() -> Path:
 
 
 def test_dense(model_dir):
-    from . import checks
+    from ...convert import checks
 
     checks.dense(model_dir, paths.checkpoint_dir())
 
 
 def test_engram_rows(model_dir):
-    from . import checks
+    from ...convert import checks
 
     checks.engram_rows(model_dir, paths.checkpoint_dir(), n=10_000, seed=0x1017)
 
 
 def test_hash_tables(model_dir):
-    from . import checks
+    from ...convert import checks
 
     checks.hash_tables(model_dir, paths.ista_dir())
 
 
 def test_copies(model_dir):
     """The 4 ISTA shards and the committed data/usage-profile/usage-profile.shipped."""
-    from . import checks
+    from ...convert import checks
 
     checks.copies(model_dir, paths.ista_dir())
 

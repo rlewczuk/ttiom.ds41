@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Coded Pack writer: its plan from the checkpoint's headers, the Coded Form pages of one expert matrix, the
 fixed-D header, each tensor's payload at its planned offset, and the checksum patch. docs/formats.md § Coded Pack
-defines the bytes; ttiom-convert build (build.py) calls these functions and owns their order. The page layout
+defines the bytes; the Model's rules give the matrices and their pages (coded_tensors, expert_pages); ttiom-convert
+build (build.py) calls these functions and owns their order. The page layout
 is the one MXFP4-PROBE proved lossless (findings.md § Tile layout)."""
 
 import dataclasses
@@ -9,14 +10,18 @@ import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from gguf import GGMLQuantizationType, GGUFValueType
 
 from ttiom.convert import gguf as ttgguf
 from ttiom.convert import pack, plan
-from ttiom.convert.plan import MODEL_NAME, Entry, PlanError
+from ttiom.convert.plan import Entry, PlanError
 from ttiom.convert.sources import Checkpoint
+
+if TYPE_CHECKING:
+    from ttiom.convert.rules import ModelRules, Sources
 
 CODED_FILE = "coded-pack.gguf"
 CODED_ARCH = "ttiom-coded"
@@ -26,7 +31,6 @@ PAGE = 1088
 CODES = 512  # a tile's code bytes
 CHUNK_BUDGET = pack.CHUNK_BUDGET  # code bytes read per band
 S_MIN, S_MAX = 3, 252  # the scale bytes the decode is exact for (§ Page layout, Range)
-_MATRICES = ("w1", "w3", "w2")  # gate, up, down
 
 # § Page layout, Codes: the stored nibble of each E2M1 code; 5 and 6 swap (and 13, 14), -0 (8) becomes +0.
 NIB = np.array([0, 1, 2, 3, 4, 6, 5, 7, 0, 9, 10, 11, 12, 14, 13, 15], np.uint8)
@@ -43,7 +47,7 @@ class CodedPlan:
     sources: tuple[str, ...]  # the checkpoint shards read, in checkpoint order
 
 
-def _check_scale_range(name: str, scales: np.ndarray) -> None:
+def check_scale_range(name: str, scales: np.ndarray) -> None:
     lo, hi = int(scales.min()), int(scales.max())
     if lo < S_MIN or hi > S_MAX:
         raise ValueError(f"{name}: scale bytes {lo}..{hi}, outside {S_MIN}..{S_MAX}, where the Coded Form is exact")
@@ -57,7 +61,7 @@ def pages(codes: np.ndarray, scales: np.ndarray, name: str = "matrix") -> np.nda
         raise ValueError(
             f"{name}: codes {list(codes.shape)} and scales {list(scales.shape)} are no [N, K/2] and [N, K/32]"
         )
-    _check_scale_range(name, scales)
+    check_scale_range(name, scales)
     rt, ct = n // 32, kb // 16
     # byte (32 tr + 16 ih + fr, 16 tc + 8 jh + b) -> tile (tr, tc), face 2 ih + jh, face row fr, byte b
     c = codes.reshape(rt, 2, 16, ct, 2, 8).transpose(0, 3, 1, 4, 2, 5).reshape(rt * ct, CODES)
@@ -71,46 +75,17 @@ def pages(codes: np.ndarray, scales: np.ndarray, name: str = "matrix") -> np.nda
     return out
 
 
-def _spec(checkpoint: Checkpoint, file_index: dict[str, int], name: str) -> dict:
-    """One expert matrix's fields but index and offset; PlanError names what does not fit § Page layout."""
-    weight, scale = name, name.removesuffix(".weight") + ".scale"
-    for t in (weight, scale):
-        if t not in checkpoint.tensors:
-            raise PlanError(f"{t}: missing in the checkpoint")
-    w, s = checkpoint.tensors[weight], checkpoint.tensors[scale]
-    if w.dtype != "I8" or len(w.shape) != 2:
-        raise PlanError(f"{weight}: {w.dtype} {list(w.shape)}, expected I8 [N, K/2]")
-    n, k = w.shape[0], 2 * w.shape[1]
-    if s.dtype != "F8_E8M0" or list(s.shape) != [n, k // 32]:
-        raise PlanError(f"{scale}: {s.dtype} {list(s.shape)}, expected F8_E8M0 {[n, k // 32]}")
-    if n % 32 or k % 64:
-        raise PlanError(f"{weight}: W [{n}, {k}]: N must be a multiple of 32 and K of 64")
-    if s.file != w.file:
-        raise PlanError(f"{scale}: in {s.file}, but its weight {weight} is in {w.file}")
-    p = n * k // 2048
-    return {
-        "name": name,
-        "ggml_type": GGMLQuantizationType.I8,
-        "ne": (PAGE, p),
-        "bytes": PAGE * p,
-        "sources": (weight, scale),
-        "source_file": file_index[w.file],
-        "shape": (n, k),
-    }
-
-
-def _kvs(checkpoint: Checkpoint, entries: tuple[Entry, ...], conv: str) -> list[tuple]:
+def _kvs(rules: "ModelRules", src: "Sources", entries: tuple[Entry, ...], conv: str) -> list[tuple]:
     """§ Coded Pack § Keys without general.architecture, general.alignment and the filler."""
-    a, args, V = CODED_ARCH, checkpoint.args, GGUFValueType
+    a, checkpoint, V = CODED_ARCH, src.checkpoint, GGUFValueType
     return [
-        ("general.name", V.STRING, MODEL_NAME),
+        ("general.name", V.STRING, rules.manifest_name),
         (f"{a}.version_major", V.UINT32, 1),
         (f"{a}.version_minor", V.UINT32, 0),
         (f"{a}.converter", V.STRING, conv),
-        (f"{a}.config.hf", V.STRING, checkpoint.config_hf),
-        (f"{a}.config.inference", V.STRING, checkpoint.config_inference),
-        (f"{a}.expert.layers", V.UINT32, args.n_layers),
-        (f"{a}.expert.count", V.UINT32, args.n_routed_experts),
+        *plan.config_kvs(rules, checkpoint, a),
+        (f"{a}.expert.layers", V.UINT32, src.shape["layers"]),
+        (f"{a}.expert.count", V.UINT32, src.shape["experts"]),
         (f"{a}.source.files", V.ARRAY, list(checkpoint.files), V.STRING),
         (f"{a}.tensor.shape", V.ARRAY, [v for e in entries for v in e.shape], V.UINT32),
         (f"{a}.tensor.source", V.ARRAY, [",".join(e.sources) for e in entries], V.STRING),
@@ -119,21 +94,21 @@ def _kvs(checkpoint: Checkpoint, entries: tuple[Entry, ...], conv: str) -> list[
     ]
 
 
-def make_plan(checkpoint: Checkpoint, conv: str | None = None) -> CodedPlan:
-    """The Coded Pack of `checkpoint`'s Routed Experts (§ Tensor order and names); conv: the converter string (None:
-    this checkout's)."""
-    args = checkpoint.args
-    file_index = {f: i for i, f in enumerate(checkpoint.files)}
-    names = [
-        f"layers.{layer}.ffn.experts.{e}.{w}.weight"
-        for layer in range(args.n_layers)
-        for e in range(args.n_routed_experts)
-        for w in _MATRICES
-    ]
-    entries, size = plan._entries([_spec(checkpoint, file_index, name) for name in names], CODED_D)
+def make_plan(rules: "ModelRules", src: "Sources", conv: str | None = None) -> CodedPlan:
+    """The Coded Pack of the rules' coded_tensors (§ Tensor order and names); conv: the converter string (None: this
+    checkout's). A matrix the pages cannot hold (§ Page layout: whole 32 × 64 tiles) fails the plan naming it."""
+    specs = []
+    for t in rules.coded_tensors(src):
+        n, k = t["shape"]
+        if n % 32 or k % 64:
+            raise PlanError(f"{t['name']}: W [{n}, {k}]: N must be a multiple of 32 and K of 64")
+        p = n * k // 2048
+        specs.append({**t, "ggml_type": GGMLQuantizationType.I8, "ne": (PAGE, p), "bytes": PAGE * p})
+    entries, size = plan._entries(specs, CODED_D)
     conv = plan.converter() if conv is None else conv
-    kvs = _kvs(checkpoint, entries, conv)
+    kvs = _kvs(rules, src, entries, conv)
     used = {e.source_file for e in entries}
+    checkpoint = src.checkpoint
     return CodedPlan(
         entries=entries,
         kvs=kvs,
@@ -165,18 +140,14 @@ def write_header(path: Path | str, p: CodedPlan) -> None:
     pack.sync(path)
 
 
-def write_tensor(path: Path | str, entry: Entry, checkpoint: Checkpoint, budget: int = CHUNK_BUDGET) -> bytes:
-    """Writes the entry's pages at its offset of the existing file, in bands of whole tile rows, and returns their
-    16-B canonical digest. Its own fd, never truncating: tensors can be written concurrently, and a rewrite is
-    idempotent. A scale byte outside S_MIN..S_MAX fails before any write."""
-    weight, scale = entry.sources
-    n, k = entry.shape
-    scales = checkpoint.read(scale)  # whole: 368,640 B on the real model
-    _check_scale_range(entry.name, scales)
-    band = min(n, max(32, budget // (k // 2) // 32 * 32))
-    bands = (range(row, min(row + band, n)) for row in range(0, n, band))
-    chunks = (pages(checkpoint.read(weight, rows=r), scales[r.start : r.stop], entry.name) for r in bands)
-    return pack.write_chunks(path, entry, chunks)
+def write_tensor(
+    path: Path | str, entry: Entry, rules: "ModelRules", src: "Sources", budget: int = CHUNK_BUDGET
+) -> bytes:
+    """Writes the entry's MXFP4 pages (rules.expert_pages, in bands of whole tile rows of at most `budget` code
+    bytes) at its offset of the existing file, and returns their 16-B canonical digest. Its own fd, never truncating:
+    tensors can be written concurrently, and a rewrite is idempotent. A scale byte outside S_MIN..S_MAX fails before
+    any write."""
+    return pack.write_chunks(path, entry, rules.expert_pages(src, entry, "mxfp4", budget))
 
 
 def patch_checksums(path: Path | str, p: CodedPlan, digests: Mapping[str, bytes]) -> None:

@@ -13,14 +13,17 @@ import re
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
+import gguf
 import pytest
 
-from ttiom.convert import cli
+from ttiom.convert import cli, registry, verify
 from ttiom.convert.gguf import cs_file
 from ttiom.convert.testing import LINKED, copy_sparse, hollow_copy, restore_blocks
 from ttiom.convert.verify import ModelShape, VerifyError, full_check, quick_check, replica_check
+from ttiom.deepseek.convert.rules import RULES
 
 ROOT = Path(__file__).resolve().parents[3]
 PACK, ENGRAM, PROFILE, CODED = "device-pack.gguf", "engram.gguf", "usage-profile.shipped", "coded-pack.gguf"
@@ -402,6 +405,72 @@ def test_quick_check_passes_on_the_synthetic_directory_and_returns_its_manifest(
     manifest = quick_check(shared, shape=shape)
     assert [f["name"] for f in manifest["files"]] == listed(record)
     assert manifest["format"] == "ttiom-manifest"
+
+
+def test_quick_check_names_a_model_no_rules_know(copy, shape):
+    edit_manifest(copy, lambda m: m.update(model="Nope-1"))
+    raises(lambda: quick_check(copy, shape=shape), "manifest.json", 'model "Nope-1" is no known Model', "known: ")
+
+
+def test_quick_check_holds_another_model_to_its_own_files_and_shape(shared, shape, tmp_path, monkeypatch):
+    """A stub Model of a Device Pack and a Usage Profile only (no Engram File, ISTA, Coded or Host Pack): its directory
+    passes on its rules' files and shape alone. The two files are links to the shared ones; the test writes only the
+    manifest. Its config_keys are read only with a Coded or Host Pack (the next test)."""
+    roles = {f.role: f for f in RULES.files}
+    stub = types.SimpleNamespace(
+        model_type="stub_v1",
+        manifest_name="Stub-1",
+        files=(roles["device-pack"], roles["usage-profile"]),
+        config_keys={"config.hf": "config.json"},
+        shape=shape,
+        source_dirs={},
+        commands=(),
+    )
+    monkeypatch.setattr(registry, "_MODELS", {**registry._MODELS, stub.model_type: stub})
+    model = tmp_path / "model"
+    model.mkdir()
+    for name in (PACK, PROFILE):
+        try:
+            os.link(shared / name, model / name)
+        except OSError:  # tmp_path on another file system (tmpfs)
+            os.symlink(shared / name, model / name)
+    manifest = json.loads((shared / "manifest.json").read_text(encoding="utf-8"))
+    manifest["model"] = stub.manifest_name
+    manifest["files"] = [e for e in manifest["files"] if e["name"] in (PACK, PROFILE)]
+    (model / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    assert [f["name"] for f in quick_check(model)["files"]] == [PACK, PROFILE]
+    manifest["model"] = RULES.manifest_name  # DeepSeek's rules want its Engram File first
+    (model / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    raises(lambda: quick_check(model, shape=shape), ENGRAM, "manifest.json")
+
+
+def _keys_gguf(path: Path, arch: str, inference: str) -> Path:
+    """A header of only the keys the Coded Pack's same-model check compares (§ Coded Pack, Keys)."""
+    w = gguf.GGUFWriter(path, arch)
+    w.add_string("general.name", "Stub-1")
+    w.add_string(f"{arch}.config.hf", '{"model_type": "stub_v1"}')
+    w.add_string(f"{arch}.config.inference", inference)
+    w.add_uint32(f"{arch}.expert.layers", 3)
+    w.add_uint32(f"{arch}.expert.count", 2)
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.close()
+    return path
+
+
+def test_the_same_model_check_compares_only_the_models_config_keys(tmp_path):
+    """A Model whose rules name config.hf alone: a Coded Pack whose config.inference differs from the Device Pack's
+    belongs to it; DeepSeek's keys (config.hf and config.inference) refuse the same pair naming the key."""
+    _keys_gguf(tmp_path / PACK, "ttiom-pack", '{"n_layers": 4}')
+    _keys_gguf(tmp_path / CODED, "ttiom-coded", '{"n_layers": 3}')
+    pack, coded = verify._Gguf(tmp_path, PACK), verify._Gguf(tmp_path, CODED)
+    sources = [("model-00001-of-00001.safetensors", 1024)]
+    verify._check_same_model(coded, pack, sources, sources, {"config.hf": "config.json"})
+    raises(
+        lambda: verify._check_same_model(coded, pack, sources, sources, RULES.config_keys),
+        CODED,
+        "ttiom-coded.config.inference differs from the Device Pack's ttiom-pack.config.inference",
+    )
 
 
 def test_quick_check_with_the_real_shape_names_the_pack_and_both_layer_counts(shared, shape):

@@ -71,7 +71,7 @@ DeepSeek's code moves into these directories as part of the refactor Issues that
 ## 4. Adding a Model
 
 1. **Identity** (§ 6.1): add `src/models/<model>/model.cpp` implementing `engine::Model` (id, served name, manifest names, end tokens, owned keys, limits, ledger constants, factories) and its entry in `src/models/registry.cpp`; give the converter the manifest name. Docs: this file's § 1 and § 5, `docs/engine.md` (keys, hardware rows).
-2. **Converter** (§ 6.4): `python/src/ttiom/<model>/convert/` with the `ModelRules` (tensor classes, formats, stored transforms, hyperparameter key, tokenizer and Engram sources). Docs: `docs/formats.md` (the Model Directory's files for the Model).
+2. **Converter** (§ 6.4): `python/src/ttiom/<model>/convert/rules.py` with the Model's `ModelRules` object `RULES` (file set, tensor classes, config keys, tokenizer keys, Coded Pack pages, Engram sources, extra source directories, own subcommands), and its `config.json` `model_type` in `ttiom.convert.registry`'s table; its tests under `python/tests/<model>/convert/`. Docs: `docs/formats.md` (the Model Directory's files for the Model).
 3. **Codec** (§ 6.7): the tokenizer keys the converter writes and, when the pre-tokenizer is new, its split and `join_start` in `src/tokenizer/`. Docs: `docs/formats.md` § Model Directory.
 4. **Layer recipe and Session state** (§§ 6.3, 6.5): `src/models/<model>/dense/`; each new device op an `OP-<NAME>` Issue (`AGENTS.md` § Planning). Docs: `docs/architecture.md` (a section for the Model).
 5. **Prompt Cache layout** (§ 6.6): the Model's `KvPolicy` and its Restore Point contents. Docs: `docs/PROMPT-CACHE.md` (sizes).
@@ -257,18 +257,34 @@ Docs later: `docs/architecture.md` §§ 1.5, 3 (DeepSeek's recipe), 11 (Qwen's),
 
 - **Shared:** the pack containers (`ttiom-pack` Device Pack, `ttiom-coded` Coded Pack, `ttiom-host` Host Pack, `ttiom-engram` Engram File) and their readers, `ModelDir`'s checks, the converter's machinery (GGUF writer, journal and resume, checksums, manifest, verify, tile layout, Coded page encoder, `ttiom.convert.rtn`'s codecs and QUANT-METHODS' chosen method, kept shared in `ttiom.convert` because a quantization method is not Model math).
 - **Per-Model:** the file set, the tensor rule table, stored transforms, the hyperparameter key, the tokenizer and Engram sources, the expert quantization choice.
-- **Directories:** `src/loader/`, `python/src/ttiom/convert/` (shared); `python/src/ttiom/deepseek/convert/` (today's `_RULES`, `_CODED_ROWS`, `_ENGRAM_ROWS`, `_EXCLUDED_*`, `wo_a` groups, ISTA copies, `MODEL_NAME`), `python/src/ttiom/qwen4/convert/`.
+- **Directories:** `src/loader/`, `python/src/ttiom/convert/` (shared: `rules.py` the protocol, `registry.py` the only module naming a Model, `plan`, `coded`, `engram` (the container), `build`, `verify`, `cli` over the rules); `python/src/ttiom/deepseek/convert/` (`rules.py`: the tensor rule table, exclusions, Coded and Engram rows, `wo_a` groups, file set, default profile; `sources.py`: ISTA, `MODEL_NAME`, the shard names; `engram.py`: Engram keys and hash tables; `host.py`: `host-pack`; `testing.py`: the mini sources), `python/src/ttiom/qwen4/convert/`.
 
 ```python
-class ModelRules(Protocol):            # ttiom.convert; one per Model
-    manifest_name: str                  # manifest.json "model"
-    files: list[FileRole]               # the Model Directory's roles, required or optional
-    def classify(self, name: str) -> TensorClass: ...   # every checkpoint tensor to one class, or raise
-    def stored(self, name: str, t: Tensor) -> list[tuple[str, Tensor]]: ...  # stored transforms
-    def config_keys(self, checkpoint: Path) -> dict[str, str]: ...  # verbatim hyperparameter strings
-    def tokenizer_keys(self, checkpoint: Path) -> dict[str, object]: ...
-    def expert_pages(self, layer: int, expert: int, form: str) -> bytes: ...  # Coded Form pages of the form
+class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, found by ttiom.convert.registry
+    model_type: str                     # config.json "model_type": build's lookup
+    manifest_name: str                  # manifest.json "model" and general.name: verify's and host-pack's lookup
+    files: tuple[FileRole, ...]         # the Model Directory's files in manifest order, required or optional
+    config_keys: dict[str, str]         # Pack key -> checkpoint file stored verbatim (DeepSeek: config.hf, config.inference)
+    source_dirs: dict[str, str]         # extra source dir -> env var; build's --<name>-dir (DeepSeek: ista)
+    commands: tuple[ModuleType, ...]    # the Model's own subcommands (DeepSeek: host-pack)
+    shape: ModelShape                   # the real dimensions, verify's default
+    metadata: tuple[str, ...]           # checkpoint files besides the shards in the plan hash
+    pack_tail: tuple[str, ...]          # the Device Pack's non-layer tensors, in file order
+    restart_files: tuple[str, ...]      # what build --restart also deletes
+    def open(self, checkpoint: Checkpoint, dirs: Mapping[str, Path]) -> Sources: ...  # src.shape, src.hashed()
+    def classify(self, src: Sources, name: str) -> TensorClass: ...  # every checkpoint tensor to one class, or raise
+    def check_classes(self, src: Sources, classes: Mapping[str, TensorClass]) -> None: ...
+    def tokenizer_keys(self, src: Sources) -> list[tuple]: ...
+    def coded_tensors(self, src: Sources) -> list[dict]: ...        # name, shape (N, K), sources, source_file
+    def expert_pages(self, src: Sources, entry: Entry, form: str, budget: int) -> Iterable[np.ndarray]: ...
+    def engram_plan(self, src: Sources) -> EngramPlan: ...  # when files list engram.gguf: specs, files, keys
+    def engram_check(self, plan: Plan, src: Sources) -> None: ...   # before the Engram File's first byte
+    def engram_tensor(self, src: Sources, name: str) -> bytes: ...  # a non-row Engram tensor's payload
+    def copies(self, src: Sources, profile: Path | None) -> tuple[Copy, ...]: ...
+    def finish(self, model_dir: Path, jobs: int) -> Summary | None: ...  # after the manifest (DeepSeek: host-pack)
 ```
+
+`FileRole(name, role, format, major, header_bytes, minor=0, optional=False)`; `TensorClass(kind, orientation, row_major, groups, layer, dtype)` with `kind` one of `pack`, `scale`, `coded`, `engram`, `excluded`. Whole-tensor stored transforms (Qwen's splits, merges, permutations) are added with their first user (`QWEN-PACKS`).
 
 | Role (file) | DeepSeek | Qwen |
 |---|---|---|
@@ -285,7 +301,7 @@ Settled:
 
 1. **File set per Model:** the table; `ModelDir::open(dir, model.files())` checks the manifest against the Model's roles, so the ISTA shards and the Host Pack are DeepSeek's, and Qwen's tokenizer keys sit in its Device Pack header (§ 6.7).
 2. **Qwen's n-gram table container:** the Engram File container, a new major version whose keys give the table count, row values, row format and hash family, so `RowReader` reads one row per lookup at `row index × row bytes` from either version. Rejected: tt-hous's flat `.bin` (no header, checksum or manifest entry), a GGUF tensor in the Device Pack (the Device Pack is uploaded whole).
-3. **Shared containers, per-Model rule tables:** `_classify` and its tables move into `ttiom.deepseek.convert` behind `ModelRules`; `ttiom-convert build` takes the Model from the checkpoint's `config.json` (`model_type`), never a flag. Qwen's stored transforms: per-head permutation of q/k projection rows and norms (rotated dims last, adjacent pairs; `docs/architecture.md` § 11.1), the HF value-head order kept (repeat_interleave, never llama.cpp's tiled order), fused `gate_up_proj` split, the GR inject at its pitch-32 layout.
+3. **Shared containers, per-Model rule tables:** the rule tables live in `ttiom.deepseek.convert` behind `ModelRules`; `ttiom-convert build` takes the Model from the checkpoint's `config.json` (`model_type`), never a flag, and refuses a missing or unknown one, or another Model's source flag, before the Model Directory is touched; `verify` holds a directory to the rules of its manifest's `model`. Qwen's stored transforms: per-head permutation of q/k projection rows and norms (rotated dims last, adjacent pairs; `docs/architecture.md` § 11.1), the HF value-head order kept (repeat_interleave, never llama.cpp's tiled order), fused `gate_up_proj` split, the GR inject at its pitch-32 layout.
 4. **Per-Model config parsing:** the Device Pack keeps each Model's hyperparameters as verbatim strings: DeepSeek's `config.inference` (read by `ModelArgs`), Qwen's `config.hf` (`text_config`, read by `Qwen4Args`). A Model reads only its own key.
 5. **Expert forms per run:** a Coded Pack per form. `host.form` names the run's expert form for Qwen on both sides, because a Device and Host Variant hold the same numbers (`docs/adr/004-iquants.md`, "Coded Form Routed Experts are lossless"): `mxfp4` reads `coded-pack.gguf` on the device and its regions as Host Variants, `bfp8_b` reads `coded-pack-bfp8.gguf` likewise. DeepSeek keeps today's meaning (device always MXFP4; host IQ2_XS or MXFP4). The MXFP4 and BFP8_b Host Forms are Host Forms of § 10.5 (`HostForm`); BFP8_b's CPU kernel is new (`QWEN-RUNS/8BIT`).
 6. **QUANT-METHODS' code** goes into the existing `ttiom.convert.quant` module (shared, beside `rtn.py`; the module FAKE-QUANT's and QUANT-METHODS' Specs name); Qwen's rules call it for the experts' pages.

@@ -19,8 +19,8 @@ from ttiom.convert import gguf as ttgguf
 from ttiom.convert import journal, plan, step, verify
 from ttiom.convert.journal import Header, Tensor
 from ttiom.convert.plan import Entry, PlanError
-from ttiom.convert.sources import Ista
 from ttiom.convert.step import MANIFEST_TMP, BuildError, Progress, Summary
+from ttiom.deepseek.convert.sources import Ista, shard_name
 
 HOST_FILE = "host-pack.gguf"
 HOST_ARCH = "ttiom-host"
@@ -434,7 +434,7 @@ class _Step(step.Journaled):
             verify.quick_check(self.dir, manifest=base, shape=self.shape)
         except verify.VerifyError as e:
             self.refuse(f"the input check failed: {e}", restart=False)
-        self.ista_entries = [next(f for f in base["files"] if f["name"] == verify.shard_name(i)) for i in range(4)]
+        self.ista_entries = [next(f for f in base["files"] if f["name"] == shard_name(i)) for i in range(4)]
         checksums = [bytes.fromhex(e["checksum"]) for e in self.ista_entries]
         self.plan = make_plan(self.ista, device, checksums)
         self.hash = plan_hash(self.plan, self.ista)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The real Coded Pack in $TTIOM_MODEL_DIR against the checkpoint (004-IQUANTS/CODED-PACK), run as
   set -a; . .cswd/machine.env; set +a
-  uv run --project python pytest -m model -s python/tests/convert/test_coded_model.py
+  uv run --project python pytest -m model -s python/tests/deepseek/convert/test_coded_model.py
 Budget: at most 20 min, at most 8 MiB written, under 16 GB of RSS (one spawned process per layer, each well under
 2 GB). It reads ≈ 43 GB: the 3 × 1,152 matrices of layers 0, 9 and 39 from both files. Values are decoded by the
 tests' own decoder (coded_decode.py); the layout's numbers come from docs/formats.md § Coded Pack. Every test skips
@@ -45,7 +45,7 @@ def _matrix(layer: int, expert: int, m: int) -> tuple[str, int, int, int]:
 
 
 def _compare(model_dir: Path, groups: list[list[tuple]], device: bool, monkeypatch) -> list[tuple[int, int]]:
-    monkeypatch.syspath_prepend(str(Path(__file__).parent))  # spawned children import coded_decode by this path
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "convert"))  # spawned children import coded_decode
     import coded_decode
 
     with ProcessPoolExecutor(len(groups), mp_context=get_context("spawn")) as pool:

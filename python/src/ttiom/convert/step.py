@@ -272,7 +272,7 @@ class Journaled:
         self.lines: list[journal.Line] = []  # the journal's lines after line 1, as on disk
         self.writer: journal.Writer | None = None
         self.hash = ""
-        self.shape = verify.REAL
+        self.shape: verify.ModelShape | None = None  # None: the Model's real shape
 
     def refuse(self, reason: str, restart: bool = True) -> NoReturn:
         advice = f": {self.RESTART}" if restart else ""

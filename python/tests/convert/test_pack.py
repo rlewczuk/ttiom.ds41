@@ -27,8 +27,10 @@ from ttiom.convert import pack, testing
 from ttiom.convert import plan as plan_mod
 from ttiom.convert.gguf import Hasher, cs, lohi
 from ttiom.convert.plan import PACK_D, ROW_MAJOR, Entry, Format, Orientation
-from ttiom.convert.sources import Checkpoint, Ista
+from ttiom.convert.sources import Checkpoint
 from ttiom.convert.tiles import from_faces, from_tiles
+from ttiom.deepseek.convert import sources
+from ttiom.deepseek.convert.rules import RULES
 from ttiom.ref import quant as ref_quant
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -165,7 +167,7 @@ def pack_plan(mini_checkpoint, mini_ista):
     differ after every commit. Its tensors and offsets are mini_plan's."""
     with pytest.MonkeyPatch.context() as m:
         m.setattr(plan_mod, "converter", lambda: PINNED_CONVERTER)
-        return plan_mod.make_plan(Checkpoint(mini_checkpoint), Ista(mini_ista))
+        return plan_mod.make_plan(RULES, sources.load(mini_checkpoint, mini_ista))
 
 
 # test_bf16_f32_nk, its first user, pays it: ~0.05 s quiet (load ~2), 11.3 s at load ~30; no faster version keeps its

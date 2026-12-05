@@ -1,24 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """The converter's plan, from the sources' headers alone: every Device Pack and Engram File tensor (name, format,
 orientation, shapes, sources, offset, size), both files' keys, the copies, the free-space check, the plan hash and
-the converter string. docs/formats.md § Device Pack and § Engram File define what is planned; this module restates
-none of it beyond one rule row per row of § Mapping from the checkpoint."""
+the converter string. docs/formats.md § Device Pack and § Engram File define the containers; the Model's rules
+(ttiom.convert.rules) say where each checkpoint tensor goes."""
 
 import dataclasses
 import importlib.metadata
 import json
 import os
-import re
 import shutil
 import subprocess
 from enum import Enum, IntEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from gguf import GGMLQuantizationType, GGUFValueType
 
 from ttiom.convert import gguf as ttgguf
-from ttiom.convert.sources import Checkpoint, Ista, TensorInfo
-from ttiom.ref.weights import checkpoint_dtype
+from ttiom.convert.sources import Checkpoint, TensorInfo
+
+if TYPE_CHECKING:
+    from ttiom.convert.rules import ModelRules, Sources, TensorClass
 
 PACK_FILE = "device-pack.gguf"
 ENGRAM_FILE = "engram.gguf"
@@ -31,7 +33,6 @@ PACK_ARCH = "ttiom-pack"
 PACK_D = 16 << 20
 ENGRAM_ARCH = "ttiom-engram"
 ENGRAM_D = 64 << 10
-MODEL_NAME = "DeepSeek-V4.1-Flash-1017"
 
 
 class PlanError(ValueError):
@@ -112,51 +113,10 @@ def converter() -> str:
 Q = GGMLQuantizationType
 NK, KN = Orientation.nk, Orientation.kn
 
-# docs/formats.md § Mapping from the checkpoint, first table: pattern -> (orientation, row-major), one per row.
-_RULES: dict[str, tuple[Orientation, bool]] = {
-    "layers.L.attn.attn_sink": (NK, False),
-    "layers.L.attn.kv_norm.weight": (NK, False),
-    "layers.L.attn.q_norm.weight": (NK, False),
-    **{f"layers.L.attn.{w}.weight": (KN, False) for w in ("wkv", "wo_a", "wo_b", "wq_a", "wq_b")},
-    "layers.L.attn_norm.weight": (NK, False),
-    "layers.L.ffn.gate.bias": (NK, False),
-    "layers.L.ffn.gate.weight": (KN, False),
-    **{f"layers.L.ffn.shared_experts.{w}.weight": (KN, False) for w in ("w1", "w2", "w3")},
-    "layers.L.ffn_norm.weight": (NK, False),
-    **{f"layers.L.hc_{part}_base": (NK, False) for part in ("attn", "ffn")},
-    **{f"layers.L.hc_{part}_fn": (KN, False) for part in ("attn", "ffn")},
-    **{f"layers.L.hc_{part}_scale": (NK, False) for part in ("attn", "ffn")},
-    "layers.L.attn.compressor.norm.weight": (NK, False),
-    "layers.L.attn.compressor.wgate.weight": (KN, False),
-    "layers.L.attn.compressor.wkv.weight": (KN, False),
-    "layers.L.attn.indexer.k_norm.weight": (NK, False),
-    "layers.L.attn.indexer.weights_proj.weight": (KN, False),
-    "layers.L.attn.indexer.wk.weight": (KN, False),
-    "layers.L.attn.indexer.wq_b.weight": (KN, False),
-    "layers.L.engram.wkv.weight": (KN, False),
-    "layers.L.engram.q_weight": (NK, False),
-    "layers.L.engram.k_weight": (NK, False),
-    "head.weight": (KN, False),
-    "norm.weight": (NK, False),
-    "embed.weight": (NK, True),
-}
-_TAIL = ("head.weight", "norm.weight", "embed.weight")  # § Tensor order and names, after the layers
-# § Mapping, second table
-_EXCLUDED_PREFIXES = ("mtp.", "vision.", "aligner.")
-_EXCLUDED_NAMES = frozenset({"image_start", "image_end", "image_newline"})
-_EXCLUDED_PATTERNS = frozenset({"layers.L.ffn.gate.bias_vl"})
-_ENGRAM_ROWS = ("layers.L.engram.embed.weight", "layers.L.engram.embed.scale")
-# § Mapping, "not in the Pack": the Routed Experts go to the Coded Pack
-_CODED_ROWS = tuple(f"layers.L.ffn.experts.E.{w}.{part}" for w in ("w1", "w3", "w2") for part in ("weight", "scale"))
-
-_W_ORDER = {"w1": 0, "w3": 1, "w2": 2}  # gate, up, down
 _DTYPE_FORMAT = {"F8_E4M3": Format.bf16, "BF16": Format.bf16, "F32": Format.fp32}
 _SCALED = ("F8_E4M3",)
 _TILE_BYTES = {Format.bf16: 2048, Format.fp32: 4096}  # § Tile byte layout
 _ELEMENT_BYTES = {Format.bf16: 2, Format.fp32: 4}
-
-_LAYER = re.compile(r"layers\.(\d+)\.(.*)")
-_EXPERT = re.compile(r"ffn\.experts\.(\d+)\.(w[123])\.(weight|scale)")
 
 
 def _pad(n: int) -> int:
@@ -167,75 +127,41 @@ def _blocks32(n: int) -> int:
     return -(-n // 32)
 
 
-def _split(name: str) -> tuple[str, int | None, int | None, str | None]:
-    """(pattern with L and E, layer, expert, w) of a checkpoint name."""
-    m = _LAYER.fullmatch(name)
-    if not m:
-        return name, None, None, None
-    layer, rest = int(m.group(1)), m.group(2)
-    e = _EXPERT.fullmatch(rest)
-    if e:
-        return f"layers.L.ffn.experts.E.{e.group(2)}.{e.group(3)}", layer, int(e.group(1)), e.group(2)
-    return f"layers.L.{rest}", layer, None, None
-
-
 def _shape(info: TensorInfo) -> list[int]:
     return list(info.shape)
 
 
 @dataclasses.dataclass
 class _Classes:
-    weights: dict[str, tuple[str, int | None, int | None, str | None]]  # Pack tensor -> _split
+    all: dict[str, "TensorClass"]  # every checkpoint tensor
+    weights: dict[str, "TensorClass"]  # the Pack's, in checkpoint order
     excluded: list[str]
 
 
-def _classify(checkpoint: Checkpoint) -> _Classes:
-    """Every checkpoint name in exactly one class (spec § Tensor set); anything else raises."""
-    args = checkpoint.args
-    weights, scales, excluded, experts = {}, [], [], set()
-    for name in checkpoint.tensors:
-        if name.startswith(_EXCLUDED_PREFIXES) or name in _EXCLUDED_NAMES:
-            excluded.append(name)
-            continue
-        split = pattern, layer, expert, w = _split(name)
-        if layer is not None and layer >= args.n_layers:
-            raise PlanError(f"{name}: layer {layer}, but the config has n_layers {args.n_layers}")
-        if expert is not None and expert >= args.n_routed_experts:
-            raise PlanError(f"{name}: expert {expert}, but the config has n_routed_experts {args.n_routed_experts}")
-        if pattern in _EXCLUDED_PATTERNS:
-            excluded.append(name)
-        elif pattern in _ENGRAM_ROWS:
-            if layer not in args.engram_layer_ids:
-                raise PlanError(f"{name}: an Engram row source of layer {layer}, not in {list(args.engram_layer_ids)}")
-        elif pattern in _CODED_ROWS:
-            if name.endswith(".weight"):
-                experts.add((layer, expert, _W_ORDER[w]))
-        elif pattern.endswith(".scale"):
-            scales.append(name)
-        elif pattern in _RULES:
-            weights[name] = split
-        else:
-            raise PlanError(f"{name}: no Device Pack class, Engram row source or exclusion of docs/formats.md")
-    for name in scales:
-        weight = name.removesuffix(".scale") + ".weight"
-        if weight not in weights:
-            raise PlanError(f"{name}: a scale without its Pack weight {weight}")
-    want = {(layer, e, w) for layer in range(args.n_layers) for e in range(args.n_routed_experts) for w in range(3)}
-    if missing := sorted(want - experts):
-        layer, e, w = missing[0]
-        name = f"layers.{layer}.ffn.experts.{e}.{list(_W_ORDER)[w]}.weight"
-        raise PlanError(f"{name}: missing, with {len(missing)} expert matrices in all")
-    return _Classes(weights, sorted(excluded))
+def _classify(rules: "ModelRules", src: "Sources") -> _Classes:
+    """Every checkpoint name in exactly one class of the rules; a scale goes with its Pack weight."""
+    from ttiom.convert.rules import EXCLUDED, PACK, SCALE
+
+    classes = {name: rules.classify(src, name) for name in src.checkpoint.tensors}
+    weights = {name: c for name, c in classes.items() if c.kind == PACK}
+    for name, c in classes.items():
+        if c.kind == SCALE:
+            weight = name.removesuffix(".scale") + ".weight"
+            if weight not in weights:
+                raise PlanError(f"{name}: a scale without its Pack weight {weight}")
+    rules.check_classes(src, classes)
+    return _Classes(classes, weights, sorted(n for n, c in classes.items() if c.kind == EXCLUDED))
 
 
-def _check_dtype(checkpoint: Checkpoint, name: str) -> str:
-    dtype, want = checkpoint.tensors[name].dtype, checkpoint_dtype(name)
-    if dtype != want:
+def check_dtype(checkpoint: Checkpoint, name: str, want: str | None) -> str:
+    """The tensor's checkpoint dtype; PlanError unless it is `want` (None: any)."""
+    dtype = checkpoint.tensors[name].dtype
+    if want is not None and dtype != want:
         raise PlanError(f"{name}: stored as {dtype}, expected {want}")
     return dtype
 
 
-def _check_scale(checkpoint: Checkpoint, name: str, dtype: str, shape: list[int]) -> str | None:
+def _check_scale(checkpoint: Checkpoint, classes: _Classes, name: str, dtype: str, shape: list[int]) -> str | None:
     """The scale folded into `name`, checked against the weight's dtype, logical shape [R, C] and shard."""
     scale = name.removesuffix(".weight") + ".scale"
     has = scale in checkpoint.tensors
@@ -244,7 +170,7 @@ def _check_scale(checkpoint: Checkpoint, name: str, dtype: str, shape: list[int]
         raise PlanError(f"{name}: {dtype} {what} {scale}; scales go with {' and '.join(_SCALED)} only")
     if not has:
         return None
-    _check_dtype(checkpoint, scale)
+    check_dtype(checkpoint, scale, classes.all[scale].dtype)
     w, s = checkpoint.tensors[name], checkpoint.tensors[scale]
     if len(shape) != 2:
         raise PlanError(f"{name}: {dtype} {shape} with a scale is not 2-D")
@@ -267,25 +193,24 @@ def _stored(name: str, shape: list[int], orientation: Orientation, groups: int) 
         raise PlanError(f"{name}: shape {shape} is neither 1-D nor 2-D")
     n, k = shape
     if n % groups:
-        raise PlanError(f"{name}: o_groups {groups} does not divide its {n} rows")
+        raise PlanError(f"{name}: {groups} stored matrices do not divide its {n} rows")
     n //= groups
     return (groups, n, k) if orientation == NK else (groups, k, n)
 
 
-def _pack_specs(checkpoint: Checkpoint, classes: _Classes) -> list[dict]:
-    """The Pack entries' fields but index and offset, in file order (§ Tensor order and names)."""
-    args = checkpoint.args
+def _pack_specs(rules: "ModelRules", checkpoint: Checkpoint, classes: _Classes) -> list[dict]:
+    """The Pack entries' fields but index and offset, in file order (§ Tensor order and names): the layers' tensors
+    by (layer, name), then the rules' pack_tail."""
     file_index = {f: i for i, f in enumerate(checkpoint.files)}
     dense, tail = [], {}
-    for name, (pattern, layer, _, _) in classes.weights.items():
-        dtype = _check_dtype(checkpoint, name)
+    for name, cls in classes.weights.items():
+        dtype = check_dtype(checkpoint, name, cls.dtype)
         info = checkpoint.tensors[name]
         shape = _shape(info)
-        scale = _check_scale(checkpoint, name, dtype, shape)
-        orientation, row_major = _RULES[pattern]
+        scale = _check_scale(checkpoint, classes, name, dtype, shape)
+        orientation, row_major = cls.orientation, cls.row_major
         fmt = _DTYPE_FORMAT[dtype]
-        groups = args.o_groups if pattern == "layers.L.attn.wo_a.weight" else 1
-        b, r, c = _stored(name, shape, orientation, groups)
+        b, r, c = _stored(name, shape, orientation, cls.groups)
         if row_major:
             if b != 1:
                 raise PlanError(f"{name}: a row-major tensor of {b} matrices")
@@ -307,14 +232,16 @@ def _pack_specs(checkpoint: Checkpoint, classes: _Classes) -> list[dict]:
             "shape": (b, r, c),
             "padded_shape": padded,
         }
-        if layer is not None:
-            dense.append(((layer, name.encode()), spec))
-        else:
+        if cls.layer is not None:
+            dense.append(((cls.layer, name.encode()), spec))
+        elif name in rules.pack_tail:
             tail[name] = spec
-    absent = [name for name in _TAIL if name not in tail]
+        else:
+            raise PlanError(f"{name}: a Pack tensor of no layer, and not in the rules' tail {list(rules.pack_tail)}")
+    absent = [name for name in rules.pack_tail if name not in tail]
     if absent:
         raise PlanError(f"{absent[0]}: missing in the checkpoint")
-    return [s for _, s in sorted(dense, key=lambda x: x[0])] + [tail[name] for name in _TAIL]
+    return [s for _, s in sorted(dense, key=lambda x: x[0])] + [tail[name] for name in rules.pack_tail]
 
 
 def _entries(specs: list[dict], d: int) -> tuple[tuple[Entry, ...], int]:
@@ -328,97 +255,20 @@ def _entries(specs: list[dict], d: int) -> tuple[tuple[Entry, ...], int]:
 
 V = GGUFValueType
 
-# docs/formats.md § Engram File § Keys: (ttiom-engram key, ISTA key, ModelArgs field)
-_ENGRAM_MODEL_KEYS = (
-    ("layer_ids", "deepseek41.engram.layer_ids", "engram_layer_ids"),
-    ("num_embeddings", "deepseek41.engram.num_embeddings", "engram_num_embeddings"),
-    ("n_heads", "deepseek41.engram_n_heads", "engram_n_heads"),
-    ("head_dim", "deepseek41.engram_head_dim", "engram_head_dim"),
-    ("max_ngram_size", "deepseek41.engram_max_ngram_size", "engram_max_ngram_size"),
-    ("vocab_size", "deepseek41.engram_vocab_size", "engram_vocab_size"),
-    ("compressed_vocab_size", "deepseek41.engram_compressed_vocab_size", "engram_compressed_vocab_size"),
-    ("pad_token_id", "deepseek41.engram_pad_token_id", "engram_pad_id"),
-)
-# § Engram File § Tensors, after the row tables
-_HASH_TABLES = ("engram_token_map.weight", "engram_primes.weight", "engram_offsets.weight", "engram_multipliers.weight")
-# § Rows and blocks: a row is 256 FP8 bytes and 8 E8M0 scales, 15 rows per 4 KiB block
-_ROW_VALUES, _ROW_SCALES, ROW_BYTES, ROWS_PER_BLOCK, BLOCK_BYTES = 256, 8, 264, 15, 4096
+# § Engram File § Rows and blocks: a row is 264 bytes, 15 rows per 4 KiB block
+ROW_BYTES, ROWS_PER_BLOCK, BLOCK_BYTES = 264, 15, 4096
 
 
-def _engram_specs(checkpoint: Checkpoint, ista: Ista) -> tuple[list[dict], list[str]]:
-    """The Engram File entries' fields but index and offset, in file order, and its source.files."""
-    args = checkpoint.args
-    rows, files = [], []
-    for layer, n in zip(args.engram_layer_ids, args.engram_num_embeddings, strict=True):
-        stem = f"layers.{layer}.engram.embed"
-        weight, scale = f"{stem}.weight", f"{stem}.scale"
-        for name, width in ((weight, _ROW_VALUES), (scale, _ROW_SCALES)):
-            if name not in checkpoint.tensors:
-                raise PlanError(f"{name}: missing, but layer {layer} is in engram_layer_ids")
-            _check_dtype(checkpoint, name)
-            if _shape(checkpoint.tensors[name]) != [n, width]:
-                raise PlanError(f"{name}: shape {_shape(checkpoint.tensors[name])}, expected {[n, width]}")
-        w_file, s_file = checkpoint.tensors[weight].file, checkpoint.tensors[scale].file
-        if w_file != s_file:
-            raise PlanError(f"{scale}: in {s_file}, but its weight {weight} is in {w_file}")
-        if w_file not in files:
-            files.append(w_file)
-        blocks = -(-n // ROWS_PER_BLOCK)
-        rows.append(
-            {
-                "name": f"layers.{layer}.engram.rows",
-                "ggml_type": Q.I8,
-                "ne": (BLOCK_BYTES, blocks),
-                "bytes": BLOCK_BYTES * blocks,
-                "sources": (weight, scale),
-                "source_file": files.index(w_file),
-                "rows": n,
-            }
-        )
-    ista_file = len(files)
-    files.append(ista.files[0])
-    tables = []
-    for name in _HASH_TABLES:
-        info = ista.tensors.get(name)
-        if info is None or info.shard != 0:
-            where = "missing" if info is None else f"in {ista.files[info.shard]}"
-            raise PlanError(f"{name}: {where}, expected in {ista.files[0]}")
-        tables.append(
-            {
-                "name": name,
-                "ggml_type": info.type,
-                "ne": tuple(info.ne),
-                "bytes": info.nbytes,
-                "sources": (name,),
-                "source_file": ista_file,
-            }
-        )
-    return rows + tables, files
+def config_kvs(rules: "ModelRules", checkpoint: Checkpoint, arch: str) -> list[tuple]:
+    """The rules' config keys of a Pack of architecture `arch`: each checkpoint file verbatim, in key order."""
+    return [(f"{arch}.{key}", V.STRING, checkpoint.text(file)) for key, file in rules.config_keys.items()]
 
 
-def _engram_model_kvs(checkpoint: Checkpoint, ista: Ista) -> list[tuple]:
-    """The 8 model keys with ISTA's types and values, each compared with the checkpoint's config."""
-    out = []
-    for key, ista_key, field in _ENGRAM_MODEL_KEYS:
-        kv = ista.engram_keys.get(ista_key)
-        if kv is None:
-            raise PlanError(f"{ista_key}: missing in {ista.files[0]}")
-        want = getattr(checkpoint.args, field)
-        array = kv.type == V.ARRAY
-        value = list(kv.value) if array else kv.value
-        if value != (list(want) if array else want):
-            raise PlanError(f"{ista_key}: {value} in {ista.files[0]}, but the config's {field} is {want}")
-        out.append(
-            (f"{ENGRAM_ARCH}.{key}", kv.type, value, kv.sub_type) if array else (f"{ENGRAM_ARCH}.{key}", kv.type, value)
-        )
-    return out
-
-
-def _engram_kvs(model: list[tuple], files: list[str], engram: tuple[Entry, ...], conv: str) -> list[tuple]:
+def _engram_kvs(name: str, model: list[tuple], files: list[str], engram: tuple[Entry, ...], conv: str) -> list[tuple]:
     """§ Engram File § Keys without general.architecture, general.alignment and the filler."""
     a = ENGRAM_ARCH
     return [
-        ("general.name", V.STRING, MODEL_NAME),
+        ("general.name", V.STRING, name),
         (f"{a}.version_major", V.UINT32, 1),
         (f"{a}.version_minor", V.UINT32, 0),
         (f"{a}.converter", V.STRING, conv),
@@ -433,18 +283,18 @@ def _engram_kvs(model: list[tuple], files: list[str], engram: tuple[Entry, ...],
     ]
 
 
-def _pack_kvs(checkpoint: Checkpoint, pack: tuple[Entry, ...], conv: str) -> list[tuple]:
+def _pack_kvs(rules: "ModelRules", src: "Sources", pack: tuple[Entry, ...], conv: str) -> list[tuple]:
     """§ Device Pack § Keys without general.architecture, general.alignment and the filler."""
-    a, args = PACK_ARCH, checkpoint.args
+    a, checkpoint, shape = PACK_ARCH, src.checkpoint, src.shape
     return [
-        ("general.name", V.STRING, MODEL_NAME),
+        ("general.name", V.STRING, rules.manifest_name),
         (f"{a}.version_major", V.UINT32, 2),
         (f"{a}.version_minor", V.UINT32, 0),
         (f"{a}.converter", V.STRING, conv),
-        (f"{a}.config.hf", V.STRING, checkpoint.config_hf),
-        (f"{a}.config.inference", V.STRING, checkpoint.config_inference),
-        (f"{a}.expert.layers", V.UINT32, args.n_layers),
-        (f"{a}.expert.count", V.UINT32, args.n_routed_experts),
+        *config_kvs(rules, checkpoint, a),
+        (f"{a}.expert.layers", V.UINT32, shape["layers"]),
+        (f"{a}.expert.count", V.UINT32, shape["experts"]),
+        *rules.tokenizer_keys(src),
         (f"{a}.source.files", V.ARRAY, list(checkpoint.files), V.STRING),
         (f"{a}.tensor.format", V.ARRAY, [int(e.format) for e in pack], V.UINT8),
         (f"{a}.tensor.orientation", V.ARRAY, [int(e.orientation) for e in pack], V.UINT8),
@@ -470,33 +320,27 @@ def _header(arch: str, d: int, kvs: list[tuple], entries: tuple[Entry, ...]) -> 
     return size
 
 
-def _default_profile() -> Path:
-    import ttiom
-
-    return Path(ttiom.__file__).resolve().parents[3] / "data" / "usage-profile" / PROFILE_FILE
-
-
-def _copies(ista: Ista, profile: Path | str | None) -> tuple[Copy, ...]:
-    """The 4 ISTA shards, then the Usage Profile."""
-    path = Path(profile) if profile is not None else _default_profile()
-    if not path.is_file():
-        raise PlanError(f"{path}: no Usage Profile file to copy as {PROFILE_FILE}")
-    shards = [Copy(name, ista.dir / name, size) for name, size, _ in ista.stat()]
-    return (*shards, Copy(PROFILE_FILE, path, path.stat().st_size))
+def lists(rules: "ModelRules", name: str) -> bool:
+    """Whether the Model's files hold `name`: the one source of which of the shared GGUFs a Model has."""
+    return any(f.name == name for f in rules.files)
 
 
-def make_plan(checkpoint: Checkpoint, ista: Ista, profile: Path | str | None = None) -> Plan:
-    """The plan of the Model Directory from `checkpoint` and `ista`; `profile` is the Usage Profile to copy (None:
-    the committed data/usage-profile/usage-profile.shipped)."""
-    classes = _classify(checkpoint)
-    pack, pack_bytes = _entries(_pack_specs(checkpoint, classes), PACK_D)
-    engram_specs, engram_files = _engram_specs(checkpoint, ista)
-    engram, engram_bytes = _entries(engram_specs, ENGRAM_D)
+def make_plan(rules: "ModelRules", src: "Sources", profile: Path | str | None = None) -> Plan:
+    """The plan of the Model Directory from the Model's sources `src`; `profile` is the Usage Profile to copy (None:
+    the rules' default). The Engram File is planned when the rules' files list it (lists), and is empty (no entries,
+    0 bytes) otherwise."""
+    classes = _classify(rules, src)
+    pack, pack_bytes = _entries(_pack_specs(rules, src.checkpoint, classes), PACK_D)
     conv = converter()
-    engram_kvs = _engram_kvs(_engram_model_kvs(checkpoint, ista), engram_files, engram, conv)
-    pack_kvs = _pack_kvs(checkpoint, pack, conv)
-    copies = _copies(ista, profile)
-    args = checkpoint.args
+    if lists(rules, ENGRAM_FILE):
+        eplan = rules.engram_plan(src)
+        engram, engram_bytes = _entries(eplan.specs, ENGRAM_D)
+        engram_kvs = _engram_kvs(rules.manifest_name, eplan.model_kvs, eplan.files, engram, conv)
+        engram_header = _header(ENGRAM_ARCH, ENGRAM_D, engram_kvs, engram)
+    else:
+        engram, engram_bytes, engram_kvs, engram_header = (), 0, [], 0
+    pack_kvs = _pack_kvs(rules, src, pack, conv)
+    copies = rules.copies(src, profile)
     return Plan(
         pack=pack,
         engram=engram,
@@ -504,18 +348,12 @@ def make_plan(checkpoint: Checkpoint, ista: Ista, profile: Path | str | None = N
         engram_kvs=engram_kvs,
         copies=copies,
         converter=conv,
-        shape={
-            "layers": args.n_layers,
-            "experts": args.n_routed_experts,
-            "hidden": args.dim,
-            "intermediate": args.moe_inter_dim,
-            "ista_tensors": ista.tensor_count,
-        },
+        shape=dict(src.shape),
         pack_bytes=pack_bytes,
         engram_bytes=engram_bytes,
         total_bytes=pack_bytes + engram_bytes + sum(c.size for c in copies),
         pack_header=_header(PACK_ARCH, PACK_D, pack_kvs, pack),
-        engram_header=_header(ENGRAM_ARCH, ENGRAM_D, engram_kvs, engram),
+        engram_header=engram_header,
         excluded=tuple(classes.excluded),
     )
 
@@ -562,11 +400,14 @@ def _jsonable(x):
     return x
 
 
-def plan_hash(plan: Plan, checkpoint: Checkpoint, ista: Ista) -> str:
-    """The cs_hex over the plan, the converter, the sources' names, sizes and mtimes and ISTA's headers: what a
-    resumed build must find unchanged."""
-    profile = next(Path(c.path) for c in plan.copies if c.name == PROFILE_FILE)
-    st = os.stat(profile)
+def plan_hash(plan: Plan, src: "Sources") -> str:
+    """The cs_hex over the plan, the converter, the sources' names, sizes and mtimes and the Model's other hashed
+    sources (src.hashed(): DeepSeek's ISTA headers): what a resumed build must find unchanged."""
+    sources: dict = {"checkpoint": src.checkpoint.stat()}
+    profile = next((Path(c.path) for c in plan.copies if c.name == PROFILE_FILE), None)
+    if profile is not None:
+        st = os.stat(profile)
+        sources["profile"] = (profile.name, st.st_size, st.st_mtime_ns)
     doc = {
         "converter": plan.converter,
         "pack": plan.pack,
@@ -574,12 +415,12 @@ def plan_hash(plan: Plan, checkpoint: Checkpoint, ista: Ista) -> str:
         "pack_kvs": plan.pack_kvs,
         "engram_kvs": plan.engram_kvs,
         "copies": [(c.name, c.size) for c in plan.copies],
-        "sources": {
-            "checkpoint": checkpoint.stat(),
-            "ista": ista.stat(),
-            "profile": (profile.name, st.st_size, st.st_mtime_ns),
-        },
-        "ista_headers": [ttgguf.cs_hex(ista.header_bytes(i)) for i in range(len(ista.files))],
+        "sources": sources,
     }
+    for key, value in src.hashed().items():
+        if key == "sources":
+            sources.update(value)
+        else:
+            doc[key] = value
     text = json.dumps(_jsonable(doc), sort_keys=True, separators=(",", ":"))
     return ttgguf.cs_hex(text.encode("utf-8"))

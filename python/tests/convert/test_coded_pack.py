@@ -14,9 +14,11 @@ import gguf
 import numpy as np
 import pytest
 
-from ttiom.convert import plan, quant, testing, verify
+from ttiom.convert import plan, quant, verify
 from ttiom.convert.gguf import cs, cs_file
 from ttiom.convert.sources import Checkpoint
+from ttiom.convert.testing import restore_blocks
+from ttiom.deepseek.convert import testing
 
 from . import coded_decode
 
@@ -194,7 +196,7 @@ def writable(writable_dir, pristine, result):
     yield writable_dir
     for name, want in pristine.items():
         path = writable_dir / name
-        testing.restore_blocks(path, want)
+        restore_blocks(path, want)
         assert cs_file(path) == cs(want), f"{name} not restored"
 
 
