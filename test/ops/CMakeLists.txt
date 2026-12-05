@@ -321,3 +321,24 @@ ttiom_add_test(NAME op_bfp8_slot_matmul_host COMMAND test_ops_bfp8_slot_matmul -
 # device for minutes.
 ttiom_add_test(NAME op_bfp8_slot_matmul_device COMMAND test_ops_bfp8_slot_matmul --test-suite=device LABEL device
                TIMEOUT 180)
+
+# qsa_attention (007-QWEN4-35B/OP-QSA-ATTENTION): its host partition, the fp64 reference and list builder the device
+# tests share; no Python fixture.
+add_executable(test_ops_qsa_attention
+        test_qsa_attention.cpp
+        qsa_attention_reference.cpp
+)
+
+target_include_directories(test_ops_qsa_attention
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(test_ops_qsa_attention
+    PRIVATE
+        ttiom_dense_test_support
+        ttiom_devexp_testkit
+)
+
+# < 1 s, writes nothing.
+ttiom_add_test(NAME op_qsa_attention_host COMMAND test_ops_qsa_attention --test-suite=host LABEL host)

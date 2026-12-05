@@ -170,6 +170,7 @@ add_subdirectory(src/ops/index_list)
 add_subdirectory(src/ops/mxfp4_matmul)
 add_subdirectory(src/ops/bfp8_slot_matmul)
 add_subdirectory(src/ops/gdn_step)
+add_subdirectory(src/ops/qsa_attention)
 
 add_executable(ttiom
         app/main.cpp
