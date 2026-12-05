@@ -5,10 +5,11 @@
 //   Phase 1, per unit: x² per element added in ascending k in one fp32 Dest tile, row-reduced (row_sum: the row sums
 //   in column 0, one tree for every row), packed as the unit's partial. At count = 1 the unit's x tiles stay in their
 //   CB for phase 2.
-//   On the reducer: the C slots added in ascending c, · fp32(1/W), + eps, rsqrt (hc::rms_scale's ops in its order),
-//   packed as the row tile's scale s.
-//   Phase 2, per unit and x tile: x · s (column broadcast), · the weight's row 0 (row broadcast), typecast fp32 → bf16
-//   to nearest even (the LLK ttnn::typecast uses), packed bf16 (exact).
+//   On the reducer: the C slots added in ascending c, · fp32(1/G), + eps, rsqrt (hc::rms_scale's ops in its order),
+//   packed as the pair's scale s.
+//   Phase 2, per unit and x tile: x · s (column broadcast), · the weight's row 0 (row broadcast; zero-centred: 1.0f +
+//   the weight first, an fp32 SFPU add), then for a bf16 out typecast fp32 → bf16 to nearest even (the LLK
+//   ttnn::typecast uses), packed bf16 (exact); for an fp32 out packed fp32.
 // The inits run before every copy and SFPU call, as the stock kernels run them with an fp32 Dest.
 #include <cstdint>
 
@@ -35,7 +36,9 @@ constexpr uint32_t cb_out = get_compile_time_arg_val(6);
 constexpr uint32_t chunks = get_compile_time_arg_val(7);
 constexpr uint32_t chunk_tiles = get_compile_time_arg_val(8);
 constexpr uint32_t eps_bits = get_compile_time_arg_val(9);
-constexpr uint32_t inv_w_bits = get_compile_time_arg_val(10);  // fp32(1 / W)
+constexpr uint32_t inv_g_bits = get_compile_time_arg_val(10);  // fp32(1 / G)
+constexpr bool zero_centred = get_compile_time_arg_val(11) != 0;
+constexpr bool out_fp32 = get_compile_time_arg_val(12) != 0;
 
 constexpr uint32_t f32 = static_cast<uint32_t>(DataFormat::Float32);
 constexpr uint32_t bf16 = static_cast<uint32_t>(DataFormat::Float16_b);
@@ -131,7 +134,7 @@ inline void reduce() {
         add_binary_tile(0, 1, 0);
     }
     binop_with_scalar_tile_init();
-    mul_unary_tile(0, inv_w_bits);
+    mul_unary_tile(0, inv_g_bits);
     add_unary_tile(0, eps_bits);
     rsqrt_tile_init();
     rsqrt_tile(0);
@@ -156,12 +159,19 @@ inline void normalize(uint32_t j) {
         copy(cb_x, k, 0);
         copy(cb_scale, j, 1);
         copy(cb_w, 0, 2);
+        if constexpr (zero_centred) {
+            // Rows 1-31 of the widened tile are not written by the reader; their sums are never read.
+            binop_with_scalar_tile_init();
+            add_unary_tile(2, 0x3F800000U);  // 1.0f
+        }
         sfpu_mul_bcast_col_init();
         sfpu_mul_bcast_col(0, 1);
         sfpu_mul_bcast_row_init();
         sfpu_mul_bcast_row(0, 2);
-        typecast_tile_init<f32, bf16>();
-        typecast_tile<f32, bf16>(0);
+        if constexpr (!out_fp32) {
+            typecast_tile_init<f32, bf16>();
+            typecast_tile<f32, bf16>(0);
+        }
         tile_regs_commit();
         tile_regs_wait();
         pack_tile(0, cb_out);

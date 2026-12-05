@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// ttiom block_norm: writer. Phase 1, per unit u = t·C + c of this core (t local to the launch): its fp32 partial to
-// receive slot c of row tile t's reducer, then one semaphore increment there once the write has landed. On the reducer
-// (core t): the row tile's scale s to the scale slot of each of the row's C units, then one increment on each unit's
-// core. Phase 2: the out pages, from the launch's page offset. The receive and scale CBs have the same address on every
-// core of the program, so this core's own bases name the remote ones.
+// ttiom block_norm: writer. Phase 1, per unit u = p·C + c of this core (p local to the launch): its fp32 partial to
+// receive slot c of pair p's reducer, then one semaphore increment there once the write has landed. On the reducer
+// (core p): the pair's scale s to the scale slot of each of the pair's C units, then one increment on each unit's
+// core. Phase 2: the out pages of pair pair0 + p (row tile t = P / NG, group g = P % NG) at W tiles g·Gt + c·Kc on. The
+// receive and scale CBs have the same address on every core of the program, so this core's own bases name the remote
+// ones.
 #include <cstdint>
 
 #include "api/dataflow/circular_buffer.h"
@@ -16,8 +17,8 @@ void kernel_main() {
     const uint32_t first = get_arg_val<uint32_t>(1);
     const uint32_t count = get_arg_val<uint32_t>(2);
     const uint32_t reduces = get_arg_val<uint32_t>(3);
-    const uint32_t page_offset = get_arg_val<uint32_t>(4);  // the launch's first out page: row_tile0 · Wt
-    // Then on a reducer, per chunk c: arg 5 + 2c the core of unit t·C + c as (NoC x << 16) | NoC y, 6 + 2c its slot.
+    const uint32_t pair0 = get_arg_val<uint32_t>(4);  // the launch's first pair
+    // Then on a reducer, per chunk c: arg 5 + 2c the core of unit p·C + c as (NoC x << 16) | NoC y, 6 + 2c its slot.
     constexpr uint32_t cb_part = get_compile_time_arg_val(0);
     constexpr uint32_t cb_s = get_compile_time_arg_val(1);
     constexpr uint32_t cb_out = get_compile_time_arg_val(2);
@@ -29,7 +30,10 @@ void kernel_main() {
     constexpr uint32_t group = get_compile_time_arg_val(8);
     constexpr uint32_t sem_partials = get_compile_time_arg_val(9);
     constexpr uint32_t sem_scales = get_compile_time_arg_val(10);
-    constexpr auto out_args = TensorAccessorArgs<11>();
+    constexpr uint32_t group_tiles = get_compile_time_arg_val(11);
+    constexpr uint32_t groups = get_compile_time_arg_val(12);
+    constexpr uint32_t out_tile = get_compile_time_arg_val(13);  // bytes: bf16 or fp32
+    constexpr auto out_args = TensorAccessorArgs<14>();
     const auto out = TensorAccessor(out_args, out_addr);
     constexpr uint32_t fp32_tile = 4096;
 
@@ -37,7 +41,7 @@ void kernel_main() {
     const uint32_t scale_base = CircularBuffer(cb_scale).get_write_ptr();
     CircularBuffer part(cb_part);
     for (uint32_t u = first; u < first + count; ++u) {
-        // Common arg t: the reducer of row tile t as (NoC x << 16) | NoC y.
+        // Common arg p: the reducer of pair p as (NoC x << 16) | NoC y.
         const uint32_t xy = get_common_arg_val<uint32_t>(u / chunks);
         const uint32_t rx = xy >> 16;
         const uint32_t ry = xy & 0xFFFFU;
@@ -66,14 +70,15 @@ void kernel_main() {
     }
 
     CircularBuffer outs(cb_out);
-    constexpr uint32_t bf16_tile = 2048;
     for (uint32_t u = first; u < first + count; ++u) {
-        const uint32_t page0 = page_offset + ((u / chunks) * width_tiles) + ((u % chunks) * chunk_tiles);
+        const uint32_t pair = pair0 + (u / chunks);
+        const uint32_t page0 =
+            ((pair / groups) * width_tiles) + ((pair % groups) * group_tiles) + ((u % chunks) * chunk_tiles);
         for (uint32_t g = 0; g < chunk_tiles; g += group) {
             outs.wait_front(group);
             const uint32_t src = outs.get_read_ptr();
             for (uint32_t k = 0; k < group; ++k) {
-                noc_async_write_page(page0 + g + k, out, src + (k * bf16_tile));
+                noc_async_write_page(page0 + g + k, out, src + (k * out_tile));
             }
             noc_async_write_barrier();
             outs.pop_front(group);

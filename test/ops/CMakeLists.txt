@@ -174,12 +174,18 @@ target_link_libraries(test_ops_block_norm
 
 # The W partition and the reducer order on several grids, host only.
 ttiom_add_test(NAME dense_op_block_norm_host COMMAND test_ops_block_norm --test-case=partition* LABEL host)
+# The default device case: groups, a zero-centred weight, bf16 and fp32 out at R = 32, W = 8192, G = 2048 against
+# fp64, on random inputs (no model files). 0.9 s with the kernels compiled (load 19, io 18; 15 s at load 118 just after
+# a device reset); writes 0.1 MiB of tt-metal's logs and its kernel cache on a cold compile.
+ttiom_add_test(NAME dense_op_block_norm_device COMMAND test_ops_block_norm --test-case=group:* LABEL device TIMEOUT 90)
 # The device cases, opt-in (002-ENGINE/PERF/DECODE-OPS spec § Rules: no Quickcheck device time): golden s2 and the
-# Device Pack's layer 1 attn_norm.weight (TTIOM_MODEL_DIR); the largest upload is R = 8,192's 168 MB (three launches).
-# The mock: case is left out. 3.4 s with the kernels compiled (load 5.6, io 0.7); writes 0.1 MiB, tt-metal's logs
-# 0.9 MiB and its kernel cache (21 MiB on a cold compile).
+# Device Pack's layer 1 attn_norm.weight (TTIOM_MODEL_DIR), and the groups' cases on random inputs (among them every
+# finite bf16 zero-centred weight); the largest upload is R = 8,192's 168 MB (three launches). The mock: case and the
+# default group: case are left out. 4.1 s with the kernels compiled (load 3.3, io 1.8), 25 s into an empty kernel
+# cache; writes 0.1 MiB, tt-metal's logs 5.3 MiB and its kernel cache (324 MiB into an empty cache: every kernel the
+# entry runs, tt-metal's firmware and the ttnn ops' included).
 #   scripts/device-run --device --ram --timeout 450 -- ctest --test-dir build -R '^dense_op_block_norm_long$'
-ttiom_add_test(NAME dense_op_block_norm_long COMMAND test_ops_block_norm --test-case-exclude=partition*,mock*
+ttiom_add_test(NAME dense_op_block_norm_long COMMAND test_ops_block_norm --test-case-exclude=partition*,mock*,group:*
                LABEL long TIMEOUT 180 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
 
 add_executable(test_ops_index_list

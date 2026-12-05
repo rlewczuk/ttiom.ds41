@@ -1198,8 +1198,8 @@ void add_hc_pre(Table& t) {
     t.push_back({"hc_pre/op-l1mix", 20, 0, bench(true)});
 }
 
-// ---- block_norm: ttiom::ops::block_norm against today's composite (dense::block_norm), W = 5120, and
-// w<W>-* at the attention norms' widths W = 128, 512, 1280
+// ---- block_norm: ttiom::ops::block_norm against today's composite (dense::block_norm), W = 5120, w<W>-* at the
+// attention norms' widths W = 128, 512, 1280, and g<G>-w<W>-* grouped and zero-centred
 
 void add_block_norm(Table& t) {
     // in at `rows` x `width` (DRAM, or L1 for op-r32-l1in), the op at `chunks` (0: the default C); differing: vs today.
@@ -1253,6 +1253,31 @@ void add_block_norm(Table& t) {
             t.push_back({w + "op-r2048-c" + std::to_string(c), 4, 0, bench(kChunk, width, c, true, false), kChunk});
         }
     }
+
+    // g<G>-w<W>-<out>-r<R>[-c<C>]: groups of G, a zero-centred weight (Qwen's norms: the GR read, the q/k and the
+    // indexer norms), the default C or C; no differing (no other implementation).
+    const auto grouped =
+        [](std::uint32_t rows, std::uint32_t width, std::uint32_t group, bool fp32_out, std::uint32_t c) {
+            return [=](ttnn::MeshDevice& d) {
+                const Tensor in = rnd(d, {rows, width}, DataType::FLOAT32);
+                const Tensor w = rnd(d, {1, width}, DataType::BFLOAT16);
+                const Tensor out = zeros(d, {rows, width}, fp32_out ? DataType::FLOAT32 : DataType::BFLOAT16);
+                return Case{.run = [=] { ttiom::ops::detail::block_norm(in, w, 1e-6f, out, c, group, true); }};
+            };
+        };
+    const std::pair<std::uint32_t, std::uint32_t> shapes[] = {{8192, 2048}, {4096, 256}, {512, 128}};
+    for (const auto& [width, group] : shapes) {
+        const std::string g = "block_norm/g" + std::to_string(group) + "-w" + std::to_string(width) + "-";
+        for (const bool fp32_out : {false, true}) {
+            t.push_back({g + (fp32_out ? "fp32" : "bf16") + "-r32", 20, 0, grouped(R, width, group, fp32_out, 0)});
+        }
+        for (std::uint32_t c = 1; c <= std::min(group / 32, 64U); ++c) {
+            if (group / 32 % c == 0) {
+                t.push_back({g + "bf16-r32-c" + std::to_string(c), 20, 0, grouped(R, width, group, false, c)});
+            }
+        }
+    }
+    t.push_back({"block_norm/g2048-w8192-bf16-r2048", 4, 0, grouped(kChunk, 8192, 2048, false, 0), kChunk});
 }
 
 // ---- index_list: ttiom::ops::index_list against the five programs attn::build_index_list ran before INDEX-LIST-OPS
