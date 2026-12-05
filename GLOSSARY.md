@@ -4,6 +4,12 @@ ttiom runs large Mixture-of-Experts language models on a Tenstorrent Blackhole c
 
 ## Language
 
+### Models
+
+**Model**:
+A language model the engine can run, today DeepSeek-V4.1-Flash or Qwen4-35B-A3B; one engine process runs exactly one, given by its Model Directory.
+_Avoid_: architecture, family (alone)
+
 ### Experts
 
 **Routed Expert**:
@@ -88,20 +94,21 @@ The background load of the Host Cache in the Placement Policy's rank order from 
 ### Weights and files
 
 **Backbone**:
-All model weights except Engram and the Drafter.
+All model weights except Engram, the Drafter and any vision tower.
 
 **Engram**:
 The model's hashed n-gram lookup tables.
+_Avoid_: PLE, n-gram embedding
 
 **Drafter**:
-The model's DSpark speculative-decoding module.
+The Model's speculative-decoding module: DeepSeek's DSpark, Qwen's MTP layer.
 
 **Host Variant**:
 A Routed Expert's copy that the CPU computes, in IQ2_XS or MXFP4; held in host RAM unless the expert is Offline.
 _Avoid_: CPU expert
 
 **Host Form**:
-The number format of every Host Variant in a run, IQ2_XS or MXFP4.
+The number format of every Host Variant in a run: IQ2_XS, MXFP4 or BFP8_b.
 
 **Device Variant**:
 A weight in the form the device stores, frozen in the Device Pack or the Coded Pack.
@@ -145,6 +152,10 @@ One part of a hook's per-layer work: a host phase runs between Traced Segments, 
 
 **KV Group**:
 A KV source layer together with the later layers that read its compressed KV; layers 0 and 1, which read none, form their own.
+
+**Recurrent State**:
+The fixed-size state that a Model's linear-attention layers carry from token to token; it cannot be cut back to an earlier position, only replaced by a saved copy.
+_Avoid_: KV, linear KV, SSM cache
 
 **Swap Tick**:
 The point after a step with a decode or score row, or after a Session's whole prompt, where the Placement Policy decides for both caches.
@@ -200,7 +211,7 @@ The immutable saved KV rows of 512 consecutive token positions, named by the tok
 _Avoid_: page, chunk (a prefill chunk is another thing), block (alone; the model's blocks are another thing)
 
 **Restore Point**:
-A position at which a Session can resume from the Prompt Cache: a saved window ring and the rows since the last Cache Block.
+A position at which a Session can resume from the Prompt Cache: the Session state that Cache Blocks do not hold, saved at that position.
 _Avoid_: checkpoint, snapshot
 
 **Cache Group**:
