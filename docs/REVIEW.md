@@ -18,6 +18,7 @@ Project-specific checks for reviewing a change, on top of the generic Review (co
 - **Numerics:** the reference is independent of the code under test; tolerances are justified by dtype, accumulation length and quantisation, not one global epsilon; boundary shapes (tile edges, zero or odd sizes) are covered; tests exercise the intended path, not a fallback.
 - **Performance:** no accidental transfer, conversion, allocation, compilation or global synchronisation on the per-token path; speed claims are measured on warm runs against a stated baseline.
 - **Simplicity:** one source of truth for each piece of state and each decision; no wrapper, registry, cache or extension point without a current second use; invalid state combinations made unrepresentable; a change should reduce concepts, not move them.
+- **Models:** no per-Model branch inside a shared function; each Model's code in its own directories behind the `docs/MODELS.md` interfaces.
 
 ## Tenstorrent
 

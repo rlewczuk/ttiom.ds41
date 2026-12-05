@@ -2,6 +2,8 @@
 
 The design of ttiom v1: DeepSeek-V4.1-Flash-1017 on one p150a Blackhole card and a Ryzen 9 9950X, one request at a time, 128K context. It turns the Epic Spec (`002-ENGINE`) into the decisions the impl Sub-issues build on: components and their boundaries (§ 1), threads and cores (§ 2), the per-layer data flow (§ 3), device memory (§ 4), the Expert Cache slots and Promotions (§ 5), Metal trace (§ 6), TTNN op coverage (§ 7), the hooks for later work (§ 8) and the Placement Policy's inputs (§ 9). Terms are those of `GLOSSARY.md`; terms this document introduces are listed at the end. Decisions are recorded in `docs/adr/002-engine.md`.
 
+Since `007-QWEN4-35B` the engine runs a second Model, Qwen4-35B-A3B, through the seams of `docs/MODELS.md`, which names what is shared and what is per Model. Sections that hold one Model's design are marked: §§ 3, 4.2, 4.4, 4.5, 5.1, 6.2, 7, 8.1 and the attention parts of § 8.2 are DeepSeek's; § 11 is Qwen's. The rest is shared; where it gives DeepSeek's numbers, they are DeepSeek's values of a shared mechanism.
+
 Every decision below gives its reason and, where one existed, the alternative rejected. Numbers marked *(E<n>)* come from the device experiments listed under "Experiments"; the tt-metal facts are from `ttiom/main` at `962a1f71e69`, the commit of the installed Debug packages.
 
 ## 1. Components and boundaries
@@ -54,13 +56,15 @@ One component per Sub-issue. "Calls" lists the components whose code it calls; e
 | OFFLINE-SKIP (extends MOE, DENSE; EVAL) | `ttiom`; Python `ttiom.eval` | the skip rule and substitution | `src/moe/skip.{hpp,cpp}`, `src/dense/routing.{hpp,cpp}`, `python/src/ttiom/eval/` | `moe.skip.*` | skip sets, teacher-forced NLL | DENSE |
 | BENCH-HARNESS (EVAL) | Python `ttiom.eval` | the cgroup runner, matrix driver, A-B-B-A runner, report tables | `python/src/ttiom/eval/`, `python/src/ttiom/client/` | — (sets the engine's keys) | the benchmark tools | ENGINE (through `ttiom.client`) |
 
+**Models** (`007-QWEN4-35B`, `docs/MODELS.md` § 3). DENSE splits into the shared Runtime (`dense::LayerStack`, its traces, loops and hook phases) and per-Model layer recipes (`dense::LayerRecipe`); ENGINE gains `engine::Model`, its registry and `engine::KvPolicy`; each Model's adapters live in `src/models/<model>/` (namespace `ttiom::models::<model>`), its chat format in `src/chat/<model>/`. The components above keep their names and directories for their shared parts; their DeepSeek-only parts (DENSE's stages, KV layout and step tables, ENGRAM's hashing and device add, ENGINE's `KvLayout` and `KvReach`) move into `src/models/deepseek/` when DeepSeek moves onto the seams.
+
 **Decision 20: three-tier code goes into the components it extends, with two new ones.** *Why:* the reader and the Host Cache are new objects with their own headers; everything else (the Host Pack's reader, the forms, the miss path, the ledger, the policies) extends a component whose seam it changes, so its tests stay where that component's are. *Rejected:* one new component per Sub-issue (a header directory per Sub-issue, and the seams of MOE and HOSTEXP split across them).
 
 - **Names.** The interface names of the Epic plan and the sibling Specs are used verbatim. LOADER's Spec puts its headers "under `include/ttiom/`" without a directory: they go in `include/ttiom/loader/` (`gguf.hpp`, `io.hpp`, `model_dir.hpp`, `device_pack.hpp`, `ista.hpp`, `engram_file.hpp`), so no two components share a header directory. `TOKENIZER` keeps the single header its Spec names.
 - **Config key prefixes** are the owners' (`002-ENGINE/plan.md` decision 19): `placement.*` POLICY, `cache.*` CACHE, `host.*` HOSTEXP, `engram.*` ENGRAM, `reader.*` READER and `moe.*` MOE (§ 10.9), everything else ENGINE. New keys this document adds are under their owner's prefix and listed in `docs/engine.md` by ENGINE: `device.trace_region_mib`, `threads.step_cpu`, `threads.aux_cpus` (ENGINE), `cache.write_kib` (CACHE; `cache.io_cpus` retired, § 10.9), `engram.cpus` (ENGRAM) (§ 2). The three tiers add `reader.*` (READER; the Replica keys REPLICAS's), `moe.*` (MOE), `memory.cap_mib` (ENGINE, MEM-LEDGER), `host.form` (HOSTEXP) and `placement.tiered.*` (POLICY), retire `cache.io_cpus` and four other `cache.*` keys, and make `memory.lock_host_variants` lock the Host Cache region (HOST-CUTOVER, § 10.9).
 - **Hooks.** DENSE defines `MoeHook` and `EngramHook`; MOE and ENGRAM implement them. Each hook's per-layer work is split into host phases and device phases, so that DENSE can capture the device phases in its traced segments (§ 1.5). The data crossing them:
-  - MoE host phases `route` and `cold` take `MoeInput`: `picks` (rows×6 int32), `weights` (rows×6 fp32) and `x_host()` (rows×5120), all host data. MoE device phases `hot` and `combine` take `MoeDeviceInput`: `x_fp8` `[1,1,R,5120]` bf16 TILE, and for `combine` the output `out` `[1,1,R,5120]` fp32 TILE. R is 32 or the chunk rows.
-  - Engram host phase `upload(step, layer)` writes the layer's rows; device phase `add(layer, streams)` updates `streams` `[1,1,R,4·5120]` fp32 TILE in place before blocks 1 and 14.
+  - MoE host phases `route` and `cold` take `MoeInput`: `picks` (rows × k int32), `weights` (rows × k fp32) and `x_host()` (rows × dim), all host data. MoE device phases `hot` and `combine` take `MoeDeviceInput`: `x` `[1,1,R,dim]` bf16 TILE, and for `combine` the output `out` `[1,1,R,dim]` fp32 TILE. R is 32 or the chunk rows; k and dim are the Model's `MoeShape` (DeepSeek 6 and 5,120, Qwen 8 and 2,048; `docs/MODELS.md` § 6.11).
+  - Engram host phase `upload(step, layer)` writes the layer's rows into a staging tensor before the recipe's Engram layers (DeepSeek's 1 and 14, Qwen's 1). The device term that reads them is a stage of the Model's layer recipe (`docs/MODELS.md` § 6.3), since it is Model math with per-Session state; it replaces the device phase `add(layer, streams)`.
 
 ### 1.2 Shared things and their owners
 
@@ -75,11 +79,11 @@ One component per Sub-issue. "Calls" lists the components whose code it calls; e
 | Write gate (`ExpertCache::pause_writes`, `resume_writes`) | CACHE; MOE closes and opens it on the step thread | Open only where the step thread makes no device call that the device waits for: around each layer's Cold Experts and from a step's `end` to the next `begin` (§ 2). |
 | Device allocation | DENSE, then ENGRAM, then MOE (CACHE last) | All in `LayerStack::open` and the hooks' `prepare()`, in that order; nothing inside a step (§ 4.3). |
 | The step loop | ENGINE | One request at a time (up to `sessions` with BATCH, § 8.2.5); `Backend::prefill`, `window`, `sample` on the step thread. |
-| Config keys | ENGINE | One registry; the owners parse their own sections (`placement::parse_config`, `ExpertCacheConfig`, `engram::Config`, `host::ThreadPoolOptions`). |
+| Config keys | ENGINE | One registry; the owners parse their own sections (`placement::parse_config`, `ExpertCacheConfig`, `engram::Config`, `host::ThreadPoolOptions`). Each key is shared or one Model's; another Model's key set is a config error (`docs/MODELS.md` § 6.9). |
 | Usage Profile files | POLICY | `UsageProfile::save()` called by ENGINE after each step boundary at which a request that reached the backend ended, and at exit (docs/engine.md § Startup). |
 | Step timeout and failure path | ENGINE | The watchdog times each step; a tt-metal error or timeout ends the request with `error`, writes `fatal` and exits non-zero (`002-ENGINE/spec.md` § Engine interface). A failed Promotion stays Cold with a warning (CACHE). |
 
-**Startup order** (ENGINE § Startup): the config event; the Model Directory (the Host Pack's checks with it; no Host Variant is mapped), tokenizer and Engram File; the Host Form (`host::make_host_form`, § 10.5); the reader (its pools, calibration and Replica check, § 10.4); the memory ledger and its print `memory_ledger` (§ 10.8), before the device opens; then `dense::open_device` and `LayerStack::open`, which uploads the dense weights, allocates the KV cache and DENSE's buffers, calls `EngramStage::prepare`, then `MoeStep::prepare` (`HotExpertFfn`'s fixed buffers and the Host Form's kernel buffers, the Host Cache region, mapped and locked with its reserve slots faulted in now that the dense upload's transient is freed (§ 10.3), then `ExpertCache::budgets()`, `Policy::initial()` with the scan-output sizing of § 4.3, the scan outputs, and the `ExpertCache` constructor: the last allocation), and finally captures the traces (§ 6.3); `ready`; then, in the background, the initial Hot Experts load on CQ1 (`MoeStep::load_initial_experts`) and the Host Cache fill through the reader (§ 10.3), each with its event (`cache_loaded`, `host_cache_loaded`). Of the files, startup waits only for the dense weights; the allocations and the capture after them read nothing from disk, and no Hot Expert or Host Variant is waited for (`002-ENGINE/spec.md` § Memory and placement): an expert not yet loaded is Offline. Reproducible Mode waits for both loads before `ready`.
+**Startup order** (ENGINE § Startup): the config event, after `Config::finish` read the Model from the manifest (`docs/MODELS.md` § 6.1); the Model Directory against the Model's file set (the Host Pack's checks with it; no Host Variant is mapped), the Model's Codec and Engram File; the Host Form (`host::make_host_form`, § 10.5); the reader (its pools, calibration and Replica check, § 10.4); the memory ledger and its print `memory_ledger` (§ 10.8), before the device opens; then `dense::open_device` and `LayerStack::open`, which uploads the dense weights, allocates the KV cache and DENSE's buffers, calls `EngramStage::prepare`, then `MoeStep::prepare` (`HotExpertFfn`'s fixed buffers and the Host Form's kernel buffers, the Host Cache region, mapped and locked with its reserve slots faulted in now that the dense upload's transient is freed (§ 10.3), then `ExpertCache::budgets()`, `Policy::initial()` with the scan-output sizing of § 4.3, the scan outputs, and the `ExpertCache` constructor: the last allocation), and finally captures the traces (§ 6.3); `ready`; then, in the background, the initial Hot Experts load on CQ1 (`MoeStep::load_initial_experts`) and the Host Cache fill through the reader (§ 10.3), each with its event (`cache_loaded`, `host_cache_loaded`). Of the files, startup waits only for the dense weights; the allocations and the capture after them read nothing from disk, and no Hot Expert or Host Variant is waited for (`002-ENGINE/spec.md` § Memory and placement): an expert not yet loaded is Offline. Reproducible Mode waits for both loads before `ready`.
 
 ### 1.3 Device open
 
@@ -104,21 +108,21 @@ New device ops are out-of-tree TTNN device operations in ttiom, built by ttiom's
 
 ### 1.5 Hook phases and the call order
 
-A Metal trace holds device commands only: no host write, read or wait, and no host branch that changes the op sequence (§ 6). A layer's MoE and Engram work mixes both. MOE splits the picks on the host, writes the Hot pick tables, runs the Cold Experts on the CPU and writes their sum, around the Hot Experts on the device; ENGRAM writes its rows, then adds on the device. So each hook's per-layer work is split into **hook phases**: host phases, which DENSE calls between trace replays, and device phases, which DENSE calls inside its captures. They replace the single calls `MoeHook::routed` and `EngramHook::apply` of DENSE's Spec (Open issues).
+A Metal trace holds device commands only: no host write, read or wait, and no host branch that changes the op sequence (§ 6). A layer's MoE and Engram work mixes both. MOE splits the picks on the host, writes the Hot pick tables, runs the Cold Experts on the CPU and writes their sum, around the Hot Experts on the device; ENGRAM writes its rows, then adds on the device. So each hook's per-layer work is split into **hook phases**: host phases, which DENSE calls between trace replays, and device phases, which DENSE calls inside its captures. They replace the single calls `MoeHook::routed` and `EngramHook::apply` of DENSE's Spec (Open issues). The order below is the shared Runtime's; what each segment enqueues is the Model's `LayerProgram` (`docs/MODELS.md` § 6.3), DeepSeek's block numbers given as the example.
 
 ```cpp
 namespace ttiom::dense {
 struct MoeInput {                   // host phases: one layer of one step
   const Step& step;
-  int layer;                        // 0..39
+  int layer;                        // 0 .. layers − 1
   int rows;                         // valid rows
-  std::span<const int32_t> picks;   // rows×6 expert ids, biased score descending, ties to the lower id
-  std::span<const float> weights;   // rows×6 gate weights (unbiased, normalized, ×1.5)
-  std::function<std::span<const bfloat16>()> x_host;  // rows×5120, from the staging readback
+  std::span<const int32_t> picks;   // rows×k expert ids, biased score descending, ties to the lower id
+  std::span<const float> weights;   // rows×k gate weights (unbiased, normalized, × the Model's route scale)
+  std::function<std::span<const bfloat16>()> x_host;  // rows×dim, from the staging readback
 };
 struct MoeDeviceInput {             // device phases: device tensors only
   int layer;
-  const ttnn::Tensor& x_fp8;        // [1,1,R,5120] bf16 TILE, DENSE's buffer for the shape
+  const ttnn::Tensor& x;            // [1,1,R,dim] bf16 TILE, the recipe's buffer for the shape (DeepSeek's FP8-rounded)
 };
 class MoeHook : public Hook {
  public:
@@ -130,7 +134,7 @@ class MoeHook : public Hook {
 class EngramHook : public Hook {
  public:
   virtual void upload(const Step&, int layer) = 0;         // H: wait for the layer's rows, write them (E)
-  virtual void add(int layer, ttnn::Tensor& streams) = 0;  // D: streams += gate · value
+  virtual const ttnn::Tensor& rows(int layer) const = 0;   // the staged rows, read by the recipe's Engram stage
 };
 }  // namespace ttiom::dense
 ```
@@ -138,14 +142,14 @@ class EngramHook : public Hook {
 - **Device phases** enqueue device work only, on CQ0: no host write, read, wait or allocation. At the 32-row shape a device phase enqueues the same ops on the same buffers at every call, whatever the step's picks and rows. DENSE calls it once in the warm-up (after the chunk shape's warm-up) and once inside the capture, then replays the capture (§ 6.3); its per-step inputs are tensors that host phases wrote (§ 6.2). In prefill chunks DENSE calls it at every chunk, and there it may depend on what the host phases kept (DEVEXP's grouped rows), since prefill runs eagerly.
 - **Host phases** enqueue no compute. They wait on the host and write preallocated device tensors on CQ0 (L2, L3, E).
 - **Call order** in `LayerStack::run`, per block L (§ 3.2 lists the device work):
-  1. L = 1 or 14: Engram `upload(step, L)`.
-  2. Segment A_L: for L > 0, MoE `combine` of layer L−1, then Shared + routed and `hc_post` (DENSE); for L = 1 or 14, Engram `add(L, streams)`; then block L up to the staging copy (DENSE).
-  3. Readback L1; top-6 and gate weights on the host (DENSE).
+  1. L one of the recipe's Engram layers (DeepSeek's 1 and 14, Qwen's 1): Engram `upload(step, L)`.
+  2. Segment A_L: for L > 0, MoE `combine` of layer L−1, then Shared + routed and `hc_post` (DENSE); at an Engram layer, the recipe's Engram stage on the staged rows; then block L up to the staging copy (DENSE).
+  3. Readback L1; top-k and gate weights on the host (DENSE).
   4. MoE `route`: the Hot/Cold split, then the Cold Experts' start on the pool (`ColdExpertFfn::start`, the write gate still closed), then L2.
   5. Segment B_L: the Shared Expert (DENSE), then MoE `hot`.
   6. MoE `cold`: opens the write gate, runs the Policy's `observe` and the Usage Profile's count, waits for the pool (`ColdExpertFfn::wait`), closes the gate, then writes L3. The pool computes from step 4 on, alongside the L2 write, B_L's enqueue and B_L itself.
 
-  `begin` (Engram, then MoE) comes before the embedding upload, as in DENSE's Spec. After block 39, segment H runs MoE `combine` of layer 39, Shared + routed, `hc_post` and the head; then `end`.
+  `begin` (Engram, then MoE) comes before the embedding upload, as in DENSE's Spec. After the last block (39 for both Models), segment H runs its MoE `combine`, Shared + routed, `hc_post` and the head; then `end`.
 - **A Prefill Sweep** (§ 3.2, decision 22) calls the same phases chunk by chunk, layer-major: per layer, steps 1–4 for each chunk (with MoE `cold_sum` of layer L−1 before each chunk's segment A, and the Hot and Cold job of § 10.7), then step 5 for each chunk, then step 6 once; `begin` and `end` once per call. The phases carry the chunk (`MoeInput::chunk`, `first_row`, `chunks`; `MoeDeviceInput::chunk`), and Engram's `upload` takes the chunk's row range.
 - **The Shared Expert moves after `route`.** DENSE's Spec enqueues it before `routed()`, so before the pick tables are written. In B_L it overlaps the Cold Experts and stays off the critical path. Enqueued in A_L, it would hold back the L1 readback by ≈ 0.2 ms per layer (8 ms per token, § 3.8), since CQ0 runs in order. B_L cannot start before the pick-table write, because `hot` reads the tables. Rejected: a third segment per layer for the Shared Expert alone, one more replay per layer for no gain.
 - **MOE's shortcuts go at the 32-row shape.** MOE's Spec writes the Hot result straight into `out` when no pick is Cold, and the Cold sum straight into `out` when no pick is Hot: that changes the op sequence with the step's data. Instead, `hot` always writes the Hot sum buffer, `cold` always writes the Cold sum staging (zeros for a valid row without Cold picks), and `combine` always adds. Prefill chunks may skip an empty side, since they run eagerly.
@@ -221,6 +225,8 @@ The Ryzen 9 9950X has one NUMA node and two CCDs of 8 cores with 32 MiB of L3 ea
 **Decision 17: one service core for every blocking I/O thread, the pool's CPUs a parameter.** The core budget on this machine's 16 cores: Step Thread 0; service CPU 1; pool workers 2–17 (2–15 and the siblings 16, 17 of cores 0 and 1); auxiliary 18–31. On 8 cores: Step Thread 0; service CPUs 1 and 9; pool workers 2–7; auxiliary 8 and 10–15. The worker counts are a parameter (`host.cpus`), which keeps its rule in both Host Forms: there is no MXFP4 default, and a per-form default goes to FINAL-BENCH's hardware-defaults table only if it measures a gain. `reader.cpus` and `engram.cpus` default to the service CPUs; v1's lock thread goes with the ISTA mapping. *Why:* the reader's threads sleep (≈ 0.12 of a core at 7.2 GB/s from three drives, `.cswd/issues/005-SSD-STREAMING/research/ssd-throughput.md` § CPU cost), so one core is enough for them, Engram's readers and the fill (`.cswd/issues/005-SSD-STREAMING/plan.md` decision 7), and the pool keeps every other core. **Risk:** on 16 cores Engram's 20 readers share CPU 1 with the reader pools (≈ 0.1 s of CPU per warm 2,048-row chunk, an estimate); `engram.cpus` stays a key to move them back to the siblings if PERF measures a loss. *Rejected:* a core per drive pool (the pool would lose a core for 2 % of one); the Engram readers on the pool's siblings as in v1 (they would then share cores with the workers that the decode kernels spin on, and the Epic's budget puts them on the service core).
 
 ## 3. Per-layer data flow
+
+*DeepSeek's.* Qwen's per-layer data flow is § 11.1; the segment skeleton and hook-phase order of § 1.5 are shared.
 
 ### 3.1 Modes and shapes
 
@@ -450,6 +456,8 @@ The p150a has 8 DRAM banks of 4,278,190,080 B (34,225,520,640 B raw). After open
 
 ### 4.2 Budget
 
+*DeepSeek's* (§§ 4.2, 4.4, 4.5). Qwen's budget is § 11.2; § 4.1's total and § 4.3's allocation rules are shared.
+
 Bytes for one session at 131,072 positions and the default prefill chunk of 2,048 rows (§ 3.1). Weights are logical sizes (parameters × bytes per element) from the checkpoint's shard headers (`research/arch-planning-facts.md` § 6); tile padding is a separate line. Dtypes follow § 3.9: FP8 and BF16 → bf16, F32 → fp32, the Routed Experts in Coded Form, the KV cache bf16.
 
 | Item | Bytes | Notes |
@@ -578,6 +586,8 @@ The slots hold the Coded Pack's Coded Form pages (`docs/formats.md` § Coded Pac
 
 ### 5.1 Slots per layer
 
+*DeepSeek's sizes*; the slot mechanism of § 5 is shared, sized by the Model's `MoeShape` (`docs/MODELS.md` § 6.11).
+
 A slot is 18,800,640 B in every layer: gate, up and down, three matrices of 5,760 pages of 1,088 B (§ 5.2).
 
 Slot counts are POLICY's (`StrataPolicy::initial()`, `002-ENGINE/POLICY/spec.md` § StrataPolicy): `frac = min(1, cache_bytes / Σ_l slot_bytes[l] · 384)`, `slots[l] = floor(frac · 384)`; the whole slots left over go to the lowest layer first, as many as fit (Strata `ds4_model.cu` L4476–4483); a layer with 2 ≤ slots < 384 keeps one spare. With equal slot bytes, every layer gets the same share and layer 0 the leftover.
@@ -621,7 +631,7 @@ Two passes suffice: 28 subtracted, 26 allocated (28,540,928 B).
 - **Residency** is a host map from (layer, expert) to slot (`ExpertCache::slot`, `residency`), stable between commits. There is no device slot map: the picks are on the host anyway (§ 3.4), so the host writes each layer's slot mask or group indices into a preallocated device tensor (§ 3.4). Rejected: a device slot map tensor updated at the swap tick and indexed by device-side picks, which needs a device top-k and gather and gains nothing while Cold Experts need the picks on the host.
 - **Addressing.** Decode and score windows run `mxfp4_matmul` in scan mode over the stacked slot tensor with a device mask `[1,1,1,S_l]`: one program and one trace for any number of active slots. Prefill chunks run it in grouped mode, one slot index per group of rows (§ 5.4).
 - **Inactive slots.** `mxfp4_matmul` writes +0 into every inactive slot's output places on every call, eager and replayed, so the sum over slots needs no mask. `HotExpertFfn` still zero-fills its scan outputs at `allocate_scan`, and DENSE warms up and captures B_L while MOE's pick tables are all zero (§ 6.3), so no slot is read before it is loaded.
-- **Prefill shapes are bucketed.** A grouped call's shape `[1, n, Mg, K]` is part of its program. `devexp::prefill_passes` (`src/devexp/tables.hpp`) groups each picked slot's rows, splits a group at 128 rows, and cuts the groups, in ascending slot order, into passes: Mg is the power of two in {32, 64, 128} that holds a pass's largest group, n' the power of two ≥ its groups but at most min(S_l, 2R / Mg), so a pass holds at most the 2R grouped rows of § 4.4; padding groups repeat group 0's slot with zero rows and zero weights. Per pass: `ttnn::embedding` gathers the rows of a row-major copy of `x_fp8`; gate, up and down run `mxfp4_matmul` grouped; the fp32 outputs go back one rank at a time (a row's k-th pick of the pass by ascending slot) through `ttiom::ops::write_rows` into a row-major stage, which is tilized and added into the output, so each row adds its picks in ascending slot order, with the bits of the 32-row path. The programs are bounded by the distinct S_l values × 3 Mg × the few n' values, and the first chunks that use them compile them (§ 1.3).
+- **Prefill shapes are bucketed.** A grouped call's shape `[1, n, Mg, K]` is part of its program. `devexp::prefill_passes` (`src/devexp/tables.hpp`) groups each picked slot's rows, splits a group at 128 rows, and cuts the groups, in ascending slot order, into passes: Mg is the power of two in {32, 64, 128} that holds a pass's largest group, n' the power of two ≥ its groups but at most min(S_l, 2R / Mg), so a pass holds at most the 2R grouped rows of § 4.4; padding groups repeat group 0's slot with zero rows and zero weights. Per pass: `ttnn::embedding` gathers the rows of a row-major copy of `x` (`MoeDeviceInput::x`, DeepSeek's FP8-rounded); gate, up and down run `mxfp4_matmul` grouped; the fp32 outputs go back one rank at a time (a row's k-th pick of the pass by ascending slot) through `ttiom::ops::write_rows` into a row-major stage, which is tilized and added into the output, so each row adds its picks in ascending slot order, with the bits of the 32-row path. The programs are bounded by the distinct S_l values × 3 Mg × the few n' values, and the first chunks that use them compile them (§ 1.3).
 
 ### 5.3 Promotion protocol
 
@@ -719,7 +729,7 @@ Constraints (`research/tt-metal-op-coverage-facts.md` § 4; `tech_reports/Advanc
 
 | Mode | Traced | Eager |
 |---|---|---|
-| Decode, score windows, prefill steps of ≤ 32 rows (the 32-row shape) | per layer L: **segment A_L** = MoE `combine` of layer L−1 (with the L3 tilize), Shared + routed and `hc_post` (segment C); Engram `add` before blocks 1 and 14 (with the E tilize); then everything up to the staging copy (§ 3.2 step 1); A_0 starts with the E0 tilize instead. **Segment B_L** = the Shared Expert and MoE `hot` (`HotExpertFfn`'s device part). **Segment H** = MoE `combine` of layer 39, Shared + routed, `hc_post`, final `hc_pre`, `norm`, head and greedy `argmax`. 81 traces; only device phases inside them (§ 1.5) | the host phases (`route`, `cold`, Engram `upload`, DENSE's top-6) with their writes and readbacks between replays (E0, P, E, L1, L2, L3, T); host sampling after the step for non-greedy sampling; after the step, the 32-row argmax when a greedy entry of `sample`'s list is not the head row (§ 3.6) |
+| Decode, score windows, prefill steps of ≤ 32 rows (the 32-row shape) | per layer L: **segment A_L** = MoE `combine` of layer L−1 (with the L3 tilize), Shared + routed and `hc_post` (segment C); at the recipe's Engram layers its Engram stage on the staged rows (DeepSeek's before blocks 1 and 14, with the E tilize); then everything up to the staging copy (§ 3.2 step 1 for DeepSeek, § 11.1 for Qwen); A_0 starts with the E0 tilize instead. **Segment B_L** = the Shared Expert and MoE `hot` (`HotExpertFfn`'s device part). **Segment H** = MoE `combine` of the last layer, Shared + routed, the residual write, the final mix (DeepSeek's `hc_pre` and `norm`), head and greedy `argmax`. 81 traces; only device phases inside them (§ 1.5) | the host phases (`route`, `cold`, Engram `upload`, the host's top-k) with their writes and readbacks between replays (E0, P, E, L1, L2, L3, T); host sampling after the step for non-greedy sampling; after the step, the 32-row argmax when a greedy entry of `sample`'s list is not the head row (§ 3.6) |
 | Prefill chunks (> 32 rows) | none | every op, at the chunk shape |
 
 - **Why per-layer segments.** Each layer has one blocking readback (L1) and two host phases with writes (`route` with L2, `cold` with L3) that the next device work depends on (§ 3.2), and a trace can hold none of them, so a layer splits into the two segments around them, and the hooks into phases that fall on either side (§ 1.5). Rejected: one trace per step (impossible with host round trips inside it) and eager decode, which dispatches ≈ 2,400 ops per token from the host; at tens of µs each that is tens of ms per token against a ≈ 97 ms budget (§ 3.8).
@@ -727,6 +737,8 @@ Constraints (`research/tt-metal-op-coverage-facts.md` § 4; `tech_reports/Advanc
 - One set of traces serves decode, score windows and short prefill steps: they share the 32-row shape, and the valid rows, positions and phases are data (padding rows are zeros and write no state). The capture of B_L uses DEVEXP's scan mode (a slot mask), so one capture covers any set of Hot picks *(E2)*; with 0 slots (all-CPU run) B_L holds only the Shared Expert. B_L captures `HotExpertFfn::enqueue` at R = 32, whose `mxfp4_matmul` calls read the slot mask on the device (§ 5.4). Rejected: the A1 prototype's active-slot list in runtime arguments, which takes one program and one capture per pick pattern.
 
 ### 6.2 Values written between replays
+
+*DeepSeek's tables*; Qwen's step tables are listed in § 11.1. The rules of §§ 6.1 and 6.3 are shared.
 
 Every value that changes between replays is a preallocated device tensor written by the host on CQ0 between replays; no op in a traced segment takes a per-step scalar. A P, L2 or L3 tensor is written only when its bytes change (§ 3.7): the replay reads the same fixed address either way, and the tensor still holds the bytes of its last write.
 
@@ -755,6 +767,8 @@ Every value that changes between replays is a preallocated device tensor written
 - **Trace region: 160 MiB** (`device.trace_region_mib`), in the memory budget (§ 4.2). The 81 captures hold only dispatch commands for the 32-row shape (≈ 60–80 ops per layer): DENSE/STACK measured them at 102,711,296 B (98.0 MiB) for the 40 layers with every stage real and the Padding hooks standing in for MOE's and ENGRAM's device phases (largest segment A_20, 3.1 MiB). The default is the smallest multiple of 16 MiB ≥ 1.5 × that, the 1.5 leaving room for the real hooks' device phases (≈ 15 ops per layer against DENSE's 60–80); MOE and ENGRAM meet it at their own capture, where a capture that does not fit fails at startup with an error. At `sessions` = 32 × 4K (8.2.1's TESTS configuration), with every stage real and the Padding hooks over zero MoE and Engram, the 81 captures total 19,013,632 B (18.1 MiB, largest A_14 802,816 B; `dense_sessions` case 2, 2026-11-14, ttiom 9d33895 with that test), as at one Session (`dense_stack`'s 18.2 MiB the same day): the captures shrank since STACK's figure, and the per-row tables add no op but the ratio-2 compressor's two `write_rows` (8.2.3).
 
 ## 7. TTNN op coverage
+
+*DeepSeek's.* Qwen's ops and verdicts are § 11.1.
 
 One row per function on `model.py`'s decode and prefill paths (`Transformer.forward`, 1245–1275, and its callees in 152–1019, plus `sample`), engram.py's hashing, and each kernel.py kernel (`research/deepseek-reference-code-facts.md` § 1). Vision (`merge_image_embeddings`, `bias_vl`) and the Drafter (MTP/DSpark, 1022–1159; `forward_spec`, 1278–1285) are excluded. Status: **fits** (the op exists and matches, by reading or by an experiment), **check** (an op exists; its owner confirms semantics or shapes in its first tests), **gap** (no usable op; the row says what is written or proposed). DENSE is the owner as a whole; its Planning splits the rows among its parts.
 
@@ -818,6 +832,8 @@ v1 builds none of these (`002-ENGINE/spec.md` § Target). For each, the v1 inter
 
 ### 8.1 Drafter (DSpark)
 
+*DeepSeek's.* What a Drafter of either Model (Qwen's MTP layer included) needs of the seams: `docs/MODELS.md` § 9.
+
 The Drafter taps `h.mean(dim=2)` (the 4 streams averaged) at the inputs of layers 37–39, after Engram (`model.py` 1268–1269). It has 3 layers of 128 experts with top-3, drafts a block of 5 tokens, and the target model verifies the block in one step.
 
 - **Carries it in v1:**
@@ -835,6 +851,8 @@ The Drafter taps `h.mean(dim=2)` (the 4 streams averaged) at the inputs of layer
 `002-ENGINE/BATCH` fills the free rows of the 32-row decode tile with other sessions (ADR "Decode uses full 32-row tiles"). A **Session** is one of the KV sets (index 0 .. N − 1, N = `sessions`, plus `prompt_cache.device.sessions` while the Prompt Cache is on; below), each with its own positions, KV, compressor state, Engram look-back and MoE counters; a request runs in one Session from admission to its `final`. With `sessions` = 1 every op call, table and output is v1's (below, "one session"). Numbers come from `experiments/B0/batch_budget.py` and `batch_estimate.py` and experiment B1 in the Issue Directory (`.cswd/issues/002-ENGINE/BATCH/DESIGN/`, not committed); they rerun in seconds.
 
 #### 8.2.1 Memory budget
+
+*DeepSeek's.* Qwen's per-Session state and budget: `docs/MODELS.md` § 6.5, § 11.2.
 
 **Basis.** The latest speed run (`ttiom-eval speed` `20261113-032854`, ttiom 378e0bf, one session at 131,072 positions, chunk 2,048, "auto" budget) printed `LayerStack::memory()`: weights 14,925,561,856 B, KV 508,657,664 B (`ready`'s `kv_mib` 485.09), activations 1,348,882,432 B (with the RoPE tables and the index keys' TILE copies), Engram hook 873,562,112 B, MoE hook 15,735,523,840 B, trace region 167,772,160 B, free 622,375,424 B; `cache_slots` 591. B0 recomputes v1's KV from the layout to the byte (508,657,664 B) and recovers v1's budget from the free bytes: 15,452,406,784 B (free − reserve + the slots, scan outputs and pick tables MOE allocates after `ExpertCache::budgets()`), which gives 591 slots by `StrataPolicy::initial()` and MOE's sizing loop. A cell's budget is v1's plus v1's KV, TILE copies and RoPE tables, minus the cell's; everything else (weights, the two shapes' scratch, hooks) does not depend on sessions or context. That run sized the retired Native Form slots (≈ 26 MB a slot: 15.40 GB / 591), so every slot count in § 8.2 is a Native Form count; the KV and the budgets do not depend on the slot layout. At Coded Form's 18,800,640 B a slot the same budgets hold about 1.4× as many slots (§ 5.1 derives 806 at 1 × 128K; FINAL-BENCH measured 824).
 
@@ -873,6 +891,8 @@ With one Session the rings stay v1's (2,176 slots, no chunk ring), so 1 × 128K 
 - **Ring size per Session: 160 slots (128 + 32), plus one chunk ring of 2,176 slots per layer for the one Session that prefills a chunk.** At 32 sessions that is 32 × 6,553,600 + 89,128,960 = 298,844,160 B, against 32 × 89,128,960 = 2,852,126,720 B for v1-sized rings: 2.55 GB, ≈ 97 slots, saved. A prefill chunk (one Session, decision 3) runs on the chunk ring, and the window KV moves in and out of it by `write_rows` staged through the scratch `[160, 512]` bf16, because `write_rows` needs src and dst in different buffers (`row_write.hpp`:19) and the small rings and the chunk ring share one KV Group tensor (8.2.2). Per layer, with `hc::page_view`s (`src/dense/hc.hpp`:53) of the Session's small ring (160 rows from ring_base_j + s · 160) and of the chunk ring (2,176 rows from ring_base_j + N · 160), both at a multiple of 8 rows, so page 0 sits in bank 0 as the view requires: **in**, the small-ring view → the scratch (`all160`: row r to r), then the scratch → the chunk ring (`in160`: slot q mod 160 to q mod 2,176 for the Session's last min(127, p) positions q before its position p, `skip_row` for the rest, `row_offset` ring_base_j + N · 160); **out**, the chunk-ring view → the scratch (`out2176`: slot q mod 2,176 to q mod 160 for the last 128 positions, `skip_row` for the rest), then the scratch → the small ring (`back160`: those 128 slots, `row_offset` ring_base_j + s · 160). Every call has a source and a destination in different buffers; the host writes `in160`, `out2176` and `back160` before the chunk's copies (eager, no allocation). 160 calls a chunk, 11,755,520 B in and 10,485,760 B out (B0), page copies, so the window KV is the same bits as with a large ring; 0.94 ms a chunk measured against a chunk's 8–25 s (`dense_rows`' Chunk case, at 4 × 4K: median of 5, load 4.8, io full avg60 1.0). Decode steps, score windows and short prompts need 32 + 127 ≤ 160 slots (§ 3.3's rule). Rejected: v1's ring per Session, for its 2.55 GB; for the copies, a `write_rows` change allowing disjoint rows of one buffer (an `OP-*` change for what the scratch does with the existing op), and the chunk ring in its own tensor (`sparse_sdpa` reads one KV tensor per call, 8.2.2).
 
 #### 8.2.2 KV layout
+
+*DeepSeek's* (§§ 8.2.1–8.2.3); Qwen's Session state is `docs/MODELS.md` § 6.5. §§ 8.2.4–8.2.9 are shared, except § 8.2.7's rule 4, which lists DeepSeek's ops (Qwen's counterpart: § 11.4).
 
 **Session regions inside each KV Group tensor.** `sparse_sdpa` and `indexer_score_dsa` read one KV tensor per call and their `cache_batch_idx` is one scalar per call (`sparse_sdpa.hpp`:32, `src/ttnn_compat/indexer_ops.hpp`); index-list entries are absolute rows of that tensor. So the Sessions share each tensor, and one call per layer serves rows of any Sessions. For N = `sessions` > 1 and a group of L_g layers at ratio r:
 
@@ -1013,7 +1033,7 @@ Decision 5: one swap tick after every 32-row step with at least one decode or sc
 | 1 | every Cold row takes the vec_dots, whose output for a row equals ggml's vec_dot of that row alone: `detail::tiled_min_rows` (`1 << 30`) is above any step's rows, so a row's path and bits do not depend on the other rows or Sessions (decision 2). `ColdPick::group` (the row's Session) is validated, not used for the path. The condition is guarded: `ColdExpertFfn`'s constructor throws at `max_rows ≥ tiled_min_rows`; a lower threshold needs per-(expert, Session) runs first (MOE-ROWS' Spec, § Path rule) | `ColdExpertFfn` | MOE-ROWS | `test_determinism.cpp`: "a row's y is the same bits alone and among 31 rows of other groups", "one group gives v1's bits"; `test_ffn.cpp`: "construction throws when max_rows reaches tiled_min_rows", the group cases of "invalid arguments throw std::invalid_argument" |
 | 2 | Hot scan mode: other rows add exact zeros, sums in slot order | `HotExpertFfn` decode | MOE-ROWS | `test_devexp_device.cpp`: "decode scan: a row's output is the same bits alone and among 31 other rows" |
 | 3 | Hot grouped prefill: a chunk holds one Session | `check_step` rule 5, the scheduler | ROWS (rule), SCHEDULER (calls) | ROWS' `check_step` host test (a chunk of two Sessions throws); SCHEDULER's step-choice unit tests |
-| 4 | each dense device op of 8.2.3 gives a row the same bits whatever the other rows and its Session slot: index list, scorer, top-k (ties included), candidates, compressor, row writes, `sparse_sdpa`; and whatever its row index in its tile: the HC ops `hc_mixes`, `block_norm`, `hc_pre`, `hc_post`, `split_sinkhorn` (`hc_mixes` and `block_norm` row-sum with ttiom's own sfpi `row_sum`, since tt-metal's SFPU row SUM adds rows 0-3 and 4-7 of a tile in different trees), and Engram's add (its row sums are the column sums of a transpose) | `LayerStack`, the HC ops, `EngramStage::add` | ROWS, REPRO-SESSIONS-DIVERGE (Engram) | the Sessions test (8.2.9): every Session's logits, KV rows and step tables bitwise equal to the same Session alone in another slot; `TTMETAL-TOPK-ROW-RANGE`'s and `OP-INDEX-CANDIDATES-ROW-RANGE`'s own tests; `test_hc_mixes.cpp` "rows: a real row copied into 32 rows gives every row the same bits, and R = 64 the same" (`dense_op_hc_mixes_rows`), and the `rows:` cases of `test_block_norm.cpp`, `test_hc_pre.cpp`, `test_hc_post.cpp`, `test_sinkhorn.cpp` and `test/engram/test_add.cpp` (`engram_device`) |
+| 4 | (DeepSeek's; Qwen's: § 11.4) each dense device op of 8.2.3 gives a row the same bits whatever the other rows and its Session slot: index list, scorer, top-k (ties included), candidates, compressor, row writes, `sparse_sdpa`; and whatever its row index in its tile: the HC ops `hc_mixes`, `block_norm`, `hc_pre`, `hc_post`, `split_sinkhorn` (`hc_mixes` and `block_norm` row-sum with ttiom's own sfpi `row_sum`, since tt-metal's SFPU row SUM adds rows 0-3 and 4-7 of a tile in different trees), and Engram's add (its row sums are the column sums of a transpose) | `LayerStack`, the HC ops, `EngramStage::add` | ROWS, REPRO-SESSIONS-DIVERGE (Engram) | the Sessions test (8.2.9): every Session's logits, KV rows and step tables bitwise equal to the same Session alone in another slot; `TTMETAL-TOPK-ROW-RANGE`'s and `OP-INDEX-CANDIDATES-ROW-RANGE`'s own tests; `test_hc_mixes.cpp` "rows: a real row copied into 32 rows gives every row the same bits, and R = 64 the same" (`dense_op_hc_mixes_rows`), and the `rows:` cases of `test_block_norm.cpp`, `test_hc_pre.cpp`, `test_hc_post.cpp`, `test_sinkhorn.cpp` and `test/engram/test_add.cpp` (`engram_device`) |
 | 5 | combine order per row: Cold in ascending expert id, Hot in slot order, then Hot + Cold, then Shared + routed | MOE | MOE-ROWS | `test_determinism.cpp`: "a row's y is the same bits alone and among 31 rows of other groups" (the Cold down sums per row) |
 | 6 | sampling: each row with its own settings, seed and position, from one readback | `LayerStack::sample(rows)` | SAMPLING | `test_dense_head_sampling_host.cpp`: an entry's id is independent of the list's other entries |
 | 7 | Engram look-back per Session | `Lookup`, `Hasher` | ENGRAM-SESSIONS | `test_lookup_host.cpp`: golden ids hashed in steps of several Sessions |
@@ -1055,11 +1075,11 @@ Candidate names confirmed: `TTMETAL-TOPK-ROW-RANGE` (replaces `TTMETAL-TOPK-ROW-
 
 #### 8.2.10 KV I/O and restore
 
-The `Backend` copies a Session's KV to and from plain host bytes, so the Prompt Cache can save it and later resume the Session at any position R (`include/ttiom/engine/backend.hpp`: `KvLayout`, `rows_bytes`, `point_bytes`, `read_rows`, `write_rows`, `read_point`, `restore`). The bytes are the device's raw bytes, little-endian, unconverted: KV rows bf16 [512], index keys bf16 [128] (FP4-rounded values), compressor state fp32 [1024] = kv ‖ score.
+The `Backend` copies a Session's KV to and from plain host bytes, so the Prompt Cache can save it and later resume the Session at any position R (`include/ttiom/engine/backend.hpp`: `read_rows`, `write_rows`, `read_point`, `restore`). The byte layout, the readable R and the ids a restore needs are the Model's `engine::KvPolicy` (`docs/MODELS.md` § 6.6), which replaces `KvLayout`, `rows_bytes`, `point_bytes` and `slice_rows`; the engine cuts a call at a point target R unless the policy can read R after it. What follows is DeepSeek's policy (format 1); Qwen's (format 2: no ring, a fixed 63.1 MiB point, R readable only at the Session's position) is in `docs/MODELS.md` § 6.6. The bytes are the device's raw bytes, little-endian, unconverted: KV rows bf16 [512], index keys bf16 [128] (FP4-rounded values), compressor state fp32 [1024] = kv ‖ score.
 
 | Object | Layout | Device size |
 |---|---|---|
-| `KvLayout` | `format` 1; sources (layer, ratio) {2, 2}, {8, 2}, {14, 2}, {20, 1}, rows 1,024 + 256 B; ring 40 layers × 127 positions × 1,024 B; state 4,096 B | — |
+| `KvPolicy` (DeepSeek's) | `format` 1, `row_align` 2, restore ids 3 (the Engram `HashPolicy::history()`); sources (layer, ratio) {2, 2}, {8, 2}, {14, 2}, {20, 1}, rows 1,024 + 256 B; ring 40 layers × 127 positions × 1,024 B; state 4,096 B | — |
 | rows [first, end) | per source in order: its kv rows [first/r, ⌊end/r⌋), then its key rows over the same range | 1,638,400 B per 512 positions at a multiple of 512 |
 | point at R | per layer 0..39: positions R − 127 .. R − 1, oldest first (zeros for positions < 0); then, iff R is odd, per ratio-2 source in order its state slot 2s | 5,201,920 B; + 12,288 B at odd R |
 
@@ -1068,7 +1088,7 @@ The `Backend` copies a Session's KV to and from plain host bytes, so the Prompt 
 - At odd R the ratio-2 rows stop at ⌊R/2⌋: the partial row (R − 1)/2 is not saved; it is hidden by the valid length and rewritten when position R completes its group (§ 3.3).
 - Positions are logical, so the bytes are portable across ring sizes and Session slots: `restore` places position q at slot q mod S of the target ring.
 
-**Ring reach** (`src/engine/kv_reach.hpp`, `KvReach`, driven by each backend from its own calls). A point at R needs the exact rows of positions max(0, R − 127) .. R − 1 at all 40 layers, in the Session's own ring or in the chunk ring. Per Session the rule keeps its position p, `lo` (every position in [lo, p) is exact in the own ring) and, at several Sessions, whether it owns the chunk ring, with that ring's `lo_c` and end `e_c`. R is readable iff R ≤ p, R is even or R = p, and max(0, R − 127) ≥ lo, or ≥ `lo_c` with R ≤ `e_c`; `point_reach` is the bound from which every such R up to p is (`lo` + 127, or 0 for `lo` = 0, the chunk ring's when its range joins the own ring's). S is `LayerTable::ring_slots()` = 128 + max(32, `chunk_tokens`) (2,176 at the default); lag is T − 128 (2,286) with `prefill.layer_skip`'s tail T, else none.
+**Ring reach** (`src/engine/kv_reach.hpp`, `KvReach`, DeepSeek's `point_reach`, driven by each backend from its own calls; Qwen's reach is its position). A point at R needs the exact rows of positions max(0, R − 127) .. R − 1 at all 40 layers, in the Session's own ring or in the chunk ring. Per Session the rule keeps its position p, `lo` (every position in [lo, p) is exact in the own ring) and, at several Sessions, whether it owns the chunk ring, with that ring's `lo_c` and end `e_c`. R is readable iff R ≤ p, R is even or R = p, and max(0, R − 127) ≥ lo, or ≥ `lo_c` with R ≤ `e_c`; `point_reach` is the bound from which every such R up to p is (`lo` + 127, or 0 for `lo` = 0, the chunk ring's when its range joins the own ring's). S is `LayerTable::ring_slots()` = 128 + max(32, `chunk_tokens`) (2,176 at the default); lag is T − 128 (2,286) with `prefill.layer_skip`'s tail T, else none.
 
 1. `reset`: p = lo = 0, no chunk ring. A restore with a point: lo = max(0, R − 127), no chunk ring; in place: lo unchanged (or max(0, R − 127) when only the chunk ring held R, whose positions are copied into the own ring), no chunk ring.
 2. One Session: a call ending at e: lo = max(lo, e − S); readable from e − S + 127 = e − 2,049.
@@ -1078,7 +1098,7 @@ The `Backend` copies a Session's KV to and from plain host bytes, so the Prompt 
 
 `FakeBackend` keeps the same rule with its own S and no lag, so the engine meets the device's limits in host tests.
 
-**Restore** (`restore(s, R, tail, point)`, `DeviceBackend` and `FakeBackend` alike). Every check comes before any change: the Session, 0 ≤ R < `context_length`, `tail` of min(3, R) ids (the ids at R − 3 .. R − 1), `point` empty or `point_bytes(R)`, and, for an empty point (in place), R readable by the reach rule. R = 0 is `reset(s)`. Otherwise, in order:
+**Restore** (`restore(s, R, tail, point)`, `DeviceBackend` and `FakeBackend` alike). Every check comes before any change: the Session, 0 ≤ R < `context_length`, `tail` of min(`ModelInfo::restore_ids`, R) ids (DeepSeek's 3: the ids at R − 3 .. R − 1), `point` empty or `point_bytes(R)`, and, for an empty point (in place), R readable by the reach rule. R = 0 is `reset(s)`. Otherwise, in order:
 
 1. `EngramStage::seed(s, R, tail)`: the Engram Hasher's n-gram history at R. First, because it is the only effect that can throw (`std::out_of_range` for an id outside the token map, the Hasher unchanged).
 2. `reset`'s host side: the routing trace's flush rule, `MoeStep::reset(s)` (a new MoE request number, § 8.2.6), and no last row for any Session: a restore ends the last step for every Session (`sample` throws until a row is fed; FakeBackend alike). The engine restores only at the admission boundary, which follows every sample of the previous step (KV-BACKEND review R2-2).
@@ -1096,6 +1116,7 @@ The `Backend` copies a Session's KV to and from plain host bytes, so the Prompt 
   - Device Pack tiles are stored in logical order (`002-ENGINE/spec.md` § Weights and precision), so a weight can be split by rows or columns at upload without converting it again.
   - The Expert Cache is a per-card object: one `ExpertCache` per card, each with its own slot tensors and its own Promotion queue (CQ1 of that card). Each has its own write gate, and MOE pauses and resumes all of them: a MeshDevice of several cards still has one API mutex (§ 2).
 - **Split or replicate** (what multi-card work would do; v1 only avoids blocking it): the attention projections (`wq_b`, `wo_a`, `wo_b`), the Shared Experts and the head split by heads or columns (tensor parallel); norms, router, hyper-connection parameters, compressor and indexer weights replicate; the KV groups split by heads where the op allows (`sparse_sdpa` needs 32 heads per call, so 64 heads split at most 2 ways) or replicate; Routed Experts split by expert (each card's Expert Cache holds different experts).
+- **Per Model:** how each seam maps onto 2–4 cards for DeepSeek and Qwen (splits, replicas, where Recurrent State and KV live, per-card instances): `docs/MODELS.md` § 7.
 - **v1 must not hard-code:** a single `MeshDevice` shape (read it from the device), `ttnn::MeshDevice::get_device(0)`-style access, or a layer's slot tensors living on "the" device; `SlotTensors` belong to an `ExpertCache` instance.
 - **Three tiers** (§ 10). **Decision 21:** one `ExpertCache` per card, one `HostCache` and one `Reader` per host; the card index is the position in `Budgets.cards` and `Placement.cards`, and `Promotion.card` and `Eviction.card` name it; each drive's `Drive::card_links` flags the cards whose PCIe link it shares. Nothing else is built: `static`, `strata` and `tiered` refuse more than one card (`detail::place`), MOE builds one `ExpertCache` and routes no `Decisions` by card, ENGINE passes `reader.cards = {device.id}`, and the ledger counts one card's tt-metal sysmem page. No three-tier type or seam assumes one card: PLACEMENT-GUIDE's reading check found each of these to be a policy body, an instance count or a value passed in, and the hardware-defaults table's key (cores, cap) a later dimension, not a block. While Routed Experts split by expert, an expert is Hot on one card at most, so `LayerStep`'s tiers and the `Result`s need no card index. *Why:* the Host Cache and the reader serve the host's RAM and drives, which every card shares, and the Policy sees every card's budget, so a multi-card build adds instances, not types (`spec.md` § Targets and hardware). *Rejected:* a Host Cache per card (each card's Hot set would need its own RAM copies of the same experts).
 
@@ -1621,7 +1642,7 @@ int choose(std::span<const Candidate>, bool round_robin, Priority, std::uint64_t
 
 ### 10.5 Host-form seam and the row sum
 
-`ttiom::host::HostForm` (HOSTEXP), `include/ttiom/host/host_form.hpp`: where a run's Host Variants live and the CPU kernel over them.
+`ttiom::host::HostForm` (HOSTEXP), `include/ttiom/host/host_form.hpp`: where a run's Host Variants live and the CPU kernel over them. The forms a run may choose are the Model's (`docs/MODELS.md` § 6.4): DeepSeek's IQ2_XS and MXFP4, Qwen's MXFP4 and BFP8_b, each with its kernel sized by `MoeShape`.
 
 ```cpp
 namespace ttiom::host {
@@ -1765,7 +1786,7 @@ A **chunk step** is a step of more than 32 rows (DENSE's chunk shape, § 3.1); a
 
 ### 10.8 Host memory ledger
 
-MEM-LEDGER (`engine::MemoryLedger`, `src/engine/memory_ledger.{hpp,cpp}`) splits the cap once at startup, before the device opens, with the entries of `RSS-BASELINE/findings.md` § Ledger table. Its inputs are the cap, the config (R, S, C, `prefill.sweep_tokens`), the slot bytes per (layer, expert), the Host Form's scratch bytes and the reserve floor, all plain numbers: ENGINE takes them from the `HostForm` it made right after `ModelDir::open` (`slot_bytes`, `scratch_bytes`, § 10.5) and from the `Reader` (`lanes`), so MEM-LEDGER includes no HOSTEXP or READER header and needs neither (HOST-TIER § Split). It calls `placement::host_classes` (§ 10.2) for the classes. R = `prefill.chunk_tokens`, S = `sessions`, C = `context_length`; A = (S 1, C 131,072, R 2,048), B = (S 32, C 4,096, R 2,048); both at a 160 GiB cap, 171,798,691,840 B (the default while RLIMIT_MEMLOCK is 160 GiB and binds), IQ2_XS, no sweep.
+MEM-LEDGER (`engine::MemoryLedger`, `src/engine/memory_ledger.{hpp,cpp}`; its measured constants are the Model's `LedgerModel`, DeepSeek's below, `docs/MODELS.md` § 6.2) splits the cap once at startup, before the device opens, with the entries of `RSS-BASELINE/findings.md` § Ledger table. Its inputs are the cap, the config (R, S, C, `prefill.sweep_tokens`), the slot bytes per (layer, expert), the Host Form's scratch bytes and the reserve floor, all plain numbers: ENGINE takes them from the `HostForm` it made right after `ModelDir::open` (`slot_bytes`, `scratch_bytes`, § 10.5) and from the `Reader` (`lanes`), so MEM-LEDGER includes no HOSTEXP or READER header and needs neither (HOST-TIER § Split). It calls `placement::host_classes` (§ 10.2) for the classes. R = `prefill.chunk_tokens`, S = `sessions`, C = `context_length`; A = (S 1, C 131,072, R 2,048), B = (S 32, C 4,096, R 2,048); both at a 160 GiB cap, 171,798,691,840 B (the default while RLIMIT_MEMLOCK is 160 GiB and binds), IQ2_XS, no sweep.
 
 | Entry | Kind | Formula | A | B |
 |---|---|---|---|---|
@@ -1800,7 +1821,7 @@ MEM-LEDGER (`engine::MemoryLedger`, `src/engine/memory_ledger.{hpp,cpp}`) splits
 
 ### 10.9 Config keys
 
-Under § 1.1's owner-prefix rule; each key goes into `docs/engine.md` with its owner Issue. "Owner" is the component whose code parses it.
+Under § 1.1's owner-prefix rule; each key goes into `docs/engine.md` with its owner Issue. "Owner" is the component whose code parses it. Every key here is shared by the Models except `prefill.layer_skip`, DeepSeek's (`docs/MODELS.md` §§ 5, 6.9); the hardware table is chosen by (Model, cores, cap).
 
 | Key | Type, default | Owner (prefix) | Owner Issue |
 |---|---|---|---|
@@ -1845,6 +1866,122 @@ Under § 1.1's owner-prefix rule; each key goes into `docs/engine.md` with its o
 **Decision 19: hardware-dependent defaults come from one compiled-in table.** ENGINE's config (`src/engine/hardware_defaults.{hpp,cpp}`) holds rows keyed by (physical cores in the startup affinity mask, resolved cap); the row is the one with the largest measured core count ≤ the cores and, among its rows, the largest measured cap ≤ the cap (the smallest where none is: 8 cores, 128 GiB). A table value replaces only a built-in default: the file, `--set` and Reproducible Mode win over it, and the `config` event gives its source as `hardware`. Values are per Host Form. Every key FINAL-BENCH tunes uses it, `prefill.chunk_tokens` included, and the CPU lists of § 2 stay a rule over the topology (`../FINAL-BENCH/spec.md` § Hardware defaults; FINAL-BENCH builds and fills it). *Why:* one lookup at config resolution keeps every key's precedence as today, and the table is reviewable in one place. *Rejected:* per-key "auto" rules (each Issue would invent its own); a defaults file in the Model Directory (the defaults belong to the build, not to the model).
 
 **Decision 25: `prefill.sweep_tokens`, by default "auto": a 32,768-row sweep where some expert is Offline at open.** ENGINE resolves it at step `memory`: the ledger is split without the sweep's entries; if the Host Cache it leaves cannot hold every record of the Host Form, "auto" is 32,768 and the ledger is split again with them (it only shrinks the Host Cache, so experts stay Offline), else the key is `prefill.chunk_tokens`. In Reproducible Mode at `sessions` > 1 no sweep can run (§ 8.2.5), so "auto" is the chunk there too. A set int skips both splits, and its failure is the usual `startup_failed`; when the second split of "auto" fails, "auto" is the chunk with the first split, so a cap that starts without sweeps still starts. `resolve_sweep` (`src/engine/memory_ledger.cpp`) is the rule. The resolved value goes into the `memory_ledger` event, as `sweep_tokens`: that event is written at the step that resolves it, while the `config` event is written before the backend is built (`app/main.cpp`). A FINAL-BENCH hardware row may set an int for it (decision 19). At MXFP4 / 64 GB a 32,768-token prompt is then one sweep, for ≈ 230 slots (§ 4.4). *Why:* the sweep pays only where prefill reads the SSD; with every Host Variant resident it saves at most RAM reads of the same records and would cost the slots in every decode step. 32,768 is the Acceptance cell's prompt, and the device holds its store. The rule is a function of the configuration resolved before the device opens, like `prefill.stream_slots`' "auto", not a tuned hardware value, which decision 19 keeps in the table. *Rejected:* 32,768 for every configuration (an all-resident run would lose ≈ 230 slots for nothing); off by default (the MXFP4 / 64 GB cell would need a setting to gain); the whole `context_length` (131,072 rows would take ≈ 960 slots, more than the Expert Cache's 824); an int of rows that need not divide by R (the last chunk of every sweep would be short).
+
+## 11. Qwen4-35B-A3B
+
+Qwen4-35B-A3B ("Qwen") on the same card and host, through the seams of `docs/MODELS.md`: its per-layer data flow with a verdict per op (§ 11.1), its device memory budget (§ 11.2), its precision per tensor class (§ 11.3) and Reproducible Mode (§ 11.4). Every section not marked DeepSeek's applies to Qwen too. The design is `007-QWEN4-35B/DESIGN`'s; the Issues that build it are in that Epic's re-plan, the custom ops as `OP-<NAME>` Issues (§ 1.4). Facts are from `.cswd/issues/007-QWEN4-35B/research/` (`deepseek-qwen-overlap.md`, `model-files.md`, `ref-llamacpp-regen.md`, `ref-strata.md`) and, where references disagree, from HF's `modeling_qwen4_moe.py` (`007-QWEN4-35B/spec.md` § Weights).
+
+The Backbone: embedding [248,320, 2,048] (untied from the head); 40 layers, each an attention half and an FFN half around a residual of 4 streams × 2,048 (Gated Residual, GR); layers 3, 7, …, 39 (10) use QSA (sparse attention), the other 30 Gated DeltaNet (GDN, linear attention with a Recurrent State); every FFN half is MoE (256 Routed Experts, top-8, inter 512, plus a Shared Expert); one Engram block (Qwen's n-gram embedding, 16 heads × 128 over a 160,003,584-row table) before layer 1's attention read; native context 1,048,576 (partial RoPE on 64 of 256 dims, θ 10,000,000).
+
+### 11.1 Per-layer data flow
+
+The segment skeleton is § 1.5's: segment A_L holds layer L − 1's MoE combine and FFN GR write, at L = 1 the Engram block, then layer L's attention GR read, mixer (GDN or QSA), attention GR write, FFN GR read and router, up to the staging copy; readback L1 and `route_rows` on the host; segment B_L the Shared Expert and the Hot Experts; H the last combine, GR write, the final GR read and the head. So a decode step makes 81 replays and 41 readbacks, as DeepSeek's.
+
+**Verdict:** *reuse* (the op as is), *parameters* (an existing op or stage with other dims, constants or a new parameter), *new*. New work is a **composite** (TTNN and ttiom ops in a stage, no kernel of its own) or a **custom op** (`OP-<NAME>`, a device operation of § 1.4). R is the shape's rows (32 or the chunk).
+
+| # | Step | Op | Verdict | New work |
+|---|---|---|---|---|
+| 1 | Embedding | CPU gather from the bf16 table in RAM (E0), tilized at the head of A_0, copied into the 4 streams `[R, 4·2,048]` fp32 | parameters (width) | — |
+| 2 | Engram rows (L = 1) | host: Qwen's `HashPolicy` (raw ids, bigram heads 0–7, trigram 8–15, EOS cut at 248044), `Lookup`, `RowReader` (16 rows of 128 values per token), dequantized to bf16; `EngramHook::upload` | parameters (`docs/MODELS.md` § 6.12) | — |
+| 3 | Engram key and value | `key_proj` [8,192 ← 2,048] (one key per stream), `value_proj` [2,048 ← 2,048]: `ttnn::matmul` | reuse | — |
+| 4 | Engram gate | per stream zero-centred RMSNorm of key and residual (`block_norm`, group 2,048), dot / √2,048, signed square root, sigmoid, × value | new | composite on `OP-BLOCK-NORM-GROUPS`, `ttnn` eltwise and reductions |
+| 5 | Engram conv term | zero-centred RMSNorm of the gated value, depthwise conv over 8,192 channels, kernel 4, dilation 3, over a 9-position history, SiLU, `res += gated + conv`; history rows written per row | new | composite (`ttnn` slices and multiply-adds over the history tensor; `ttiom::ops::write_rows` for the history) |
+| 6 | GR read: norm | per-stream zero-centred RMSNorm, one statistic per 2,048 of the 8,192, weight 1 + w in fp32 | parameters | `OP-BLOCK-NORM-GROUPS`: `block_norm` with a group width and a zero-centred weight |
+| 7 | GR read: gate | `down_inject` [256 + inject ← 8,192] (inject columns at pitch 32), SiLU(· / 4), `up` [8,192 ← 256], sigmoid: `ttnn::matmul` and eltwise | new | composite |
+| 8 | GR read: mix | Σ_s 0.25 · g_s ⊙ xn_s → `[R, 2,048]`: `ttiom::ops::hc_pre` with a constant pre-mix of 0.25 | reuse | — |
+| 9 | GDN in-projections | `in_proj_qkv` [8,192 ← 2,048], `in_proj_z` [4,096 ← 2,048], `in_proj_a`, `in_proj_b` [32 ← 2,048]: `ttnn::matmul` | reuse | — |
+| 10 | GDN conv | causal depthwise conv, kernel 4, over the 8,192 q ‖ k ‖ v channels, SiLU; 3-position history per Session | prefill: parameters; 32-row shape: new | prefill: `ttnn::experimental::kda::qkv_causal_conv1d_silu_with_carry` if its bf16 history meets CEILING's bound (else `OP-GDN-STEP`'s conv); 32-row shape: inside `OP-GDN-STEP` |
+| 11 | GDN gates | g = −exp(A_log) · softplus(a + dt_bias), β = sigmoid(b), fp32 | new | composite (`ttnn` eltwise) |
+| 12 | GDN recurrence, prefill | L2-normalized q, k (16 heads × 128), v (32 heads × 128, value head h reading q/k head h/2, HF's `repeat_interleave`); `ttnn::transformer::chunk_gated_delta_rule`, chunk 32, fp32 state, initial and final state; rows past the valid ones with β = 0, g = 0 | parameters | — |
+| 13 | GDN recurrence, 32-row shape | per part (the rows of one Session: a decode row or a Score Window of ≤ 16 rows) its Session's conv history and Recurrent State, conv, L2 norm, the delta rule row by row, the outputs | new | `OP-GDN-STEP`, on TTNN's `fused_recurrent_gated_delta_rule` kernels (one core per value head, fp32) with a per-part state table; why not the TTNN op as is: it runs one sequence per call, and a 32-row step holds parts of up to 32 Sessions (§ 8.2) |
+| 14 | GDN output | RMSNorm · w ⊙ sigmoid(z) per 128-wide head: `ttnn::experimental::kda::sigmoid_gated_rms_norm`; `out_proj` [2,048 ← 4,096] | reuse | — |
+| 15 | QSA projections | `q_proj` [8,192 ← 2,048] (per head q 256 ‖ gate 256, 16 heads), `k_proj`, `v_proj` [512 ← 2,048] (2 KV heads × 256): `ttnn::matmul` | reuse | — |
+| 16 | QSA q/k norm | zero-centred RMSNorm per 256-wide head | parameters | `OP-BLOCK-NORM-GROUPS` (group 256) |
+| 17 | QSA RoPE | the first 64 of 256 dims, θ 10⁷, no YaRN: `attn::rope` (`rotary_embedding_llama`) with a new `RopeKind`, on the last 64 dims in adjacent pairs after the converter's per-head permutation (`docs/MODELS.md` § 6.4); no inverse RoPE | parameters | — |
+| 18 | K/V writes | K and V rows BFP8_b into the Session's KV: `ttnn::experimental::paged_update_cache` (32-row shape), `paged_fill_cache` (prefill) | parameters | — |
+| 19 | Indexer q and raw key | `index_qk_proj` [640 ← 2,048] (4 q heads × 128 + one key × 128); q: zero-centred RMSNorm per head, RoPE at the row's position | parameters | `OP-BLOCK-NORM-GROUPS` (group 128), `attn::rope` |
+| 20 | Indexer key pooling | per completed 4-position block: mean of the 4 raw keys, zero-centred RMSNorm, RoPE at the block's first position; the unfinished block's raw keys (≤ 3) in the Session's tail | new | composite (`ttnn` slices, mean, `block_norm`, `attn::rope`; `write_rows` for pooled keys and the tail) |
+| 21 | Indexer scores | Σ_{h<4} relu(q_h · k_b) / √128 over the pooled keys, block b visible iff b < (p + 1) / 4: `indexer_score_dsa` with H 4, ratio 4, constant weights 1/√128 | parameters | — |
+| 22 | Block choice | top min(512, blocks) by score, ties to the lower block id: `topk_large_indices` | reuse (tie order checked by `QWEN-STACK/QSA`) | — |
+| 23 | Index list | block ids → token ids 4b … 4b + 3, plus the row's unfinished block (0–3 positions), sentinels after | new | `OP-QSA-INDEX-LIST` (a dataflow op modelled on `index_list`) |
+| 24 | QSA attention | GQA, 16 q heads over 2 KV heads, d 256, separate K and V gathered by the list from BFP8_b KV, scale 1/16, no sink | new | `OP-QSA-ATTENTION`, built on `sparse_sdpa`'s kernels. Rejected: `sparse_sdpa` through a layout adapter (rows [V ‖ K], q′ = [0 ‖ q], 8 → 32 padded heads), which reads bf16 KV only (twice the KV bytes), pads heads 4× and doubles the dot's K width; `sparse_sdpa_msa` (blocks a multiple of 32, Qwen's are 4) |
+| 25 | Output gate and projection | out ⊙ sigmoid(gate) per element; `o_proj` [2,048 ← 4,096] | reuse | — |
+| 26 | GR write | post = 2 · sigmoid(inject / 4) at pitch 32 (from step 7's matmul), `res_s += post_s · y`: `ttiom::ops::hc_post` with comb the constant identity | reuse | — |
+| 27 | Router | `gate` [256 ← 2,048] bf16 logits, fp32 softmax into the staging `x ‖ 256`; readback L1; host `route_rows` with bias 0, scale 1, k 8 (top-8 by probability, ties to the lower id, renormalized) | parameters | Qwen's `RouterStage` (composite) |
+| 28 | Shared Expert | `gate_up` [1,024 ← 2,048], SiLU · up, `down` [2,048 ← 512], × sigmoid(`shared_expert_gate` · x), a scalar per row | parameters | Qwen's Shared Expert stage (composite) |
+| 29 | Hot Experts (MXFP4) | `HotExpertFfn` on `ttiom::ops::mxfp4_matmul` (any K % 64, N % 32) with `MoeShape` (dim 2,048, inter 512, k 8, no clamp, no FP8 rounding) | parameters | — |
+| 30 | Hot Experts (BFP8_b, the 8-bit run) | gate, up, down over BFP8_b slot pages chosen by the device pick tables | new | `OP-BFP8-SLOT-MATMUL`, `mxfp4_matmul`'s slot and pick-table dataflow with a BFP8_b unpack (no MXFP4 decode) |
+| 31 | Cold Experts | the MXFP4 Host Form's kernel with `MoeShape`'s dims; the BFP8_b Host Form's CPU kernel (new, `QWEN-RUNS/8BIT`) | parameters | — |
+| 32 | Combine | `MoeHook::combine` (Cold ascending id, Hot slot order), then Shared + routed | reuse | — |
+| 33 | Final mix | a GR read without inject (steps 6–8) | parameters | — |
+| 34 | Head | `lm_head` [248,320 ← 2,048], DRAM-sharded in chunk tensors as DeepSeek's head; logits fp32 | parameters (vocab, chunks) | — |
+| 35 | Sampling | the host sampler, with presence and frequency penalties (`docs/MODELS.md` § 6.10) | parameters | — |
+
+The custom ops, each an Issue of its own: `OP-GDN-STEP` (on `fused_recurrent_gated_delta_rule`'s kernels), `OP-QSA-ATTENTION` (on `sparse_sdpa`'s), `OP-QSA-INDEX-LIST` (on `index_list`'s), `OP-BLOCK-NORM-GROUPS` (extends `ttiom::ops::block_norm`), `OP-BFP8-SLOT-MATMUL` (on `mxfp4_matmul`'s). DeepSeek's `rounding`, `hc_mixes`, `split_sinkhorn`, `index_candidates` and `index_list` are not called.
+
+- **Per-Session state** (`docs/MODELS.md` § 6.5): QSA K/V and pooled index keys per position; per Session the Recurrent State (30 × 32 × 128 × 128 fp32), the GDN conv history (30 × 3 × 8,192), the index-key tails (10 × 3 × 128), the Engram conv history (9 × 8,192) and, on the host, the 2-id hash history.
+- **Step tables** (P): positions, per-row QSA valid lengths and tail lengths, `OP-GDN-STEP`'s part table (Session, first row, rows), the history slots of steps 5, 10 and 20.
+- **Engram position:** before layer index 1's attention read, as HF's `layer_idx + 1 in ple_layer_ids` with `ple_layer_ids` [2] 1-based.
+
+### 11.2 Device memory budget
+
+*Estimates*, at one Session, from parameter counts (`research/model-files.md` §§ 3–4) and § 4's measured DeepSeek items; `QWEN-STACK/ASSEMBLY` replaces them with measured numbers.
+
+| Item | Bytes | Notes |
+|---|---|---|
+| **Usable for buffers** | **34,010,958,848** | § 4.2 |
+| Dense weights | ≈ 2,600,000,000 | 2.32 B non-expert parameters, the embedding excluded (CPU); 2-D weights BFP8_b (1.0625 B a value), router, gates, norms bf16 |
+| Activations and scratch, both shapes | ≈ 1,000,000,000 | scaled from § 4.2's 1.79 GB at width 5,120; includes the Hot Expert scan outputs (256 slots × 360,448 B at most) |
+| Reserve | 629,145,600 | `cache.reserve_mib` 600 |
+| Session state, fixed | 66,173,952 | § 11.1; `docs/MODELS.md` § 6.6 |
+| RoPE tables | 256 B × C | cos and sin `[C, 64]` bf16, one θ |
+| KV per position | 11,220 B × C (BFP8_b); 21,120 B × C (bf16) | 10 layers × (K and V 2 × 256 × 2 + pooled keys 128 / 4) values: 10,880 + 340 B at 1.0625 B a value; 20,480 + 640 B in bf16 |
+| **Expert Cache** | the rest | |
+
+One Routed Expert's Device Variant: MXFP4 1,671,168 B (1,536 pages of 1,088 B), 17.11 GB for all 10,240; BFP8_b 3,342,336 B, 34.23 GB for all. "Held" is the Expert Cache's bytes ÷ the Device Variant's, capped at 10,240 (slot granularity per layer, § 5.1, ignored).
+
+| `context_length` C | KV form | KV | Expert Cache | MXFP4 experts held | BFP8_b experts held |
+|---|---|---|---|---|---|
+| 131,072 (128k) | BFP8_b | 1.47 GB | 28.21 GB | all 10,240 (11.10 GB spare) | 8,440 (82%) |
+| | bf16 | 2.77 GB | 26.91 GB | all (9.80 GB spare) | 8,052 (79%) |
+| 262,144 (256k) | BFP8_b | 2.94 GB | 26.71 GB | all (9.59 GB spare) | 7,990 (78%) |
+| | bf16 | 5.54 GB | 24.11 GB | all (7.00 GB spare) | 7,214 (70%) |
+| 524,288 (512k) | BFP8_b | 5.88 GB | 23.70 GB | all (6.59 GB spare) | 7,090 (69%) |
+| | bf16 | 11.07 GB | 18.51 GB | all (1.40 GB spare) | 5,537 (54%) |
+| 1,048,576 (1M) | BFP8_b | 11.77 GB | 17.68 GB | all (0.57 GB spare) | 5,290 (52%) |
+| | bf16 | 22.15 GB | 7.30 GB | 4,368 (43%) | 2,184 (21%) |
+
+- At MXFP4 every Routed Expert is Hot up to 1M with BFP8_b KV; the Placement Policy places all of them and the Cold Expert pool idles (`docs/MODELS.md` § 6.11, R5). At 1M the margin (0.57 GB) is inside the estimate's error: `QWEN-RUNS/LONG-CONTEXT` measures it.
+- In the 8-bit run, and at 1M with bf16 KV, experts are Cold or Offline, through the same tiers as DeepSeek's.
+- Each further Session costs 66.2 MB + 11,220 B × C (BFP8_b KV); `sessions` 4 at 256k take 12.0 GB.
+
+### 11.3 Precision
+
+Each tensor class's precision is a parameter, so CEILING's fp32 parts (`007-QWEN4-35B/CEILING`) switch without a seam change: the Device Pack names each tensor's dtype (the converter's choice per class, `docs/MODELS.md` § 6.4), and the computed precision is a construction parameter of Qwen's stages, from `qwen4.fp32` (`docs/MODELS.md` § 6.9), fixed before the traces are captured.
+
+| Tensor class | Start | Parameter |
+|---|---|---|
+| Routed Experts | MXFP4 Coded Form, quantized from bf16 (QUANT-METHODS' method) | `host.form` `mxfp4` or `bfp8_b` (device and host) |
+| 2-D dense weights (QSA q/k/v/o, indexer qk, GDN projections, Shared Expert, GR down/up/inject, Engram key/value, head) | BFP8_b | the Device Pack's dtype per class (QUANT-FORMATS) |
+| Embedding | bf16, in host RAM | — |
+| Router gate, `shared_expert_gate`, norms (1 + w computed in fp32), `A_log`, `dt_bias`, conv weights | bf16 | the Device Pack's dtype |
+| Engram table rows | the 8-bit row format of QUANT-FORMATS, dequantized to bf16 on the host | the Engram File's row format |
+| Residual streams | fp32 | — |
+| GR read/write math, QSA attention, indexer scores, router logits | bf16 activations, fp32 accumulation | `qwen4.fp32` ∋ `hc`, `qsa`, `indexer`, `router`: fp32 activations and HiFi4 |
+| GDN gates, recurrence, Recurrent State | fp32, HiFi4 | — |
+| GDN conv history, Engram conv history, index-key tails | fp32 | — |
+| QSA K/V, pooled index keys | BFP8_b | `qwen4.kv_format` `bfp8_b` or `bf16` |
+
+### 11.4 Reproducible Mode and row independence
+
+R6 of `docs/MODELS.md`: a Reproducible run repeats exactly. What that takes for Qwen, beyond the shared rules (static placement, greedy sampling, the fixed combine order of § 3.4, Cold sums in ascending id):
+
+- **Placement:** with `moe.reproducible_tier` `frozen` two runs of one configuration repeat; with `host` every pick runs on the Cold Expert pool, so runs with different Expert Cache sizes give identical output too (`docs/MODELS.md` § 6.11 item 6; tested by `QWEN-RUNS/REPRO`). No bit-exactness between the device's and the CPU's expert kernels is assumed.
+
+- **GDN:** `OP-GDN-STEP` runs each part's rows in order with fixed reductions; the prefill's `chunk_gated_delta_rule` runs a program config whose reductions have a fixed order (`QWEN-STACK/GDN` chooses it, the `phased` config being the bit-exact reference).
+- **Calls:** with the Prompt Cache off (Reproducible Mode's default) a request's chunk boundaries depend only on the request and the configuration; with `prompt_cache.reproducible`, `docs/MODELS.md` § 6.6.
+- **Ties:** top-512 blocks and top-8 experts to the lower id.
+- **Row independence** (§ 8.2.7; this replaces its rule 4 for Qwen): every row of a 32-row step depends only on its own Session's state and rows. `OP-GDN-STEP`'s parts read and write only their Session's state; QSA's lists hold only the row's Session's positions; matmuls and norms are row-wise. Padded rows leave every state unchanged.
 
 ## Experiments
 

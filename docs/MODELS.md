@@ -1,0 +1,631 @@
+# Models
+
+ttiom runs two Models, DeepSeek-V4.1-Flash ("DeepSeek") and Qwen4-35B-A3B ("Qwen"), with one `build/ttiom` binary: an engine process reads which Model its Model Directory holds and builds that Model's parts behind shared interfaces (`docs/adr/007-qwen4-35b.md`, "One engine binary runs every Model, chosen at runtime"). This document is the design of those seams: what a Model provides (§ 1), the rules every seam keeps (§ 2), which parts are shared and where each lives (§ 3), how to add a Model (§ 4), which engine feature works for which Model (§ 5), one section per seam (§ 6), and what the seams leave room for: two to four cards (§ 7), vision (§ 8) and MTP / a Drafter (§ 9). Qwen's per-layer data flow, device memory budget and precision are in `docs/architecture.md` § 11; DeepSeek's are the rest of that document. Decisions are in `docs/adr/007-qwen4-35b.md`.
+
+The seams are designed here; DeepSeek moves onto them and Qwen is built on them in later Issues of `007-QWEN4-35B` (its re-plan). Where a seam's code does not exist yet, its section says which Issue builds it, and "Docs later" names the document each later change lands in.
+
+## 1. What a Model provides
+
+A Model is a set of adapters, each the implementation of one shared interface. The engine holds one Model per process; the server holds the chat format of the engine's Model.
+
+| Part | Shared interface | DeepSeek's | Qwen's | Seam |
+|---|---|---|---|---|
+| Identity and description | `engine::Model` (id, served name, key ownership, limits, hardware column, factories) | `models::deepseek::model()` | `models::qwen4::model()` | § 6.1 |
+| Layer recipe | `dense::LayerRecipe`, `LayerProgram` over the shared `dense::LayerStack` Runtime | mHC, MLA-like sparse attention with window ring, compressor, indexer, Engram add | GR read/write, Gated DeltaNet, QSA, Engram add with conv | §§ 6.2, 6.3 |
+| Session state | `dense::SessionState` (reset, KV I/O) | KV Groups, window rings, compressor state, index keys | QSA KV, pooled index keys, index-key tails, Recurrent State, conv states | § 6.5 |
+| Prompt Cache layout | `engine::KvPolicy` | format 1 (§ 8.2.10 of `docs/architecture.md`) | format 2 (BFP8_b KV) or 3 (bf16 KV) (§ 6.6) | § 6.6 |
+| Hyperparameters | parsed by the recipe from the Device Pack | `ModelArgs` from `config.inference` | `Qwen4Args` from `config.hf` | § 6.4 |
+| Codec and end tokens | `engine::Codec` (`TokenizerCodec`), `Model::end_ids` | tokenizer in ISTA shard 1; ends {1} | tokenizer keys in the Device Pack; ends {248046, 248044} | § 6.7 |
+| Chat format | `chat::ChatFormat` | DSML, effort lines | ChatML, `<tool_call>` XML, effort system line | § 6.8 |
+| Converter rules | `ttiom.convert` `ModelRules` | `ttiom.deepseek.convert` | `ttiom.qwen4.convert` | § 6.4 |
+| MoE shape | `moe::MoeShape` | dim 5,120, inter 2,304, k 6, 384 experts, clamp ±10, FP8 activation rounding | dim 2,048, inter 512, k 8, 256 experts, no clamp, no rounding | §§ 6.3, 6.11 |
+| Router score function | `dense::RouterStage` (per Model) over the shared `route_rows` | `sqrt(softplus(x·W))`, bias, ×1.5 | softmax, no bias, ×1 | § 6.3 |
+| Engram hashing and rows | `engram::HashPolicy`, `engram::RowFormat` | token map, 2–4-grams, 2 tables, 3-id history | raw ids, 2–3-grams, 1 table, EOS cut, 2-id history | § 6.12 |
+| Usage Profile | the existing file format | shipped from DeepSeek's Calibration Set | shipped from Qwen's Calibration Set | § 6.11 |
+| Perf layout | `perf::Breakdown` sized by `RecipeShape::moe.layers` | 40 layers, 81 segments | 40 layers, 81 segments | § 6.13 |
+| Eval and golden data | `ttiom-eval`'s Model data; `docs/REFDATA.md`'s layout | `data/teacher/set.ids.json`, `refdata/` | `data/teacher/qwen4.ids.json`, `refdata-qwen4/` | § 6.14 |
+| Memory ledger constants | `engine::LedgerModel` | today's measured constants | measured by Qwen's tuning Issue | § 6.2 |
+
+## 2. Rules
+
+Each rule is stated once here; the seams of § 6 cite it.
+
+- **R1 Per-Model directories, no per-Model branch.** Each Model's code lives in its own directories (§ 3), behind the interfaces of § 1. A shared function never tests which Model runs (`if (qwen)`, a switch on the Model id or served name, a flag that stands for "this is Model X"): what differs is a virtual call on the Model's adapter or a value the adapter returns. A value of the Model's description that names the math or a capability (a clamp limit, an activation rounding, a layer-skip tail, 0 for none) is such a value, and shared code may act on it. A Model-keyed data table (the hardware defaults, key ownership) is data, not a branch. Code is shared where sharing removes real complexity (the deletion test: the step loop and its traces, placement, the Prompt Cache store), and a shared mechanism is never copied into a Model. Below that line readability wins over reuse: a Model's own code is written for that Model, in the order its math reads, and may repeat a few lines of another Model's rather than bend a shared abstraction to fit both (§ 6.3, item 9). Checked in review (`docs/REVIEW.md` § Inference engine).
+- **R2 Per-Model keys.** A config key that only one Model uses is that Model's (`docs/engine.md` names the owner) and is a config error when set under another Model. A shared key whose valid values differ by Model (`host.form`, `context_length`'s maximum) takes its range from the Model (§ 6.9).
+- **R3 Hardware defaults by Model.** The hardware defaults table has a Model column: a row is chosen by (Model, cores, cap) (§ 6.9).
+- **R4 Every DeepSeek feature classified.** Every engine feature built for DeepSeek is shared (generalized: it works for every Model through the seams) or per-Model (§ 5). A per-Model feature a Model lacks is a config error under it, never a silent no-op. Nothing is ported to Qwen beyond the Epic's Acceptance Criteria.
+- **R5 Generalized placement.** Expert placement is the existing mechanism (Expert Cache, Host Cache, Offline Experts, Placement Policy, Usage Profile) for every Model, with no special case for "every Routed Expert fits": the Policy then keeps all Hot and the Cold Expert pool idles (§ 6.11).
+- **R6 Reproducible Mode for every Model.** A run in Reproducible Mode repeats exactly for Qwen as for DeepSeek: placement is frozen (`static`), the calls a request's rows take depend only on the request and the configuration, and every reduction and tie has a fixed order (§ 6.6, § 6.10, `docs/architecture.md` § 11.4). Output independent of the placement (the Expert Cache's size) needs every pick on one path in one order, since the device's and the CPU's expert kernels accumulate differently: the shared key `moe.reproducible_tier` `host` runs every pick on the CPU in Reproducible Mode (§ 6.11, item 6).
+- **R7 Shared penalties.** Presence and frequency penalties are shared sampler features (protocol, engine sampler, server) for every Model; `logit_bias` stays ignored (§ 6.10).
+- **R8 End-token set.** A Model has a set of end tokens, not one EOS; everything that knew "the EOS" works on the set (§ 6.7).
+
+## 3. Shared and per-Model parts
+
+Model identifiers are `deepseek` and `qwen4` (the `ttiom.qwen4` package and the pre-tokenizer `qwen4` of `007-QWEN4-35B/TOKENIZER` use the same). Per-Model code goes into a `<model>/` directory of the library that uses it, so the library boundaries of `AGENTS.md` § Layout hold: `ttiom_chat` links no engine library, and `ttiom_placement`, `ttiom_prompt_cache`, `ttiom_grammar` and `ttiom_protocol` have no per-Model code at all.
+
+| Part | Shared or per-Model | Directory |
+|---|---|---|
+| Engine loop, scheduler, config registry, Prompt Cache's engine side, `DeviceBackend`, `FakeBackend`, `engine::Model` and its registry | shared | `src/engine/`, `include/ttiom/engine/`; the registry `src/models/registry.cpp` |
+| A Model's engine adapters: `Model`, `LayerRecipe`, stages, `SessionState`, `KvPolicy`, hyperparameters, Engram `HashPolicy` and `RowFormat`, ledger constants | per-Model | `src/models/<model>/` (namespace `ttiom::models::<model>`): `model.cpp`, `dense/` (recipe, stages, state, KV I/O), `engram/` |
+| Shared Runtime of the layer stack: traces, shapes, buffers mechanism, run and sweep loops, hook-phase order, head and sampling mechanism, `dram_sharded` mechanism, `Weights` by name, points | shared | `src/dense/`, `include/ttiom/dense/` |
+| MoE: `MoeStep`, `HotExpertFfn`, Expert Cache, Host Cache, Host Forms and kernels, reader, `route_rows` | shared, sized by `MoeShape` | `src/moe/`, `src/devexp/`, `src/cache/`, `src/hostcache/`, `src/host/`, `src/reader/`, `src/dense/routing.*` |
+| Placement Policy, Usage Profile, routing trace | shared | `src/placement/` (`ttiom_placement`) |
+| Engram host machinery: `Lookup`, `RowReader`, `SessionHashers`, the hook's host phases | shared, with a per-Model `HashPolicy` and `RowFormat` | `src/engram/` |
+| Device ops | shared: every op has a Model-free contract | `src/ops/<name>/` |
+| Tokenizer (BPE core, unicode tables, pre-tokenizers chosen by `tokenizer.ggml.pre`) | shared | `src/tokenizer/` |
+| Loader: GGUF reader, pack readers, `ModelDir` checks | shared, with the Model's file set | `src/loader/` |
+| Prompt Cache store, grammar, protocol | shared (no per-Model code) | `src/prompt_cache/`, `src/grammar/`, `src/protocol/` |
+| Chat: `Chat`, `Rendered`, `OutputEvent`, `PartsBuilder`, `Recorder`, JSON-Schema grammar, cause classification's generic rules, `chat::ChatFormat` and its registry | shared | `src/chat/`, `include/ttiom/chat/` |
+| A Model's chat format: template, output parser, calls grammar, cause rules, effort and sampling defaults, tool texts | per-Model | `src/chat/<model>/` (namespace `ttiom::chat::<model>`) |
+| Server | shared (no per-Model code) | `src/server/` |
+| Converter: GGUF writer, pack writers, journal, checksums, manifest, verify, tile layout, Coded page encoder, RTN codecs | shared | `python/src/ttiom/convert/` |
+| A Model's converter rules, hyperparameter keys, tokenizer and Engram sources, expert quantization choice | per-Model | `python/src/ttiom/<model>/convert/`; Qwen's tokenizer builder stays `ttiom.convert.qwen4_tokenizer` (TOKENIZER's interface) |
+| Python per-Model support: tokenizer and encoder (Qwen: `ttiom.qwen4.tokenizer()`, `encoder()`), chat oracles' references | per-Model | `python/src/ttiom/<model>/`; DeepSeek's existing `ttiom.ref` (REF, DeepSeek's model port) and `ttiom.client.encoding` stay where they are, documented as DeepSeek's |
+| Quality metrics, rows, `ttiom-eval`, client | shared, given the Model's data | `python/src/ttiom/{quality,eval,client}/` |
+| Teacher and golden tools | per-Model | `tools/golden/` (DeepSeek), `tools/qwen4-teacher/` (Qwen, `007-QWEN4-35B/TEACHER`) |
+| Tests | per-Model tests beside their code's Model; shared tests stay | `test/models/<model>/`, `test/chat/<model>/`, `test/data/<model>/`; per-Model test support `test/support/<model>/` |
+| Data | per-Model | `$TTIOM_DATA_DIR/refdata/`, `teacher/` (DeepSeek); `refdata-qwen4/`, `teacher-qwen4/`, `calibration-qwen4/` (Qwen) |
+
+DeepSeek's code moves into these directories as part of the refactor Issues that put it on each seam (the `SEAMS` group of the re-plan); its tests move with it.
+
+## 4. Adding a Model
+
+1. **Identity** (§ 6.1): add `src/models/<model>/model.cpp` implementing `engine::Model` (id, served name, manifest names, end tokens, owned keys, limits, ledger constants, factories) and its entry in `src/models/registry.cpp`; give the converter the manifest name. Docs: this file's § 1 and § 5, `docs/engine.md` (keys, hardware rows).
+2. **Converter** (§ 6.4): `python/src/ttiom/<model>/convert/` with the `ModelRules` (tensor classes, formats, stored transforms, hyperparameter key, tokenizer and Engram sources). Docs: `docs/formats.md` (the Model Directory's files for the Model).
+3. **Codec** (§ 6.7): the tokenizer keys the converter writes and, when the pre-tokenizer is new, its split and `join_start` in `src/tokenizer/`. Docs: `docs/formats.md` § Model Directory.
+4. **Layer recipe and Session state** (§§ 6.3, 6.5): `src/models/<model>/dense/`; each new device op an `OP-<NAME>` Issue (`AGENTS.md` § Planning). Docs: `docs/architecture.md` (a section for the Model).
+5. **Prompt Cache layout** (§ 6.6): the Model's `KvPolicy` and its Restore Point contents. Docs: `docs/PROMPT-CACHE.md` (sizes).
+6. **MoE shape, placement** (§ 6.11): `MoeShape` values; a shipped Usage Profile from the Model's Calibration Set. Docs: `docs/EXPERT-PLACEMENT.md`.
+7. **Engram** (§ 6.12), when the Model has one: `HashPolicy`, `RowFormat`, the device term as a recipe stage.
+8. **Chat format** (§ 6.8): `src/chat/<model>/`, oracles in `test/chat/<model>/`. Docs: `docs/SERVER.md` (effort, sampling defaults, client configs).
+9. **Eval and golden data** (§ 6.14): Teacher rows, ids files, golden data in `docs/REFDATA.md`'s layout. Docs: `docs/REFDATA.md`, `docs/BENCHMARKS.md`.
+10. **Feature table** (§ 5): classify every feature for the new Model; its per-Model keys under R2.
+
+## 5. Feature table
+
+Every key of `docs/engine.md` § Configuration keys (by key or key group), every engine feature of `GLOSSARY.md` §§ Running a step, Experts, Host Cache and reads, Prompt Cache, the `rounding` op and the prefill layer skip. **Class:** shared (generalized) or per-Model. **Qwen:** works; config error; or later, with the item of the re-plan (`proposed-order.md` of `007-QWEN4-35B/DESIGN`) that makes it work. "Doc" is where the change for Qwen lands.
+
+| Key or feature | Class | DeepSeek | Qwen | Doc |
+|---|---|---|---|---|
+| `model_dir` | shared | works | works: the Model comes from its manifest (§ 6.1) | `docs/engine.md` |
+| `context_length` | shared, range from the Model | 1–131,072 | 1–1,048,576; later: `QWEN-RUNS/LONG-CONTEXT` for > 128k | `docs/engine.md` |
+| `sessions` | shared | 1–32 | 1–32, KV per Session § 6.5; later: `QWEN-STACK/ASSEMBLY` | `docs/engine.md` |
+| `reproducible` | shared | works | later: `QWEN-STACK/ASSEMBLY` (R6) | `docs/engine.md` |
+| new `moe.reproducible_tier` (`frozen`, `host`) | shared | works (`frozen` default: today's behaviour) | later: `QWEN-RUNS/REPRO`; `host` gives output independent of the Expert Cache's size (§ 6.11 item 6) | `docs/engine.md` |
+| `step_timeout_ms`, `input.max_line_bytes` | shared | works | works | — |
+| `device.id`, `device.trace_region_mib` | shared | works | works (region sized for Qwen's traces in `QWEN-STACK/ASSEMBLY`) | `docs/engine.md` |
+| `prefill.chunk_tokens`, `prefill.shared_chunk_tokens` | shared, granule from the recipe | multiple of 32, of 256 above 256 | the same granule unless `OP-QSA-ATTENTION` needs another | `docs/engine.md` |
+| `prefill.sweep_tokens` (Prefill Sweep) | shared (generalized) | works | works: a sweep runs each layer's chunks in order, so the Recurrent State and KV of layer L flow from chunk c − 1 to c (§ 6.3); later: `QWEN-STACK/ASSEMBLY` | `docs/architecture.md` § 11 |
+| `prefill.layer_skip` (prefill layer skip) | per-Model: DeepSeek's (its ratio-1 KV source, `docs/architecture.md` § 8.2.10 rule 5) | works | config error: every Qwen layer's state is needed for later rows | `docs/engine.md` |
+| `threads.step_cpu`, `threads.aux_cpus` | shared | works | works | — |
+| `host.cpus`, `host.spin_us`, `host.decode_spin_us` | shared | works | works | — |
+| `host.form` (Host Form) | shared, values from the Model | `iq2_xs`, `mxfp4` | `mxfp4`, `bfp8_b` (the run's expert form on both sides, § 6.4); `iq2_xs` a config error; `bfp8_b`: later `QWEN-RUNS/8BIT` | `docs/engine.md`, `docs/EXPERT-PLACEMENT.md` |
+| `engram.decode_readers`, `engram.batch_readers`, `engram.cpus` (Engram) | shared (generalized host machinery) | works | later: `QWEN-STACK/ENGRAM` | `docs/engine.md` |
+| `memory.cap_mib`, `memory.lock_host_variants` (Host Memory Cap, Memory Ledger) | shared, ledger constants from the Model | works | later: `QWEN-RUNS/PLACEMENT` measures Qwen's constants | `docs/architecture.md` § 10.8 |
+| `prefill.stream_slots` (Stream Slot, Chunk Step) | shared | works | works | — |
+| `moe.host_fill` (Fill) | shared | works | works | — |
+| `moe.skip.*` (eight keys) | shared, bounds from `MoeShape` (`min_keep` 1 … k, `substitute_top` k + 1 … experts, `layer_thresholds` 0 … layers − 1) | works | works once `SEAMS/MOE-SHAPE` takes the bounds from the Model | `docs/engine.md` |
+| `cache.budget_mib`, `cache.reserve_mib`, `cache.verify_checksums`, `cache.write_kib` (Expert Cache) | shared | works | works; the reserve rule measured for Qwen in `QWEN-STACK/ASSEMBLY` | `docs/engine.md` |
+| `reader.*` (six keys: `cpus`, `depth`, `part_kib`, `engram_drive_depth`, `replica_dirs`, `replica_choice`) | shared | works | works (Replicas of Qwen's Coded Packs) | — |
+| `placement.policy`, `placement.strata.*`, `placement.tiered.*` (Placement Policy, Promotion, Eviction, Commit, Swap Tick) | shared | works | works; Qwen's defaults tuned in `QWEN-RUNS/PLACEMENT` | `docs/EXPERT-PLACEMENT.md` |
+| `placement.profile.*`, `placement.trace` (Usage Profile, routing trace) | shared format, per-Model shipped data | works | later: `QWEN-RUNS/USAGE-PROFILE` ships Qwen's | `docs/formats.md` |
+| `log.level` | shared | works | works | — |
+| `perf.breakdown`, `perf.sync_segments`, `perf.layer_events` | shared, layout from the recipe (§ 6.13) | works | works once `SEAMS/LAYER-RECIPE` sizes the arrays from the recipe | `docs/PERF.md` |
+| `prompt_cache.*` (13 keys: `device.sessions`, `host.mib`, `ttl`, `orphan_ttl`, `min_tokens`, `log.break_tokens`, `log.dir`, `salt`, `reproducible`, `ssd.dirs`, `ssd.fsync`, `ssd.write_mib_s`, `ssd.persist`) (Prompt Cache, Cache Entry, Tier, Cache Group) | shared store and engine side, layout per Model (§ 6.6) | works | later: `QWEN-STACK/KV-POLICY` | `docs/PROMPT-CACHE.md` |
+| Cache Block | shared name, contents per Model | KV source rows, 1,638,400 B / 512 positions | QSA K/V and pooled index keys, 5,744,640 B / 512 positions (§ 6.6) | `docs/PROMPT-CACHE.md` |
+| Restore Point | shared rules, contents per Model | ring + odd-R compressor state | Recurrent State, conv states, Engram conv history, index-key tails (§ 6.6) | `docs/PROMPT-CACHE.md` |
+| `fake.*` (15 keys) and new `fake.model` | shared fake, Model from `fake.model` | `fake.model` `deepseek` (default) | `fake.model` `qwen4`: Qwen's specials and end ids, Qwen's KV rules; later: `SEAMS/MODEL-IDENTITY` adds the key, `QWEN-CODEC` the Qwen entry | `docs/engine.md` |
+| Step Thread, Traced Segment, Hook Phase | shared mechanism, segment contents per recipe | works | later: `QWEN-STACK/ASSEMBLY` | `docs/architecture.md` § 11 |
+| KV Group | per-Model: DeepSeek's | works | none (Qwen's QSA layers each keep their own KV) | — |
+| Recurrent State | per-Model: Qwen's | none | later: `QWEN-STACK/GDN` | `docs/architecture.md` § 11 |
+| Score Window | shared (generalized) | works | later: `QWEN-STACK/GDN` (`OP-GDN-STEP` runs a window as one part of ≤ 16 rows) | — |
+| Routed, Hot, Cold, Offline Expert; Expert Cache; Host Cache; Promotion; Eviction | shared | works | works through `MoeShape`; later: `QWEN-STACK/MOE` | `docs/EXPERT-PLACEMENT.md` |
+| Shared Expert | per-Model stage | clamped SwiGLU | SwiGLU × sigmoid gate; later: `QWEN-STACK/MOE` | `docs/architecture.md` § 11 |
+| Calibration Set | per-Model data | works | `007-QWEN4-35B/CALIB` | — |
+| Size Class, Reserve, Demand Read, Transient, Lingering Transient, Wave, Duplicate, Tail Duplicate | shared | works | works (one Size Class per Host Form record size) | — |
+| `rounding` op (FP8/FP4 activation rounding) | per-Model: DeepSeek's (its QAT) | works | not used (Qwen has no activation QAT) | — |
+| Drafter (MTP / DSpark) | per-Model, not built | not built | not built (§ 9) | — |
+
+## 6. Seams
+
+Each seam names its shared part, DeepSeek's and Qwen's parts, the interface between them (C++ or Python names and the data they carry) and the directory of each part, then answers the points `007-QWEN4-35B/DESIGN`'s Spec set for it. The re-plan Issue that builds each change is named in `proposed-order.md`; "Docs later" names the document it updates.
+
+### 6.1 Model identity
+
+- **Shared:** `engine::Model` and its registry; `Config::finish` reading the Model; `ready.model`; the server's `model.id` default.
+- **DeepSeek:** manifest name `DeepSeek-V4.1-Flash-1017`, id `deepseek`, served name `deepseek-v4.1-flash`.
+- **Qwen:** manifest name `Qwen4-35B-A3B`, id `qwen4`, served name `qwen4-35b-a3b`.
+- **Directories:** `include/ttiom/engine/model.hpp`, `src/models/registry.cpp` (shared); `src/models/<model>/model.cpp`.
+
+```cpp
+namespace ttiom::engine {
+class Model {  // one per engine process; const after construction, so thread-safe
+public:
+    virtual ~Model() = default;
+    // Description: what Config and the server need before anything opens.
+    virtual std::string_view id() const = 0;           // "deepseek", "qwen4": key owners, hardware column, fake.model
+    virtual std::string_view served_name() const = 0;  // ready.model
+    virtual const ModelLimits& limits() const = 0;     // the one owner of: context_length max, chunk granule, host.form values
+    virtual const std::vector<HardwareRow>& hardware_rows() const = 0;
+    virtual ModelFiles files() const = 0;              // the Model Directory's roles, required and optional
+    virtual std::vector<std::string> kv_files(std::string_view host_form) const = 0;  // the roles kv_identity hashes
+    virtual LedgerModel ledger() const = 0;            // the memory ledger's measured constants (§ 6.2)
+    // Factories, in DeviceBackend::open's order (§ 6.2).
+    virtual std::unique_ptr<Codec> open_codec(const ModelDir&) const = 0;
+    virtual std::vector<std::int32_t> end_ids(const Codec&) const = 0;  // the end-token set, primary first (§ 6.7)
+    // Parses the hyperparameters (no device; RecipeShape, MoeShape); LayerStack::open loads it later.
+    virtual std::unique_ptr<dense::LayerRecipe> open_recipe(const ModelDir&, const dense::Config&) const = 0;
+    virtual std::unique_ptr<engram::HashPolicy> engram_policy(const ModelDir&) const = 0;  // nullptr: no Engram
+    // The Prompt Cache's layout and reach rule for this configuration (qwen4.kv_format, the fake's sizes; § 6.6).
+    virtual std::unique_ptr<KvPolicy> kv_policy(const Config&) const = 0;
+    virtual std::unique_ptr<KvReachRule> reach_rule(const Config&) const = 0;
+};
+const Model& model_for_manifest(std::string_view manifest_model);  // std::invalid_argument naming it: not a Model
+const Model& model_by_id(std::string_view id);                     // fake.model
+}  // namespace ttiom::engine
+```
+
+Settled:
+
+1. **Where the Model Directory names its Model:** `manifest.json`'s `model` field, which the converter already writes (`docs/formats.md` § Manifest). No new file or key; the converter of each Model writes its manifest name.
+2. **How startup reads it:** `Config::finish` reads the one field from `<model_dir>/manifest.json` (no other file opens, also under `--print-config`), looks it up in the registry and keeps the `Model` for the key checks (§ 6.9) and the hardware row. A missing manifest, a missing field or an unknown name is a config error on `model_dir` (exit 2). `--fake-backend` takes the Model from `fake.model` (`deepseek` by default) and reads no manifest. `ModelDir::open(dir, model.files())` then makes the full checks of today against the Model's file set (§ 6.4).
+3. **The factory:** the registry maps the manifest name to the `Model`; `DeviceBackend` and `FakeBackend` take the `Model` and call its factories. The registry is a table of the two Models, the only shared engine code that names them. The served name is the key across the library boundary: the chat library's `format_for` (§ 6.8) and Python's `ttiom.eval.models.model_data` (§ 6.14) each keep their own registry keyed by it, as they link no engine library; a test per Model checks that its `served_name()` is found in both, so a rename fails a test, not a startup.
+4. **`ready` gains `model`**: the served name (`"model": "qwen4-35b-a3b"`). A new event field: no protocol change (`docs/ENGINE-JSONL.md` § Version).
+5. **The server serves under that name:** `model.id` defaults to `""`, meaning `ready.model`; a set `model.id` and `model.aliases` work as today. The chat format is chosen from `ready.model`, never from `model.id` (§ 6.8). Before the first `ready`, Requests park as today; `/v1/models` answers 503 while `model.id` is unset and no `ready` came.
+6. **The FakeBackend's Model:** `fake.model` (`deepseek` or `qwen4`): its `ByteCodec` gets that Model's special texts and end ids, its KV I/O that Model's `KvPolicy` rules at small byte sizes (§ 6.6), its perf arrays the Model's layers. So the server's Qwen chat path and the Prompt Cache's Qwen rules are tested on the host, without the device. A fake Qwen is worth its small cost: the server's chat format tests and the engine's cache tests are host tests today, and a DeepSeek-only fake would leave Qwen's format and cut rules testable only on the device.
+
+Docs later: `docs/ENGINE-JSONL.md` (`ready.model`), `docs/engine.md` (`fake.model`, startup), `docs/SERVER.md` (`model.id`), `docs/formats.md` § Manifest (each Model's name).
+
+### 6.2 Backend and engine
+
+- **Shared:** `engine::Backend`, `Engine`, scheduler, `DeviceBackend` (startup order, MoE wiring, reader, Host Form, memory ledger, counters, KV I/O dispatch), `FakeBackend`.
+- **Per-Model:** what `DeviceBackend::open` asks the `Model` for: codec, end ids, `MoeShape`, layer recipe, Engram hash policy, `KvPolicy`, kv files, ledger constants.
+- **Directories:** `src/engine/` (shared); `src/models/<model>/`.
+
+Settled:
+
+1. **One `DeviceBackend` over per-Model parts, not a Backend per Model.** By the deletion test: of `device_backend.cpp`'s 1,078 lines, the startup order, the reader and Host Form, the Usage Profile, `MoeStep`, the ledger, the Prompt Cache's KV I/O plumbing, counters and perf are the same for both Models; deleting a per-Model Backend would make that complexity reappear in both. What differs is a handful of factory calls, which `engine::Model` answers. Startup becomes: config (with the Model) → `ModelDir::open(dir, model.files())` → `model.open_codec` → `model.open_recipe` (parses the hyperparameters) → Host Form → reader → Usage Profile → memory ledger (`model.ledger()`, the recipe's `MoeShape`) → device → `LayerStack::open(device, dir, config, recipe, moe, engram)` → traces → `ready`.
+2. **`ModelInfo` without DeepSeek fields.** `bos` goes (nothing reads it; Qwen has none); `eos` becomes `end_ids` (§ 6.7); `model` (the served name) and `restore_ids` (the Engram `HashPolicy::history()`, 0 without Engram) are added. `layer_skip_tail` stays: it is a capability ("the backend may skip later layers of a chunk ending T before its target", 0 = never), read by the shared scheduler's `full_from` rule and set by `FakeBackend` too; DeepSeek's recipe sets it from `prefill.layer_skip`, Qwen's is always 0. Rejected: moving the rule into DeepSeek's code, a per-Model scheduler hook for one integer.
+3. **Constants from the Model.** `kLayers` and `kLogitColumns` (`device_backend.cpp`) become `RecipeShape::moe.layers` and `vocab` (§ 6.3); `perf::kLayers` a runtime layer count (§ 6.13); `dense/trace.hpp`'s `kSegments = 2·40 + 1` becomes 2 · layers + 1 from the recipe; `LayerStack::open`'s refusal of anything but 40 layers of 5,120 and its `kMaxContext` 131,072 become the recipe's checks of its parsed hyperparameters, and `context_length`'s check against `ModelLimits::max_context`, its one owner. Each Model constant has one owner: limits in `ModelLimits`, MoE dims in `MoeShape` (which `RecipeShape` holds), the restore ids in the Engram `HashPolicy`.
+4. **Memory ledger constants per Model.** `memory_ledger.cpp`'s measured constants (`kEngramAllowance`, `kFixedBuffers`, `kPrefillPerRow`, `kSweepPerRow`, `kSessionTokenBytes`) become `LedgerModel` fields from `Model::ledger()`; DeepSeek's keep today's values, Qwen's are measured by `QWEN-RUNS/PLACEMENT` (until then, estimates from `docs/architecture.md` § 11.2). The ledger's arithmetic stays shared.
+5. **`kv_identity`** hashes the files `Model::kv_files(host_form)` names: DeepSeek's device pack, coded pack, engram and (IQ2_XS) host pack, as today; Qwen's device pack, the run's Coded Pack and engram.
+
+Docs later: `docs/engine.md` (startup), `docs/architecture.md` § 10.8 (ledger constants per Model).
+
+### 6.3 Layer stack and stages
+
+- **Shared Runtime** (`dense::LayerStack`): device and shapes (32 rows, the chunk), Traced Segments and their capture and replay, the run loop and the Prefill Sweep's layer-major loop, the order of hook phases (§ 1.5 of `docs/architecture.md`), the staging readback (L1), head mechanism and sampling (`sampling.cpp`), the embedding gather, `Buffers`' binding, the `dram_sharded` mechanism, `Weights` by name, `Context`, points for golden tests.
+- **Per-Model layer recipe:** the stages, what each segment enqueues, where the Engram add runs, the Model's step tables, buffers, weight name table and `SessionState`.
+- **Directories:** `src/dense/`, `include/ttiom/dense/` (shared); `src/models/deepseek/dense/` (today's `stages/`, `hc.*`, `layer_table.*`, `kv_*`, `ring_copy.*`, `step_tables.*`, `model_args.*`, the `dram_sharded` name table, the Engram add of `src/engram/stage.cpp`); `src/models/qwen4/dense/`.
+
+```cpp
+namespace ttiom::dense {
+struct RecipeShape {          // what the shared Runtime sizes by, parsed once from the Device Pack
+    moe::MoeShape moe;        // layers (= Backbone layers, 40 / 40), experts (= the staging's router columns,
+                              // 384 / 256), k, dim (the MoE x width, 5,120 / 2,048), inter; § 6.11
+    int stream_width;         // the residual buffer: 4 · 5,120 / 4 · 2,048
+    int vocab;                // logits: 129,280 / 248,320
+    std::int64_t skip_tail;   // ModelInfo::layer_skip_tail; 0: no layer skip
+};
+struct SegmentHooks {         // device phases a recipe calls inside its segments
+    void moe_combine(int layer, ttnn::Tensor& out);  // MoeHook::combine of `layer` into out (fp32 [R, dim])
+    void moe_hot(int layer);                          // MoeHook::hot of `layer` on the recipe's x
+    const ttnn::Tensor& engram_rows(int layer);       // EngramHook's staged rows [R, row values] bf16
+};
+class LayerProgram {          // one shape's stages; device phases only enqueue (no host I/O, no allocation)
+public:
+    virtual ~LayerProgram() = default;
+    virtual void tables(const Step&, int chunk) = 0;             // host phase: the Model's per-step device tables (P)
+    virtual void segment_a(int layer, SegmentHooks&) = 0;        // layer−1's FFN tail, Engram add, layer up to staging
+    virtual void segment_b(int layer, SegmentHooks&) = 0;        // Shared Expert, then hooks.moe_hot(layer)
+    virtual void segment_h(SegmentHooks&) = 0;                   // the last layer's FFN tail, final mix, head
+    virtual RouterStage& router() = 0;                           // host pick from the L1 readback
+    virtual HeadStage& head() = 0;
+    virtual const ttnn::Tensor& moe_x() const = 0;               // the MoE input [R, dim] bf16 (MoeDeviceInput::x)
+};
+class LayerRecipe {           // one per LayerStack: a Model's layers
+public:
+    virtual ~LayerRecipe() = default;
+    virtual RecipeShape shape() const = 0;
+    virtual std::vector<int> engram_layers() const = 0;             // EngramHook::upload before these layers' segment A
+    virtual void load(const Context&) = 0;                          // dense weights and the Model's buffers, once
+    virtual std::unique_ptr<LayerProgram> program(StageEnv&) = 0;   // per shape
+    virtual SessionState& state() = 0;                              // § 6.5
+};
+}  // namespace ttiom::dense
+```
+
+Settled:
+
+1. **Recipe over a shared Runtime, not a stack per Model.** Both Models have the same segment skeleton per layer: segment A_L (the previous layer's MoE combine and FFN tail, the Engram add at its layers, the mixer, the router), the L1 readback and host routing, segment B_L (Shared Expert and Hot Experts), and H. So the Runtime keeps the run and sweep loops, the hook phases' order, the traces and the readbacks, and calls the recipe for what a segment enqueues. `LayerStack::run` and `sweep` contain no per-Model branch (R1); `segment_a` etc. are virtual calls on the Model's program. Weighed for readability (the user's condition in the review): what the skeleton shares is ≈ 310 lines of `layer_stack.cpp` (`run`, `run_segment`, `route_rows`, `sweep`, 595–905 today) that carry the trace rules of `docs/architecture.md` § 6, the hook-phase order of § 1.5, the sweep's layer-major order and the perf marks, which must stay the same for both Models and are the hardest code in the stack to reason about; what a Model writes is ≈ 70 lines of segment bodies plus its stages. Two copies of the first would drift on exactly the rules that make traces correct, while the interface it costs is four calls and three getters. Rejected: a `LayerStack` per Model, which copies that loop code; `if (linear_layer(L))` branches in the shared loops (`research/engine-coupling.md` § 8).
+2. **`StageSet`'s slots** (`ffn_add`, `ffn_hc_post`, `hc_attn`, `attention`, `hc_ffn`, `router`, `shared_expert`, `head`) are DeepSeek's recipe, not the shared interface; they move into `src/models/deepseek/dense/`. Qwen's stages: `gr_read` (attention and FFN), `gdn` (30 layers), `qsa` (10 layers), `gr_write`, `router`, `shared_expert`, `engram_add`, `final_mix`, `head`. The identity twins (`StageChoice`) and the per-layer `runs`/`carry` choices serve DeepSeek's tests and layer skip: they move with DeepSeek's recipe, and Qwen's recipe gets such a mechanism only when its own tests need one.
+3. **Hooks with dims as parameters.** `MoeInput::picks`/`weights` are rows × k, `x_host` rows × `dim`; `MoeDeviceInput::x_fp8` becomes `x` (`[1, 1, R, dim]` bf16: DeepSeek's after FP8 rounding, Qwen's the GR read output). `EngramHook` keeps its host phases (`begin`, `upload`) and loses its device phase `add`: the hook stages rows, and the Engram's device term is the recipe's stage (`SegmentHooks::engram_rows`), because it is Model math with per-Session state that belongs in the Model's Restore Point (§ 6.12).
+4. **Router score function per Model over shared `route_rows`.** `RouterStage` is per Model (DeepSeek: `sqrt(softplus(x·W))` into the staging `x ‖ 384` scores; Qwen: fp32 softmax into `x ‖ 256` probabilities). `route_rows(scores, bias, k, route_scale)` stays shared: Qwen passes no bias, k 8 and scale 1, and top-k by probability equals top-k by logit with ties to the lower id, as HF's router (`research/deepseek-qwen-overlap.md` § 4). `kRouterScores` becomes `RecipeShape::moe.experts`.
+5. **Shared Expert** is a recipe stage in segment B (DeepSeek's clamped SwiGLU; Qwen's SwiGLU × sigmoid(`shared_expert_gate` · x), a scalar per row). The combine order of `docs/architecture.md` § 3.4 (Cold ascending id, Hot slot order, routed = Hot + Cold, then Shared + routed) is shared.
+6. **Chunk Step, Score Window, Prefill Sweep generalized.** A Chunk Step is MoE's (any Model). A Score Window is ≤ 16 rows of one Session in the 32-row shape: Qwen's GDN runs it as one part of `OP-GDN-STEP` (§ 11.1 of `docs/architecture.md`). A Prefill Sweep runs each layer's chunks in order, so a chunk reads layer L's Recurrent State, conv state and KV as left by the chunk before, as DeepSeek's compressor state; DeepSeek's chunk-ring copy-in and copy-out at `sessions` > 1 become `SessionState::begin_call` / `end_call` (§ 6.5), which Qwen's state leaves empty.
+7. **Step tables:** the shared `StepTables` write mechanism (P, only changed tables) stays; their contents are per Model through `LayerProgram::tables` (DeepSeek's window slots and visibilities; Qwen's part table for `OP-GDN-STEP`, QSA valid lengths and positions, index-key tail slots, Engram conv history slots).
+8. **Hyperparameters** are parsed by each recipe from the Device Pack (§ 6.4): DeepSeek's `ModelArgs` keeps its all-required fields; Qwen's `Qwen4Args` has its own. No shared struct with optional fields.
+9. **Readability over reuse inside a recipe.** The shared line is the Runtime above and the device ops below (`src/ops/`, `ttnn`, small helpers such as `dram_sharded` and `Weights`); everything between is the Model's own:
+   - Each Model's `segment_a`, `segment_b` and `segment_h` are straight-line code naming that Model's stages in the order of its math, so one file shows a layer of one Model; no stage list, layer-kind table or slot registry drives them.
+   - Stages are not shared between Models, even where they look alike (router, Shared Expert, head, the hyper-connection read): Qwen's are written for Qwen on the shared ops, repeating a few lines of DeepSeek's setup where needed, rather than parametrizing DeepSeek's stages with flags or optional parts.
+   - A helper moves into shared code only when both Models call it unchanged and it removes more than it hides; the reviewer's question is "is either Model's code harder to read because of the sharing?".
+   - `SEAMS/LAYER-RECIPE` checks the split against this: if moving DeepSeek onto the recipe makes its layer harder to follow than today's `layer_stack.cpp`, the plan reports it and narrows the interface rather than adding abstractions.
+
+Docs later: `docs/architecture.md` §§ 1.5, 3 (DeepSeek's recipe), 11 (Qwen's), `docs/REFDATA.md` (points per Model).
+
+### 6.4 Weights and converter
+
+- **Shared:** the pack containers (`ttiom-pack` Device Pack, `ttiom-coded` Coded Pack, `ttiom-host` Host Pack, `ttiom-engram` Engram File) and their readers, `ModelDir`'s checks, the converter's machinery (GGUF writer, journal and resume, checksums, manifest, verify, tile layout, Coded page encoder, `ttiom.convert.rtn`'s codecs and QUANT-METHODS' chosen method, kept shared in `ttiom.convert` because a quantization method is not Model math).
+- **Per-Model:** the file set, the tensor rule table, stored transforms, the hyperparameter key, the tokenizer and Engram sources, the expert quantization choice.
+- **Directories:** `src/loader/`, `python/src/ttiom/convert/` (shared); `python/src/ttiom/deepseek/convert/` (today's `_RULES`, `_CODED_ROWS`, `_ENGRAM_ROWS`, `_EXCLUDED_*`, `wo_a` groups, ISTA copies, `MODEL_NAME`), `python/src/ttiom/qwen4/convert/`.
+
+```python
+class ModelRules(Protocol):            # ttiom.convert; one per Model
+    manifest_name: str                  # manifest.json "model"
+    files: list[FileRole]               # the Model Directory's roles, required or optional
+    def classify(self, name: str) -> TensorClass: ...   # every checkpoint tensor to one class, or raise
+    def stored(self, name: str, t: Tensor) -> list[tuple[str, Tensor]]: ...  # stored transforms
+    def config_keys(self, checkpoint: Path) -> dict[str, str]: ...  # verbatim hyperparameter strings
+    def tokenizer_keys(self, checkpoint: Path) -> dict[str, object]: ...
+    def expert_pages(self, layer: int, expert: int, form: str) -> bytes: ...  # Coded Form pages of the form
+```
+
+| Role (file) | DeepSeek | Qwen |
+|---|---|---|
+| `manifest.json` | yes, `model` `DeepSeek-V4.1-Flash-1017` | yes, `model` `Qwen4-35B-A3B` |
+| `device-pack.gguf` | dense weights FP8 → bf16, embedding, `config.hf` + `config.inference` | dense weights per QUANT-FORMATS (start: 2-D BFP8_b; embedding, router, gates, norms bf16), embedding, `config.hf`, the `tokenizer.ggml.*` keys |
+| `coded-pack.gguf` | MXFP4 Coded Form from the checkpoint's FP4 | MXFP4 Coded Form quantized from bf16 (QUANT-METHODS' method) |
+| `coded-pack-bfp8.gguf` | — | optional: BFP8_b Coded Form, the 8-bit run |
+| `host-pack.gguf` | optional: IQ2_XS records | — |
+| `engram.gguf` | Engram File, version 1 | Engram File, version 2: one table of 160,003,584 rows of 128 values in the 8-bit row format of QUANT-FORMATS, Qwen's hash constants as tensors |
+| ISTA shards ×4 | yes (converter input, tokenizer) | — |
+| `usage-profile.shipped` | yes | yes (`QWEN-RUNS/USAGE-PROFILE`) |
+
+Settled:
+
+1. **File set per Model:** the table; `ModelDir::open(dir, model.files())` checks the manifest against the Model's roles, so the ISTA shards and the Host Pack are DeepSeek's, and Qwen's tokenizer keys sit in its Device Pack header (§ 6.7).
+2. **Qwen's n-gram table container:** the Engram File container, a new major version whose keys give the table count, row values, row format and hash family, so `RowReader` reads one row per lookup at `row index × row bytes` from either version. Rejected: tt-hous's flat `.bin` (no header, checksum or manifest entry), a GGUF tensor in the Device Pack (the Device Pack is uploaded whole).
+3. **Shared containers, per-Model rule tables:** `_classify` and its tables move into `ttiom.deepseek.convert` behind `ModelRules`; `ttiom-convert build` takes the Model from the checkpoint's `config.json` (`model_type`), never a flag. Qwen's stored transforms: per-head permutation of q/k projection rows and norms (rotated dims last, adjacent pairs; `docs/architecture.md` § 11.1), the HF value-head order kept (repeat_interleave, never llama.cpp's tiled order), fused `gate_up_proj` split, the GR inject at its pitch-32 layout.
+4. **Per-Model config parsing:** the Device Pack keeps each Model's hyperparameters as verbatim strings: DeepSeek's `config.inference` (read by `ModelArgs`), Qwen's `config.hf` (`text_config`, read by `Qwen4Args`). A Model reads only its own key.
+5. **Expert forms per run:** a Coded Pack per form. `host.form` names the run's expert form for Qwen on both sides, because a Device and Host Variant hold the same numbers (`docs/adr/004-iquants.md`, "Coded Form Routed Experts are lossless"): `mxfp4` reads `coded-pack.gguf` on the device and its regions as Host Variants, `bfp8_b` reads `coded-pack-bfp8.gguf` likewise. DeepSeek keeps today's meaning (device always MXFP4; host IQ2_XS or MXFP4). The MXFP4 and BFP8_b Host Forms are Host Forms of § 10.5 (`HostForm`); BFP8_b's CPU kernel is new (`QWEN-RUNS/8BIT`).
+6. **QUANT-METHODS' code** goes into the existing `ttiom.convert.quant` module (shared, beside `rtn.py`; the module FAKE-QUANT's and QUANT-METHODS' Specs name); Qwen's rules call it for the experts' pages.
+
+Docs later: `docs/formats.md` (Model Directory per Model, Device Pack keys, Engram File version 2, `coded-pack-bfp8.gguf`), `docs/engine.md` (`host.form`).
+
+### 6.5 Session state
+
+- **Shared:** the Session (index, position, sample count), the KV sets beyond `sessions` for the device Tier, the up-front allocation (`docs/architecture.md` § 4.3).
+- **Per-Model:** the device layout of a Session's state and its KV I/O.
+- **Directories:** `include/ttiom/dense/session_state.hpp` (interface); `src/models/<model>/dense/`.
+
+```cpp
+namespace ttiom::dense {
+class SessionState {  // a Model's per-Session device state; Step Thread only
+public:
+    virtual ~SessionState() = default;
+    virtual void reset(int session) = 0;
+    virtual void begin_call(int session, int rows) {}   // before a chunk or sweep (DeepSeek: chunk-ring copy-in)
+    virtual void end_call(int session) {}               // after it (DeepSeek: copy-out)
+    virtual std::int64_t bytes_per_session() const = 0; // MemoryReport
+    // KV I/O in KvPolicy's byte layout (§ 6.6)
+    virtual void read_rows(int session, std::int64_t first, std::int64_t end, std::span<std::byte>) = 0;
+    virtual void write_rows(int session, std::int64_t first, std::int64_t end, std::span<const std::byte>) = 0;
+    // `source`: the KvReachRule's choice of where R's state is held (§ 6.6), opaque to the shared backend
+    virtual void read_point(int session, std::int64_t R, std::span<std::byte>, std::uint32_t source) = 0;
+    virtual void restore(int session, std::int64_t R, std::span<const std::byte> point, std::uint32_t source) = 0;
+};
+}  // namespace ttiom::dense
+```
+
+Per Session, at the default precisions (Recurrent State and conv states fp32, KV and index keys BFP8_b, 1,088 B per 1,024 values):
+
+| State | DeepSeek | Qwen | Qwen bytes |
+|---|---|---|---|
+| Attention KV | KV Groups: window rings (S = 128 + chunk slots) and compressed rows of sources 2/8/14/20 (`docs/architecture.md` § 8.2.2) | per QSA layer (10) K and V `[2 heads, T, 256]` | 10,880 B per position |
+| Index keys | per KV source, one per 1 or 2 positions | per QSA layer, pooled per 4 positions `[T/4, 128]` | 340 B per position |
+| Index-key tail | — | per QSA layer the unfinished block's raw keys `[3, 128]` fp32 | 15,360 B |
+| Compressor state | ratio-2 sources, fp32 | — | — |
+| Recurrent State | — | per GDN layer (30) `[32, 128, 128]` fp32 | 62,914,560 B |
+| GDN conv state | — | per GDN layer `[3, 8192]` fp32 | 2,949,120 B |
+| Engram | 3-id hash history (host) | 2-id hash history (host); conv history `[9, 8192]` fp32 (device) | 294,912 B |
+
+Settled:
+
+1. **Layout per Model** behind `SessionState`; the Runtime allocates nothing Model-shaped itself. DeepSeek's `KvState`, `LayerTable`, `kv_io`, `ring_copy` and `KvReach` move into its directory.
+2. **Sizing.** Qwen's state per Session is 66,173,952 B (63.1 MiB) fixed plus 11,220 B per position of `context_length` (21,120 B with bf16 KV): in all 1.54 GB at 128k, 3.01 GB at 256k, 5.95 GB at 512k, 11.83 GB at 1M (the KV alone 1.47, 2.94, 5.88 and 11.77 GB). `context_length` is per Session, as for DeepSeek, so `sessions` × `context_length` × 11,220 B + `sessions` × 66.2 MB must leave the Expert Cache its share (`docs/architecture.md` § 11.2 gives the budget at one Session; 4 Sessions at 256k take 12.0 GB). The device Tier's extra sets cost the same per set.
+3. **Qwen keeps no window ring and no chunk ring:** QSA KV rows are per position for the whole context, so `begin_call`/`end_call` do nothing and the in-place reach is the position (§ 6.6).
+
+Docs later: `docs/architecture.md` § 11, `docs/engine.md` (`context_length`, `sessions` for Qwen).
+
+### 6.6 Prompt Cache layout policy
+
+- **Shared:** the store (`ttiom_prompt_cache`, opaque payloads, Chains, Cache Blocks of 512 positions, Restore Points, Tiers, retention) and the engine's Prompt Cache side (lookup, saves, restores, cuts, break logs), with no per-Model code.
+- **Per-Model:** the `KvPolicy` (the byte layout, which R are readable, where calls are cut) and the `KvReachRule` (which R a Session can give a point at, and from where), both made by the Model for the run's configuration.
+- **Directories:** `include/ttiom/engine/kv_policy.hpp` (shared); `src/models/deepseek/kv_policy.cpp` (today's `KvLayout` format 1, `rows_bytes`, `point_bytes`, `slice_rows`) and `kv_reach.cpp` (today's `KvReach`), `src/models/qwen4/kv_policy.cpp`.
+
+```cpp
+namespace ttiom::engine {
+class KvPolicy {  // a Model's Prompt Cache layout; replaces KvLayout, rows_bytes, point_bytes and slice_rows
+public:
+    virtual ~KvPolicy() = default;
+    virtual std::uint32_t format() const = 0;   // kv_format, part of the namespace key
+    virtual std::int64_t row_align() const = 0; // a rows payload starts at a multiple of it (DeepSeek 2, Qwen 32)
+    virtual std::size_t rows_bytes(std::int64_t first, std::int64_t end) const = 0;  // first aligned
+    virtual std::vector<std::byte> slice_rows(       // rows [first, end) out of rows [begin, end)
+        std::int64_t begin, std::int64_t end, std::int64_t first, std::span<const std::byte> rows) const = 0;
+    virtual std::size_t point_bytes(std::int64_t R) const = 0;  // the state at R that Cache Blocks do not hold
+    // Whether a Session at `position` can give the point at R ≤ position, R within point_reach: DeepSeek R even or
+    // R = position (the ratio-2 compressor's state exists only at the position); Qwen R = position.
+    virtual bool readable(std::int64_t R, std::int64_t position) const = 0;
+};
+class KvReachRule {  // a Model's per-Session reach, driven by each backend from its own calls; Step Thread only
+public:
+    virtual ~KvReachRule() = default;
+    virtual void reset(int session) = 0;
+    virtual void called(int session, std::int64_t begin, std::int64_t end, CallKind) = 0;  // chunk, sweep, part, skip
+    virtual void restored(int session, std::int64_t R, bool in_place) = 0;
+    virtual std::int64_t point_reach(int session) const = 0;   // the lowest R from which every R ≤ position is readable
+    virtual std::uint32_t source(int session, std::int64_t R) const = 0;  // passed to SessionState (DeepSeek: own
+                                                                           // ring or chunk ring; Qwen: 0)
+};
+}  // namespace ttiom::engine
+```
+
+`Backend::kv_layout()` becomes `const KvPolicy* kv_policy() const` (nullptr: no KV I/O); `restore(s, R, tail, point)` keeps its shape, `tail` holding `ModelInfo::restore_ids` ids, the Engram `HashPolicy::history()` (DeepSeek 3, Qwen 2; 0 for a Model without Engram), its one owner. `point_reach(s)` stays a Backend virtual, and both shared backends answer it from the `KvReachRule` that `Model::reach_rule(config)` made, which they drive from their calls as `KvReach` is driven today; `DeviceBackend` passes the rule's `source(s, R)` to the Model's `SessionState`, which alone knows what it means, so `KvRingSel` leaves the shared interface. DeepSeek's rule is today's `KvReach`; Qwen's keeps the position (`point_reach` = position, `source` 0). The engine's cut rule becomes: a point target R inside a call cuts the call at R unless `readable(R, R + 1)`, i.e. unless a later call end can still give it. For DeepSeek that is today's rule (odd H and odd Q are cut; marks are cut for the layer skip's target as before); for Qwen every point target is cut. The Chain needs no change: its even-only keys are a storage choice, `Chain::at(r)` hashes any r.
+
+**Qwen's Cache Block** (512 positions; 10 QSA layers in layer order, per layer K rows, then V rows, then the 128 pooled index keys, each as the device's raw BFP8_b tile rows, whole 32-position tile groups):
+
+| Content | Bytes per 512 positions |
+|---|---|
+| K and V, 10 layers × 2 KV heads × 256 values × 2, BFP8_b | 5,570,560 |
+| Pooled index keys, 10 layers × 128 keys × 128 values, BFP8_b | 174,080 |
+| **Cache Block** | **5,744,640** (bf16 KV: 10,813,440) |
+
+**Qwen's Restore Point at R** (fixed size, independent of R; the engine adds, as for DeepSeek, the rows [⌊R/512⌋ · 512, R) rounded up to whole 32-position tile groups: at most 5,744,640 B more):
+
+| Content | Layout | Bytes |
+|---|---|---|
+| Recurrent State | 30 GDN layers × 32 heads × 128 × 128, fp32 | 62,914,560 |
+| GDN conv state | 30 layers × the last 3 positions × 8,192 channels, fp32 | 2,949,120 |
+| Engram conv history | the last 9 positions × 8,192 (4 streams × 2,048), fp32 | 294,912 |
+| Indexer's unfinished block | 10 QSA layers × 3 raw index keys × 128, fp32 (positions 4 · ⌊R/4⌋ … R − 1, zeros past them) | 15,360 |
+| Engram hash history | the ids R − 2, R − 1: `restore`'s `tail`, from the Chain, not point bytes | 0 |
+| **Point** | | **66,173,952** (63.1 MiB; 61.6 MiB with bf16 conv states) |
+
+DeepSeek's point is 5,201,920 B (+ 12,288 at odd R) and its Block 1,638,400 B: a Qwen point costs ≈ 13 DeepSeek points. Qwen's run, with every Routed Expert Hot at MXFP4, leaves most of the Host Memory Cap to the Host Tier's `"auto"` (the ledger slack), which is where those bytes go; `docs/PROMPT-CACHE.md`'s entries-per-GiB numbers get a Qwen column.
+
+Settled:
+
+1. **The store stays opaque;** `KvLayout`, `rows_bytes`, `point_bytes`, `slice_rows`, the parity rule and the `tail` of 3 become the policy above, `KvReach` the reach rule. Rejected: more fields in `KvLayout` (a ring, a state, a "recurrent" flag) with branches in the free functions and `prompt_cache.cpp`.
+2. **Capture of a point at R:** only at the end of a call, where the Session's state is the state at R. Qwen's state cannot be cut back, so `readable` is R = position and the cut rule above ends a prefill call at every point target (marks, segment ends that are kept, the odd-or-even end of prompt H, the pre-token point Q); the point is read right after that call, and a generation-end point after the last decode step. A cut call is padded to the chunk shape as any short chunk; padded rows must leave the Recurrent State, conv states and index-key tail unchanged (β = 0 and g = 0 for GDN rows past the valid ones; `OP-GDN-STEP` and the GDN prefill take the valid row count). Rejected: per-token state snapshots kept during prefill (2 MiB per layer per token), and points only at chunk ends with recompute from there (Strata's grid, which loses exact marks).
+3. **Effect on Reproducible Mode:** none by default, since Reproducible Mode turns the Prompt Cache off (`docs/PROMPT-CACHE.md` § Setup) and then no call is cut. With `prompt_cache.reproducible`, a request's cuts are its own marks and targets, part of the request (`docs/architecture.md` § 8.2.5 rule 6), so its calls still depend only on the request, the configuration and the cache state; a hit starts at R and so differs in chunk boundaries from a miss, as for DeepSeek. For Qwen the difference reaches further than for DeepSeek: GDN's chunked scan groups rows in 32s from the call's first row, so a cut changes the floating-point grouping of every later row of that call (Strata measured this, `research/ref-strata.md` § 5).
+4. **In-place restore for Qwen:** only at R = position(s): an idle Session (or a device-Tier set) whose tokens the new prompt extends exactly resumes there with no copy; any other R restores a stored point and the rows after the last Block from the host or SSD Tier. There is no cut-back within a resident Session. `point_reach` is the position, so `cache_lookup`'s "deepest in-place match" finds only exact continuations.
+5. **FakeBackend** gets the fake Model's policy and reach rule from the same factories, `Model::kv_policy(config)` and `reach_rule(config)`, built with the fake's byte sizes and ring size from `fake.*` (`fake.model` picks the Model), so host tests exercise Qwen's cut and restore rules (§ 6.1) and the shared fake names no Model's directory.
+6. **The policy follows the configuration:** `Model::kv_policy(config)` builds it for the run, and `format()` covers every configuration value that changes the bytes, so runs whose bytes differ never share a Prompt Cache namespace (`kv_identity` + salt + `kv_format`; SSD entries persist across runs): DeepSeek 1; Qwen 2 with `qwen4.kv_format` `bfp8_b`, 3 with `bf16`; the fake's formats are distinct from the device's, as today. A later multi-card run adds the card count to `format()` (§ 7).
+
+Docs later: `docs/architecture.md` § 8.2.10 (the policy), `docs/PROMPT-CACHE.md` (Qwen's sizes), `docs/engine.md` § Prompt Cache, `docs/ENGINE-JSONL.md` (nothing on the wire changes).
+
+### 6.7 Codec and end tokens
+
+- **Shared:** `engine::Codec` and `TokenizerCodec`, the tokenizer library (BPE core, unicode tables, pre-tokenizers chosen by `tokenizer.ggml.pre`, `join_start` as a Tokenizer/Codec method: `007-QWEN4-35B/TOKENIZER`'s interface, used as given), `ByteCodec`, `grammar::Vocabulary`, the protocol, the server.
+- **Per-Model:** the tokenizer's file and the end-token set (`Model::open_codec`, `Model::end_ids`), the fake Model's special texts.
+- **Directories:** `src/tokenizer/`, `src/engine/codec.cpp` (shared); `src/models/<model>/model.cpp`.
+
+Settled:
+
+1. **Tokenizer source per Model:** DeepSeek's from ISTA shard 1's metadata (pre `joyai-llm`), as today; Qwen's from its Device Pack header, the `tokenizer.ggml.*` keys that `ttiom.convert.qwen4_tokenizer` builds (pre `qwen4`, no `merges`). Rejected: a separate `tokenizer.gguf` for Qwen (one more file to list and check, for keys the Device Pack's header already carries and checksums).
+2. **End-token set:** `ModelInfo::end_ids`, primary first: DeepSeek {1}; Qwen {248046 `<|im_end|>`, 248044 `<|endoftext|>`} (`generation_config.json`'s list, the primary the tokenizer config's EOS and the Teacher rows' `eos`, TEACHER's interface). The set is the Model's (`Model::end_ids` resolves its texts with `Codec::special`), not a tokenizer key: `tokenizer.ggml.eos_token_id` stays one id, as TOKENIZER defines.
+3. **Where the single EOS sits today, the set replaces it:** `grammar::Vocabulary(tokens, end_ids)` (each end id a special; a grammar naming any end token is refused, as EOS is); the engine sets every end id's mask bit iff the Matcher accepts or nothing else is allowed; generation ends at any end id with `finish_reason` `stop` unless `ignore_eos`, which ignores all of them; a score's `logp_eos` is the primary's; `ByteCodec`'s ends are the fake Model's; the server's `OutputParser` ends at any end id it reads. No request field changes; the wire meaning of `ignore_eos` and `stop` covers the set.
+4. **Engram's EOS cut** is not the end-token set: Qwen's `HashPolicy` cuts at 248044, HF's `config.eos_token_id` (§ 6.12).
+
+Docs later: `docs/ENGINE-JSONL.md` (`ignore_eos`, `finish_reason`, `logp_eos`), `docs/engine.md` (§ Score requests, `fake.model`'s ids), `docs/formats.md` § Model Directory (Qwen's tokenizer).
+
+### 6.8 Chat format
+
+- **Shared:** the neutral types `Chat`, `Rendered` (parts, `Start`, segments, anchor, message ends), `OutputEvent`, `ParserOptions`, `OutputConstraint`; `PartsBuilder`, `Recorder`; the JSON-Schema grammar (`json_schema_grammar.cpp`, `grammar_writer.cpp`); the cause classifier's generic rules over segments; the server's generation path, which calls the format and nothing Model-specific.
+- **Per-Model:** the template, the output parser, the calls part of the output grammar, the format's cause rules, the effort mapping, sampling defaults, tool-text quirks.
+- **Directories:** `include/ttiom/chat/format.hpp`, `src/chat/format.cpp` (interface and registry); `src/chat/deepseek/` (today's `template.cpp`, `output_parser.cpp`'s DSML machine, `output_constraint.cpp`'s DSML wrapper, `cache_cause.cpp`'s DSML and think rules, the server's `effort_value` and deepseek-recipe tool texts); `src/chat/qwen4/`; tests `test/chat/<model>/`.
+
+```cpp
+namespace ttiom::chat {
+class OutputParser {  // was a concrete class; its events and options unchanged
+public:
+    virtual ~OutputParser() = default;
+    virtual std::vector<OutputEvent> push(std::int32_t id, std::string_view text, bool special) = 0;
+    virtual std::vector<OutputEvent> finish() = 0;
+    virtual ParseSummary summary() const = 0;
+};
+struct FormatDefaults {
+    std::function<std::string(Effort)> effort;  // the Model's rendering of the server's effort enum
+    Sampling thinking, chat;                    // recommended temperature, top_p floor, top_k, presence penalty
+};
+class ChatFormat {  // one per Model, stateless, chosen once
+public:
+    virtual ~ChatFormat() = default;
+    virtual Rendered render(const Chat&) const = 0;                          // throws RenderError
+    virtual std::string output_grammar(const OutputConstraint&) const = 0;
+    virtual std::unique_ptr<OutputParser> parser(const ParserOptions&) const = 0;
+    virtual BreakCause classify_break(const protocol::CacheBreakEvent&, const Rendered&) const = 0;
+    virtual RenderCause classify_render(const RenderCheck&, const Rendered&) const = 0;
+    virtual const FormatDefaults& defaults() const = 0;
+    virtual std::string tool_text(std::string_view tool, std::string_view description) const = 0;
+};
+const ChatFormat* format_for(std::string_view served_model);  // ready.model; nullptr: none
+}  // namespace ttiom::chat
+```
+
+Settled:
+
+1. **One per-Model object, chosen once from the Model name:** the server calls `format_for(ready.model)` at each `ready` and keeps the pointer; no format means the server fails the engine start (`startup_failed`, naming the Model). Every `chat::` call of `generation.cpp` and `cache_log.cpp` goes through it. Rejected: a server key naming the format (two settings to keep in step with the engine), `if (qwen)` in the prepare path (`research/serving-coupling.md` § 8).
+2. **Neutral types stay neutral:** `Chat::effort` becomes the server's effort enum (none … ultra), which each format renders (DeepSeek: the 50/75/100 lines of `docs/SERVER.md`; Qwen: the system line `Reasoning effort is set to …`: none and minimal → off, low → low, medium → high, high → xhigh, xhigh, max and ultra → xhigh; default high, `defaults.effort` unchanged). DeepSeek-only fields of `Chat` (`Role::latest_reminder`, `Task`, `Message::task`, `prefix`) stay optional fields; a format without a rendering for one rejects the Chat with `RenderError`, and the server sets them only where DeepSeek's format is used today.
+3. **Output grammar:** `output_grammar` composes the shared JSON-Schema grammar with the format's calls block (DeepSeek's DSML; Qwen's `<tool_call>\n<function=NAME>\n<parameter=ARG>\nVALUE\n</parameter>…`) and reasoning wrapper (`</think>`).
+4. **Cause rules:** `classify_render`/`classify_break` keep the generic segment rules shared and take the format's marker rules (DeepSeek's DSML and think rules; Qwen's think, tool-call and preserved-reasoning rules).
+5. **Sampling defaults and `thinking_overrides`:** `sampling.thinking.*` and `defaults.temperature` take their defaults from `FormatDefaults` at `ready` when the server config leaves them unset: DeepSeek's are today's values; Qwen's thinking temperature 1.0, top_p ≥ 0.95, top_k 20; chat temperature 0.7, top_p 0.8, top_k 20, presence penalty 1.5 (the model card; § 6.10 makes the penalty real). With `sampling.thinking_overrides`, thinking-mode values replace the client's as today.
+6. **Tool-text quirks:** the deepseek-recipe texts (Codex's `apply_patch` and custom tools) are DeepSeek's `tool_text`; Qwen's returns the description unchanged until a measured need.
+7. **Python client and oracles per Model:** `ttiom.client.chat` picks the encoder from `ready.model` (DeepSeek's `ttiom.client.encoding`, unchanged; Qwen's `ttiom.qwen4.encoder()`, TEXTS's vendored `encoding_qwen4.py`); `test/chat/qwen4/` holds Qwen's encoding oracle (the shipped encoder), parser oracle (the shipped `qwen4_detector.py`) and grammar oracle, writing `test/data/chat/qwen4/`.
+
+Docs later: `docs/SERVER.md` (effort, sampling defaults per Model, client configs for Qwen in opencode and omp), `AGENTS.md` § Layout (`ttiom_chat`).
+
+### 6.9 Config keys
+
+- **Shared:** the one key registry (`src/engine/config.cpp`), its sources and precedence, the `config` event, the hardware-defaults mechanism (`src/engine/hardware_defaults.*`).
+- **Per-Model:** each key's owner, a shared key's range (`ModelLimits`), the hardware rows (`Model::hardware_rows()`).
+- **Directories:** `src/engine/` (shared); `src/models/<model>/model.cpp` (rows, limits).
+
+Settled:
+
+1. **Ownership:** each `KeyDef` gains an owner: none (shared) or a Model id. A key owned by another Model and set by the file, `--set` or a hardware row is a `ConfigError` naming it and both Models (`prefill.layer_skip: a deepseek key; the Model Directory holds qwen4`), exit 2. Another Model's keys are left out of the `config` event. A shared key's value outside the Model's range is a `ConfigError` too (`host.form: iq2_xs is not a Host Form of qwen4`; `context_length` above `ModelLimits::max_context`; the `moe.skip.*` bounds from `MoeShape`).
+2. **When startup knows the Model:** first thing in `Config::finish`, from `model_dir`'s manifest or `fake.model` (§ 6.1), before the hardware row, Reproducible Mode's forced values and the cross-key checks, so every check sees it. `apply_set` and `load_file` stay Model-free; the ownership check happens in `finish`, where the last `model_dir` is known.
+3. **Names:** existing DeepSeek-only keys keep their names and are documented as DeepSeek's (`prefill.layer_skip`). New keys only one Model uses go under the Model's prefix, the owner-prefix rule of `docs/architecture.md` § 1.1 with the Model as owner: Qwen's `qwen4.kv_format` (`bfp8_b` or `bf16`, default `bfp8_b`) and `qwen4.fp32` (the parts computed in fp32 on the device, a subset of `hc`, `qsa`, `indexer`, `router`, as the Teacher's `--fp32`; default from `007-QWEN4-35B/CEILING`) (`docs/architecture.md` § 11.3).
+4. **Hardware defaults with a Model column:** the row is chosen by (Model, cores, cap); DeepSeek's rows are today's. Qwen starts with one row per measured (cores, cap) holding the built-in values (`host.form` `mxfp4`, chunk 2,048, `sweep_tokens` `"auto"`; no `layer_skip`), replaced by `QWEN-RUNS/BENCH`'s measurements. The `config` event's `hardware` gains `model`.
+
+Docs later: `docs/engine.md` (owner column of the key table, the hardware table's Model column, the new keys), `docs/architecture.md` § 10.9.
+
+### 6.10 Sampler
+
+- **Shared:** protocol 5's `presence_penalty` and `frequency_penalty`, the engine's per-Request counts, `Backend::sample`'s host sampler, the server's fields. No per-Model part.
+- **Directories:** `src/protocol/`, `src/engine/generate.cpp`, `src/dense/sampling.*`, `src/engine/fake_backend.cpp`, `src/server/`.
+
+Settled:
+
+1. **Protocol:** `generate` gains `presence_penalty` and `frequency_penalty` (numbers in [−2, 2], default 0, OpenAI's range); a request-side change, so protocol 4 → 5. `logit_bias` stays ignored by the server and is not in the protocol.
+2. **Which tokens count:** the Request's own generated tokens so far (reasoning, content and tool-call tokens alike), not the prompt: OpenAI's definition, and the one vLLM and SGLang apply, under which Qwen's recommended presence penalty 1.5 was set. So a penalty reads no KV and no Prompt Cache state, and a cache hit changes nothing.
+3. **Math:** after the grammar mask and before temperature, top-k and top-p, `logit[j] −= frequency · c[j] + presence · [c[j] > 0]`, `c[j]` the count of j among the Request's generated ids, in fp32 on the host. Greedy rows too: a row with a penalty is sampled on the host (its logits read back, as a constrained or non-greedy row today; ≈ 1 MB per row for Qwen's vocabulary).
+4. **Session state:** none in the Session; the engine's generate keeps a per-Request count map on the Step Thread and passes it in `SampleRow::penalties` (`presence`, `frequency`, the (id, count) pairs ascending by id). The backend applies them; `FakeBackend` alike.
+5. **Reproducible Mode:** forces greedy as today, and keeps the request's penalties: the counts and the subtraction are exact host arithmetic in a fixed order, so the run repeats.
+6. **Server:** honours both fields in Chat Completions and Responses (no more `penalties_ignored` for them), with the chat format's defaults when the client gives none (§ 6.8).
+
+Docs later: `docs/ENGINE-JSONL.md` (protocol 5, the fields), `docs/SERVER.md` (fields table, sampling), `docs/engine.md` § Generation.
+
+### 6.11 Expert placement
+
+- **Shared:** the three tiers and everything under them: `MoeStep`, Expert Cache, Host Cache, Offline Experts and their miss path, the reader, Host Forms and kernels, Placement Policy (`tiered`, `static`, `strata`), Usage Profile and routing trace (`docs/EXPERT-PLACEMENT.md`).
+- **Per-Model:** `MoeShape`, the Host Forms the Model offers, its shipped Usage Profile, its ledger constants and hardware rows.
+- **Directories:** `src/moe/`, `src/devexp/`, `src/cache/`, `src/hostcache/`, `src/host/`, `src/reader/`, `src/placement/` (shared); the Model's recipe parses `MoeShape` (`RecipeShape::moe`, § 6.3).
+
+```cpp
+namespace ttiom::moe {
+struct MoeShape {
+    int layers, experts, k;  // DeepSeek 40, 384, 6; Qwen 40, 256, 8
+    int dim, inter;          // 5,120, 2,304; 2,048, 512
+    float swiglu_limit;      // 10 (DeepSeek's clamp); 0: none
+    bool round_fp8;          // DeepSeek's FP8 E4M3 rounding of h (its QAT); false for Qwen
+};
+}  // namespace ttiom::moe
+```
+
+Settled:
+
+1. **The existing mechanism for both, Offline Experts kept.** Nothing in placement depends on which Model runs; `MoeStep`, `HotExpertFfn`, `ColdExpertFfn` and the Host Forms take `MoeShape` instead of `kDim`, `kInter`, the clamp, the FP8 rounding and "6 picks per row" (`research/engine-coupling.md` § 5). `mxfp4_matmul` already takes any K % 64, N % 32.
+2. **No "everything fits" case (R5):** at Qwen's MXFP4 and 128k–1M with BFP8_b KV the Expert Cache holds every Routed Expert (`docs/architecture.md` § 11.2): `Policy::initial` places all of them, the tick finds nothing to promote, no pick is Cold and the Cold Expert pool idles; the Host Cache fills by its own rules. The same code runs the 8-bit run and 1M with bf16 KV, where experts are Cold or Offline.
+3. **Per-Model shipped Usage Profile:** `usage-profile.shipped` in each Model Directory, its shape (layers × experts) from the file; Qwen's built from routing traces over Qwen's Calibration Set (`007-QWEN4-35B/CALIB`) by `QWEN-RUNS/USAGE-PROFILE`, which chooses the traces' source (the engine's `placement.trace` at a fixed placement, or the Teacher's router hooks).
+4. **MoE and Host Form dims as parameters:** `MoeShape` above; the IQ2_XS form keeps its `deepseek41.*` keys (it is DeepSeek's form); the MXFP4 form takes dims and the clamp from `MoeShape`; the BFP8_b form is new (`QWEN-RUNS/8BIT`).
+5. **The device expert form** is chosen beside the `HostForm`, without Model knowledge: the shared startup step `host_form` makes a `moe::DeviceForm` from `host.form` (its Coded Pack role, slot bytes per expert from the pack, and the Hot kernel: `mxfp4_matmul` for `mxfp4`, `OP-BFP8-SLOT-MATMUL` for `bfp8_b`), which `MoeStep`, `ExpertCache` and `HotExpertFfn` take as they take `MoeShape`. The Model only lists the forms it offers (`ModelLimits`); DeepSeek's `iq2_xs` and `mxfp4` both make the MXFP4 device form, as today.
+6. **Reproducible Mode independent of placement.** In Reproducible Mode the tiers are frozen after the initial loads, so two runs of one configuration repeat exactly. Across Expert Cache sizes they do not by themselves: a pick computed on the device (`mxfp4_matmul`: fp32 Dest, ascending K tiles) and the same pick on the CPU (the MXFP4 form's `vdpbf16ps` over 8-row groups) give different bits, the Hot sum runs in slot order, and Hot + Cold groups the routed sum by tier. No bit-exactness contract between the Tensix FPU and the CPU kernels is designed here. Instead the shared key `moe.reproducible_tier` chooses: `frozen` (default; today's behaviour: output depends on the Expert Cache's size, as `002-ENGINE` specifies), or `host`: in Reproducible Mode every pick runs on the Cold Expert pool, whatever the Expert Cache holds, the Hot Experts idle and the routed sum is the Cold sum in ascending expert id, as every Cold sum (`docs/architecture.md` § 3.4), so the output does not depend on the Expert Cache's size, and the Host Cache's size changes only where the bytes come from (`docs/architecture.md` § 10.1: bit-identical whichever tier supplied them). Cost: decode reads 8 × 40 Host Variants per token from RAM (≈ 535 MB at MXFP4), an estimate of 10–20 ms a token, acceptable for a verification mode. The key is shared and works for DeepSeek too, on its Host Form's numbers. Its test (`QWEN-RUNS/REPRO`): two Qwen runs, and two runs at two Expert Cache sizes, give identical tokens and logits with `host`; two runs of one configuration with `frozen`.
+
+Docs later: `docs/EXPERT-PLACEMENT.md` (Qwen's tiers and defaults), `docs/architecture.md` §§ 5, 10.5.
+
+### 6.12 Engram
+
+- **Shared host machinery:** `engram::Lookup`, `RowReader` and its pools, the page-cache hints, the Host Memory Cap's Engram allowance (sized by the Model's ledger constants), `SessionHashers` (one hasher per Session, `seed(R, tail)`), and the `EngramHook`'s host phases (`begin` hashes the step's tokens and issues every Engram layer's reads; `upload` waits for a layer's rows and writes them into the staging tensor).
+- **Per-Model:** the `HashPolicy` (which rows a token reads), the `RowFormat` (row values, bytes, dequantization), the Engram layers (`LayerRecipe::engram_layers`), and the device term, a recipe stage (§ 6.3).
+- **Directories:** `src/engram/`, `include/ttiom/engram/` (shared); `src/models/<model>/engram/` (policy and row format), `src/models/<model>/dense/` (the device term).
+
+```cpp
+namespace ttiom::engram {
+class HashPolicy {  // a Model's n-gram hashing; const, thread-safe
+public:
+    virtual ~HashPolicy() = default;
+    virtual int history() const = 0;  // ids a Session keeps: DeepSeek 3, Qwen 2; the one owner of ModelInfo::restore_ids
+    virtual int columns() const = 0;  // rows per token and Engram layer: DeepSeek 24, Qwen 16
+    // The row indices of `id` at `layer` (0 .. engram layers − 1) after `previous` (oldest first, history() ids).
+    virtual void rows(int layer, std::span<const std::int32_t> previous, std::int32_t id,
+                      std::span<std::uint64_t> out) const = 0;
+    virtual const RowFormat& row_format() const = 0;  // values per row, bytes per row, dequantize to bf16
+};
+}  // namespace ttiom::engram
+```
+
+Settled:
+
+1. **Shared vs per-Model:** as above. `kTables`, `kColumns`, `kRowValues`, the 264-B row and the multipliers' array size become `HashPolicy`/`RowFormat` values; the Engram File's version gives the row format (§ 6.4).
+2. **Qwen's hashing:** raw token ids (no token map); heads 0–7 bigram, 8–15 trigram: `(t0·m0 ⊕ t1·m1 [⊕ t2·m2]) mod prime_h + offset_h` with the checkpoint's multipliers, primes and offsets. Before the sequence start the context is 248044; an EOS (248044) among a token's predecessors replaces it and every older one by 248044, and a token's own EOS does not cut its context. The references disagreed on that last point (`research/deepseek-qwen-overlap.md` § 3); HF's `Qwen4MoeTextNGramEmbedding._shift_right_ignore_eos` decides, and agrees with tt-llama.cpp and Strata. The Engram runs before layer index 1's attention read (HF: `layer_idx + 1 in ple_layer_ids`, `ple_layer_ids` [2] being 1-based).
+3. **Qwen's device term and its state:** a stage of Qwen's recipe: key and value projections, a gate per stream (signed square root, sigmoid), then `res += gated + silu(conv(zc_norm(gated)))`, the conv depthwise over 8,192 channels with kernel 4 and dilation 3 over the last 9 positions. That 9 × 8,192 history is per-Session state in Qwen's `SessionState` and its Restore Point (§ 6.6); the 2-id hash history is the Session's hasher, re-seeded by `restore`'s `tail`.
+4. **DeepSeek** keeps its hashing, row format and device add (the `wkv` gate with FP8 rounding), moved into its directories; its Engram File stays version 1.
+
+Docs later: `docs/architecture.md` § 3.5 (DeepSeek's) and § 11 (Qwen's), `docs/formats.md` § Engram File.
+
+### 6.13 Perf breakdown
+
+- **Shared:** `perf::Breakdown`, its components and counts (`docs/PERF.md` § Breakdown), the segment skeleton (A_L, B_L, H), the `perf_layers` and `perf_events` diags.
+- **Per-Model:** the layer count, from `RecipeShape::moe.layers`.
+- **Directories:** `include/ttiom/perf/`, `src/dense/trace.*` (shared).
+
+Settled:
+
+1. `perf::kLayers` and the `std::array<…, kLayers>` per-layer timings become vectors sized at construction from the recipe's layer count; `dense/trace.hpp`'s `kLayers` and `kSegments` become the Runtime's 2 · layers + 1. Segment names stay A_L, B_L, H, the shared skeleton of § 6.3; what a segment holds is the recipe's (Qwen's GDN and QSA time sits in `device_a_ms` as DeepSeek's attention does). `FakeBackend` sizes its arrays from the fake Model.
+2. A decode step of either 40-layer Model makes 81 replays and 41 readbacks; the write counts differ per recipe (Qwen has one Engram layer).
+
+Docs later: `docs/PERF.md` § Breakdown (counts per Model, `perf_layers` length).
+
+### 6.14 Eval and golden data
+
+- **Shared:** `ttiom.quality` (rows, metrics, `compare`), `ttiom-eval` and `ttiom.client`, the `score` request, `docs/REFDATA.md`'s layout and its C++ readers (`test/support/ref_dump.hpp`).
+- **Per-Model:** the ids files, Teacher rows, request model names, prompts of the speed tools, golden data and its tool, test selections and device bounds.
+- **Directories:** `python/src/ttiom/{quality,eval,client}/` (shared, with the registry `ttiom/eval/models.py`); `python/src/ttiom/<model>/eval_data.py` (each Model's `ModelData`); `tools/golden/` and `tools/qwen4-teacher/`; `test/support/<model>/`.
+
+```python
+@dataclass(frozen=True)
+class ModelData:                 # ttiom.eval.models; one instance per Model, defined in ttiom.<model>.eval_data
+    served_name: str             # the key: ready.model ("deepseek-v4.1-flash", "qwen4-35b-a3b")
+    ids: Path                    # the Teacher ids file (data/teacher/set.ids.json; data/teacher/qwen4.ids.json)
+    teacher_rows: dict[str, Path]  # set name → rows dir under $TTIOM_DATA_DIR (teacher/; teacher-qwen4/set, …/long)
+    speed_prompts: Path          # python/src/ttiom/eval/data/<model>/
+    think_end: str               # the reasoning end marker ("</think>" for both)
+    call_markers: tuple[str, ...]  # text that marks a tool call in output tokens ("｜DSML｜"; "<tool_call>")
+    encoder: Callable[[], object]  # the chat encoder (ttiom.client.encoding; ttiom.qwen4.encoder)
+
+def model_data(served_name: str) -> ModelData: ...  # KeyError naming it: no such Model
+```
+
+Settled:
+
+1. **`ttiom-eval` per Model:** it reads `ready.model` and takes the Model's data: ids (`data/teacher/set.ids.json` for DeepSeek; `data/teacher/qwen4.ids.json`, TEXTS's), Teacher rows (`$TTIOM_DATA_DIR/teacher/`; `teacher-qwen4/set/` and `teacher-qwen4/long/`), speed prompts (`python/src/ttiom/eval/data/<model>/`), request model names (the served name, never a literal `deepseek-v4.1-flash`), the constrained tools' markers, all from `model_data(ready.model)` above. The markers are Python constants in `ttiom.<model>.eval_data`, the Python side's copy of what the C++ chat format emits (`constrained_speed.py`'s `｜DSML｜` test moves there); a Python test per Model encodes a tool call and a reasoning turn with the Model's `encoder` (the oracle the C++ format matches, § 6.8) and checks that the markers appear. No `--model` flag: the engine says which Model runs.
+2. **Teacher rows** come from `scripts/qwen4-teacher rows` in `ttiom.quality`'s format with `<|im_end|>` (248046) as `eos` (TEACHER's interface, as given), so `ttiom-eval quality` compares Qwen like DeepSeek.
+3. **Golden data from TEACHER's hooks:** the fp32 Teacher's forward hooks (TEACHER's Python API, as given) dump small fixtures per op and per layer into `$TTIOM_DATA_DIR/refdata-qwen4/` in `docs/REFDATA.md`'s layout (`kernels/<set>/`, `model/<set>/prefill/L{ll}.safetensors`, `decode/{kk}/…`, `ids.json`, `manifest.json`, `SHA256SUMS`), with `source` = `teacher`; written by a `golden` command of the Teacher tool (`QWEN-GOLDEN`). No Python REF port of Qwen; DeepSeek's REF and RTX-5090 golden data stay DeepSeek's.
+4. **Test directories and support per Model:** § 3; DeepSeek's `ttiom_dense_testkit` (`test/support/dense/`) becomes DeepSeek's (`test/support/deepseek/`), Qwen's selections and device bounds (from CEILING's numbers, in `docs/REFDATA.md` § Device bounds' form) go into `test/support/qwen4/`.
+
+Docs later: `docs/REFDATA.md` (Qwen's sets and bounds), `docs/BENCHMARKS.md` (Qwen's rows), `docs/PERF.md` § Quality fields.
+
+## 7. Two to four cards
+
+No code; what each seam must not block when ttiom runs on 2–4 p150a cards (`docs/architecture.md` § 8.3, decision 21: one `ExpertCache` per card, one `HostCache` and one `Reader` per host).
+
+| Seam | DeepSeek | Qwen |
+|---|---|---|
+| Layer recipe (§ 6.3) | attention projections, Shared Experts and the head split by heads or columns; norms, router, mHC, compressor and indexer weights replicate (§ 8.3) | GDN split by value heads (32: 16, 8 per card), its in-projections by the heads' columns and `out_proj` by rows with a reduce; QSA by KV head (2: at most 2 ways; replicated pairs at 4 cards); GR read/write, router, Engram projections replicate (small); the Shared Expert and the head split by columns |
+| Session state (§ 6.5) | KV Groups split by heads where `sparse_sdpa` allows (64 heads: 2 ways), else replicate | the Recurrent State and GDN conv state live with their heads: each card holds its value heads' slice (60 MiB / cards); QSA KV and pooled keys with their KV head; Engram conv history and index-key tails replicate |
+| Prompt Cache layout (§ 6.6) | a payload is the cards' parts in card order; `format` includes the card count | the same: per card its state slices and KV parts; the namespace never shares a 1-card object with a 2-card one |
+| Routed Experts (§ 6.11) | split by expert, each card's Expert Cache different experts | the same |
+| Engram (§ 6.12) | one host lookup per step, rows broadcast to the cards | the same |
+| Per-card instances | `ExpertCache`, `SlotTensors`, CQ1, `SessionState`'s device tensors, a `LayerProgram` per card's shapes | the same |
+
+The seams hold for this: `SessionState` and `LayerProgram` are per stack, a `MeshDevice` is passed in (never "the" device), `KvPolicy` bytes are defined by the Model's state, and nothing in § 6 assumes one card.
+
+## 8. Room for vision
+
+Vision is not built (text only). What the seams must not hard-code:
+
+- **Image parts in prompts:** a prompt is ids at the engine; an image becomes a run of positions whose embedding rows come from a vision tower, not from the embedding table. The Runtime's embedding upload (E0) takes rows from the host, so a later Issue can inject image rows there; nothing may assume every row is an `embed.weight` gather.
+- **M-RoPE positions:** Qwen's RoPE has three sections (t, h, w; [11, 11, 10]), equal for text. Positions reach the device as per-row step tables, never as `start_pos + i` inside an op (as `docs/architecture.md` § 8.1 already requires), so a later per-row (t, h, w) triple is a wider table.
+- **Backbone vs vision tower:** the vision tower is not part of the Backbone (`GLOSSARY.md`); its weights go into their own Model Directory file and component, never into the Device Pack's layer table.
+- **Prompt Cache keys over image content:** a Chain step hashes token ids; an image's positions must hash a digest of the image instead of placeholder ids, so the Chain's step input is ids today and must be able to become ids or a digest.
+
+## 9. Room for MTP / a Drafter
+
+The Drafter (Qwen's MTP layer, DeepSeek's DSpark) is not built. What the seams carry and must not block:
+
+- **Stream tap hook:** Qwen's MTP reads the 4 streams after layer 39 (all of them, not their mean) and the next token's embedding; DeepSeek's DSpark taps the stream mean at the inputs of layers 37–39. A tap is a hook call site in the recipe's segments (as the Engram rows are), with the same host/device phase split; the streams buffer is the Runtime's.
+- **Multi-row verify Steps:** ≤ 32 rows of one Session with logits for every row, as a Score Window (`Logits::All`); `OP-GDN-STEP` already runs a part of several consecutive rows.
+- **Rollback of the Recurrent State:** rejected drafts must leave no trace. Two ways: per-token states (TTNN's `fused_recurrent_gated_delta_rule` has `output_per_token_state`; 2 MiB per layer per draft token) or verify-then-replay (Strata: the verify writes no state, the commit replays the accepted rows' GDN inputs, `research/ref-strata.md` § 2.2). `OP-GDN-STEP` must therefore not hard-code "every row writes the state in place": a no-write mode and a commit of n rows stay possible. QSA K/V rows of rejected positions are overwritten by later rows; the index-key tail, conv states and Engram conv history are restored from a save the verify step makes (`SessionState`'s save point, as DeepSeek's compressor save of § 8.1).
+- **The Drafter's experts as more layers:** Qwen's MTP layer has its own 256 experts; DeepSeek's DSpark 3 × 128. Both are more layers in `Placement`, the Expert Cache's budgets and the Usage Profile (whose shape comes from the file), and more `MoeShape::layers`.
