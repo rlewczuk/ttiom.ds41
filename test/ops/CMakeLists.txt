@@ -342,3 +342,33 @@ target_link_libraries(test_ops_qsa_attention
 
 # < 1 s, writes nothing.
 ttiom_add_test(NAME op_qsa_attention_host COMMAND test_ops_qsa_attention --test-suite=host LABEL host)
+
+# qsa_index_list (007-QWEN4-35B/OP-QSA-INDEX-LIST): the deal and the chunk bounds on several grids and widths, host
+# only; the op on the device against the host reference of its formula.
+add_executable(test_ops_qsa_index_list
+        test_qsa_index_list.cpp
+        qsa_index_list_reference.cpp
+)
+
+target_include_directories(test_ops_qsa_index_list
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(test_ops_qsa_index_list
+    PRIVATE
+        ttiom_dense_test_support
+)
+
+# < 1 s, writes nothing.
+ttiom_add_test(NAME op_qsa_index_list_host COMMAND test_ops_qsa_index_list --test-suite=host LABEL host)
+# 2 s with its kernel compiled in the run, the case 0.9 s (2026-12-05, load 16-58, io full avg60 1.6-1.2); writes
+# 0.1 MiB, tt-metal's logs < 0.1 MiB, its kernel cache 0.8 MiB when cold. TIMEOUT 90 so that a hang holds the device for
+# minutes.
+ttiom_add_test(NAME op_qsa_index_list_device COMMAND test_ops_qsa_index_list --test-suite=device LABEL device
+               TIMEOUT 90)
+# Opt-in: 5.5 s with its kernels compiled in the run (2026-12-05, load 58-54, io full avg60 1.1); writes 0.4 MiB,
+# tt-metal's logs 0.3 MiB, its kernel cache 14 MiB when cold. TIMEOUT 180 so that a hang holds the device for minutes.
+#   scripts/device-run --device --timeout 450 -- ctest --test-dir build -R '^op_qsa_index_list_long$'
+ttiom_add_test(NAME op_qsa_index_list_long COMMAND test_ops_qsa_index_list --test-suite=long
+               LABEL long TIMEOUT 180 LOCKS device)

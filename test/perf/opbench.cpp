@@ -80,9 +80,11 @@
 #include "bfp8.hpp"
 #include "coded.hpp"
 #include "hc_reference.hpp"
+#include "qsa_index_list_reference.hpp"
 #include "ops/block_norm/block_norm_detail.hpp"
 #include "ops/hc_mixes/hc_mixes_detail.hpp"
 #include "ops/index_list/index_list_detail.hpp"
+#include "ops/qsa_index_list/qsa_index_list_detail.hpp"
 #include "ops/sinkhorn/sinkhorn_detail.hpp"
 #include "ttiom/dense/device.hpp"
 #include "ttiom/ops/hc_post.hpp"
@@ -1378,6 +1380,55 @@ void add_index_list(Table& t) {
     }
 }
 
+// ---- qsa_index_list: ttiom::ops::qsa_index_list at K = 512, checked bitwise against the host reference. full: every
+// row 512 distinct random block ids and tc 3; half: 256 ids, then skip_row lanes, and tc 3. chunks 0: the default C.
+
+void add_qsa_index_list(Table& t) {
+    const auto bench = [](std::uint32_t rows, std::uint32_t valid, std::uint32_t chunks) {
+        return [=](ttnn::MeshDevice& d) {
+            constexpr std::uint32_t k = 512;
+            const std::vector<std::uint32_t> counts(rows, valid);
+            ttiom::test::QsaIndexListInputs in =
+                ttiom::test::qsa_index_list_inputs(counts, k, (1U << 30) - 1, false, rows + valid);
+            for (std::uint32_t r = 0; r < rows; ++r) {
+                in.tails[(2 * r) + 1] = 3;
+            }
+            const auto u32 = [&](const std::vector<std::uint32_t>& v, std::uint32_t width) {
+                const tt::tt_metal::TensorSpec spec(
+                    shape({rows, width}),
+                    tt::tt_metal::TensorLayout(
+                        DataType::UINT32, tt::tt_metal::PageConfig(Layout::ROW_MAJOR), MemoryConfig{}));
+                return Tensor::from_vector(v, spec, &d);
+            };
+            const Tensor picks = u32(in.picks, k);
+            const Tensor tails = u32(in.tails, 2);
+            const Tensor out = zeros(d, {rows, (4 * k) + 4}, DataType::UINT32, Layout::ROW_MAJOR);
+            const std::vector<std::uint32_t> want = ttiom::test::qsa_index_list_reference(in.picks, in.tails, rows, k);
+            const auto run = [=] { ttiom::ops::detail::qsa_index_list(picks, tails, out, chunks); };
+            return Case{
+                .run = run,
+                .differing =
+                    [=] {
+                        run();
+                        const std::vector<std::uint32_t> got = out.to_vector<std::uint32_t>();
+                        std::size_t n = got.size() == want.size() ? 0 : std::max(got.size(), want.size());
+                        for (std::size_t i = 0; n == 0 && i < got.size(); ++i) {
+                            n += static_cast<std::size_t>(got[i] != want[i]);
+                        }
+                        return n;
+                    },
+                .against = "reference"};
+        };
+    };
+    t.push_back({"qsa_index_list/r32-full", 20, 0, bench(R, 512, 0)});
+    t.push_back({"qsa_index_list/r32-half", 20, 0, bench(R, 256, 0)});
+    t.push_back({"qsa_index_list/r2048-full", 4, 0, bench(kChunk, 512, 0), kChunk});
+    t.push_back({"qsa_index_list/r2048-half", 4, 0, bench(kChunk, 256, 0), kChunk});
+    for (const std::uint32_t chunks : {1U, 2U, 3U, 4U}) {
+        t.push_back({"qsa_index_list/r32-full-c" + std::to_string(chunks), 20, 0, bench(R, 512, chunks)});
+    }
+}
+
 // ---- index_candidates: ttiom::ops::candidate_block_maxima and mask_candidate_blocks, R = 32, on random finite scores.
 // v1-L<L>: one valid_len L at T = 131,104 (layer 20's key capacity), pins at each row's last valid block, candidates
 // random blocks below L / 8. ranges-L<L>: the range forms at T = 32 L + 32, row i at start i L with length L, W = L
@@ -1853,6 +1904,7 @@ Table benches() {
     add_hc_pre(t);
     add_block_norm(t);
     add_index_list(t);
+    add_qsa_index_list(t);
     add_index_candidates(t);
     add_sinkhorn(t);
     add_head_tail(t);
