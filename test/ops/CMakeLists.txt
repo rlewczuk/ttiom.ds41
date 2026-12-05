@@ -260,6 +260,43 @@ else()
     message(STATUS "uv not found: the mxfp4_matmul fixture and its host tests are not registered")
 endif()
 
+# gdn_step (007-QWEN4-35B/OP-GDN-STEP): the part table's rules and the fp64 reference (gdn_reference) against HF's
+# own functions run in float64 (test/ops/gdn_step_fixture.py).
+if(UV_EXECUTABLE)
+    add_executable(test_ops_gdn_step
+            gdn_reference.cpp
+            test_gdn_step.cpp
+    )
+
+    set(gdn_inputs ${CMAKE_CURRENT_BINARY_DIR}/gdn_inputs)  # = TTIOM_GDN_INPUTS
+    target_compile_definitions(test_ops_gdn_step
+        PRIVATE
+            TTIOM_GDN_INPUTS="${gdn_inputs}"
+    )
+
+    target_link_libraries(test_ops_gdn_step
+        PRIVATE
+            ttiom_dense_test_support
+    )
+
+    # OUTPUT: 5.2 MiB in the generated-input cache, ~1 s once per machine.
+    ttiom_add_test(NAME gdn_step_fixture
+                   COMMAND ${UV_EXECUTABLE} run --project python --frozen python -B test/ops/gdn_step_fixture.py
+                           --output ${gdn_inputs}
+                   LABEL host WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+                   OUTPUT ${gdn_inputs}
+                   INPUTS ${CMAKE_CURRENT_SOURCE_DIR}/gdn_step_fixture.py ${TTIOM_PYTHON_INPUTS})
+    set_tests_properties(gdn_step_fixture PROPERTIES FIXTURES_SETUP gdn_inputs)
+    # numpy's import would start one spinning OpenBLAS thread per core.
+    set_property(TEST gdn_step_fixture APPEND PROPERTY ENVIRONMENT_MODIFICATION OPENBLAS_NUM_THREADS=set:1)
+
+    # < 1 s, writes nothing.
+    ttiom_add_test(NAME op_gdn_step_host COMMAND test_ops_gdn_step --test-suite=host LABEL host)
+    set_tests_properties(op_gdn_step_host PROPERTIES FIXTURES_REQUIRED gdn_inputs)
+else()
+    message(STATUS "uv not found: the gdn_step fixture and its host tests are not registered")
+endif()
+
 # bfp8_slot_matmul (007-QWEN4-35B/OP-BFP8-SLOT-MATMUL): the BFP8_b page decode on hand-built bytes, the K block, and
 # the op on the device; no Python fixture.
 add_executable(test_ops_bfp8_slot_matmul
