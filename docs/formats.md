@@ -531,6 +531,26 @@ It is the last region, and the file ends at its end.
 
 The regions are exactly the checkpoint's bytes of the experts' `.weight` (5,898,240 B per matrix) and `.scale` (368,640 B per matrix).
 
+### BFP8_b page layout
+
+The BFP8_b Coded Form of one expert matrix (the 8-bit run, `host.form` `bfp8_b`), read by `ttiom::ops::bfp8_slot_matmul`. It is the bytes tt-metal's host packer writes for W `[N, K]` as a BFLOAT8_B TILE tensor (`pack_as_bfp_tiles<Bfp8_b>`, `is_exp_a` false, `tt_metal/impl/data_format/blockfloat_common.cpp` L346–474), one tile per page. The file around the pages, `coded-pack-bfp8.gguf` (keys, tensor names and order, expert regions, sizes), is `007-QWEN4-35B/QWEN-EXPERT-PACKS`'.
+
+- **Orientation:** W `[N, K]` as HF stores it (`nk`): rows are the N outputs, so each shared exponent covers 16 consecutive K values of one output row. Qwen: gate and up `[512, 2048]` (the halves of `gate_up_proj[e]`), down `[2048, 512]`. *Rejected:* `kn`, whose exponents run along N.
+- **Grid:** N and K multiples of 32; Rt = N/32, Ct = K/32; tile (tr, tc) holds W[32tr + i, 32tc + j], i, j = 0…31; f, fr, fc and m = 256f + 16fr + fc as § Tile byte layout.
+- **Pages:** P = Rt·Ct = N·K/1024 pages of 1,088 B; page p = tr·Ct + tc is payload bytes [1088p, 1088(p + 1)), so an output tile row's K tiles are consecutive pages.
+
+| Bytes of the page | Content |
+|---|---|
+| 0–63 | the shared exponent e of face row (f, fr) at byte 16f + fr: the largest biased fp32 exponent of its 16 values W[32tr + 16⌊f/2⌋ + fr, 32tc + 16(f mod 2) + 0…15]; 0 for an all-zero row |
+| 64–1087 | element m at byte 64 + m: bit 7 the sign, bits 0–6 the magnitude q (no hidden bit) |
+
+- **Value:** (−1)^sign · q · 2^(e − 133). A zero magnitude has sign 0: byte 0x80 never appears (tt-metal's packer clears it; the device may read it as other than +0). As e is the row's largest exponent, a nonzero face row has a magnitude ≥ 64 (the packer always normalizes); the device reads rows of only smaller magnitudes exactly too.
+- **Range:** a face row with a nonzero magnitude has e in 7–254, so every value is a normal fp32 and exact in bf16 (≤ 7 significant bits). The writer stops on anything else, naming the tensor. `bfp8_slot_matmul`'s device test reads both ends and every exponent in 110–130 back bit for bit.
+- **Rounding** of bf16 weights to these bytes is the writer's codec (`ttiom.convert.rtn` `bfp8`: tt-metal's host packer rule), not part of the layout.
+- **Expert:** gate, up, down, in that order, P pages each: 3 · N·K · 1.0625 B. Qwen: P = 1,024, 1,114,112 B a matrix (272 × 4,096, no padding), **3,342,336 B an expert**.
+- **Slot tensors:** one per (layer, matrix), `[1, S_l, P, 272]` UINT32, ROW_MAJOR, DRAM interleaved, a page per row; slot s at pages s·P…, so a Promotion copies a matrix's bytes unchanged. *Why UINT32 over a BFLOAT8_B TILE `[1, S_l, N, K]`* (which would read correctly): the Expert Cache, Promotion and its 1,088-B staging unit stay form-free; only P differs.
+- **Example:** element (40, 50) of a Qwen gate matrix (Ct = 64): tile (1, 1) = page 65, i = 8, j = 18, f = 1, fr = 8, fc = 2, m = 386; its byte is page byte 450 (matrix byte 71,170), its exponent page byte 24 (matrix byte 70,744), shared with W[40, 48…63].
+
 ## Host Pack
 
 `host-pack.gguf` is one GGUF v3 file holding the 15,360 Routed Experts' IQ2_XS Host Variants, one record per expert, and nothing else. A record is the expert's gate, up and down slices of the ISTA shards (§ Host Variants), byte for byte and back to back, so one O_DIRECT read of the record fills one Host Cache slot (`docs/architecture.md` § 10.3).

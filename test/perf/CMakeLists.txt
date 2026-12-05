@@ -73,6 +73,8 @@ target_compile_definitions(opbench
 # The 2026-11-11 run (75 benches) was cold (the first compile of its ops' kernels): 170 MiB into tt-metal's kernel
 # cache, 228 MiB of the compilers' temporaries under TMPDIR (removed at once), 0.6 MiB of tt-metal logs; a warm run
 # writes the logs only. mxfp4_matmul/* add 14 programs to a cold compile.
+# bfp8_slot_matmul/*'s 36 (18 cases and their mx- twins): 4.2 s warm, 13 s with its kernels compiled (2026-12-05, load
+# 10-20, io full avg60 10-23); its 36 programs (18 per op) add to a cold compile.
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^opbench$' -V
 #   TTIOM_OPBENCH_ARGS='w1/*' scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^opbench$' -V
 ttiom_add_test(NAME opbench COMMAND opbench LABEL model TIMEOUT 1350 LOCKS device ram)

@@ -6,9 +6,11 @@
 
 #include <ttnn/tensor/tensor.hpp>
 
+#include "ttiom/ops/slot_mode.hpp"
+
 namespace ttiom::ops {
 
-enum class Mxfp4Mode : std::uint8_t { scan, grouped };
+using Mxfp4Mode = SlotMode;
 
 // Fused Coded Form decode and matmul: out = x · Wᵀ per slot (scan) or per group (grouped), W read from a Coded
 // Form slot tensor as stored (docs/formats.md § Coded Pack, Page layout). LoFi, fp32 Dest; K reduced in ascending
