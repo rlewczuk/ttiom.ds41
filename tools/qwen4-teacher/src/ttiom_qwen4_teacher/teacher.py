@@ -24,6 +24,7 @@ from transformers.models.qwen4_moe import modeling_qwen4_moe as M
 from ttiom_qwen4_teacher import REPO, load
 from ttiom_qwen4_teacher import precision as _precision
 from ttiom_qwen4_teacher import qsa as _qsa
+from ttiom_qwen4_teacher import quant as _quant
 from ttiom_qwen4_teacher.precision import Precision
 
 from ttiom.quality import manifest as _manifest  # isort: skip  (python/src: the package puts it on sys.path)
@@ -97,6 +98,20 @@ class Run:
     peak_host_bytes: int
 
 
+def _compose(a: Transform | None, b: Transform | None) -> Transform | None:
+    """Both transforms on each tensor; a tensor both change raises."""
+    if a is None or b is None:
+        return a or b
+
+    def both(name: str, w: torch.Tensor) -> torch.Tensor | None:
+        ra, rb = a(name, w), b(name, w)
+        if ra is not None and rb is not None:
+            raise ValueError(f"{name}: changed by both the quant spec and the transform")
+        return rb if ra is None else ra
+
+    return both
+
+
 class Teacher:
     def __init__(self, model: torch.nn.Module, checkpoint: Path, device: torch.device, load_info: dict):
         self.model = model
@@ -107,9 +122,12 @@ class Teacher:
         self.qsa = "sparse"
         self.transform: Transform | None = None
         self.transform_label: str | None = None
+        self.quant: _quant.Spec | None = None  # resolved: every class -> format
+        self._transform: Transform | None = None  # the quant spec's composed with `transform`
         self.run: Run | None = None
         self._handles: list = []
         self._parts = _precision.param_parts(model)
+        self._classes = _quant.classify(model)
         table_ids = {
             id(m.ngram_embedding.weight) for m in model.modules() if isinstance(m, M.Qwen4MoeTextNGramEmbedding)
         }
@@ -175,8 +193,10 @@ class Teacher:
         return w.to(self._home.get(name, self.device), precision.dtype(self._parts[name]))
 
     def _stream_in(self, module, args):
-        for name, p in self._streamed[module]:
-            p.data = self._weight(name, self.precision, self.transform)
+        # all of the module's tensors first: a raising transform leaves none of them streamed in
+        weights = [self._weight(name, self.precision, self._transform) for name, _ in self._streamed[module]]
+        for (_, p), w in zip(self._streamed[module], weights, strict=True):
+            p.data = w
 
     def _stream_out(self, module, args, output):
         for name, p in self._streamed[module]:
@@ -188,35 +208,52 @@ class Teacher:
         qsa: str = "sparse",
         transform: Transform | None = None,
         transform_label: str | None = None,
+        quant: str | None = None,
     ) -> None:
-        """Replaces every earlier configuration: dtypes, cast hooks, weight transform, QSA mode. `transform(name, w)`
-        gets each pristine bf16 tensor on the device (resident ones now, Routed Experts at every stream-in) and
-        returns its values (bf16 or fp32, same shape) or None (unchanged); `transform_label` names it in the
-        manifest and is required with it."""
+        """Replaces every earlier configuration: dtypes, cast hooks, weight transform, QSA mode, fake quantization.
+        `transform(name, w)` gets each pristine bf16 tensor on the device (resident ones now, Routed Experts at every
+        stream-in) and returns its values (bf16 or fp32, same shape) or None (unchanged); `transform_label` names it
+        in the manifest and is required with it. `quant` is a quant spec, `CLASS=FORMAT[,...]`: its weight classes
+        become a weight transform composed with `transform`, its `kv` and `index_keys` are stored so in the cache, its
+        `engram` rows so at the lookup. A tensor both the spec and `transform` change raises: a resident one here
+        (this configuration then rolled back), a Routed Expert at its first stream-in (the forward fails; the
+        configuration stays until the next `configure`, since probing every expert here would cost a full stream)."""
         if transform is not None and not transform_label:
             raise ValueError("a transform needs a transform_label for the manifest")
         if qsa not in _qsa.MODES:
             raise ValueError(f"qsa {qsa!r}: {' or '.join(_qsa.MODES)}")
-        previous = (self.precision, self.qsa, self.transform, self.transform_label)
+        spec = None if quant is None else _quant.parse(quant)
+        previous = (self.precision, self.qsa, self.transform, self.transform_label, self.quant)
         try:
-            self._apply(precision or Precision("fp32"), qsa, transform, transform_label)
+            self._apply(
+                precision or Precision("fp32"),
+                qsa,
+                transform,
+                transform_label,
+                None if spec is None else _quant.resolve(spec),
+            )
         except BaseException:
             # a failing transform: the previous configuration again, so no half-configured model gives rows
             self._apply(*previous)
             raise
 
-    def _apply(self, precision: Precision, qsa: str, transform: Transform | None, label: str | None) -> None:
+    def _apply(
+        self, precision: Precision, qsa: str, transform: Transform | None, label: str | None, quant: _quant.Spec | None
+    ) -> None:
         for h in self._handles:
             h.remove()
         self._handles = []
-        self.precision, self.qsa = precision, qsa
+        self.precision, self.qsa, self.quant = precision, qsa, quant
         self.transform, self.transform_label = transform, label if transform is not None else None
+        self._transform = _compose(_quant.weight_transform(quant, self._classes) if quant else None, transform)
         for name, p in self._resident.items():
-            p.data = self._weight(name, precision, transform)
+            p.data = self._weight(name, precision, self._transform)
         for params in self._streamed.values():
             for name, p in params:
                 p.data = self._pristine[name]
         self._handles = _precision.install(self.model, precision)
+        if quant:
+            self._handles += _quant.engram_hooks(self.model, quant["engram"])
         _qsa.set_mode(self.model, qsa)
 
     # forward and rows
@@ -227,7 +264,11 @@ class Teacher:
         if chunk < 1:
             raise ValueError(f"chunk {chunk}: need >= 1")
         x = torch.as_tensor(list(ids), dtype=torch.long, device=self.device).view(1, -1)
-        cache = DynamicCache(config=self.model.config)
+        q = self.quant or {}
+        if q.get("kv", "bf16") != "bf16" or q.get("index_keys", "bf16") != "bf16":
+            cache = _quant.QuantCache(self.model.config, kv=q["kv"], index_keys=q["index_keys"])
+        else:
+            cache = DynamicCache(config=self.model.config)
         for s in range(0, x.size(1), chunk):
             with torch.no_grad():
                 out = self.model.model(input_ids=x[:, s : s + chunk], cache=cache, use_cache=True)
@@ -295,6 +336,7 @@ class Teacher:
             "last": self.run.last,
             "eos": EOS,
             "transform": self.transform_label,
+            "quant": self.quant,
             "versions": versions(),
             "peak_gpu_bytes": self.run.peak_gpu_bytes,
             "peak_host_bytes": self.run.peak_host_bytes,

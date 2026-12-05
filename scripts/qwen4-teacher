@@ -9,7 +9,8 @@
 #
 #   scripts/qwen4-teacher env
 #                       | rows --ids FILE --out DIR [--last N] [--chunk 2048] [--compute fp32|bf16]
-#                              [--fp32 PART[,PART...]] [--qsa sparse|hf] [--checkpoint DIR]
+#                              [--fp32 PART[,PART...]] [--qsa sparse|hf] [--quant CLASS=FORMAT[,...]]
+#                              [--checkpoint DIR]
 #                       | batch PLAN.json [--checkpoint DIR] | --help
 
 set -euo pipefail

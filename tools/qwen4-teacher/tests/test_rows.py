@@ -10,7 +10,8 @@ from ttiom_qwen4_teacher.teacher import EOS, Teacher
 
 from ttiom.quality.rows import read_rows  # isort: skip
 
-MANIFEST = {"tool", "checkpoint", "ids_sha256", "precision", "qsa", "chunk", "last", "eos", "transform", "versions",
+MANIFEST = {"tool", "checkpoint", "ids_sha256", "precision", "qsa", "chunk", "last", "eos", "transform", "quant",
+            "versions",
             "peak_gpu_bytes", "peak_host_bytes", "wall_seconds", "load"}  # fmt: skip
 VERSIONS = {"torch", "transformers", "cuda", "python", "uv_lock_sha256", "ttiom_commit", "gpu"}
 
@@ -85,6 +86,8 @@ def test_batch_loads_once_writes_both_and_skips_them_on_a_rerun(tiny, ids_file, 
     "plan",
     [
         {"ids": "x", "runs": [{"out": "r", "quant": "mxfp4"}]},
+        {"ids": "x", "runs": [{"out": "r", "quant": "dense=bfp4"}]},
+        {"ids": "x", "runs": [{"out": "r", "quant": ["kv=bfp8"]}]},
         {"ids": "x", "runs": [{"chunk": 4}]},
         {"ids": "x", "runs": [{"out": "r", "chunk": 0}]},
         {"ids": "x", "runs": [{"out": "r", "fp32": "nope"}]},
@@ -96,3 +99,17 @@ def test_a_bad_plan_exits_2_before_loading(tmp_path, plan, monkeypatch):
     path = tmp_path / "plan.json"
     path.write_text(json.dumps(plan))
     assert cli.main(["batch", str(path)]) == 2
+
+
+def test_quant_reaches_the_rows_and_the_manifest_in_rows_and_batch(tiny_q, ids_file, tmp_path):
+    spec = "experts=mxfp4s,dense=bfp8,kv=bfp8tc,index_keys=bfp8tc,engram=e4m3"
+    plain = _rows(tiny_q, ids_file, tmp_path / "plain")
+    quantized = _rows(tiny_q, ids_file, tmp_path / "q", "--quant", spec)
+    assert quantized != plain
+    m = json.loads((tmp_path / "q" / "manifest.json").read_text())
+    assert m["quant"]["expert_up"] == "mxfp4s" and m["quant"]["kv"] == "bfp8tc" and m["quant"]["router"] == "bf16"
+    assert json.loads((tmp_path / "plain" / "manifest.json").read_text())["quant"] is None
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"ids": ids_file.name, "runs": [{"out": "b", "chunk": 16, "quant": spec}]}))
+    assert cli.main(["batch", str(plan), "--checkpoint", str(tiny_q)]) == 0
+    assert (tmp_path / "b" / "teacher.tsv").read_bytes() == (tmp_path / "q" / "teacher.tsv").read_bytes()

@@ -56,7 +56,7 @@ def test_the_runner_runs_env():
 @pytest.mark.parametrize(
     "command, options",
     [
-        ("rows", ["--ids", "--out", "--last", "--chunk", "--compute", "--fp32", "--qsa", "--checkpoint"]),
+        ("rows", ["--ids", "--out", "--last", "--chunk", "--compute", "--fp32", "--qsa", "--quant", "--checkpoint"]),
         ("batch", ["PLAN.json", "--checkpoint"]),
     ],
 )
@@ -79,6 +79,14 @@ def test_help_lists_the_options(command, options, capsys):
 )
 def test_usage_errors_exit_2(argv, capsys):
     assert cli.main(argv) == 2
+
+
+@pytest.mark.parametrize(
+    "spec, named", [("dense=bfp8,expert=mxfp4", "'expert'"), ("kv=fp8", "'fp8'"), ("kv", "CLASS=FORMAT")]
+)
+def test_a_bad_quant_exits_2_naming_it(spec, named, capsys):
+    assert cli.main(["rows", "--ids", "i", "--out", "o", "--quant", spec]) == 2
+    assert named in capsys.readouterr().err
 
 
 def test_a_missing_checkpoint_exits_2_naming_the_variable(tmp_path, monkeypatch, capsys):

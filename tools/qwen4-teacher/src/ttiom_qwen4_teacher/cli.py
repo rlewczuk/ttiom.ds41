@@ -17,10 +17,12 @@ from pathlib import Path
 from ttiom_qwen4_teacher import load
 from ttiom_qwen4_teacher.precision import PARTS, Precision
 from ttiom_qwen4_teacher.qsa import MODES
+from ttiom_qwen4_teacher.quant import QuantError
+from ttiom_qwen4_teacher.quant import parse as parse_quant
 
 from ttiom.quality.ids import read_ids  # isort: skip  (python/src: the package puts it on sys.path)
 
-RUN_KEYS = ("out", "last", "chunk", "compute", "fp32", "qsa")
+RUN_KEYS = ("out", "last", "chunk", "compute", "fp32", "qsa", "quant")
 DEVICE_ENV = "TTIOM_QWEN4_TEACHER_DEVICE"  # the compute device, default cuda:0 (the tests set cpu)
 
 
@@ -43,6 +45,14 @@ def _parts(text: str) -> list[str]:
     return names
 
 
+def _quant(text: str) -> str:
+    try:
+        parse_quant(text)
+    except QuantError as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+    return text
+
+
 def _run_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--last", type=_count, metavar="N", help="rows only for each segment's last N positions")
     parser.add_argument("--chunk", type=_count, default=2048, metavar="N", help="positions per forward (default 2048)")
@@ -55,6 +65,12 @@ def _run_options(parser: argparse.ArgumentParser) -> None:
         help=f"parts kept fp32 in bf16 compute: {', '.join(PARTS)}, all",
     )
     parser.add_argument("--qsa", choices=MODES, default="sparse", help="sparse (default) or hf (validation only)")
+    parser.add_argument(
+        "--quant",
+        type=_quant,
+        metavar="CLASS=FORMAT[,...]",
+        help="fake quantization, applied left to right (docs/REFDATA.md § Qwen Teacher)",
+    )
 
 
 def _checkpoint_option(parser: argparse.ArgumentParser) -> None:
@@ -73,7 +89,8 @@ def _parser() -> argparse.ArgumentParser:
     batch = sub.add_parser(
         "batch",
         help="several rows runs in one load",
-        description='PLAN.json: {"ids": FILE, "runs": [{"out": DIR, "last", "chunk", "compute", "fp32", "qsa"}, ...]};'
+        description='PLAN.json: {"ids": FILE, "runs": [{"out": DIR, "last", "chunk", "compute", "fp32", "qsa", '
+        '"quant"}, ...]};'
         " relative paths resolve against the plan's directory; runs with a manifest.json are skipped",
     )
     batch.add_argument("plan", type=Path, metavar="PLAN.json")
@@ -109,6 +126,10 @@ def read_plan(path: Path) -> tuple[Path, list[dict]]:
                     raise ValueError(f"{key} {r[key]!r}: need an integer >= 1")
             if r["qsa"] not in MODES:
                 raise ValueError(f"qsa {r['qsa']!r}")
+            if r["quant"] is not None:
+                if not isinstance(r["quant"], str):
+                    raise ValueError(f"quant {r['quant']!r}: need a CLASS=FORMAT[,...] string")
+                parse_quant(r["quant"])
             r["precision"] = _precision(r["compute"], r["fp32"])
         except (ValueError, argparse.ArgumentTypeError) as e:
             raise Usage(f"{path}: run {i}: {e}") from e
@@ -137,7 +158,7 @@ def _run_options_defaults() -> dict:
 
 
 def _rows(teacher, ids_file: Path, segments: dict, run: dict) -> None:
-    teacher.configure(precision=run["precision"], qsa=run["qsa"])
+    teacher.configure(precision=run["precision"], qsa=run["qsa"], quant=run["quant"])
     rows = teacher.rows(segments, chunk=run["chunk"], last=run["last"])
     teacher.write(run["out"], ids_file, rows)
     n = sum(len(r) for r in rows.values())

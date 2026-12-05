@@ -117,6 +117,38 @@ def tiny(tmp_path_factory) -> Path:
     return out
 
 
+# tiny_q: every quantized last dim a multiple of 32 (the rtn blocks): K/V, index keys and n-gram rows of 32
+TEXT_Q = TEXT | dict(
+    moe_intermediate_size=32,
+    shared_expert_intermediate_size=32,
+    hc_lowrank=32,
+    head_dim=32,
+    indexer_head_dim=32,
+    ple_embed_dim=128,
+    rope_parameters=TEXT["rope_parameters"] | {"mrope_section": [2, 2, 0]},  # the rotary half of 32 · 0.25 is 4
+)
+
+
+@pytest.fixture(scope="session")
+def tiny_q(tmp_path_factory) -> Path:
+    out = tmp_path_factory.mktemp("tiny-qwen4-q")
+    torch.manual_seed(0)
+    model = Qwen4MoeForConditionalGeneration(
+        Qwen4MoeConfig(text_config=TEXT_Q, vision_config=VISION, tie_word_embeddings=False)
+    )
+    _scale_up(model)
+    _write(model.to(torch.bfloat16), out, {})
+    return out
+
+
+@pytest.fixture(scope="session")
+def teacher_q(tiny_q):
+    """One CPU Teacher of tiny_q for the session; each test configures it as it needs."""
+    from ttiom_qwen4_teacher import Teacher
+
+    return Teacher.load(tiny_q, device="cpu")
+
+
 def _variant(tiny: Path, out: Path) -> Path:
     shutil.copytree(tiny, out)
     return out
