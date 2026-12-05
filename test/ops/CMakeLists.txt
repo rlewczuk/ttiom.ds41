@@ -303,6 +303,13 @@ if(UV_EXECUTABLE)
     # 124 MiB). Writes 0.4 MiB, tt-metal's logs 0.3 MiB. TIMEOUT 180 so that a hang holds the device for minutes.
     ttiom_add_test(NAME op_gdn_step_device COMMAND test_ops_gdn_step --test-suite=device LABEL device TIMEOUT 180)
     set_tests_properties(op_gdn_step_device PROPERTIES FIXTURES_REQUIRED gdn_inputs)
+    # Opt-in: 4,096 rows of one Session against gdn_reference (fp64) per decay class, and 32 Sessions of 64 one-row
+    # steps bitwise against each Session alone. 12.9 s warm (2026-12-05, load 1.2 -> 1.1, io full avg60 0.0; the
+    # fp64 reference of the 4,096 rows dominates; RSS 0.6 GB); writes 0.1 MiB, tt-metal's logs 0.1 MiB. TIMEOUT 90 so
+    # that a hang holds the device for minutes, not the long default's 1.5 hours.
+    #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^op_gdn_step_long$'
+    ttiom_add_test(NAME op_gdn_step_long COMMAND test_ops_gdn_step --test-suite=long LABEL long TIMEOUT 90
+                   LOCKS device)
 else()
     message(STATUS "uv not found: the gdn_step fixture and its host tests are not registered")
 endif()

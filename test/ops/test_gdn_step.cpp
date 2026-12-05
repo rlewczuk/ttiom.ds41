@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -487,17 +488,22 @@ struct DeviceCall {
         ttnn::copy_to_device(ttnn::Tensor::from_vector(v, t.tensor_spec()), t, ttnn::QueueId(0));
     }
 
-    // Every input written again (state and history in place), out filled with a sentinel.
-    void load(const Inputs& in) {
+    // A step's inputs only: qkv, g, β and the part table (state, history, conv_w and out as the last call left them).
+    void load_step(const Inputs& in) {
         write(in.qkv, qkv);
         write(in.g, g);
         write(in.beta, beta);
-        write(in.conv_w, conv_w);
         const auto table = gdn_step_table(in.parts, kSets);
         ttnn::copy_to_device(
             ttnn::Tensor::from_vector(std::vector<std::uint32_t>(table.begin(), table.end()), parts.tensor_spec()),
             parts,
             ttnn::QueueId(0));
+    }
+
+    // Every input written again (state and history in place), out filled with a sentinel.
+    void load(const Inputs& in) {
+        load_step(in);
+        write(in.conv_w, conv_w);
         write(in.state, state);
         write(in.conv_state, conv_state);
         write(std::vector<float>(32 * kOutWidth, kSentinelF), out);
@@ -983,5 +989,196 @@ TEST_SUITE("device") {
             call(c.qkv.cpu(), c.g, c.conv_w, c.state, c.out, kHk),
             Has("gdn_step: qkv is not on the device"),
             std::invalid_argument);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// long (opt-in, op_gdn_step_long): a 4,096-row Session against gdn_reference, and 32 Sessions at full occupancy.
+
+namespace {
+
+// Rel L2 per decay class (value head h % 3) of set 0's state and of out's 32 rows.
+struct ClassErrors {
+    std::array<double, 3> state{}, out{};
+};
+
+ClassErrors class_errors(
+    std::span<const float> state,
+    std::span<const double> state_want,
+    std::span<const float> out,
+    std::span<const double> out_want) {
+    ClassErrors e;
+    for (std::size_t k = 0; k < 3; ++k) {
+        std::vector<float> s, o;
+        std::vector<double> sw, ow;
+        for (std::size_t h = k; h < kHv; h += 3) {
+            s.insert(s.end(), state.begin() + h * kHeadBlock, state.begin() + (h + 1) * kHeadBlock);
+            sw.insert(sw.end(), state_want.begin() + h * kHeadBlock, state_want.begin() + (h + 1) * kHeadBlock);
+            for (std::size_t r = 0; r < 32; ++r) {
+                const std::size_t at = r * kOutWidth + h * kHead;
+                o.insert(o.end(), out.begin() + at, out.begin() + at + kHead);
+                ow.insert(ow.end(), out_want.begin() + at, out_want.begin() + at + kHead);
+            }
+        }
+        e.state[k] = rel_l2(s, sw);
+        e.out[k] = rel_l2(o, ow);
+    }
+    return e;
+}
+
+std::vector<float> row_of(const std::vector<float>& v, std::size_t row, std::size_t width) {
+    return {
+        v.begin() + static_cast<std::ptrdiff_t>(row * width),
+        v.begin() + static_cast<std::ptrdiff_t>((row + 1) * width)};
+}
+
+void set_row(std::vector<float>& v, std::size_t row, std::span<const float> r) {
+    std::copy(r.begin(), r.end(), v.begin() + static_cast<std::ptrdiff_t>(row * r.size()));
+}
+
+}  // namespace
+
+TEST_SUITE("long") {
+    TEST_CASE("long: 4,096 rows in 128 calls of a 32-row part, against gdn_reference") {
+        const GdnPart part{0, 0, 32, 32};
+        const Inputs first = make_inputs({part}, 1000);
+        const auto wide = [](const std::vector<float>& v) { return std::vector<double>(v.begin(), v.end()); };
+        const std::vector<double> conv_w = wide(first.conv_w);
+        std::vector<double> state = wide(first.state), conv_state = wide(first.conv_state);
+        std::vector<double> out(32 * kOutWidth);
+        DeviceCall call(kBitwise);
+        std::array<ClassErrors, 3> at{};
+        int checkpoint = 0;
+        for (int c = 0; c < 128; ++c) {
+            const Inputs in = c == 0 ? first : make_inputs({part}, 1000 + static_cast<std::uint32_t>(c));
+            if (c == 0) {
+                call.load(in);
+            } else {
+                call.load_step(in);
+            }
+            call.run();
+            ttiom::test::gdn_reference(
+                {kHk, kHv, kSets}, in.parts, wide(in.qkv), wide(in.g), wide(in.beta), conv_w, state, conv_state, out);
+            const int rows = 32 * (c + 1);
+            if (rows == 256 || rows == 1024 || rows == 4096) {
+                const auto got_state = call.state.to_vector<float>();
+                const auto got_out = call.out.to_vector<float>();
+                at[checkpoint] = class_errors(
+                    std::span(got_state).first(kStateSet), std::span(state).first(kStateSet), got_out, out);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    MESSAGE(
+                        "rows " << rows << " class " << k << ": state rel L2 " << at[checkpoint].state[k]
+                                << ", out rel L2 " << at[checkpoint].out[k]);
+                    CHECK(at[checkpoint].state[k] <= 1e-3);
+                    CHECK(at[checkpoint].out[k] <= 2e-3);
+                }
+                ++checkpoint;
+            }
+        }
+        REQUIRE(checkpoint == 3);
+        for (std::size_t k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            CHECK((at[2].state[k] <= 1.5 * at[1].state[k] || at[2].state[k] <= 1e-5));
+            CHECK((at[2].out[k] <= 1.5 * at[1].out[k] || at[2].out[k] <= 1e-5));
+        }
+    }
+
+    TEST_CASE("long: 32 Sessions of 64 one-row steps match each Session alone") {
+        // Session i starts from set 0 of make_inputs(seed 2000 + i); its step s row is row i of make_inputs(seed
+        // 10000 + s, 32 rows); conv_w is Session 0's. The 32-set run puts Session i in set i at a row that a seeded
+        // permutation per step picks.
+        constexpr std::size_t kSessions = 32, kSteps = 64;
+        const GdnPart at0{0, 0, 1, 1};
+        Inputs base;                   // Session 0's, for conv_w
+        std::vector<PartBits> starts;  // set 0's state and history only: make_inputs holds all 32 sets
+        for (std::size_t i = 0; i < kSessions; ++i) {
+            Inputs in = make_inputs({at0}, 2000 + static_cast<std::uint32_t>(i));
+            starts.push_back(part_bits({{}, in.state, in.conv_state}, at0));
+            if (i == 0) {
+                base = std::move(in);
+            }
+        }
+        std::vector<Inputs> steps;
+        for (std::size_t s = 0; s < kSteps; ++s) {
+            Inputs in = make_inputs({{0, 0, 32, 32}}, 10000 + static_cast<std::uint32_t>(s));
+            in.state = {};
+            in.conv_state = {};
+            steps.push_back(std::move(in));
+        }
+        // Session i's step-s row, written at `row` of `to`.
+        const auto put_row = [&](Inputs& to, std::size_t i, std::size_t s, std::size_t row) {
+            set_row(to.qkv, row, row_of(steps[s].qkv, i, kChannels));
+            set_row(to.g, row, row_of(steps[s].g, i, kHv));
+            set_row(to.beta, row, row_of(steps[s].beta, i, kHv));
+        };
+        const auto blank = [&] {
+            Inputs in = base;
+            std::fill(in.qkv.begin(), in.qkv.end(), kNaN);
+            std::fill(in.g.begin(), in.g.end(), kNaN);
+            std::fill(in.beta.begin(), in.beta.end(), kNaN);
+            std::fill(in.state.begin(), in.state.end(), kSentinelF);
+            std::fill(in.conv_state.begin(), in.conv_state.end(), kSentinelF);
+            return in;
+        };
+        DeviceCall call(kBitwise);
+
+        // Each Session alone: set 0, first row 0.
+        std::vector<std::vector<float>> alone_out(kSessions * kSteps);
+        std::vector<PartBits> alone_end(kSessions);
+        for (std::size_t i = 0; i < kSessions; ++i) {
+            Inputs in = blank();
+            in.parts = {at0};
+            const PartBits& start = starts[i];
+            std::copy(start.state.begin(), start.state.end(), in.state.begin());
+            std::copy(start.history.begin(), start.history.end(), in.conv_state.begin());
+            for (std::size_t s = 0; s < kSteps; ++s) {
+                put_row(in, i, s, 0);
+                if (s == 0) {
+                    call.load(in);
+                } else {
+                    call.load_step(in);
+                }
+                call.run();
+                alone_out[i * kSteps + s] = row_of(call.out.to_vector<float>(), 0, kOutWidth);
+            }
+            alone_end[i] = part_bits({{}, call.state.to_vector<float>(), call.conv_state.to_vector<float>()}, at0);
+        }
+
+        // All 32 Sessions in one call per step, set i at row row_s(i).
+        Inputs in = blank();
+        for (std::size_t i = 0; i < kSessions; ++i) {
+            const PartBits& start = starts[i];
+            std::copy(start.state.begin(), start.state.end(), in.state.begin() + i * kStateSet);
+            std::copy(start.history.begin(), start.history.end(), in.conv_state.begin() + 3 * i * kChannels);
+        }
+        std::size_t out_bits = 0;
+        for (std::size_t s = 0; s < kSteps; ++s) {
+            std::vector<std::uint32_t> row(kSessions);
+            std::iota(row.begin(), row.end(), 0U);
+            std::shuffle(row.begin(), row.end(), std::mt19937(static_cast<std::uint32_t>(s)));
+            in.parts.clear();
+            for (std::size_t i = 0; i < kSessions; ++i) {
+                in.parts.push_back({static_cast<std::uint32_t>(i), row[i], 1, 1});
+                put_row(in, i, s, row[i]);
+            }
+            if (s == 0) {
+                call.load(in);
+            } else {
+                call.load_step(in);
+            }
+            call.run();
+            const auto out = call.out.to_vector<float>();
+            for (std::size_t i = 0; i < kSessions; ++i) {
+                out_bits += differing_bits(row_of(out, row[i], kOutWidth), alone_out[i * kSteps + s]);
+            }
+        }
+        CHECK(out_bits == 0);
+        const Got end{{}, call.state.to_vector<float>(), call.conv_state.to_vector<float>()};
+        for (std::size_t i = 0; i < kSessions; ++i) {
+            CAPTURE(i);
+            const PartBits got = part_bits(end, {static_cast<std::uint32_t>(i), 0, 1, 1});
+            CHECK(differing_bits(got.state, alone_end[i].state) == 0);
+            CHECK(differing_bits(got.history, alone_end[i].history) == 0);
+        }
     }
 }

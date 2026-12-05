@@ -46,6 +46,7 @@ set_tests_properties(segment_profile PROPERTIES FAIL_REGULAR_EXPRESSION "markers
 # and alone on the machine.
 add_executable(opbench
         opbench.cpp
+        ${PROJECT_SOURCE_DIR}/test/ops/gdn_reference.cpp
         ${PROJECT_SOURCE_DIR}/test/ops/hc_reference.cpp
         ${PROJECT_SOURCE_DIR}/test/ops/qsa_attention_reference.cpp
         ${PROJECT_SOURCE_DIR}/test/ops/qsa_index_list_reference.cpp
@@ -82,6 +83,7 @@ target_compile_definitions(opbench
 # qsa_attention/*'s 19 (cases and their P and bounding-term variants): 38 s (2026-12-05, load 3.1-2.2, io full avg60
 # 0.17-0.13), mostly the host fill, upload and readback of each case's K/V (2 x 67 M values) and its fp64 checks;
 # 12 programs.
+# gdn_step/*'s 5: 2.7 s warm (2026-12-05, load 1.2-1.2, io full avg60 0.03); 1 program (the bf16 qkv/out combo).
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^opbench$' -V
 #   TTIOM_OPBENCH_ARGS='w1/*' scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^opbench$' -V
 ttiom_add_test(NAME opbench COMMAND opbench LABEL model TIMEOUT 1350 LOCKS device ram)

@@ -79,6 +79,7 @@
 #include "act_quant.hpp"
 #include "bfp8.hpp"
 #include "coded.hpp"
+#include "gdn_reference.hpp"
 #include "hc_reference.hpp"
 #include "qsa_attention_reference.hpp"
 #include "qsa_index_list_reference.hpp"
@@ -93,6 +94,7 @@
 #include "ttiom/ops/hc_pre.hpp"
 #include "ttiom/ops/index_candidates.hpp"
 #include "ttiom/ops/bfp8_slot_matmul.hpp"
+#include "ttiom/ops/gdn_step.hpp"
 #include "ttiom/ops/mxfp4_matmul.hpp"
 #include "ttiom/ops/qsa_attention.hpp"
 #include "ttiom/ops/rounding.hpp"
@@ -140,7 +142,7 @@ struct Case {
 struct Bench {
     std::string name;  // <family>/<variant>
     int reps;          // calls per trace
-    double bytes;      // the model weight's bytes the call reads (GB/s), 0: none printed
+    double bytes;      // the model weight's bytes the call reads (gdn_step: its state's), as GB/s; 0: none printed
     std::function<Case(ttnn::MeshDevice&)> make;
     std::uint32_t rows = R;  // x's rows: R, or kChunk for a prefill-* bench
 };
@@ -2047,6 +2049,115 @@ void add_qsa_attention(Table& t) {
     }
 }
 
+// ---- gdn_step: ttiom::ops::gdn_step at Qwen's dims (H_k 16, H_v 32, N 32), qkv, conv_w and out bf16 (the caller's
+// dtypes), g and β fp32, every tensor in DRAM. One fixed part table per bench: d1 one row of set 0; w16 16 rows; p32
+// 32 rows; s32 32 Sessions of one row (set i at row i); mix sets 0-7 one row each, set 8 rows 8-23, set 9 rows 24-31.
+// Random inputs (g by the decay class of the value head h % 3: 0, [−1e-3, 0), [−5, −1e-3)), every set's state and
+// history random. check: rel L2 of the whole out against gdn_reference (fp64) from the same start (state and history
+// rewritten first: the replays changed them), with DEVICE's bf16 out bound. GB/s: s32's state read + write.
+
+void add_gdn_step(Table& t) {
+    using ttiom::ops::GdnPart;
+    constexpr int kHk = 16, kHv = 32, kSets = 32;
+    constexpr std::uint32_t kC = (2 * kHk + kHv) * 128, kOutW = kHv * 128, kSetElems = kHv * 128 * 128;
+    struct Host {
+        std::vector<float> qkv, g, beta, conv_w, state, conv_state;
+    };
+    const auto bench = [](std::vector<GdnPart> parts) {
+        return [=](ttnn::MeshDevice& d) {
+            const auto host = std::make_shared<Host>();
+            std::mt19937 gen(17);
+            std::normal_distribution<float> nd(0.0F, 1.0F);
+            std::uniform_real_distribution<float> uni(0.0F, 1.0F);
+            const auto bf16 = [](float x) {
+                return std::bit_cast<float>(std::bit_cast<std::uint32_t>(x) & 0xFFFF0000U);
+            };
+            for (std::uint32_t i = 0; i < R * kC; ++i) {
+                host->qkv.push_back(bf16(nd(gen)));
+            }
+            for (std::uint32_t i = 0; i < R * kHv; ++i) {
+                const float u = uni(gen);
+                const int c = static_cast<int>(i % kHv) % 3;
+                host->g.push_back(
+                    c == 0 ? 0.0F : (c == 1 ? -1e-3F * (0.01F + 0.99F * u) : -1e-3F - (5.0F - 1e-3F) * u));
+                host->beta.push_back(0.02F + 0.96F * uni(gen));
+            }
+            for (std::uint32_t i = 0; i < 4 * kC; ++i) {
+                host->conv_w.push_back(bf16(0.5F * nd(gen)));
+            }
+            for (std::uint32_t i = 0; i < kSets * kSetElems; ++i) {
+                host->state.push_back(0.1F * nd(gen));
+            }
+            for (std::uint32_t i = 0; i < 3 * kSets * kC; ++i) {
+                host->conv_state.push_back(nd(gen));
+            }
+            const auto spec = [](DataType dt, Layout layout, const std::vector<std::uint32_t>& dims) {
+                return tt::tt_metal::TensorSpec(
+                    shape(dims), tt::tt_metal::TensorLayout(dt, tt::tt_metal::PageConfig(layout), MemoryConfig{}));
+            };
+            const auto put =
+                [&](const std::vector<float>& v, DataType dt, Layout layout, std::vector<std::uint32_t> s) {
+                    return Tensor::from_vector(v, spec(dt, layout, s), &d);
+                };
+            const Tensor qkv = put(host->qkv, DataType::BFLOAT16, Layout::TILE, {R, kC});
+            const Tensor g = put(host->g, DataType::FLOAT32, Layout::TILE, {R, kHv});
+            const Tensor beta = put(host->beta, DataType::FLOAT32, Layout::TILE, {R, kHv});
+            const Tensor conv_w = put(host->conv_w, DataType::BFLOAT16, Layout::ROW_MAJOR, {4, kC});
+            const auto table = ttiom::ops::gdn_step_table(parts, kSets);
+            const Tensor pt = Tensor::from_vector(
+                std::vector<std::uint32_t>(table.begin(), table.end()),
+                spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 128}),
+                &d);
+            const Tensor state = put(host->state, DataType::FLOAT32, Layout::TILE, {kSets, kHv, 128, 128});
+            const Tensor conv_state = put(host->conv_state, DataType::FLOAT32, Layout::ROW_MAJOR, {3 * kSets, kC});
+            const Tensor out = zeros(d, {R, kOutW}, DataType::BFLOAT16);
+            const auto run = [=] { ttiom::ops::gdn_step(qkv, g, beta, conv_w, pt, state, conv_state, out, kHk); };
+            const auto check = [=] {
+                const auto refill = [](const std::vector<float>& v, Tensor to) {  // a handle on the same buffer
+                    ttnn::copy_to_device(Tensor::from_vector(v, to.tensor_spec()), to, ttnn::QueueId(0));
+                };
+                refill(host->state, state);
+                refill(host->conv_state, conv_state);
+                run();
+                const std::vector<float> got = out.to_vector<float>();
+                const auto wide = [](const std::vector<float>& v) { return std::vector<double>(v.begin(), v.end()); };
+                std::vector<double> s = wide(host->state), cs = wide(host->conv_state), want(R * kOutW);
+                ttiom::test::gdn_reference(
+                    {kHk, kHv, kSets},
+                    parts,
+                    wide(host->qkv),
+                    wide(host->g),
+                    wide(host->beta),
+                    wide(host->conv_w),
+                    s,
+                    cs,
+                    want);
+                double num = 0, den = 0;
+                for (std::size_t i = 0; i < want.size(); ++i) {
+                    num += (got[i] - want[i]) * (got[i] - want[i]);
+                    den += want[i] * want[i];
+                }
+                return std::sqrt(num / den);
+            };
+            return Case{.run = run, .check = check, .against = "gdn_reference", .bound = 4e-3};
+        };
+    };
+    std::vector<GdnPart> s32, mix;
+    for (std::uint32_t i = 0; i < 32; ++i) {
+        s32.push_back({i, i, 1, 1});
+    }
+    for (std::uint32_t i = 0; i < 8; ++i) {
+        mix.push_back({i, i, 1, 1});
+    }
+    mix.push_back({8, 8, 16, 16});
+    mix.push_back({9, 24, 8, 8});
+    t.push_back({"gdn_step/d1", 20, 0, bench({{0, 0, 1, 1}})});
+    t.push_back({"gdn_step/w16", 20, 0, bench({{0, 0, 16, 16}})});
+    t.push_back({"gdn_step/p32", 20, 0, bench({{0, 0, 32, 32}})});
+    t.push_back({"gdn_step/s32", 20, 2.0 * kSets * kSetElems * 4, bench(s32)});
+    t.push_back({"gdn_step/mix", 20, 0, bench(mix)});
+}
+
 Table benches() {
     Table t;
     add_weight_matmuls(t);
@@ -2071,6 +2182,7 @@ Table benches() {
     add_mxfp4_matmul(t);
     add_bfp8_slot_matmul(t);
     add_qsa_attention(t);
+    add_gdn_step(t);
     return t;
 }
 
