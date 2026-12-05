@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_set>
 
 #include "act_quant.hpp"
@@ -116,6 +118,118 @@ void qsa_reference(
             }
         }
     }
+}
+
+std::vector<double> reference_rows(
+    int rows,
+    int units,
+    int seq,
+    int list_len,
+    std::span<const float> q,
+    std::span<const float> k,
+    std::span<const float> v,
+    std::span<const std::uint32_t> list,
+    double scale) {
+    if (rows < 0 || units < 0 || seq < 0 || list_len < 0) {
+        throw std::invalid_argument("reference_rows: a negative size");
+    }
+    const auto r_n = static_cast<std::size_t>(rows);
+    const auto l_n = static_cast<std::size_t>(list_len);
+    const auto s_n = static_cast<std::size_t>(seq);
+    const std::size_t kv_rows = static_cast<std::size_t>(units) * s_n;
+    check_size("q", q.size(), kQHeads * r_n * kHeadDim);
+    check_size("k", k.size(), kv_rows * kKvHeads * kHeadDim);
+    check_size("v", v.size(), kv_rows * kKvHeads * kHeadDim);
+    check_size("list", list.size(), r_n * l_n);
+    std::vector<double> out(r_n * kOutWidth);
+    const std::size_t threads =
+        std::max<std::size_t>(1, std::min<std::size_t>(std::thread::hardware_concurrency(), r_n));
+    const std::size_t block = (r_n + threads - 1) / threads;
+    auto run = [&](std::size_t first, std::size_t count) {
+        // The block's distinct valid entries, ascending; entry e becomes compact row index(e).
+        std::vector<std::uint32_t> entries;
+        for (std::size_t r = first; r < first + count; ++r) {
+            const auto row = list.subspan(r * l_n, l_n);
+            const std::uint32_t n = valid_entries(row);
+            for (std::uint32_t j = 0; j < n; ++j) {
+                if (row[j] >= kv_rows) {
+                    throw std::invalid_argument(
+                        "reference_rows: list[" + std::to_string(r) + ", " + std::to_string(j) +
+                        "] = " + std::to_string(row[j]) + " >= U·S = " + std::to_string(kv_rows));
+                }
+            }
+            entries.insert(entries.end(), row.begin(), row.begin() + n);
+        }
+        std::sort(entries.begin(), entries.end());
+        entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+        const std::size_t seq_c = std::max<std::size_t>(32, (entries.size() + 31) / 32 * 32);
+        std::vector<double> kc(kKvHeads * seq_c * kHeadDim, 0.0), vc(kc.size(), 0.0);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const std::size_t e = entries[i];
+            for (std::size_t g = 0; g < kKvHeads; ++g) {
+                const std::size_t from = ((((e / s_n) * kKvHeads) + g) * s_n + (e % s_n)) * kHeadDim;
+                const std::size_t to = ((g * seq_c) + i) * kHeadDim;
+                std::copy_n(
+                    k.begin() + static_cast<std::ptrdiff_t>(from),
+                    kHeadDim,
+                    kc.begin() + static_cast<std::ptrdiff_t>(to));
+                std::copy_n(
+                    v.begin() + static_cast<std::ptrdiff_t>(from),
+                    kHeadDim,
+                    vc.begin() + static_cast<std::ptrdiff_t>(to));
+            }
+        }
+        std::vector<double> qc(kQHeads * count * kHeadDim);
+        for (std::size_t h = 0; h < kQHeads; ++h) {
+            std::copy_n(
+                q.begin() + static_cast<std::ptrdiff_t>(((h * r_n) + first) * kHeadDim),
+                count * kHeadDim,
+                qc.begin() + static_cast<std::ptrdiff_t>(h * count * kHeadDim));
+        }
+        std::vector<std::uint32_t> lc(
+            list.begin() + static_cast<std::ptrdiff_t>(first * l_n),
+            list.begin() + static_cast<std::ptrdiff_t>((first + count) * l_n));
+        for (std::uint32_t& e : lc) {
+            if (e != kSkipRow) {
+                e = static_cast<std::uint32_t>(std::lower_bound(entries.begin(), entries.end(), e) - entries.begin());
+            }
+        }
+        qsa_reference(
+            static_cast<int>(count),
+            1,
+            static_cast<int>(seq_c),
+            list_len,
+            qc,
+            kc,
+            vc,
+            lc,
+            scale,
+            std::span(out).subspan(first * kOutWidth, count * kOutWidth));
+    };
+    std::vector<std::thread> pool;
+    std::vector<std::exception_ptr> errors(threads);
+    for (std::size_t t = 0; t < threads; ++t) {
+        const std::size_t first = t * block;
+        if (first >= r_n) {
+            break;
+        }
+        pool.emplace_back([&, t, first] {
+            try {
+                run(first, std::min(block, r_n - first));
+            } catch (...) {
+                errors[t] = std::current_exception();
+            }
+        });
+    }
+    for (std::thread& th : pool) {
+        th.join();
+    }
+    for (const std::exception_ptr& e : errors) {
+        if (e) {
+            std::rethrow_exception(e);
+        }
+    }
+    return out;
 }
 
 std::vector<std::uint32_t> qsa_list(std::span<const RowPicks> rows, std::uint32_t list_len) {

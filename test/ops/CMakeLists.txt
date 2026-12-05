@@ -357,9 +357,10 @@ ttiom_add_test(NAME op_qsa_attention_host COMMAND test_ops_qsa_attention --test-
 # minutes.
 ttiom_add_test(NAME op_qsa_attention_device COMMAND test_ops_qsa_attention --test-suite=device LABEL device
                TIMEOUT 180)
-# scripts/device-run --device --ram --timeout 450 -- build/test/ops/test_ops_qsa_attention --test-suite=long
-# 4 s with its kernels compiled (2026-12-05, load 24-22, io full avg60 0.8); writes 0.2 MiB, tt-metal's logs 1.1 MiB,
-# its kernel cache 10 MiB when cold.
+# scripts/device-run --device --timeout 450 -- build/test/ops/test_ops_qsa_attention --test-suite=long
+# 35 s with an empty kernel cache (load 2.9-8.5, io full avg60 0-0.02), 29 s warm (load 8.5-35, io full avg60 0),
+# 2026-12-05; peak RSS 4.7 GB; writes 1.1 MiB cold, 0.1 MiB warm, tt-metal's logs 2.7 MiB, its kernel cache 191 MiB
+# when empty (firmware included). The prefill case takes 6-14 s (its two fp64 references, ~34 G multiply-adds each).
 ttiom_add_test(NAME op_qsa_attention_long COMMAND test_ops_qsa_attention --test-suite=long LABEL long TIMEOUT 300
                LOCKS device)
 

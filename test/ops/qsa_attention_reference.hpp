@@ -31,6 +31,21 @@ void qsa_reference(
     double scale,
     std::span<double> out);
 
+// qsa_reference over float inputs (the values as uploaded or read back), out [R, 4,096] returned: the rows split
+// into blocks over the hardware threads, each block's call on a compact copy of only the K/V rows its lists name
+// (U = 1, the list remapped). Per row the same terms in the same order as qsa_reference on the whole arrays, so the
+// result is bitwise equal, at a fraction of the memory and time for a large S or R.
+std::vector<double> reference_rows(
+    int rows,
+    int units,
+    int seq,
+    int list_len,
+    std::span<const float> q,
+    std::span<const float> k,
+    std::span<const float> v,
+    std::span<const std::uint32_t> list,
+    double scale);
+
 // The valid entries of a list row: those before its first skip_row.
 std::uint32_t valid_entries(std::span<const std::uint32_t> list_row);
 
