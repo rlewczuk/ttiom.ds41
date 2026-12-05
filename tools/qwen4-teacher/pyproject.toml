@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Qwen Teacher: Qwen4-35B-A3B's bf16 checkpoint teacher-forced in HF transformers on the RTX 5090 and host RAM,
+# writing ttiom.quality rows (docs/REFDATA.md § Qwen Teacher). Its own project, because CUDA torch and python/'s CPU
+# torch cannot share a lock. Run it through scripts/qwen4-teacher, which keeps the venv out of the tree. No
+# flash-linear-attention, fla-core or causal-conv1d: the Teacher runs transformers' torch GDN path.
+[project]
+name = "ttiom-qwen4-teacher"
+version = "0.0.1"
+description = "The Qwen4-35B-A3B Teacher: fp32-compute HF transformers rows on the RTX 5090"
+requires-python = ">=3.12"
+dependencies = [
+    "accelerate",  # from_pretrained(device_map="cpu") refuses without it; its placement is not used
+    "numpy",
+    "safetensors>=0.7",
+    "tokenizers",
+    "torch==2.11.0",
+    "transformers==5.26.0",
+]
+
+[project.scripts]
+ttiom-qwen4-teacher = "ttiom_qwen4_teacher.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.26,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+# torch comes from the PyTorch CUDA 13.0 index (sm_120 kernels), as tools/golden.
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130" }]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --import-mode=importlib -m 'not model'"
+markers = ["model: runs the real checkpoint on the RTX 5090; select with -m model, under the ram and gpu locks"]

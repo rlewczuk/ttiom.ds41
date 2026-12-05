@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ttiom-qwen4-teacher: the Qwen Teacher's rows (docs/REFDATA.md § Qwen Teacher).
+
+  env                       provenance JSON; no model, no locks
+  rows --ids FILE --out DIR one rows run (model: take the ram, then the gpu lock)
+  batch PLAN.json           several rows runs in one model load; a run whose manifest.json exists is skipped
+
+Exit codes: 0 success, 1 failure, 2 usage error (also a missing checkpoint).
+"""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from ttiom_qwen4_teacher import load
+from ttiom_qwen4_teacher.precision import PARTS, Precision
+from ttiom_qwen4_teacher.qsa import MODES
+
+from ttiom.quality.ids import read_ids  # isort: skip  (python/src: the package puts it on sys.path)
+
+RUN_KEYS = ("out", "last", "chunk", "compute", "fp32", "qsa")
+DEVICE_ENV = "TTIOM_QWEN4_TEACHER_DEVICE"  # the compute device, default cuda:0 (the tests set cpu)
+
+
+class Usage(Exception):
+    pass
+
+
+def _count(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, not {value}")
+    return value
+
+
+def _parts(text: str) -> list[str]:
+    names = [p for p in text.split(",") if p]
+    bad = [p for p in names if p not in (*PARTS, "all")]
+    if bad:
+        raise argparse.ArgumentTypeError(f"unknown parts {bad}: {','.join(PARTS)} or all")
+    return names
+
+
+def _run_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--last", type=_count, metavar="N", help="rows only for each segment's last N positions")
+    parser.add_argument("--chunk", type=_count, default=2048, metavar="N", help="positions per forward (default 2048)")
+    parser.add_argument("--compute", choices=("fp32", "bf16"), default="fp32", help="fp32 (the Teacher, default)")
+    parser.add_argument(
+        "--fp32",
+        type=_parts,
+        default=[],
+        metavar="PART[,PART...]",
+        help=f"parts kept fp32 in bf16 compute: {', '.join(PARTS)}, all",
+    )
+    parser.add_argument("--qsa", choices=MODES, default="sparse", help="sparse (default) or hf (validation only)")
+
+
+def _checkpoint_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--checkpoint", type=Path, metavar="DIR", help=f"default: ${load.ENV}")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ttiom-qwen4-teacher", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    sub.add_parser("env", help="provenance JSON; no model")
+    rows = sub.add_parser("rows", help="rows of every segment of an ids file", description="rows of an ids file")
+    rows.add_argument("--ids", type=Path, required=True, metavar="FILE", help="ids file (ttiom.quality.ids format)")
+    rows.add_argument("--out", type=Path, required=True, metavar="DIR", help="teacher.tsv, .seg.json, manifest.json")
+    _run_options(rows)
+    _checkpoint_option(rows)
+    batch = sub.add_parser(
+        "batch",
+        help="several rows runs in one load",
+        description='PLAN.json: {"ids": FILE, "runs": [{"out": DIR, "last", "chunk", "compute", "fp32", "qsa"}, ...]};'
+        " relative paths resolve against the plan's directory; runs with a manifest.json are skipped",
+    )
+    batch.add_argument("plan", type=Path, metavar="PLAN.json")
+    _checkpoint_option(batch)
+    return parser
+
+
+def _precision(compute: str, fp32) -> Precision:
+    return Precision(compute, _parts(fp32) if isinstance(fp32, str) else fp32)
+
+
+def read_plan(path: Path) -> tuple[Path, list[dict]]:
+    """(ids file, runs) of a batch plan, every run complete with the rows defaults; a Usage error for a bad plan."""
+    try:
+        plan = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise Usage(f"{path}: {e}") from e
+    if not isinstance(plan, dict) or set(plan) != {"ids", "runs"} or not isinstance(plan["runs"], list):
+        raise Usage(f'{path}: need {{"ids": FILE, "runs": [...]}}')
+    base = path.parent
+    defaults = _run_options_defaults()
+    runs = []
+    for i, run in enumerate(plan["runs"]):
+        if not isinstance(run, dict) or "out" not in run:
+            raise Usage(f"{path}: run {i} needs an out")
+        unknown = sorted(set(run) - set(RUN_KEYS))
+        if unknown:
+            raise Usage(f"{path}: run {i}: unknown keys {unknown} (known: {', '.join(RUN_KEYS)})")
+        r = defaults | run
+        try:
+            for key in ("last", "chunk"):
+                if r[key] is not None and (not isinstance(r[key], int) or r[key] < 1):
+                    raise ValueError(f"{key} {r[key]!r}: need an integer >= 1")
+            if r["qsa"] not in MODES:
+                raise ValueError(f"qsa {r['qsa']!r}")
+            r["precision"] = _precision(r["compute"], r["fp32"])
+        except (ValueError, argparse.ArgumentTypeError) as e:
+            raise Usage(f"{path}: run {i}: {e}") from e
+        r["out"] = base / r["out"]
+        runs.append(r)
+    return base / plan["ids"], runs
+
+
+def _read_ids(path: Path) -> dict[str, list[int]]:
+    """read_ids, with a malformed file a ValueError naming it (an unreadable one stays an OSError)."""
+    try:
+        segments = read_ids(path)
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(
+            f'{path}: not an ids file ({e!r}); need {{"segments": [{{"name": ..., "ids": [...]}}]}}'
+        ) from e
+    if not segments:
+        raise ValueError(f"{path}: no segments")
+    return segments
+
+
+def _run_options_defaults() -> dict:
+    parser = argparse.ArgumentParser()
+    _run_options(parser)
+    return vars(parser.parse_args([]))
+
+
+def _rows(teacher, ids_file: Path, segments: dict, run: dict) -> None:
+    teacher.configure(precision=run["precision"], qsa=run["qsa"])
+    rows = teacher.rows(segments, chunk=run["chunk"], last=run["last"])
+    teacher.write(run["out"], ids_file, rows)
+    n = sum(len(r) for r in rows.values())
+    print(
+        f"wrote {run['out']}: {n} rows, {teacher.run.wall_seconds} s, peak GPU {teacher.run.peak_gpu_bytes / 2**30:.1f}"
+        f" GiB, peak host {teacher.run.peak_host_bytes / 2**30:.1f} GiB",
+        flush=True,
+    )
+
+
+def _load(checkpoint: Path | None):
+    from ttiom_qwen4_teacher.teacher import Teacher
+
+    try:
+        directory = load.checkpoint_dir(checkpoint)
+    except LookupError as e:
+        raise Usage(str(e)) from e
+    teacher = Teacher.load(directory, device=os.environ.get(DEVICE_ENV) or "cuda:0")
+    print(f"loaded {directory} in {teacher.load_info['seconds']} s", flush=True)
+    return teacher
+
+
+def run(args: argparse.Namespace) -> int:
+    if args.command == "env":
+        from ttiom_qwen4_teacher.teacher import versions
+
+        print(json.dumps(versions(), indent=1))
+        return 0
+    if args.command == "rows":
+        try:
+            r = vars(args) | {"precision": _precision(args.compute, args.fp32)}
+        except ValueError as e:
+            raise Usage(str(e)) from e
+        segments = _read_ids(args.ids)
+        _rows(_load(args.checkpoint), args.ids, segments, r)
+        return 0
+    ids_file, runs = read_plan(args.plan)
+    todo = [r for r in runs if not (r["out"] / "manifest.json").exists()]
+    for r in runs:
+        if r not in todo:
+            print(f"skipped {r['out']}: manifest.json exists", flush=True)
+    if not todo:
+        return 0
+    segments = _read_ids(ids_file)
+    teacher = _load(args.checkpoint)
+    for r in todo:
+        _rows(teacher, ids_file, segments, r)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 2
+    try:
+        return run(args)
+    except Usage as e:
+        print(f"ttiom-qwen4-teacher: usage error: {e}", file=sys.stderr)
+        return 2
+    except (ValueError, OSError, RuntimeError) as e:
+        print(f"ttiom-qwen4-teacher: error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

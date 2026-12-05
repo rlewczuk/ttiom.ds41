@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# Runs ttiom-qwen4-teacher (tools/qwen4-teacher: the Qwen Teacher, Qwen4-35B-A3B in HF
+# transformers on the RTX 5090) in its own venv, <main checkout>/.cswd/venv/qwen4-teacher,
+# outside the versioned tree. --locked: a stale uv.lock fails instead of being rewritten.
+# Model commands take the ram, then the gpu lock (docs/REFDATA.md § Qwen Teacher). The
+# checkpoint is TTIOM_QWEN4_CHECKPOINT_DIR (.cswd/machine.env) unless --checkpoint names one.
+#
+#   scripts/qwen4-teacher env
+#                       | rows --ids FILE --out DIR [--last N] [--chunk 2048] [--compute fp32|bf16]
+#                              [--fp32 PART[,PART...]] [--qsa sparse|hf] [--checkpoint DIR]
+#                       | batch PLAN.json [--checkpoint DIR] | --help
+
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+. "$here/lib/machine.sh"
+
+export UV_PROJECT_ENVIRONMENT=$main/.cswd/venv/qwen4-teacher
+export TTIOM_QWEN4_TEACHER_TREE=$top    # ttiom_qwen4_teacher refuses to import from another tree
+export HF_HUB_OFFLINE=1                 # no hub kernels, no downloads
+export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
+exec uv run --project "$top/tools/qwen4-teacher" --locked ttiom-qwen4-teacher "$@"

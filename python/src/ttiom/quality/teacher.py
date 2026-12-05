@@ -2,21 +2,15 @@
 """The Teacher rows: teacher.tsv, its .seg.json and manifest.json, from the golden teacher-* prefill logits (DeepSeek's
 model.py on the RTX 5090) or from REF on a checkpoint. Both sources share the row code."""
 
-import hashlib
-import json
-import os
 from pathlib import Path
 
 import torch
 
-from ttiom.quality.rows import Row, rows_from_logits, write_rows
+from ttiom.quality import manifest as _manifest
+from ttiom.quality.rows import Row, rows_from_logits
 from ttiom.ref import dump, golden, resources
 from ttiom.ref.model import Model, Rounding
 from ttiom.ref.weights import CheckpointSource
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _logits_file(name: str) -> str:
@@ -58,7 +52,7 @@ def from_ref(segments: dict[str, list[int]], checkpoint: Path) -> tuple[dict[str
         rows = {name: rows_from_logits(ids, logits[i]) for i, (name, ids) in enumerate(segments.items())}
         del logits
     return rows, {
-        "checkpoint_config_sha256": _sha256(checkpoint / "inference" / "config.json"),
+        "checkpoint_config_sha256": _manifest.sha256(checkpoint / "inference" / "config.json"),
         "rounding": dump.rounding_name(rounding),
         "peak_rss_anon": usage.peak_rss_anon,
         "wall_seconds": round(usage.wall_s, 1),
@@ -67,15 +61,11 @@ def from_ref(segments: dict[str, list[int]], checkpoint: Path) -> tuple[dict[str
 
 def write(out: Path, source: str, ids_file: Path, rows: dict[str, list[Row]], extra: dict) -> None:
     """teacher.tsv, its .seg.json and manifest.json in `out`, each written as .tmp and renamed, the manifest last."""
-    out.mkdir(parents=True, exist_ok=True)
     manifest = {
         "source": source,
         "commit": dump.commit(),
-        "set_ids_sha256": _sha256(ids_file),
+        "set_ids_sha256": _manifest.sha256(ids_file),
         "torch": torch.__version__,
         **extra,
     }
-    tmp = out / "manifest.json.tmp"
-    tmp.write_text(json.dumps(manifest, indent=1) + "\n")
-    write_rows(out / "teacher.tsv", rows)
-    os.replace(tmp, out / "manifest.json")
+    _manifest.write(out, manifest, rows)

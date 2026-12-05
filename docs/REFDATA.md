@@ -89,6 +89,45 @@ scripts/golden readme                  # refdata/README.md from docs/REFDATA.md,
   `flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 14400 $G pytest -m gpu tools/golden/tests/test_gpu_selfchecks.py -v`
   `flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 $G pytest -m gpu tools/golden/tests/test_gpu_trace.py -v -s`
 
+## Qwen Teacher
+
+Every Qwen quality number (Teacher rows, ceiling, quantization studies, later eval and golden data) comes from one code path: `tools/qwen4-teacher/`, Qwen4-35B-A3B's bf16 checkpoint teacher-forced in HF transformers 5.26.0 on the RTX 5090 and host RAM, writing `ttiom.quality` rows (`teacher.tsv`, `.seg.json`, `manifest.json` written last). Its own uv project (torch 2.11.0+cu130, transformers 5.26.0, accelerate for `from_pretrained(device_map="cpu")`; no flash-linear-attention, fla-core or causal-conv1d), run through `scripts/qwen4-teacher`; venv `<main checkout>/.cswd/venv/qwen4-teacher`, tree guard `TTIOM_QWEN4_TEACHER_TREE` as golden's. The checkpoint is `TTIOM_QWEN4_CHECKPOINT_DIR` (`.cswd/machine.env`) unless `--checkpoint` names one.
+
+```sh
+scripts/qwen4-teacher env                                    # provenance JSON; no model, no locks
+flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 1800 \
+    scripts/qwen4-teacher rows --ids FILE --out DIR [--last N] [--chunk 2048] [--compute fp32|bf16] \
+                               [--fp32 PART[,PART...]] [--qsa sparse|hf] [--checkpoint DIR]
+flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 \
+    scripts/qwen4-teacher batch PLAN.json [--checkpoint DIR]  # {"ids": FILE, "runs": [{"out": DIR, <rows options>}, ...]}
+```
+
+- Model commands take the `ram`, then the `gpu` lock, never beside builds or other full-model jobs. Exit codes 0 / 1 failure / 2 usage (also a missing checkpoint).
+- `--compute fp32` (default) is the Teacher: bf16 weights upcast on the GPU, every part fp32, the torch GDN path (fp32 state). bf16 compute is noisy for this model (§ measured below), so its rows are never the Teacher's. `--compute bf16 --fp32 PART,...` keeps parts fp32: `hc` (the residual stream and its mixers; `embed_tokens` takes its dtype), `qsa`, `indexer`, `router`, `gdn`, `moe` (routed and shared experts), `engram` (the Engram layer, with the table lookup's output), `head`; `all`. A part's inputs are cast to its dtype at its entry and its outputs to the stream's dtype (fp32 when `hc` is) at its exit; the RoPE tables are fp32.
+- `--chunk` (default 2,048) positions per forward, the cache carried between chunks; each segment starts a fresh cache. Rows are made per ≤ 1,024-row `lm_head` slice (float64 log-softmax), positions numbered from each segment's start; `--last N` writes each segment's last N rows (the forward still runs every position), equal to the full run's. Rows' eos is 248046 (`<|im_end|>`); the n-gram EOS cut stays HF's config eos 248044.
+- `batch` loads once (load dominates) and skips a run whose `manifest.json` exists, so it resumes; relative paths resolve against the plan's directory.
+- Placement (accelerate's fails on the 41 GB n-gram table): Routed Experts pinned bf16 on the host, streamed to the GPU per layer; the n-gram table and `embed_tokens` on the host (lookups there); everything else resident on the GPU in its part's dtype, with pristine bf16 host copies so a new configuration takes seconds. QSA attends only each query's selected KV entries (an `AttentionInterface` function; `--qsa hf` is HF's dense-mask SDPA, for validation only).
+- Load checks: missing or unexpected text keys (`mtp.*` and `model.visual.*` ignored), `lm_head` untied and bit-equal to the checkpoint's tensor (the class declares it tied), the GDN kernels on transformers' torch fallbacks.
+- Python API (`ttiom_qwen4_teacher`): `Teacher.load(checkpoint, device)`; `configure(precision=Precision(...), qsa=, transform=, transform_label=)` (the weight transform `(name, pristine bf16 on the device) -> values or None`, called at `configure` for resident tensors and at every stream-in for Routed Experts); `forward(ids, chunk)`; `rows(segments, chunk, last)`; `write(out, ids_file, rows)`; `model` for forward hooks (our cast hooks come first, so a hook on a part module sees its inputs in the part's dtype).
+- Tests (`Q` is the prefix; the default ones run a tiny random checkpoint on the CPU in ~3 s and are not in the Quickcheck):
+  `set -a; . .cswd/machine.env; set +a; Q="env TTIOM_QWEN4_TEACHER_TREE=$PWD UV_PROJECT_ENVIRONMENT=$PWD/.cswd/venv/qwen4-teacher HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True uv run --project tools/qwen4-teacher --locked"; $Q pytest tools/qwen4-teacher/tests`
+  `flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 $Q pytest -m model tools/qwen4-teacher/tests/test_model.py -v -s` (one in-process load; single cases by node ID, still with `-m model`)
+  `flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 $Q pytest -m model tools/qwen4-teacher/tests/test_model_cli.py -v -s` (subprocesses; never beside the other)
+
+Measured (2026-12-05, RTX 5090, warm page cache; ids from the repository's tracked `docs/` and `src/` text, test input only; the QSA and chunking rows at the fixed revision `TEXT_REVISION` 6319a689 of `tools/qwen4-teacher/tests/conftest.py`, earlier runs read the working tree):
+
+| What | Result |
+|---|---|
+| Load (text-only, checks, placement, pinning) | 44–90 s; host peak 98.7–100.6 GiB (RssAnon + RssShmem: the n-gram table ~38 GiB anonymous, the pinned Routed Experts ~60 GiB shared) |
+| Teacher set, 5 × 1,000 positions, fp32, one `batch` | 86 s wall including a 54 s load; rows 23 s |
+| 262,144 positions, fp32, `--last 2048`, chunk 2,048 | 518 s wall (load 60 s, rows 449 s); GPU peak 27.5 GiB reserved (`embed_tokens` on the host; 30.35 GiB with it on the GPU); host peak 100.6 GiB; 2.0 MiB written |
+| Determinism: two fp32 runs of 2,048 positions in one load | byte-identical `teacher.tsv` |
+| bf16 compute against fp32, 2,048 positions | top-1 93.5 %, KL 0.0153 |
+| QSA patch against HF's dense-mask SDPA, 65,536 positions, fp32, 2,048-position chunks | layer 3 (first QSA layer): identical selections at every position, attention output max relative difference 1.9e-6; end to end top-1 98.68 %, KL 0.0019, max \|Δlogp(target)\| 1.94, 60,257 positions whose selection differs in some QSA layer (fixed revision; working-tree runs: 98.71–98.78 %, KL 0.0014–0.0019); ~400 s for both modes |
+| One-shot 8,192 against 4 × 2,048, fp32 | top-1 99.50 %, KL 6.1e-4 (fixed revision; working tree: 99.48 %, 7.4e-4) |
+
+**Noise floor.** The two last rows are the fp32 Teacher's own reduction-order noise on non-memorised text, not a patch error: about 0.5–1.3 % top-1 (KL 6e-4–1.9e-3) at 8k–64k positions. In the first QSA layer (layer 3) the patched and HF attention select identical entries at every position and their outputs differ by ≤ 1.9e-6 (relative; the opt-in test bounds it at 1e-5). Deeper layers' indexers then flip near-tie top-k choices on such differences, and the flips compound with depth (at 8,192 positions: 2 positions in layer 7, 1,522 in layer 39); chunking alone does the same from layer 3 on, through the GDN layers' chunked recurrence. fp32 GEMM, SDPA and grouped expert GEMM are IEEE fp32 (no TF32; relative error ≤ 7e-7 against float64). The feasibility study's 99.94 % was a memorised text with far larger margins. CEILING and QUANT-* read their long-sample numbers against this floor; the Epic's targets are unchanged. The opt-in tests bound it: QSA end to end top-1 ≥ 98.5 %, KL ≤ 2e-3; chunking top-1 ≥ 99.0 %, KL ≤ 1.5e-3.
+
 ## Kernel sets
 
 All calls use model.py's conventions: `scale_fmt="ue8m0"`, `scale_dtype=float8_e8m0fnu`, block 32, bf16 default dtype.

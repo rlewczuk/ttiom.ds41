@@ -15,7 +15,8 @@ ttiom is a C++20 inference engine for DeepSeek-V4.1-Flash on one Tenstorrent Bla
 - `third_party/`: vendored single-file libraries, unchanged but for a source line on top (`THIRD_PARTY_NOTICES.md`), outside the style checks.
 - `python/`: the uv project (package `ttiom`, tests in `python/tests/`).
 - `tools/golden/`: the golden capture tool, its own uv project with CUDA torch, run through `scripts/golden` (`docs/REFDATA.md`).
-- `scripts/`: `quickcheck`, `fullcheck`, `device-run` (locks, timeout and reset for the shared machine), `clean-tmp` (a checkout's test temp files), `check-style`; `lib/machine.sh` is shared by quickcheck and fullcheck. `docs/`: the docs listed at the end.
+- `tools/qwen4-teacher/`: the Qwen Teacher, Qwen4-35B-A3B in HF transformers on the RTX 5090 writing `ttiom.quality` rows, its own uv project, run through `scripts/qwen4-teacher` (`docs/REFDATA.md` § Qwen Teacher).
+- `scripts/`: `quickcheck`, `fullcheck`, `device-run` (locks, timeout and reset for the shared machine), `clean-tmp` (a checkout's test temp files), `check-style`, `golden` and `qwen4-teacher` (the tools above); `lib/machine.sh` is shared by quickcheck and fullcheck. `docs/`: the docs listed at the end.
 - Work is tracked as CSW Issues in `.cswd/` (git-ignored); the workflows are in `.csw/docs/WORKFLOWS.md`.
 
 ## Environment
