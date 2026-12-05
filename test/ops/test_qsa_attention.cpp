@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // qsa_attention's tests. host: the partition (src/ops/qsa_attention/partition.hpp): every unit once, a row's plan
-// independent of R, its index and the other rows, the decode spread, the prefill load printed; the fp64 reference
-// and the list builder (qsa_attention_reference.hpp) against hand values.
+// independent of R, its index and the other rows, the decode spread, the merge cores and the pool depth, the
+// prefill load printed; the fp64 reference and the list builder (qsa_attention_reference.hpp) against hand values.
+// device: ttiom::ops::qsa_attention through its header (and detail:: for P) against qsa_reference on q as uploaded
+// and K/V as read back; long: the q × K/V dtype pairs, and P's decode-1 timing.
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,8 +22,15 @@
 #include <string>
 #include <vector>
 
+#include <tt-metalium/distributed.hpp>
+#include <ttnn/device.hpp>
+#include <ttnn/tensor/tensor.hpp>
+
+#include "device_fixture.hpp"
 #include "ops/qsa_attention/partition.hpp"
+#include "ops/qsa_attention/qsa_attention_detail.hpp"
 #include "qsa_attention_reference.hpp"
+#include "ttiom/ops/qsa_attention.hpp"
 
 using namespace ttiom::ops::detail;
 using namespace ttiom::test::qsa;
@@ -188,15 +198,31 @@ TEST_SUITE("host") {
                 CHECK(units == 2 * std::size_t{ceil_div(kFullRow, p)});
                 CHECK(busy.size() == std::min<std::size_t>(units, part.cores));
                 CHECK(busy.size() == (p == 32 ? 110 : 66));  // 130 units on 110 cores; 66 units
-                // Each head's merge core runs the head's piece 0.
-                for (std::uint32_t g = 0; g < 2; ++g) {
-                    const std::vector<QsaUnit> at_merge = qsa_core_units(part, part.merge_core(r, g), n);
-                    CHECK(std::any_of(at_merge.begin(), at_merge.end(), [&](const QsaUnit& u) {
-                        return u.row == r && u.head == g && u.piece == 0;
-                    }));
-                }
+                CHECK(part.merge_core(r, 0) == (2 * r) % part.cores);
+                CHECK(part.merge_core(r, 1) == ((2 * r) + 1) % part.cores);
+                CHECK(part.pool_depth() == (p == 32 ? 3 : 2));  // 2J = 130 or 66 on 110 cores
             }
         }
+    }
+
+    TEST_CASE("partition: the 2R merges on min(2R, C) distinct cores, the pool depth") {
+        for (const std::uint32_t rows : {32U, 2048U}) {
+            const QsaPartition part = qsa_partition(rows, kListLen, 64, kGridX, kGridY);
+            std::vector<std::size_t> merges(part.cores, 0);
+            for (std::uint32_t r = 0; r < rows; ++r) {
+                for (std::uint32_t g = 0; g < 2; ++g) {
+                    ++merges[part.merge_core(r, g)];
+                }
+            }
+            CAPTURE(rows);
+            CHECK(static_cast<std::size_t>(std::count_if(merges.begin(), merges.end(), [](std::size_t m) {
+                      return m > 0;
+                  })) == std::min<std::size_t>(2 * std::size_t{rows}, part.cores));
+            CHECK(*std::max_element(merges.begin(), merges.end()) == ceil_div(2 * rows, part.cores));
+        }
+        // Q = ⌈2J / C⌉ + 1: J = 1 on 64 cores; L = 100,000 at P = 64 (2J = 3,126) on 110.
+        CHECK(qsa_partition(32, 32, 32, kGridX, kGridY).pool_depth() == 2);
+        CHECK(qsa_partition(32, 100000, 64, kGridX, kGridY).pool_depth() == 30);
     }
 
     TEST_CASE("partition: prefill units per core (printed for DEVICE and BENCH)") {
@@ -393,5 +419,308 @@ TEST_SUITE("host") {
             return (bits & 0xFFFFU) == 0;
         }));
         CHECK(a != b);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// device: ttiom::ops::qsa_attention on the device.
+
+namespace {
+
+using tt::tt_metal::DataType;
+using ttiom::test::dense::device;
+using Layout = ttnn::Layout;
+
+constexpr float kScale = 1.0F / 16.0F;  // Qwen's 1 / sqrt(256)
+
+tt::tt_metal::TensorSpec spec(DataType dtype, Layout layout, std::vector<std::uint32_t> shape, bool l1 = false) {
+    const tt::tt_metal::MemoryConfig mem =
+        l1 ? tt::tt_metal::MemoryConfig(tt::tt_metal::TensorMemoryLayout::INTERLEAVED, tt::tt_metal::BufferType::L1)
+           : tt::tt_metal::MemoryConfig{};
+    return tt::tt_metal::TensorSpec(
+        ttnn::Shape(shape), tt::tt_metal::TensorLayout(dtype, tt::tt_metal::PageConfig(layout), mem));
+}
+
+std::uint32_t bits_of(float f) {
+    std::uint32_t b = 0;
+    std::memcpy(&b, &f, 4);
+    return b;
+}
+
+// One call's inputs on the device, with the values as the device holds them.
+struct Case {
+    std::uint32_t rows, units, seq, list_len;
+    DataType q_dtype, kv_dtype;
+    Ids list;
+    ttnn::Tensor q, k, v, list_t;
+    std::vector<float> qv, kv, vv;  // read back
+};
+
+Case make_case(
+    std::uint32_t rows,
+    std::uint32_t seq,
+    const Ids& list,
+    std::uint32_t list_len,
+    DataType q_dtype,
+    DataType kv_dtype,
+    std::uint32_t seed) {
+    Case c;
+    c.rows = rows;
+    c.units = 1;
+    c.seq = seq;
+    c.list_len = list_len;
+    c.q_dtype = q_dtype;
+    c.kv_dtype = kv_dtype;
+    c.list = list;
+    std::vector<float> q(std::size_t{kQHeads} * rows * kHeadDim);
+    std::vector<float> k(std::size_t{kKvHeads} * seq * kHeadDim), v(k.size());
+    fill(seed, q, -1.0F, 1.0F, q_dtype == DataType::BFLOAT16);
+    fill(seed + 1, k, -1.0F, 1.0F, true);
+    fill(seed + 2, v, -1.0F, 1.0F, true);
+    c.q = ttnn::Tensor::from_vector(
+        q, spec(q_dtype, Layout::TILE, {1, static_cast<std::uint32_t>(kQHeads), rows, kHeadDim}), &device());
+    const auto kv_spec = spec(kv_dtype, Layout::TILE, {1, static_cast<std::uint32_t>(kKvHeads), seq, kHeadDim});
+    c.k = ttnn::Tensor::from_vector(k, kv_spec, &device());
+    c.v = ttnn::Tensor::from_vector(v, kv_spec, &device());
+    c.list_t =
+        ttnn::Tensor::from_vector(list, spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 1, rows, list_len}), &device());
+    c.qv = c.q.to_vector<float>();
+    c.kv = c.k.to_vector<float>();
+    c.vv = c.v.to_vector<float>();
+    return c;
+}
+
+ttnn::Tensor filled_out(const Case& c, float value = 7.0F) {
+    return ttnn::Tensor::from_vector(
+        std::vector<float>(std::size_t{c.rows} * kOutWidth, value),
+        spec(c.q_dtype, Layout::TILE, {1, 1, c.rows, static_cast<std::uint32_t>(kOutWidth)}),
+        &device());
+}
+
+std::vector<double> reference(const Case& c) {
+    const std::vector<double> q(c.qv.begin(), c.qv.end()), k(c.kv.begin(), c.kv.end()), v(c.vv.begin(), c.vv.end());
+    std::vector<double> want(std::size_t{c.rows} * kOutWidth);
+    qsa_reference(
+        static_cast<int>(c.rows),
+        static_cast<int>(c.units),
+        static_cast<int>(c.seq),
+        static_cast<int>(c.list_len),
+        q,
+        k,
+        v,
+        c.list,
+        kScale,
+        want);
+    return want;
+}
+
+// Checks out against the reference: every valid row within bound, n = 1 rows bitwise their V row (bits_n1), n = 0
+// rows +0; returns the worst valid row's rel L2.
+double check_out(const Case& c, std::span<const float> got, double bound, bool bits_n1) {
+    const std::vector<double> want = reference(c);
+    double worst = 0.0;
+    for (std::uint32_t r = 0; r < c.rows; ++r) {
+        const std::uint32_t n = valid_entries(std::span(c.list).subspan(std::size_t{r} * c.list_len, c.list_len));
+        CAPTURE(r);
+        CAPTURE(n);
+        if (n == 0) {
+            std::size_t nonzero = 0;
+            for (int i = 0; i < kOutWidth; ++i) {
+                nonzero += static_cast<std::size_t>(bits_of(got[(std::size_t{r} * kOutWidth) + i]) != 0);
+            }
+            CHECK(nonzero == 0);
+            continue;
+        }
+        const double rel = row_rel_l2(want, got, static_cast<int>(r));
+        worst = std::max(worst, rel);
+        CHECK(rel <= bound);
+        if (bits_n1 && n == 1) {
+            const std::uint32_t e = c.list[std::size_t{r} * c.list_len];
+            std::size_t diff = 0;
+            for (int h = 0; h < kQHeads; ++h) {
+                for (int d = 0; d < kHeadDim; ++d) {
+                    const float vv = c.vv[(((static_cast<std::size_t>(h / 8) * c.seq) + e) * kHeadDim) + d];
+                    diff += static_cast<std::size_t>(
+                        bits_of(got[(std::size_t{r} * kOutWidth) + (h * kHeadDim) + d]) != bits_of(vv));
+                }
+            }
+            CHECK(diff == 0);
+        }
+    }
+    return worst;
+}
+
+// list rows by qsa_list(region_picks(...)) over [0, seq), n_of_row[r] entries each.
+Ids region_list(const Ids& n_of_row, std::uint32_t seq, std::uint32_t list_len, std::uint32_t seed) {
+    std::vector<RowPicks> picks;
+    for (std::size_t r = 0; r < n_of_row.size(); ++r) {
+        picks.push_back(region_picks(seed + static_cast<std::uint32_t>(r), 0, seq, n_of_row[r]));
+    }
+    return qsa_list(picks, list_len);
+}
+
+// The default case's rows: each n of {0, 1, 3, 4, 129, 2,051} on >= 2 rows, odd rows and rows >= 16 among them.
+Ids default_n() {
+    const Ids ns = {0, 1, 3, 4, 129, 2051};
+    Ids n(32, 0);
+    for (std::uint32_t r = 0; r < 32; ++r) {
+        n[r] = ns[(r * 7) % ns.size()];
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST_SUITE("device") {
+    TEST_CASE("qsa_attention: invalid calls throw std::invalid_argument naming the tensor") {
+        using Has = doctest::Contains;
+        const Ids list = region_list(Ids(32, 1), 64, 4, 3);
+        Case c = make_case(32, 64, list, 4, DataType::BFLOAT16, DataType::BFLOAT8_B, 1);
+        const ttnn::Tensor out = filled_out(c);
+        const ttnn::Tensor q32 = ttnn::Tensor::from_vector(
+            std::vector<float>(std::size_t{32} * 32 * kHeadDim, 0.0F),
+            spec(DataType::BFLOAT16, Layout::TILE, {1, 32, 32, kHeadDim}),
+            &device());
+        CHECK_THROWS_WITH_AS(
+            ttiom::ops::qsa_attention(q32, c.k, c.v, c.list_t, kScale, out),
+            Has("qsa_attention: q [1, 32, 32, 256] is not [1, 16, R, 256]"),
+            std::invalid_argument);
+        CHECK_THROWS_WITH_AS(
+            ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, c.q),
+            Has("qsa_attention: out and q are the same buffer"),
+            std::invalid_argument);
+        CHECK_THROWS_WITH_AS(
+            ttiom::ops::detail::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out, 48),
+            Has("piece entries P = 48"),
+            std::invalid_argument);
+    }
+
+    TEST_CASE("qsa_attention: one chunk, n <= 32, rows 0, 1, 16, 31") {
+        Ids n(32, 0);
+        n[0] = 1;
+        n[1] = 3;
+        n[16] = 4;
+        n[31] = 32;
+        n[5] = 1;
+        constexpr std::uint32_t kSeq = 256, kLen = 32;
+        const Ids list = region_list(n, kSeq, kLen, 11);
+        Case c = make_case(32, kSeq, list, kLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 5);
+        const ttnn::Tensor out = filled_out(c);
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out);
+        const auto got = out.to_vector<float>();
+        MESSAGE("worst rel L2 ", check_out(c, got, 4e-3, true));
+    }
+
+    TEST_CASE("qsa_attention: several chunks in one piece, entries off the runs of 4 (P = 4,096)") {
+        constexpr std::uint32_t kSeq = 4096, kLen = 2052;
+        Ids n(32, 0);
+        n[0] = 33;
+        n[3] = 129;
+        n[17] = 2051;
+        n[30] = 200;  // random entries, not in runs of 4: the bounce path
+        Ids list = region_list(n, kSeq, kLen, 21);
+        std::mt19937 rng(9);
+        std::vector<std::uint32_t> all(kSeq);
+        std::iota(all.begin(), all.end(), 0U);
+        std::shuffle(all.begin(), all.end(), rng);
+        std::copy_n(all.begin(), 200, list.begin() + (std::size_t{30} * kLen));
+        Case c = make_case(32, kSeq, list, kLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 7);
+        const ttnn::Tensor out = filled_out(c);
+        ttiom::ops::detail::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out, 4096);
+        MESSAGE("worst rel L2 ", check_out(c, out.to_vector<float>(), 4e-3, true));
+    }
+
+    TEST_CASE("qsa_attention: R = 32, bf16 q, BFP8_b K/V") {
+        // K/V [1, 2, 8,192, 256], L = 2,052 (the list builder's at K = 512); each n of {0, 1, 3, 4, 129, 2,051} on
+        // >= 2 rows, odd ones and ones >= 16 among them; out filled with 7.0; a second call bitwise equal.
+        constexpr std::uint32_t kSeq = 8192, kLen = 2052;
+        const Ids list = region_list(default_n(), kSeq, kLen, 31);
+        Case c = make_case(32, kSeq, list, kLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 13);
+        const ttnn::Tensor out = filled_out(c);
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out);
+        const auto got = out.to_vector<float>();
+        MESSAGE("worst rel L2 ", check_out(c, got, 4e-3, true));
+        const ttnn::Tensor again = filled_out(c, -3.0F);
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, again);
+        const auto got2 = again.to_vector<float>();
+        std::size_t diff = 0;
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            diff += static_cast<std::size_t>(bits_of(got[i]) != bits_of(got2[i]));
+        }
+        CHECK(diff == 0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// long: opt-in device cases.
+
+TEST_SUITE("long") {
+    TEST_CASE("qsa_attention: dtypes") {
+        // The default case's inputs in the four q × K/V dtype pairs (bounds: bf16 q 4e-3, fp32 q 1e-3), and bf16 q
+        // with q, list and out in L1 bitwise equal to the DRAM call.
+        constexpr std::uint32_t kSeq = 8192, kLen = 2052;
+        const Ids list = region_list(default_n(), kSeq, kLen, 31);
+        for (const DataType qd : {DataType::BFLOAT16, DataType::FLOAT32}) {
+            for (const DataType kvd : {DataType::BFLOAT8_B, DataType::BFLOAT16}) {
+                const bool q32 = qd == DataType::FLOAT32;
+                CAPTURE(q32);
+                CAPTURE(kvd == DataType::BFLOAT16);
+                Case c = make_case(32, kSeq, list, kLen, qd, kvd, 13);
+                const ttnn::Tensor out = filled_out(c);
+                ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out);
+                const auto got = out.to_vector<float>();
+                const std::string pair = std::string("q ") + (q32 ? "fp32" : "bf16") + ", K/V " +
+                                         (kvd == DataType::BFLOAT16 ? "bf16" : "bfp8_b");
+                MESSAGE(pair, ": worst row rel L2 ", check_out(c, got, q32 ? 1e-3 : 4e-3, !q32));
+                if (!q32 && kvd == DataType::BFLOAT8_B) {
+                    const ttnn::Tensor q1 = ttnn::Tensor::from_vector(
+                        c.qv,
+                        spec(qd, Layout::TILE, {1, static_cast<std::uint32_t>(kQHeads), 32, kHeadDim}, true),
+                        &device());
+                    const ttnn::Tensor l1 = ttnn::Tensor::from_vector(
+                        list, spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 1, 32, kLen}, true), &device());
+                    const ttnn::Tensor o1 = ttnn::Tensor::from_vector(
+                        std::vector<float>(std::size_t{32} * kOutWidth, 7.0F),
+                        spec(qd, Layout::TILE, {1, 1, 32, static_cast<std::uint32_t>(kOutWidth)}, true),
+                        &device());
+                    ttiom::ops::qsa_attention(q1, c.k, c.v, l1, kScale, o1);
+                    const auto got1 = o1.to_vector<float>();
+                    std::size_t diff = 0;
+                    for (std::size_t i = 0; i < got.size(); ++i) {
+                        diff += static_cast<std::size_t>(bits_of(got[i]) != bits_of(got1[i]));
+                    }
+                    CHECK(diff == 0);
+                }
+            }
+        }
+    }
+
+    TEST_CASE("qsa_attention: piece size") {
+        // decode-1: R = 32, row 17 n = 2,051, the others n = 0, BFP8_b K/V, bf16 q; per P: 10 warm-up calls, then
+        // 200 eager calls enqueued back to back and one Finish; the mean per call (kQsaPieceEntries' comment).
+        constexpr std::uint32_t kSeq = 8192, kLen = 2052;
+        Ids n(32, 0);
+        n[17] = 2051;
+        const Ids list = region_list(n, kSeq, kLen, 41);
+        Case c = make_case(32, kSeq, list, kLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 17);
+        const ttnn::Tensor out = filled_out(c);
+        auto& cq = device().mesh_command_queue();
+        for (const std::uint32_t p : {32U, 64U, 128U, 256U, 512U}) {
+            CAPTURE(p);
+            for (int i = 0; i < 10; ++i) {
+                ttiom::ops::detail::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out, p);
+            }
+            tt::tt_metal::distributed::Finish(cq);
+            constexpr int kCalls = 200;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < kCalls; ++i) {
+                ttiom::ops::detail::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out, p);
+            }
+            tt::tt_metal::distributed::Finish(cq);
+            const double us =
+                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / kCalls;
+            check_out(c, out.to_vector<float>(), 4e-3, true);
+            MESSAGE("decode-1, P = ", p, ": ", us, " us per call");
+        }
     }
 }

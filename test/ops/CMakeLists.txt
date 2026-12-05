@@ -332,8 +332,8 @@ ttiom_add_test(NAME op_bfp8_slot_matmul_host COMMAND test_ops_bfp8_slot_matmul -
 ttiom_add_test(NAME op_bfp8_slot_matmul_device COMMAND test_ops_bfp8_slot_matmul --test-suite=device LABEL device
                TIMEOUT 180)
 
-# qsa_attention (007-QWEN4-35B/OP-QSA-ATTENTION): its host partition, the fp64 reference and list builder the device
-# tests share; no Python fixture.
+# qsa_attention (007-QWEN4-35B/OP-QSA-ATTENTION): its host partition, the fp64 reference and list builder, and the op on
+# the device; no Python fixture.
 add_executable(test_ops_qsa_attention
         test_qsa_attention.cpp
         qsa_attention_reference.cpp
@@ -352,6 +352,16 @@ target_link_libraries(test_ops_qsa_attention
 
 # < 1 s, writes nothing.
 ttiom_add_test(NAME op_qsa_attention_host COMMAND test_ops_qsa_attention --test-suite=host LABEL host)
+# 3 s with its kernels compiled in the run, each case <= 0.7 s (2026-12-05, load 19-28, io full avg60 1.5-1.1); writes
+# 0.2 MiB, tt-metal's logs 0.4 MiB, its kernel cache 5 MiB when cold. TIMEOUT 180 so that a hang holds the device for
+# minutes.
+ttiom_add_test(NAME op_qsa_attention_device COMMAND test_ops_qsa_attention --test-suite=device LABEL device
+               TIMEOUT 180)
+# scripts/device-run --device --ram --timeout 450 -- build/test/ops/test_ops_qsa_attention --test-suite=long
+# 4 s with its kernels compiled (2026-12-05, load 24-22, io full avg60 0.8); writes 0.2 MiB, tt-metal's logs 1.1 MiB,
+# its kernel cache 10 MiB when cold.
+ttiom_add_test(NAME op_qsa_attention_long COMMAND test_ops_qsa_attention --test-suite=long LABEL long TIMEOUT 300
+               LOCKS device)
 
 # qsa_index_list (007-QWEN4-35B/OP-QSA-INDEX-LIST): the deal and the chunk bounds on several grids and widths, host
 # only; the op on the device against the host reference of its formula.
