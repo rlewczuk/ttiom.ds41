@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The engine's protocol 4 against 003-SERVER/ENGINE-PROTOCOL's Spec and docs/ENGINE-JSONL.md, through Engine with
+// The engine's protocol 5 against 003-SERVER/ENGINE-PROTOCOL's Spec and docs/ENGINE-JSONL.md, through Engine with
 // FakeBackend and ByteCodec (support/engine_harness.hpp), every line read checked strictly. Expected values come
 // from the doc's tables and from ByteCodec's one token per byte.
 
@@ -152,7 +152,7 @@ TEST_SUITE("protocol") {
         serve(h, {}, &backend);
         const Lines ready = of(h.err().lines(), "ready");
         REQUIRE(ready.size() == 1);
-        CHECK(ready[0].at("protocol") == 4);
+        CHECK(ready[0].at("protocol") == 5);
         CHECK(ready[0].at("sessions") == 2);
         CHECK(ready[0].at("context_length") == 1024);
     }

@@ -18,6 +18,13 @@ std::uint64_t sample_key(std::uint64_t seed, std::int64_t position);
 // std::invalid_argument for temperature < 0, top_k < 0 or top_p outside (0, 1] (NaN included).
 void check_sampling(const Sampling&);
 
+// presence != 0 || frequency != 0.
+bool has_penalty(const Penalties&);
+
+// std::invalid_argument for a penalty outside [-2, 2] (NaN included), or a count list over n ids not ascending by id,
+// with an id outside [0, n) or a count < 1.
+void check_penalties(const Penalties&, std::size_t n);
+
 // One id from `logits`: temperature 0 the argmax; otherwise l = logit / T, the top_k ids by (l desc, id asc), their
 // softmax (max subtracted, summed in id order), the shortest (p desc, id asc) prefix reaching top_p, and the first id
 // in that order whose cumulative p exceeds u · Σp, u = (splitmix64(sample_key(seed, position)) >> 11) · 2^-53.
@@ -26,8 +33,14 @@ void check_sampling(const Sampling&);
 // is set; masked ids count as l = −∞ before temperature, top_k and top_p, bits past the logits are ignored, and the
 // draw's u is unchanged, so an all-ones mask gives the unmasked id. std::invalid_argument for another word count or
 // no allowed id; the non-finite check covers every logit.
+// `penalties` (has_penalty) lower each listed id j's logit to logit_j − (frequency · c_j + presence) in fp32 before
+// everything above (a masked id stays masked); the non-finite check is on the raw logits. check_penalties' errors.
 std::int32_t sample_logits(
-    std::span<const float> logits, const Sampling&, std::int64_t position, std::span<const std::uint64_t> allowed = {});
+    std::span<const float> logits,
+    const Sampling&,
+    std::int64_t position,
+    std::span<const std::uint64_t> allowed = {},
+    const Penalties& penalties = {});
 
 // What LayerStack::sample(span) reads back for a list of rows (docs/architecture.md § 3.6): at most one span of ids and
 // one span of logits rows, each [min, max] of its entries' rows. Rows are the step's; the head's device row of
@@ -48,13 +61,14 @@ struct SampleReads {
 
 // For a step of `rows` rows whose head row is h_row (`chunk`: a prefill chunk, more than 32 rows). Unconstrained greedy
 // entries all on h_row read argmax_out; any other unconstrained greedy entry runs the rows argmax, and then every
-// unconstrained greedy entry reads argmax_rows. Every other entry (drawn, or with a mask) reads its logits row.
+// unconstrained greedy entry reads argmax_rows. Every other entry (drawn, masked or penalized) reads its logits row.
 // std::invalid_argument, per entry in list order: a row outside [0, rows), a chunk's row other than rows - 1, then
 // check_sampling's errors.
 SampleReads plan_sample_reads(std::span<const RowSample>, int rows, int h_row, bool chunk);
 
 // out[i] for entries[i]: an unconstrained greedy entry ids[row - id_first], any other sample_logits of logits row
-// row - logit_first (logits: rows of `vocab`, vocab = logits.size() / the read count) at its position, with its mask.
+// row - logit_first (logits: rows of `vocab`, vocab = logits.size() / the read count) at its position, with its mask
+// and penalties.
 // Row after row, in list order.
 void sample_rows(
     std::span<const RowSample> entries,

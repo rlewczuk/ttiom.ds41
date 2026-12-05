@@ -76,7 +76,8 @@ struct Request {
     std::optional<bool> thinking;
     std::optional<Effort> effort;
     std::optional<double> temperature, top_p;
-    bool penalties = false;  // nonzero penalties or logit_bias given
+    std::optional<double> presence_penalty, frequency_penalty;
+    bool logit_bias = false;  // a non-empty logit_bias given (ignored)
     std::optional<std::int64_t> max_tokens;
     std::vector<std::string> stop;
     std::optional<std::uint64_t> seed;

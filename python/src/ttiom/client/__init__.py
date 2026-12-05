@@ -29,7 +29,7 @@ __all__ = [
     "scope_argv",
 ]
 
-PROTOCOL = 4  # the engine protocol this client speaks: config.protocol must match it (or lie in wait_ready's range)
+PROTOCOL = 5  # the engine protocol this client speaks: config.protocol must match it (or lie in wait_ready's range)
 # A final with one of these error codes means the engine is going down (docs/ENGINE-JSONL.md § Exit codes).
 FATAL_CODES = frozenset({"backend_error", "step_timeout", "startup_failed"})
 _EXIT = object()  # put in every outstanding request's queue when the process has ended
@@ -425,6 +425,8 @@ class Engine:
         temperature: float | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
+        presence_penalty: float | None = None,
+        frequency_penalty: float | None = None,
         seed: int | None = None,
         max_tokens: int | None = None,
         stop: Iterable[str] | None = None,
@@ -441,6 +443,8 @@ class Engine:
             "temperature": temperature,
             "top_p": top_p,
             "top_k": top_k,
+            "presence_penalty": presence_penalty,
+            "frequency_penalty": frequency_penalty,
             "seed": seed,
             "max_tokens": max_tokens,
             "stop": None if stop is None else list(stop),

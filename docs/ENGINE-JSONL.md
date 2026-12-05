@@ -1,6 +1,6 @@
-# Engine JSONL protocol 4
+# Engine JSONL protocol 5
 
-The contract between `build/ttiom` and the process that drives it (EVAL's Python client, `build/ttiom-server`): requests as JSON lines on the engine's stdin, tokens and results on its stdout, events on its stderr, and the exit codes. This is protocol 4. `docs/engine.md` has the command line, the config keys and the rules of score requests and generation; the decisions are `docs/adr/002-engine.md`, "The engine is a JSONL process", and `docs/adr/003-server.md`, "HTTP serving lives in a separate C++ server process".
+The contract between `build/ttiom` and the process that drives it (EVAL's Python client, `build/ttiom-server`): requests as JSON lines on the engine's stdin, tokens and results on its stdout, events on its stderr, and the exit codes. This is protocol 5. `docs/engine.md` has the command line, the config keys and the rules of score requests and generation; the decisions are `docs/adr/002-engine.md`, "The engine is a JSONL process", and `docs/adr/003-server.md`, "HTTP serving lives in a separate C++ server process".
 
 Here a request is one `generate`, `score`, `count`, `cancel` or Prompt Cache command (`cache.*`, § Prompt Cache) line (a server Request is served as one engine request), and a Session is one of the engine's KV sets (`GLOSSARY.md`): `sessions`, plus `prompt_cache.device.sessions` while the Prompt Cache is on; a session index (`progress.session`, `cache.get`'s `resident`) ranges over all of them, and at most `sessions` run at once.
 
@@ -9,7 +9,7 @@ Here a request is one `generate`, `score`, `count`, `cancel` or Prompt Cache com
 - Every line the engine writes, on either stream, is one JSON object with a string `type`, in UTF-8, ended by `\n`. Field order carries no meaning (the engine writes keys sorted).
 - stdin lines end with `\n` (CRLF is accepted). Blank lines (only spaces, tabs or `\r`) are ignored; a last line without `\n` is processed.
 - stdout and stderr are written one whole line at a time under one lock, and flushed after each line.
-- **Version.** `protocol` is 4; the request field `generate.cache` and the `cache.*` commands (§ Prompt Cache) are the change that made it 4. Only the `config` and `ready` events carry it; no other event and no request does. A driver requires an exact match. The one exception: EVAL's `speed`, `quality` and `batch-speed`, which send only protocol 1's requests, also accept 1 to 3 (`docs/PERF.md` § A-B-B-A runner).
+- **Version.** `protocol` is 5; the `generate` fields `presence_penalty` and `frequency_penalty` are the change that made it 5 (`generate.cache` and the `cache.*` commands, § Prompt Cache, made it 4). Only the `config` and `ready` events carry it; no other event and no request does. A driver requires an exact match. The one exception: EVAL's `speed`, `quality` and `batch-speed`, which send only protocol 1's requests, also accept 1 to 5 (`docs/PERF.md` § A-B-B-A runner).
   - Adding or changing anything on the request side bumps the version. New events and new fields of events do not.
   - Readers of engine output ignore unknown events and unknown fields. The engine still rejects an unknown request field (`bad_request`, § Requests), because a request-side change bumps the version.
 - Before `config`, a wrapper may print lines that are not JSON (§ Driving the engine).
@@ -18,7 +18,7 @@ Here a request is one `generate`, `score`, `count`, `cancel` or Prompt Cache com
 
 | `type` | Fields |
 |---|---|
-| `generate` | `id`; exactly one prompt form, `text`, `tokens` or `parts` (§ Prompts); `temperature` (≥ 0, default 1.0), `top_p` ((0, 1], 1.0), `top_k` (≥ 0, 0 = off), `seed` (u64, drawn at arrival if absent), `max_tokens` (≥ 1, default the rest of the context, L − N), `stop` (≤ 16 non-empty strings, § stdout), `ignore_eos` (bool, false), `grammar` (a non-empty string, the grammar text; § Grammars), `cache` (an object, § Prompt Cache) |
+| `generate` | `id`; exactly one prompt form, `text`, `tokens` or `parts` (§ Prompts); `temperature` (≥ 0, default 1.0), `top_p` ((0, 1], 1.0), `top_k` (≥ 0, 0 = off), `presence_penalty` and `frequency_penalty` (each in [−2, 2], default 0), `seed` (u64, drawn at arrival if absent), `max_tokens` (≥ 1, default the rest of the context, L − N), `stop` (≤ 16 non-empty strings, § stdout), `ignore_eos` (bool, false), `grammar` (a non-empty string, the grammar text; § Grammars), `cache` (an object, § Prompt Cache) |
 | `score` | `id`, `tokens` (2 ≤ N ≤ L ids, each < `vocab`); no sampling fields (`docs/engine.md` § Score requests) |
 | `count` | `id` plus exactly one prompt form; any other field is a bad request |
 | `cancel` | `id` of a queued or running request, and no other field (§ Admission and cancel) |
@@ -41,7 +41,8 @@ Here a request is one `generate`, `score`, `count`, `cancel` or Prompt Cache com
 
 - L is `ready.context_length` and N the prompt's tokens.
 - str(1–256) is a string of 1–256 Unicode code points, any characters, as ids are.
-- Integer fields take JSON integers only (`3.0` is bad); `temperature` and `top_p` take any finite number in range.
+- Integer fields take JSON integers only (`3.0` is bad); `temperature`, `top_p`, `presence_penalty` and `frequency_penalty` take any finite number in range.
+- **Penalties** count the request's own generated ids so far (end tokens kept by `ignore_eos` too), never the prompt, so a Prompt Cache hit changes nothing: each counted id j's logit becomes `logit − (frequency_penalty · c_j + presence_penalty)`, c_j its count, in fp32, after the grammar's mask and before temperature, `top_k` and `top_p`. A penalized row is sampled on the host (its logits read back), greedy or not. Reproducible Mode keeps them; they ask for no sampling (no `sampling_overridden`).
 - **`grammar`** is a field of `generate` only. It is a `bad_request` naming `grammar` when it is not a string, when it is empty, or together with `ignore_eos: true` (message `grammar: not with ignore_eos`, checked once both fields are valid on their own); `ignore_eos: false` is allowed.
 - A request's `seed` is fixed at arrival; every `final` of the request reports it (0 for an invalid `seed`, for score, `count` and the commands, and in Reproducible Mode).
 - **Ids** are strings of 1–128 Unicode code points, any characters (control characters and `\u0000` included), compared exactly. An id is live while its request is queued or running; a live id cannot be used again, and an id can be reused once its `final` is written. A `count` or a command follows these rules, but its id is never live: it is never queued or running, but for a `cache.check_render` queued for the Step Thread (§ Prompt Cache), whose id is not live either; neither is the id of a `generate` ended at arrival (§ Prompts).

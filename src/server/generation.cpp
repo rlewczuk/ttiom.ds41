@@ -449,6 +449,12 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
     if (r.top_p && !(*r.top_p >= 0 && *r.top_p <= 1)) {
         return invalid_value("top_p", "top_p must be within [0, 1], got " + number_text(*r.top_p));
     }
+    for (const auto& [name, v] :
+         {std::pair{"presence_penalty", r.presence_penalty}, std::pair{"frequency_penalty", r.frequency_penalty}}) {
+        if (v && !(*v >= -2 && *v <= 2)) {
+            return invalid_value(name, std::string(name) + " must be within [-2, 2], got " + number_text(*v));
+        }
+    }
 
     // Mode and effort.
     const Effort default_effort = parse_effort(config_.get_string("defaults.effort")).value_or(Effort::high);
@@ -506,8 +512,18 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
     }
     g.temperature = temperature;
     g.top_p = top_p;
-    if (r.penalties) {
-        log_.write(Level::debug, {{"type", "penalties_ignored"}, {"id", r.log_id}});
+    // Penalties: the client's, else presence by mode (never replaced by thinking_overrides: R7); sent when nonzero.
+    const double presence = r.presence_penalty.value_or(
+        config_.get_number(thinking ? "defaults.presence_penalty.thinking" : "defaults.presence_penalty.chat"));
+    const double frequency = r.frequency_penalty.value_or(0);
+    if (presence != 0) {
+        g.presence_penalty = presence;
+    }
+    if (frequency != 0) {
+        g.frequency_penalty = frequency;
+    }
+    if (r.logit_bias) {
+        log_.write(Level::debug, {{"type", "logit_bias_ignored"}, {"id", r.log_id}});
     }
 
     // max_tokens, stop, seed.

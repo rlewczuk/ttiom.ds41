@@ -1,6 +1,6 @@
 # The ttiom server
 
-`build/ttiom-server` serves DeepSeek-V4.1-Flash to agent harnesses over HTTP/1.1 and HTTPS, through the OpenAI Chat Completions, Models and Responses APIs (Responses in the OpenAI and the Open Responses dialect). It is one of two processes (`docs/adr/003-server.md`): the server starts `build/ttiom` as a supervised child and drives it over the engine's JSONL protocol 4 (`docs/ENGINE-JSONL.md`); it never links the engine. The server renders each chat into a `parts` prompt, queues Requests, runs at most the engine's `sessions` of them at once, parses the engine's tokens back into reasoning, content and tool calls, and restarts the engine when it fails. The engine's own command line, keys and lifecycle are in `docs/engine.md`.
+`build/ttiom-server` serves DeepSeek-V4.1-Flash to agent harnesses over HTTP/1.1 and HTTPS, through the OpenAI Chat Completions, Models and Responses APIs (Responses in the OpenAI and the Open Responses dialect). It is one of two processes (`docs/adr/003-server.md`): the server starts `build/ttiom` as a supervised child and drives it over the engine's JSONL protocol 5 (`docs/ENGINE-JSONL.md`); it never links the engine. The server renders each chat into a `parts` prompt, queues Requests, runs at most the engine's `sessions` of them at once, parses the engine's tokens back into reasoning, content and tool calls, and restarts the engine when it fails. The engine's own command line, keys and lifecycle are in `docs/engine.md`.
 
 The code: `app/server_main.cpp` (command line, exit codes), `src/server/` (`ttiom_server`: HTTP and TLS, config and log, supervisor, scheduler, the API-neutral generation core, the Chat Completions, Responses and Models endpoints), `src/protocol/` (`ttiom_protocol`, the protocol's types, shared with the engine), `src/chat/` (`ttiom_chat`: the chat template and the output parser). Tests: `test/server/`.
 
@@ -96,6 +96,8 @@ Every key, from `--print-config`. Seconds are numbers (fractions allowed). A lis
 | `defaults.max_tokens.max` | int ≥ 1, 131072 | the same, thinking mode at effort 100 (`max`, `ultra`) |
 | `defaults.max_tokens.thinking` | int ≥ 1, 65536 | the same, thinking mode at effort 50 or 75 |
 | `defaults.temperature` | number 0–2, 1.0 | `temperature` when the client gives none (in thinking mode with `sampling.thinking_overrides`, `sampling.thinking.temperature` instead) |
+| `defaults.presence_penalty.chat` | number −2–2, 0 | `presence_penalty` of a chat-mode Request that gives none |
+| `defaults.presence_penalty.thinking` | number −2–2, 0 | the same, thinking mode |
 | `defaults.thinking` | bool, true | thinking mode for a Request that asks for neither mode nor effort |
 | `defaults.top_p` | number in (0, 1], 1.0 | `top_p` when the client gives none |
 | `engine.command` | list, non-empty; `ttiom` beside `ttiom-server` | the engine's argv. A bare name is looked up in `PATH`, a relative path is relative to the server's working directory. `--print-config` shows the absolute path of the default |
@@ -166,7 +168,8 @@ Request fields are marked **honoured** (used as the API defines it), **mapped** 
 | `thinking` | mapped | `{type: enabled|disabled}`; wins over `reasoning_effort` for the mode |
 | `max_completion_tokens`, `max_tokens` | honoured | ≥ 1; `max_completion_tokens` wins |
 | `temperature`, `top_p` | mapped | 0–2, 0–1; the thinking-mode rule of § Generation |
-| `presence_penalty`, `frequency_penalty`, `logit_bias` | ignored | the engine has no penalties (debug `penalties_ignored`) |
+| `presence_penalty`, `frequency_penalty` | honoured | −2–2; § Generation; outside the range or not a number: 400 `invalid_value` |
+| `logit_bias` | ignored | non-empty: debug `logit_bias_ignored` |
 | `stop` | honoured | a string or up to 16 strings (empty ones dropped); more: 400 `invalid_value` |
 | `seed` | honoured | passed to the engine |
 | `response_format` | mapped | `text`, `json_object`, `json_schema` (constrained decoding, § Generation) |
@@ -211,7 +214,7 @@ Request fields are marked **honoured** (used as the API defines it), **mapped** 
 | `max_output_tokens` | honoured | ≥ 1 |
 | `max_tool_calls` | ignored | echoed |
 | `temperature`, `top_p` | mapped | as in Chat Completions |
-| `presence_penalty`, `frequency_penalty` | ignored | echoed |
+| `presence_penalty`, `frequency_penalty` | honoured | as in Chat Completions; the echo is the client's value (0 when absent) |
 | `top_logprobs` | rejected | > 0: 400 `unsupported_value` |
 | `text.format` | mapped | `text`, `json_object`, `json_schema` (constrained decoding, § Generation) |
 | `include` | honoured | `reasoning.encrypted_content` adds `encrypted_content` to reasoning items; other values ignored |
@@ -295,7 +298,7 @@ The rules both APIs share (`src/server/generation.cpp`).
 - **Output Constraints.** Each Request's output is constrained by a grammar sent with its `generate` (`docs/ENGINE-JSONL.md` § Grammars), built from what the Request allows (`ttiom::chat::output_grammar`): free reasoning up to `</think>` in thinking mode, the content (free text, or the JSON value of `response_format`), and a DSML calls block of the declared tools with their typed arguments. With tools declared (after the `allowed_tools` filter) and `constraints.tool_calls`, the calls block is constrained: optional for `auto`, required for `required` and named (the named tool's invoke first and the only one), none for `none`; invoke names are the tools the output parser accepts. With `response_format` `json_object`/`json_schema` and `constraints.response_format`, the content is the JSON value, when no unconstrained call can occur (no tools, `tool_choice` `none`, or the calls constrained too). A chat ending with an open assistant prefix, or a Request with neither, sends no grammar. A constrained JSON number (in the content and in `string="false"` parameters) has at most 19 integer digits and a 1–2 digit exponent, so that every one parses (a longer one would overflow a double); likewise a constrained JSON string's `\u` escapes are code points or surrogate pairs, never a lone surrogate.
 - **Forced tool calls**: `tool_choice` `required`, a named tool, or `allowed_tools` with mode `required`. Under the tool-call constraint they keep the requested mode (thinking, its effort and its `max_tokens` default), and the grammar forces the calls after `</think>`. Without it (`constraints.tool_calls` false, or an open prefix) they run in chat mode (debug `forced_chat_mode`), and the prompt ends with the DSML opening (and the named tool's invoke).
 - **Grammar fallback.** An engine that refuses a grammar (`final` error `unsupported_grammar`, before admission) gets the same prompt again without it, best effort; so does a `generate` line over `input.max_line_bytes` only because of its grammar (`warning` `grammar_fallback`). The client never sees the refusal.
-- **Sampling.** The client's `temperature` and `top_p`, else `defaults.*`. In thinking mode with `sampling.thinking_overrides`, `temperature` is `sampling.thinking.temperature` and `top_p` at least `sampling.thinking.min_top_p`. `top_p` 0 is greedy (temperature 0). Penalties are ignored. `seed` (Chat Completions) passes through; without one the engine draws its own.
+- **Sampling.** The client's `temperature` and `top_p`, else `defaults.*`. In thinking mode with `sampling.thinking_overrides`, `temperature` is `sampling.thinking.temperature` and `top_p` at least `sampling.thinking.min_top_p`. `top_p` 0 is greedy (temperature 0). `presence_penalty` is the client's, else `defaults.presence_penalty.chat` or `.thinking` by mode; `frequency_penalty` the client's, else 0; `sampling.thinking_overrides` leaves both as given. A nonzero penalty is sent to the engine, which counts the Request's own generated tokens (`docs/ENGINE-JSONL.md` § Requests) and samples a penalized row on the host. `seed` (Chat Completions) passes through; without one the engine draws its own.
 - **`max_tokens`.** The client's value, else `defaults.max_tokens.chat` (chat mode), `.max` (effort 100) or `.thinking`. It is sent as is: the engine ends with `length` when prompt plus output reach `context_length`, which caps every value at the context left.
 - **`stop`**: up to 16 strings, matched by the engine in reasoning and content, the match not sent (`docs/ENGINE-JSONL.md` § Stop strings and held text).
 - **`tool_choice`.** `auto`: the default. `none`: the tools are still rendered, so the prompt prefix stays the same; the grammar allows content only (without the tool-call constraint, an instruction not to call them, and a call then becomes text). `allowed_tools`: only the allowed tools are rendered; a call outside the set becomes text (`warning` `tool_not_allowed`); mode `required` with an empty set is 400 `invalid_value`. A name in `tool_choice` or `allowed_tools` that no tool declares is 400 `invalid_value`.
@@ -397,7 +400,7 @@ One JSON object per line on stdout, flushed, each `{"t": <Unix seconds, ms resol
 | `traffic` | always, with `log.traffic` `http` or `all` | `conn`, `dir`; in: `method`, `path`, `headers` (`[name, value]` pairs), `body`; out: `status`, `headers`, `body` (not for streams), then `data` per written piece (SSE events, keep-alives) and `end` (`finished`, `aborted`) |
 | `engine_traffic` | always, with `log.traffic` `all` | `dir` (`in` to stdin, `out` from stdout, `err` from stderr), `line` |
 | `tool_dropped`, `item_ignored`, `compaction_undecodable`, `reasoning_undecodable` | debug | `id`; Chat Completions `tool_type`, Responses `detail` |
-| `forced_chat_mode`, `penalties_ignored` | debug | `id` |
+| `forced_chat_mode`, `logit_bias_ignored` | debug | `id` |
 | `cache_identity_ignored` | debug | `id` (the response id), `source` (the header or field whose value was ignored, § Prompt cache identities; the value is not logged) |
 | `tls_handshake_failed` | debug | `reason`, `client` |
 | `engine_unknown_id`, `engine_unrouted` | debug | `engine_unknown_id`: `id` (an engine event for no live Request); `engine_unrouted`: `cause` (`desync`: a stdout line after a desync; `unrouted`: a type with no route), the line itself only in `engine_traffic` |

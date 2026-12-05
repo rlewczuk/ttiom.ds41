@@ -59,6 +59,7 @@ struct Generate {
     std::string id{};
     Prompt prompt{};
     std::optional<double> temperature{}, top_p{};
+    std::optional<double> presence_penalty{}, frequency_penalty{};  // each in [-2, 2]
     std::optional<std::int32_t> top_k{};
     std::optional<std::uint64_t> seed{};
     std::optional<std::int64_t> max_tokens{};

@@ -190,11 +190,41 @@ TEST_CASE("messages keep the engine's wording where the rule is unchanged") {
     CHECK(
         rejected(R"({"type":"score","id":"x","tokens":[1,2,3]})", Limits{.context_length = 2}).message ==
         "tokens: 3 tokens pass context_length 2");
+    CHECK(
+        msg(R"({"type":"generate","id":"x","text":"a","presence_penalty":2.0001})") ==
+        "presence_penalty: outside [-2, 2]");
+    CHECK(
+        msg(R"({"type":"generate","id":"x","text":"a","frequency_penalty":-2.0001})") ==
+        "frequency_penalty: outside [-2, 2]");
+    CHECK(
+        msg(R"({"type":"generate","id":"x","text":"a","frequency_penalty":null})") ==
+        "frequency_penalty: not a number");
+    CHECK(msg(R"({"type":"score","id":"x","tokens":[1,2],"presence_penalty":0})") == "presence_penalty: unknown field");
     // New wording: the doc names the field first.
     CHECK(msg(R"({"type":"generate","id":"x","text":"a","k":1})") == "k: unknown field");
     CHECK(msg(R"({"type":"cancel","id":"x","k":1})") == "k: unknown field in a cancel");
     CHECK(msg(R"({"type":"generate","id":"x","text":"a","stop":["a",""]})") == "stop[1]: not a non-empty string");
     CHECK(msg(R"({"type":"generate","id":"x","parts":[{"special":1}]})") == "parts[0].special: not a string");
+}
+
+TEST_CASE("penalties: integers and decimals in [-2, 2] parse and serialize; absent is no field") {
+    for (const char* v : {"-2", "-0.5", "0", "1.5", "2", "2.0", "-2.0"}) {
+        CAPTURE(v);
+        const std::string line = std::string(R"({"type":"generate","id":"p","text":"a","presence_penalty":)") + v +
+                                 R"(,"frequency_penalty":)" + v + "}";
+        const Parsed p = parse(line, limits);
+        const auto* r = std::get_if<Request>(&p);
+        REQUIRE(r);
+        const auto& g = std::get<Generate>(*r);
+        const double want = std::stod(v);
+        CHECK(g.presence_penalty == want);
+        CHECK(g.frequency_penalty == want);
+        CHECK(json::parse(serialize(*r)).at("presence_penalty").get<double>() == want);
+        CHECK(json::parse(serialize(*r)).at("frequency_penalty").get<double>() == want);
+    }
+    const json plain = json::parse(serialize(Generate{.id = "p", .prompt = Text{"a"}}));
+    CHECK_FALSE(plain.contains("presence_penalty"));
+    CHECK_FALSE(plain.contains("frequency_penalty"));
 }
 
 TEST_CASE("every request type and prompt form round-trips: parse(serialize(x)) == x") {
@@ -221,6 +251,9 @@ TEST_CASE("every request type and prompt form round-trips: parse(serialize(x)) =
         .ignore_eos = false,
         .grammar = "root ::= \"a\\\"b\" [^\\n]*\n# \xc3\xa9 \xe2\x80\x94 \t\x01\n  | <\"</think>\">"});
     requests.push_back(Generate{.id = "gr2", .prompt = Tokens{{1}}, .grammar = "root ::= .*"});
+    for (const double v : {-2.0, -0.5, 0.0, 1.5, 2.0}) {
+        requests.push_back(Generate{.id = "pen", .prompt = Text{"x"}, .presence_penalty = v, .frequency_penalty = -v});
+    }
     requests.push_back(Score{.id = "s", .tokens = {3, 2147483647}});
     requests.push_back(Cancel{.id = "r"});
     for (const Request& r : requests) {
@@ -294,6 +327,11 @@ TEST_CASE("check() gives the rejection of parse(serialize(r)), and nullopt for a
             r.grammar = "";
             r.temperature = -1.0;
         }),
+        g([](Generate& r) { r.presence_penalty = 2.0001; }),
+        g([](Generate& r) { r.presence_penalty = -2.0001; }),
+        g([](Generate& r) { r.frequency_penalty = 2.0001; }),
+        g([](Generate& r) { r.frequency_penalty = -2.0001; }),
+        g([](Generate& r) { r.frequency_penalty = std::numeric_limits<double>::quiet_NaN(); }),
     };
     for (const Request& r : broken) {
         const std::string line = serialize(r);
@@ -329,6 +367,10 @@ TEST_CASE("check() gives the rejection of parse(serialize(r)), and nullopt for a
             r.ignore_eos = false;
         }),
         g([](Generate& r) { r.prompt = Text{std::string(100, 'x')}; }),
+        g([](Generate& r) {
+            r.presence_penalty = -2.0;
+            r.frequency_penalty = 2.0;
+        }),
         Score{.id = "s", .tokens = {0, 1, 2, 3}},
         Count{.id = "c", .prompt = Tokens{{1, 2, 3}}},
     };

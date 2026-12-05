@@ -293,10 +293,10 @@ WireRequest parse(const ordered_json& b) {
 
     r.temperature = number_of(b, "temperature");
     r.top_p = number_of(b, "top_p");
-    const auto presence = number_of(b, "presence_penalty");
-    const auto frequency = number_of(b, "frequency_penalty");
+    r.presence_penalty = number_of(b, "presence_penalty");
+    r.frequency_penalty = number_of(b, "frequency_penalty");
     const ordered_json* bias = object_of(b, "logit_bias", "");
-    r.penalties = presence.value_or(0) != 0 || frequency.value_or(0) != 0 || (bias != nullptr && !bias->empty());
+    r.logit_bias = bias != nullptr && !bias->empty();
 
     if (const ordered_json* stop = field(b, "stop")) {
         if (stop->is_string()) {

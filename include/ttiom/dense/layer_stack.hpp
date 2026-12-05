@@ -108,6 +108,17 @@ struct Sampling {  // temperature 0: greedy; top_k 0: off
     uint64_t seed = 0;
 };
 
+struct TokenCount {  // a generated id and how often it was sampled, count >= 1
+    int32_t id, count;
+};
+
+// Presence and frequency penalties (docs/ENGINE-JSONL.md § generate): a row has one iff presence != 0 || frequency
+// != 0. Each listed id's logit is lowered by frequency · count + presence before the mask's draw.
+struct Penalties {
+    float presence = 0, frequency = 0;        // each in [-2, 2]
+    std::span<const TokenCount> counts = {};  // ascending by id, each id once; valid during sample
+};
+
 struct RowSample {  // one row of the last step to sample
     int row;        // 0 .. rows-1 of that step; after a prefill chunk (> 32 rows) only rows-1
     Sampling sampling;
@@ -115,6 +126,8 @@ struct RowSample {  // one row of the last step to sample
     // Vocab bits as engine::SampleRow::allowed (id i allowed iff bit i % 64 of word i / 64), empty = unconstrained;
     // valid during sample. A masked row reads its logits back and is sampled (or argmaxed) on the host.
     std::span<const uint64_t> allowed = {};
+    // A penalized row reads its logits back and is sampled on the host, greedy or not.
+    Penalties penalties = {};
 };
 
 // Which ring a KV ring read takes: Session s's own, or the chunk ring (at sessions 1 the same ring).
@@ -140,10 +153,10 @@ public:
     std::span<const float> logits();
     // One id per entry, in order, each as if sampled alone (docs/architecture.md § 3.6). std::logic_error before any
     // step; std::invalid_argument, before any readback, for a mask of other than ⌈vocab / 64⌉ words, a row outside
-    // [0, rows), a chunk's row other than rows-1, or invalid settings.
+    // [0, rows), a chunk's row other than rows-1, or invalid settings or penalties (dense::check_penalties).
     std::vector<int32_t> sample(std::span<const RowSample>);
-    // sample({{rows-1, s, position(the last row's Session), allowed}})[0]
-    int32_t sample(const Sampling&, std::span<const uint64_t> allowed = {});
+    // sample({{rows-1, s, position(the last row's Session), allowed, penalties}})[0]
+    int32_t sample(const Sampling&, std::span<const uint64_t> allowed = {}, const Penalties& penalties = {});
     // Session `session`'s empty sequence: its compressor state and position (its KV rows are hidden by the counts).
     // std::invalid_argument for a session outside [0, sessions).
     void reset(int session);

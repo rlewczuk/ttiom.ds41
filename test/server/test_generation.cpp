@@ -436,6 +436,16 @@ TEST_SUITE("generation") {
             r.tools = {tool("f"), tool("f")};
             check_invalid(u.error(r), "tools");
         }
+        SUBCASE("penalties outside [-2, 2]") {
+            for (const double v : {2.0001, -2.0001}) {
+                gen::Request r = req();
+                r.presence_penalty = v;
+                check_invalid(u.error(r), "presence_penalty");
+                r = req();
+                r.frequency_penalty = v;
+                check_invalid(u.error(r), "frequency_penalty");
+            }
+        }
         SUBCASE("allowed_tools naming an undeclared tool") {
             gen::Request r = req();
             r.tools = {tool("f")};
@@ -608,12 +618,46 @@ TEST_SUITE("generation") {
             CHECK(u.ok(r).generate.temperature == 0);
             CHECK(u.ok(r).generate.top_p == 1);
         }
-        SUBCASE("penalties: one debug line") {
+        SUBCASE("penalties: the client's, sent only when nonzero") {
+            const Unit u;
+            gen::Request r = req();
+            for (const bool thinking : {false, true}) {
+                CAPTURE(thinking);
+                r.thinking = thinking;
+                r.presence_penalty.reset();
+                r.frequency_penalty.reset();
+                CHECK(!u.ok(r).generate.presence_penalty);
+                CHECK(!u.ok(r).generate.frequency_penalty);
+                r.presence_penalty = 0;
+                r.frequency_penalty = 0;
+                CHECK(!u.ok(r).generate.presence_penalty);
+                CHECK(!u.ok(r).generate.frequency_penalty);
+                r.presence_penalty = 1.5;
+                r.frequency_penalty = -2;
+                CHECK(u.ok(r).generate.presence_penalty == 1.5);  // thinking_overrides leaves them as given
+                CHECK(u.ok(r).generate.frequency_penalty == -2.0);
+            }
+        }
+        SUBCASE("penalties: defaults.presence_penalty by mode; the client's value wins") {
+            const Unit u({"defaults.presence_penalty.chat=1.5", "defaults.presence_penalty.thinking=-0.25"});
+            gen::Request r = req();
+            r.thinking = false;
+            CHECK(u.ok(r).generate.presence_penalty == 1.5);
+            CHECK(!u.ok(r).generate.frequency_penalty);
+            r.thinking = true;
+            CHECK(u.ok(r).generate.presence_penalty == -0.25);
+            r.presence_penalty = 0;
+            CHECK(!u.ok(r).generate.presence_penalty);
+            r.presence_penalty = 0.5;
+            CHECK(u.ok(r).generate.presence_penalty == 0.5);
+        }
+        SUBCASE("logit_bias: one debug line with the id") {
             Unit u;
             gen::Request r = req();
-            r.penalties = true;
+            r.logit_bias = true;
             u.ok(r);
-            CHECK(u.buf.text().find("penalties_ignored") != std::string::npos);
+            CHECK(u.buf.text().find("logit_bias_ignored") != std::string::npos);
+            CHECK(u.buf.text().find("penalties_ignored") == std::string::npos);
         }
     }
 

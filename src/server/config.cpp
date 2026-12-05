@@ -99,6 +99,8 @@ const std::vector<KeyDef>& server_keys() {
         integer("defaults.max_tokens.max", 131072, 1),
         number("defaults.temperature", 1.0, 0, false, 2),
         number("defaults.top_p", 1.0, 0, true, 1),
+        number("defaults.presence_penalty.chat", 0.0, -2, false, 2),
+        number("defaults.presence_penalty.thinking", 0.0, -2, false, 2),
         boolean("sampling.thinking_overrides", true),
         number("sampling.thinking.temperature", 1.0, 0, false, 2),
         number("sampling.thinking.min_top_p", 0.95, 0, true, 1),

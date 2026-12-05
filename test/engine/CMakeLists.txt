@@ -327,6 +327,15 @@ ttiom_add_test(NAME engine_sessions4 COMMAND test_engine_model --test-case=sessi
 # cache), 0.1 MiB written by the case, 2.4 MiB of tt-metal's logs.
 ttiom_add_test(NAME engine_mxfp4 COMMAND test_engine_model --test-case=mxfp4
                LABEL model TIMEOUT 600 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+# PENALTIES: one build/ttiom in Reproducible Mode, a 16-token prompt, a 32-token greedy request without and two with
+# frequency_penalty 2 and presence_penalty 0.5 (identical, unlike the unpenalized one).
+# Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
+#   scripts/device-run --device --ram --timeout 900 -- ctest --preset model -R '^engine_penalties$'
+# Budget: ≤ 5 min of device time, ≤ 1 MiB written by the case. 133.1 s of device time at 16 GiB without the fill
+# (2026-12-05; load 56.8 -> 19.2, I/O full avg60 0.7 -> 5.2, not quiet; warm kernel cache), 0.1 MiB written by the
+# case, 2.5 MiB of tt-metal's logs.
+ttiom_add_test(NAME engine_penalties COMMAND test_engine_model --test-case=penalties
+               LABEL model TIMEOUT 600 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
 # OFFLINE-SKIP: the skip rule on real routing; five build/ttiom runs: three Reproducible at the default cap and fill
 # (Reproducible's tiers are static: the rule at budget 0 is bitwise the rule off), two live at 16 GiB without the
 # fill (the demand bytes per decode token with and without skipping).

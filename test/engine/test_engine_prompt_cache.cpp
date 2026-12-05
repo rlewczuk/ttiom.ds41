@@ -881,13 +881,36 @@ TEST_SUITE("prompt_cache") {
         CHECK(diag_of(both.err, "b").at("cache").at("stored_bytes") == 0);
     }
 
-    TEST_CASE("An explicit-TTL Entry evicted from the host Tier: prompt_cache_evict_explicit, a protocol 4 warning") {
+    TEST_CASE("Penalties after a hit: the same ids as on a miss (the counts are the completion's alone)") {
+        const json pen =
+            gen("a",
+                {{"tokens", token_prompt(3000)},
+                 {"max_tokens", 32},
+                 {"temperature", 0},
+                 {"frequency_penalty", 2},
+                 {"presence_penalty", 0.5}});
+        Lines two{pen, pen};
+        two[1]["id"] = "b";
+        json plain = pen;
+        plain["id"] = "p";
+        plain.erase("frequency_penalty");
+        plain.erase("presence_penalty");
+        const Run both = serve({"fake.eos_after=-1"}, two);
+        const Run miss = serve({"fake.eos_after=-1", "prompt_cache.host.mib=0"}, {pen, plain});
+        CHECK(final_of(both.out, "b").at("cached_tokens").get<std::int64_t>() > 0);
+        CHECK(token_ids(both.out, "a").size() == 32);
+        CHECK(token_ids(both.out, "b") == token_ids(miss.out, "a"));
+        CHECK(token_ids(both.out, "a") == token_ids(miss.out, "a"));
+        CHECK(token_ids(miss.out, "a") != token_ids(miss.out, "p"));
+    }
+
+    TEST_CASE("An explicit-TTL Entry evicted from the host Tier: prompt_cache_evict_explicit, a protocol 5 warning") {
         const Run r = serve(
             {"prompt_cache.host.mib=1", "fake.eos_after=-1"},
             {gen("a",
                  {{"tokens", token_prompt(2000)}, {"max_tokens", 2}, {"cache", {{"entry", "keep"}, {"ttl_s", 3600}}}}),
              gen("b", {{"tokens", token_prompt(30000, 1)}, {"max_tokens", 2}})});
-        // The harness strict-checks every line it reads: the code is one protocol 4 knows.
+        // The harness strict-checks every line it reads: the code is one protocol 5 knows.
         CHECK(warnings(r.err, "prompt_cache_evict_explicit") == 1);
         const auto w = std::find_if(r.err.begin(), r.err.end(), [](const json& e) {
             return e.at("type") == "warning" && e.at("code") == "prompt_cache_evict_explicit";

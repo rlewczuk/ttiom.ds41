@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -121,6 +122,61 @@ Ids expected_ids(const Ids& prompt, std::size_t n, const Sampling& s, std::int64
     }
     return out;
 }
+
+// n ids as expected_ids, each sampled with the penalties over the ids generated before it (the counting rule written
+// out here: ascending (id, count) over the completion so far).
+Ids penalized_ids(
+    const Ids& prompt, std::size_t n, const Sampling& s, float presence, float frequency, std::int64_t eos_after) {
+    Ids out;
+    std::int64_t p = static_cast<std::int64_t>(prompt.size()) - 1;
+    std::int32_t x = prompt.back();
+    std::vector<float> row(vocab);
+    std::map<std::int32_t, std::int32_t> seen;
+    for (std::size_t k = 0; k < n; ++k) {
+        FakeBackend::logits(0, eos_after, false, p, x, k, row);
+        std::vector<ttiom::dense::TokenCount> counts;
+        for (const auto& [id, c] : seen) {
+            counts.push_back({id, c});
+        }
+        const ttiom::dense::Sampling d{
+            .temperature = s.temperature, .top_p = s.top_p, .top_k = s.top_k, .seed = s.seed};
+        const std::int32_t id = ttiom::dense::sample_logits(
+            row, d, static_cast<std::int64_t>(k), {}, {.presence = presence, .frequency = frequency, .counts = counts});
+        out.push_back(id);
+        ++seen[id];
+        ++p;
+        x = id;
+    }
+    return out;
+}
+
+bool repeats(const Ids& ids) {
+    Ids sorted = ids;
+    std::sort(sorted.begin(), sorted.end());
+    return std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end();
+}
+
+// Records each sample call's rows' penalties, by session: presence, frequency and the counts copied out.
+class PenaltyRecorder final : public Forwarding {
+public:
+    using Forwarding::Forwarding;
+    using Forwarding::sample;
+    struct Seen {
+        float presence, frequency;
+        std::vector<std::pair<std::int32_t, std::int32_t>> counts;
+    };
+    std::vector<Seen> seen;
+    void sample(std::span<const ttiom::engine::SampleRow> rows, std::span<std::int32_t> out) override {
+        for (const ttiom::engine::SampleRow& r : rows) {
+            Seen x{r.penalties.presence, r.penalties.frequency, {}};
+            for (const ttiom::engine::TokenCount& c : r.penalties.counts) {
+                x.counts.emplace_back(c.id, c.count);
+            }
+            seen.push_back(std::move(x));
+        }
+        Forwarding::sample(rows, out);
+    }
+};
 
 bool has_final(const Lines& out, const std::string& id) { return !of(out, "final", id).empty(); }
 
@@ -438,6 +494,100 @@ TEST_SUITE("requests") {
         json reseeded = unseeded;
         reseeded["seed"] = seed;
         CHECK(token_ids(serve(again, {gen("c", reseeded)}), "c") == token_ids(out, "c"));
+    }
+
+    TEST_CASE("penalties: each step passes the counts of the completion so far, never the prompt's ids") {
+        // A prompt of the bytes the output repeats, so the prompt's ids would show if they were counted.
+        const Ids probe = bytes("penalty counts");
+        const Ids plain = expected_ids(probe, 24, greedy, -1);
+        const Ids prompt = Ids(plain.begin(), plain.begin() + 4);
+        EngineHarness h({"fake.eos_after=-1"});
+        PenaltyRecorder backend(h);
+        h.send(
+            gen("a",
+                {{"tokens", prompt},
+                 {"temperature", 0},
+                 {"max_tokens", 24},
+                 {"frequency_penalty", 2},
+                 {"presence_penalty", -0.5}}));
+        h.send(gen("b", {{"tokens", prompt}, {"temperature", 0}, {"max_tokens", 3}, {"presence_penalty", 0}}));
+        h.close();
+        h.start(&backend);
+        CHECK(h.join() == 0);
+        const Ids got = token_ids(h.out().lines(), "a");
+        REQUIRE(got.size() == 24);
+        CHECK(got == penalized_ids(prompt, 24, greedy, -0.5f, 2.0f, -1));
+        REQUIRE(backend.seen.size() == 27);
+        std::map<std::int32_t, std::int32_t> want;
+        for (std::size_t k = 0; k < 24; ++k) {
+            CAPTURE(k);
+            const PenaltyRecorder::Seen& x = backend.seen[k];
+            CHECK(x.presence == -0.5f);
+            CHECK(x.frequency == 2.0f);
+            CHECK(x.counts == std::vector<std::pair<std::int32_t, std::int32_t>>(want.begin(), want.end()));
+            ++want[got[k]];
+        }
+        for (std::size_t k = 24; k < 27; ++k) {
+            const PenaltyRecorder::Seen& x = backend.seen[k];
+            CHECK(x.presence == 0.0f);
+            CHECK(x.frequency == 0.0f);
+            CHECK(x.counts.empty());
+        }
+    }
+
+    TEST_CASE("penalties: a repeating greedy output changes under frequency_penalty 2 and repeats run to run") {
+        const Ids prompt = bytes("hello");
+        const Ids plain = expected_ids(prompt, 32, greedy, -1);
+        REQUIRE(repeats(plain));
+        EngineHarness h({"fake.eos_after=-1"});
+        const json base{{"tokens", prompt}, {"temperature", 0}, {"max_tokens", 32}};
+        json pen = base;
+        pen["frequency_penalty"] = 2;
+        const Lines out = serve(h, {gen("plain", base), gen("a", pen), gen("b", pen)});
+        CHECK(token_ids(out, "plain") == plain);
+        CHECK(token_ids(out, "a") == penalized_ids(prompt, 32, greedy, 0, 2, -1));
+        CHECK(token_ids(out, "a") != plain);
+        CHECK(token_ids(out, "a") == token_ids(out, "b"));
+        // Drawn: the same seed repeats, and the draw follows the penalized rows.
+        const Sampling drawn{.temperature = 0.8f, .top_p = 0.95f, .top_k = 40, .seed = 9};
+        json d = pen;
+        d["temperature"] = 0.8;
+        d["top_p"] = 0.95;
+        d["top_k"] = 40;
+        d["seed"] = 9;
+        d["presence_penalty"] = 1.5;
+        EngineHarness h2({"fake.eos_after=-1"});
+        const Lines out2 = serve(h2, {gen("c", d), gen("d", d)});
+        CHECK(token_ids(out2, "c") == penalized_ids(prompt, 32, drawn, 1.5f, 2.0f, -1));
+        CHECK(token_ids(out2, "c") == token_ids(out2, "d"));
+    }
+
+    TEST_CASE("penalties: an end token kept with ignore_eos counts") {
+        // eos_after 2: EOS (id 1, +30 against bytes within ±8) stays the argmax from the third token on under
+        // frequency 2 for these 6 tokens; the counts of step 4 hold it twice.
+        const Ids prompt = bytes("eos");
+        EngineHarness h({"fake.eos_after=2"});
+        PenaltyRecorder backend(h);
+        h.send(
+            gen("a",
+                {{"tokens", prompt},
+                 {"temperature", 0},
+                 {"max_tokens", 6},
+                 {"ignore_eos", true},
+                 {"frequency_penalty", 2}}));
+        h.close();
+        h.start(&backend);
+        CHECK(h.join() == 0);
+        const Ids got = token_ids(h.out().lines(), "a");
+        REQUIRE(got.size() == 6);
+        CHECK(got[2] == 1);
+        CHECK(got[3] == 1);
+        REQUIRE(backend.seen.size() == 6);
+        CHECK(
+            backend.seen[4].counts.end() != std::find(
+                                                backend.seen[4].counts.begin(),
+                                                backend.seen[4].counts.end(),
+                                                std::pair<std::int32_t, std::int32_t>{1, 2}));
     }
 
     TEST_CASE("three requests in one write are served in order") {
@@ -969,6 +1119,24 @@ TEST_SUITE("requests") {
         };
         CHECK(at("cache_loaded") < at("ready"));
         CHECK(at("ready") != err.end());
+    }
+
+    TEST_CASE("reproducible mode: penalties are kept, repeat, and alone give no sampling_overridden") {
+        const Ids prompt = bytes("hello");
+        REQUIRE(repeats(expected_ids(prompt, 32, greedy, -1)));
+        const json pen{{"tokens", prompt}, {"max_tokens", 32}, {"frequency_penalty", 2}, {"presence_penalty", 0.5}};
+        EngineHarness h({"reproducible=true", "fake.eos_after=-1"});
+        const Lines out = serve(h, {gen("a", pen), gen("b", pen)});
+        json greedy_pen = pen;
+        greedy_pen["temperature"] = 0;
+        greedy_pen["seed"] = 0;
+        EngineHarness plain({"fake.eos_after=-1"});
+        const Ids outside = token_ids(serve(plain, {gen("g", greedy_pen)}), "g");
+        CHECK(token_ids(out, "a") == outside);
+        CHECK(token_ids(out, "a") == penalized_ids(prompt, 32, greedy, 0.5f, 2.0f, -1));
+        CHECK(token_ids(out, "a") != expected_ids(prompt, 32, greedy, -1));
+        CHECK(token_ids(out, "a") == token_ids(out, "b"));
+        CHECK(of(h.err().lines(), "warning").empty());
     }
 
     TEST_CASE("default mode: load_initial_experts without waiting, after ready") {

@@ -24,6 +24,7 @@
 #include "dense/sampling.hpp"
 #include "golden.hpp"
 
+using ttiom::dense::Penalties;
 using ttiom::dense::plan_sample_reads;
 using ttiom::dense::RowSample;
 using ttiom::dense::sample_key;
@@ -31,6 +32,7 @@ using ttiom::dense::sample_logits;
 using ttiom::dense::sample_rows;
 using ttiom::dense::SampleReads;
 using ttiom::dense::Sampling;
+using ttiom::dense::TokenCount;
 using namespace ttiom::test::dense;
 
 namespace {
@@ -307,6 +309,17 @@ std::vector<std::int32_t> sample_list(std::span<const float> logits, std::span<c
     std::vector<std::int32_t> out(list.size());
     sample_rows(list, ids, r.id_first, read, r.logit_first, out, kVocab);
     return out;
+}
+
+// `logits` with each listed id lowered by frequency · count + presence, in fp32 (the § Math rule, written out here).
+std::vector<float> penalized(std::span<const float> logits, const Penalties& p) {
+    std::vector<float> v(logits.begin(), logits.end());
+    for (const TokenCount& t : p.counts) {
+        const float f = p.frequency * static_cast<float>(t.count);
+        const float sub = f + p.presence;
+        v[static_cast<std::size_t>(t.id)] -= sub;
+    }
+    return v;
 }
 
 }  // namespace
@@ -839,5 +852,170 @@ TEST_SUITE("head sampling") {
         CHECK_THROWS_AS(plan({{3, Sampling{.top_k = -1}, 0}}, 32, false), std::invalid_argument);
         CHECK_NOTHROW(plan({{0, greedy, 0}, {31, greedy, 0}}, 32, false));
         CHECK_NOTHROW(plan({{199, greedy, 0}}, 200, true));
+    }
+
+    TEST_CASE("sample_logits penalties: 200 random cases equal the unpenalized sampler on a penalized copy") {
+        constexpr std::size_t n = 1'000;
+        std::mt19937 gen(21);
+        std::normal_distribution<float> logit(0.0f, 3.0f);
+        std::uniform_real_distribution<float> pen(-2.0f, 2.0f);
+        std::uniform_int_distribution<int> count(1, 6);
+        std::bernoulli_distribution pick(0.05);
+        for (int c = 0; c < 200; ++c) {
+            CAPTURE(c);
+            std::vector<float> logits(n);
+            for (float& x : logits) {
+                x = logit(gen);
+            }
+            std::vector<TokenCount> counts;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (pick(gen)) {
+                    counts.push_back({static_cast<std::int32_t>(i), count(gen)});
+                }
+            }
+            const Penalties p{.presence = pen(gen), .frequency = pen(gen), .counts = counts};
+            const bool masked = c % 2 == 1;
+            std::vector<std::uint64_t> m((n + 63) / 64, ~std::uint64_t{0});
+            if (masked) {
+                for (std::size_t i = 0; i < n; i += 3) {
+                    m[i / 64] &= ~(std::uint64_t{1} << (i % 64));
+                }
+            }
+            const std::span<const std::uint64_t> allowed =
+                masked ? std::span<const std::uint64_t>(m) : std::span<const std::uint64_t>{};
+            const Sampling s =
+                c % 4 < 2
+                    ? Sampling{.temperature = 0.0f}
+                    : Sampling{.temperature = 0.7f, .top_p = 0.9f, .top_k = 40, .seed = static_cast<std::uint64_t>(c)};
+            const std::vector<float> ref = penalized(logits, p);
+            CHECK(sample_logits(logits, s, c, allowed, p) == sample_logits(ref, s, c, allowed));
+        }
+    }
+
+    TEST_CASE("sample_logits penalties: hand-checked cases") {
+        const Sampling greedy{.temperature = 0.0f};
+        // Frequency 2, count 3 lowers id 5 by exactly 6: 10 → 4, below id 7's 5.
+        std::vector<float> logits(16, 0.0f);
+        logits[5] = 10.0f;
+        logits[7] = 5.0f;
+        const std::vector<TokenCount> five{{5, 3}};
+        CHECK(sample_logits(logits, greedy, 0) == 5);
+        CHECK(sample_logits(logits, greedy, 0, {}, Penalties{.frequency = 2.0f, .counts = five}) == 7);
+        logits[7] = 3.99f;
+        CHECK(sample_logits(logits, greedy, 0, {}, Penalties{.frequency = 2.0f, .counts = five}) == 5);
+        // A negative presence raises a listed id to the argmax: id 2 at 9.0 + 1.5 over id 5's 10.
+        logits[2] = 9.0f;
+        const std::vector<TokenCount> two{{2, 1}};
+        CHECK(sample_logits(logits, greedy, 0, {}, Penalties{.presence = -1.5f, .counts = two}) == 2);
+        // A tie after the penalty goes to the lower id: id 5 at 10 − 1 = 9 ties id 2's 9.
+        CHECK(sample_logits(logits, greedy, 0, {}, Penalties{.presence = 1.0f, .counts = five}) == 2);
+        logits[12] = 10.0f;  // 12 at 10 − 1 = 9 ties 2 and 5's 9 (5 lowered too): the lowest, 2
+        const std::vector<TokenCount> both{{5, 1}, {12, 1}};
+        CHECK(sample_logits(logits, greedy, 0, {}, Penalties{.presence = 1.0f, .counts = both}) == 2);
+        logits[12] = 0.0f;
+        // A masked id stays undrawable whatever its penalty: id 7 at 9.5 + 4, the argmax unless masked.
+        logits[7] = 9.5f;
+        std::vector<std::uint64_t> m{~std::uint64_t{0}};
+        m[0] &= ~(std::uint64_t{1} << 7);
+        const std::vector<TokenCount> seven{{7, 1}};
+        CHECK(
+            sample_logits(logits, greedy, 0, {}, Penalties{.presence = -2.0f, .frequency = -2.0f, .counts = seven}) ==
+            7);
+        CHECK(
+            sample_logits(logits, greedy, 0, m, Penalties{.presence = -2.0f, .frequency = -2.0f, .counts = seven}) ==
+            5);
+        for (std::int64_t pos = 0; pos < 64; ++pos) {
+            CHECK(
+                sample_logits(
+                    logits,
+                    Sampling{.temperature = 4.0f, .seed = 3},
+                    pos,
+                    m,
+                    Penalties{.presence = -2.0f, .frequency = -2.0f, .counts = seven}) != 7);
+        }
+        // A penalty with empty counts, and both penalties 0 with counts: the unpenalized id.
+        const std::vector<float> wide = synthetic_logits(31);
+        const std::vector<TokenCount> top{{static_cast<std::int32_t>(argmax(wide)), 50}};
+        for (const Sampling& s : {greedy, Sampling{.temperature = 0.7f, .top_p = 0.9f, .top_k = 40, .seed = 2}}) {
+            CAPTURE(s.temperature);
+            for (std::int64_t pos = 0; pos < 8; ++pos) {
+                const std::int32_t want = sample_logits(wide, s, pos);
+                CHECK(sample_logits(wide, s, pos, {}, Penalties{.presence = 2.0f, .frequency = 2.0f}) == want);
+                CHECK(sample_logits(wide, s, pos, {}, Penalties{.counts = top}) == want);
+            }
+        }
+    }
+
+    TEST_CASE("sample_logits penalties: invalid lists and values throw") {
+        const std::vector<float> logits(100, 0.0f);
+        const Sampling greedy{.temperature = 0.0f};
+        const auto run = [&](const std::vector<TokenCount>& counts, float presence, float frequency) {
+            (void)sample_logits(
+                logits, greedy, 0, {}, Penalties{.presence = presence, .frequency = frequency, .counts = counts});
+        };
+        CHECK_THROWS_AS(run({{5, 1}, {3, 1}}, 1.0f, 0.0f), std::invalid_argument);  // unsorted
+        CHECK_THROWS_AS(run({{5, 1}, {5, 2}}, 1.0f, 0.0f), std::invalid_argument);  // duplicate
+        CHECK_THROWS_AS(run({{100, 1}}, 1.0f, 0.0f), std::invalid_argument);        // past the logits
+        CHECK_THROWS_AS(run({{-1, 1}}, 1.0f, 0.0f), std::invalid_argument);         // negative id
+        CHECK_THROWS_AS(run({{5, 0}}, 1.0f, 0.0f), std::invalid_argument);          // count < 1
+        CHECK_THROWS_AS(run({{5, 1}}, 2.0001f, 0.0f), std::invalid_argument);
+        CHECK_THROWS_AS(run({{5, 1}}, 0.0f, -2.0001f), std::invalid_argument);
+        CHECK_THROWS_AS(run({}, std::numeric_limits<float>::quiet_NaN(), 0.0f), std::invalid_argument);
+        CHECK_NOTHROW(run({{0, 1}, {99, 7}}, -2.0f, 2.0f));
+    }
+
+    TEST_CASE("plan_sample_reads penalties: a penalized greedy row reads its logits; unpenalized plans are unchanged") {
+        const Sampling greedy{.temperature = 0.0f};
+        const std::vector<TokenCount> counts{{3, 1}};
+        const Penalties p{.frequency = 1.0f, .counts = counts};
+        // Unmasked greedy on the H row with a penalty: its logits row, no ids.
+        SampleReads r = plan_sample_reads(std::vector<RowSample>{{31, greedy, 7, {}, p}}, 32, 31, false);
+        CHECK(r.ids_from == SampleReads::From::none);
+        CHECK_FALSE(r.rows_argmax);
+        CHECK(r.id_bytes() == 0);
+        CHECK(r.logit_first == 31);
+        CHECK(r.logit_count == 1);
+        // Beside unpenalized greedy rows on 5 and 31: the rows argmax for 5 and 31, logits for 20.
+        r = plan_sample_reads(
+            std::vector<RowSample>{{5, greedy, 0}, {20, greedy, 0, {}, p}, {31, greedy, 0}}, 32, 31, false);
+        CHECK(r.ids_from == SampleReads::From::argmax_rows);
+        CHECK(r.id_first == 5);
+        CHECK(r.id_count == 27);
+        CHECK(r.logit_first == 20);
+        CHECK(r.logit_count == 1);
+        // Both penalties 0 with counts: planned as unpenalized.
+        r = plan_sample_reads(std::vector<RowSample>{{31, greedy, 7, {}, Penalties{.counts = counts}}}, 32, 31, false);
+        CHECK(r.ids_from == SampleReads::From::argmax_out);
+        CHECK(r.logit_count == 0);
+    }
+
+    TEST_CASE("sample_rows penalties: each penalized row equals sample_logits with its penalties") {
+        const std::vector<float> logits = rows_logits();
+        const auto row_of = [&logits](int row) {
+            return std::span<const float>(logits).subspan(static_cast<std::size_t>(row) * kVocab, kVocab);
+        };
+        std::vector<std::vector<TokenCount>> counts(32);
+        std::vector<RowSample> list;
+        for (int row = 0; row < 32; ++row) {
+            counts[static_cast<std::size_t>(row)] = {{static_cast<std::int32_t>(argmax(row_of(row))), 8}};
+            const bool penal = row % 3 != 0;
+            list.push_back(RowSample{
+                .row = row,
+                .sampling = cycle_settings(row),
+                .position = 500 + row,
+                .penalties =
+                    penal
+                        ? Penalties{.presence = 0.5f, .frequency = 2.0f, .counts = counts[static_cast<std::size_t>(row)]}
+                        : Penalties{}});
+        }
+        std::vector<std::int32_t> want;
+        for (const RowSample& e : list) {
+            want.push_back(sample_logits(row_of(e.row), e.sampling, e.position, e.allowed, e.penalties));
+        }
+        for (const int row : {4, 8, 16}) {  // greedy, penalized: no longer the row's argmax
+            CAPTURE(row);
+            CHECK(want[static_cast<std::size_t>(row)] != argmax(row_of(row)));
+        }
+        CHECK(sample_list(logits, list) == want);
     }
 }

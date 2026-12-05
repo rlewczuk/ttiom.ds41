@@ -1106,6 +1106,28 @@ TEST_SUITE("sessions") {
         }
     }
 
+    TEST_CASE("penalties at sessions=4: a penalized request's ids equal alone, beside three other requests") {
+        json pen =
+            gen("pen", {{"max_tokens", 32}, {"temperature", 0}, {"frequency_penalty", 2}, {"presence_penalty", 0.5}});
+        Ids hello;
+        for (const char c : std::string_view("hello")) {
+            hello.push_back(3 + c);
+        }
+        pen["tokens"] = hello;
+        json plain = pen;
+        plain.erase("frequency_penalty");
+        plain.erase("presence_penalty");
+        plain["id"] = "plain";
+        const std::vector<std::string> sets{"sessions=4", "fake.eos_after=-1"};
+        const Ids by_itself = token_ids(alone(sets, pen).out, "pen");
+        REQUIRE(by_itself.size() == 32);
+        CHECK(by_itself != token_ids(alone(sets, plain).out, "plain"));
+        CHECK(by_itself == token_ids(alone({"fake.eos_after=-1"}, pen).out, "pen"));
+        EngineHarness h(sets);
+        const Lines out = serve(h, {numbered(0, 9, 40), pen, numbered(2, 40, 20), numbered(3, 1, 30)});
+        CHECK(token_ids(out, "pen") == by_itself);
+    }
+
     TEST_CASE("sessions=1 is v1: a mixed run's FakeRecord equals the recording made before the loop changed") {
         // Recorded at 1ab65b8 (main before SCHEDULER) with TTIOM_RECORD_SESSIONS1=<path>. A: 1,000 tokens in 4
         // chunks of 256, 8 tokens (steps 0-10); S: a 200-token score in 13 windows (11-23); C: 600 tokens, cancelled

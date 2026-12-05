@@ -535,7 +535,7 @@ TEST_CASE("strict against tolerant for the Prompt Cache fields") {
     SUBCASE("ready without prompt_cache is the cache off") {
         CHECK(
             as<ReadyEvent>(
-                R"({"type":"ready","t":1,"protocol":4,"startup_ms":1,"kv_mib":0,"cache_slots":0,"vocab":259,"sessions":1,"context_length":4096})",
+                R"({"type":"ready","t":1,"protocol":5,"startup_ms":1,"kv_mib":0,"cache_slots":0,"vocab":259,"sessions":1,"context_length":4096})",
                 Mode::strict)
                 .prompt_cache == std::nullopt);
         rejected(R"({"type":"ready","prompt_cache":true})", "prompt_cache");

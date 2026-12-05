@@ -243,31 +243,38 @@ TEST_SUITE("grammar") {
         const ttiom::grammar::Vocabulary vocabulary = ttiom::test::engine::byte_vocabulary();
         const ttiom::grammar::Grammar compiled = ttiom::grammar::compile(grammar, vocabulary);
         const ttiom::engine::ByteCodec codec;
-        std::vector<json> lines;
-        for (int seed = 1; seed <= 8; ++seed) {
-            lines.push_back(
-                gen("s" + std::to_string(seed),
-                    {{"text", "go"}, {"grammar", grammar}, {"seed", seed}, {"temperature", 1}}));
-        }
-        const Lines out = run_fake({"fake.special_logit=0", "fake.eos_after=8"}, lines);
-        int thinks = 0;
-        for (int seed = 1; seed <= 8; ++seed) {
-            const std::string id = "s" + std::to_string(seed);
-            CAPTURE(id);
-            CHECK(final_of(out, id).at("finish_reason") == "stop");
-            const std::vector<std::int32_t> ids = token_ids(out, id);
-            REQUIRE_FALSE(ids.empty());
-            CHECK(ids.back() == eos);
-            ttiom::grammar::Matcher m(compiled);
-            for (std::size_t i = 0; i + 1 < ids.size(); ++i) {
-                CAPTURE(i);
-                const std::string bytes = codec.token_bytes(ids[i]);
-                CHECK((codec.is_special(ids[i]) ? m.accept_special(bytes) : m.accept_bytes(bytes)));
+        // Also with penalties: they lower logits before the mask's draw, never lift a masked id into it.
+        for (const bool penalized : {false, true}) {
+            CAPTURE(penalized);
+            std::vector<json> lines;
+            for (int seed = 1; seed <= 8; ++seed) {
+                json fields{{"text", "go"}, {"grammar", grammar}, {"seed", seed}, {"temperature", 1}};
+                if (penalized) {
+                    fields["frequency_penalty"] = 2;
+                    fields["presence_penalty"] = -2;
+                }
+                lines.push_back(gen("s" + std::to_string(seed), fields));
             }
-            CHECK(m.accepting());
-            thinks += std::count(ids.begin(), ids.end(), 264) > 0 ? 1 : 0;  // </think>
+            const Lines out = run_fake({"fake.special_logit=0", "fake.eos_after=8"}, lines);
+            int thinks = 0;
+            for (int seed = 1; seed <= 8; ++seed) {
+                const std::string id = "s" + std::to_string(seed);
+                CAPTURE(id);
+                CHECK(final_of(out, id).at("finish_reason") == "stop");
+                const std::vector<std::int32_t> ids = token_ids(out, id);
+                REQUIRE_FALSE(ids.empty());
+                CHECK(ids.back() == eos);
+                ttiom::grammar::Matcher m(compiled);
+                for (std::size_t i = 0; i + 1 < ids.size(); ++i) {
+                    CAPTURE(i);
+                    const std::string bytes = codec.token_bytes(ids[i]);
+                    CHECK((codec.is_special(ids[i]) ? m.accept_special(bytes) : m.accept_bytes(bytes)));
+                }
+                CHECK(m.accepting());
+                thinks += std::count(ids.begin(), ids.end(), 264) > 0 ? 1 : 0;  // </think>
+            }
+            CHECK(thinks >= 1);
         }
-        CHECK(thinks >= 1);
     }
 
     TEST_CASE("parse-stack cap: refused at the start, pruned mid-request with one grammar_pruned warning") {

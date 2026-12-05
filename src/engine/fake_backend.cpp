@@ -503,6 +503,7 @@ void FakeBackend::sample(std::span<const SampleRow> rows, std::span<std::int32_t
     const perf::Scope sampling(&breakdown_, perf::Part::sampling);
     breakdown_.readback();
     const std::uint64_t last_step = next_step_ > 0 ? next_step_ - 1 : 0;
+    std::vector<dense::TokenCount> counts;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const SampleRow& r = rows[i];
         Sequence& s = seq(r.session);
@@ -511,7 +512,13 @@ void FakeBackend::sample(std::span<const SampleRow> rows, std::span<std::int32_t
             .top_p = r.sampling.top_p,
             .top_k = r.sampling.top_k,
             .seed = r.sampling.seed};
-        out[i] = dense::sample_logits(s.last_row, d, static_cast<std::int64_t>(r.step), r.allowed);
+        counts.clear();
+        for (const TokenCount& c : r.penalties.counts) {
+            counts.push_back({.id = c.id, .count = c.count});
+        }
+        const dense::Penalties p{
+            .presence = r.penalties.presence, .frequency = r.penalties.frequency, .counts = counts};
+        out[i] = dense::sample_logits(s.last_row, d, static_cast<std::int64_t>(r.step), r.allowed, p);
         ++s.generated;
     }
     const std::lock_guard lock(mutex_);

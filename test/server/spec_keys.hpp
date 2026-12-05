@@ -34,6 +34,8 @@ inline std::vector<std::pair<std::string, nlohmann::json>> spec_defaults(const s
         {"defaults.max_tokens.max", 131072},
         {"defaults.temperature", 1.0},
         {"defaults.top_p", 1.0},
+        {"defaults.presence_penalty.chat", 0.0},
+        {"defaults.presence_penalty.thinking", 0.0},
         {"sampling.thinking_overrides", true},
         {"sampling.thinking.temperature", 1.0},
         {"sampling.thinking.min_top_p", 0.95},

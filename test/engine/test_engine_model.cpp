@@ -862,6 +862,54 @@ TEST_CASE("mxfp4") {
     dir.remove();
 }
 
+// PENALTIES: one build/ttiom in Reproducible Mode; the passage's first 16 tokens, a 32-token greedy decode that repeats
+// an id; request A (frequency_penalty 2, presence_penalty 0.5) twice gives the same ids, unlike the unpenalized one.
+// Run: see engine_penalties' registration (test/engine/CMakeLists.txt).
+TEST_CASE("penalties") {
+    const std::filesystem::path model = model_dir_or_skip();
+    const auto t0 = std::filesystem::file_time_type::clock::now();
+    std::vector<ttiom::TokenId> ids = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
+    REQUIRE(ids.size() > 16);
+    ids.resize(16);
+    const RunDir dir;
+    const auto request = [&](const std::string& id, bool penalized) {
+        json q{{"type", "generate"}, {"id", id}, {"tokens", ids}, {"max_tokens", 32}, {"ignore_eos", true}};
+        if (penalized) {
+            q["frequency_penalty"] = 2;
+            q["presence_penalty"] = 0.5;
+        }
+        return q;
+    };
+    const EngineRun r = run_engine(
+        {"--model-dir", model.string(), "--set", "reproducible=true"},
+        {request("plain", false), request("a1", true), request("a2", true)},
+        dir,
+        kRunTimeout);
+    CHECK(r.exit_code == 0);
+    check_no_failure(r);
+    const auto tokens = [&r](const std::string& id) {
+        std::vector<std::int32_t> t;
+        for (const auto& j : r.out) {
+            if (j.value("type", "") == "token" && j.value("id", "") == id) {
+                t.push_back(j.at("token").get<std::int32_t>());
+            }
+        }
+        return t;
+    };
+    const std::vector<std::int32_t> plain = tokens("plain"), a1 = tokens("a1"), a2 = tokens("a2");
+    REQUIRE(plain.size() == 32);
+    std::vector<std::int32_t> sorted = plain;
+    std::sort(sorted.begin(), sorted.end());
+    REQUIRE_MESSAGE(std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end(), "the plain output repeats no id");
+    CHECK(a1.size() == 32);
+    CHECK(a1 == a2);
+    CHECK(a1 != plain);
+    check_only_reader_warning(r);  // a penalty alone asks for no sampling: no sampling_overridden
+    MESSAGE("engine_penalties: plain \"", r.text("plain"), "\"; penalized \"", r.text("a1"), "\" in ", r.seconds, " s");
+    check_unchanged_since(model, t0);
+    dir.remove();
+}
+
 // OFFLINE-SKIP: the opt-in skip rule on real routing. A, B, C in Reproducible Mode at the default cap and fill (its
 // tiers are static, so B against C is bitwise): A skips (cold, budget 0.2), B has the rule on at budget 0, C off;
 // each a prompt-only request, a 32-token greedy decode and a 64-token score request. D, E live at 16 GiB without the

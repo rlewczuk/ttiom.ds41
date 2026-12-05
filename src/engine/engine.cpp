@@ -118,6 +118,8 @@ Request from_generate(protocol::Generate g, Clock::time_point now) {
     if (g.top_k) {
         r.sampling.top_k = *g.top_k;
     }
+    r.presence_penalty = static_cast<float>(g.presence_penalty.value_or(0));
+    r.frequency_penalty = static_cast<float>(g.frequency_penalty.value_or(0));
     r.asks_sampling = (g.temperature && *g.temperature != 0) || (g.top_p && *g.top_p != 1) ||
                       (g.top_k && *g.top_k != 0) || (g.seed && *g.seed != 0);
     r.max_tokens = g.max_tokens;
@@ -1559,7 +1561,8 @@ int serve(
                     {.session = a->r->session,
                      .sampling = want->sampling,
                      .step = want->step,
-                     .allowed = want->allowed});
+                     .allowed = want->allowed,
+                     .penalties = want->penalties});
                 sampled.push_back(a);
             }
         }

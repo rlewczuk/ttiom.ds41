@@ -331,6 +331,101 @@ TEST_SUITE("head") {
         testing::set_breakdown(c->stack, nullptr);
     }
 
+    // Penalized rows (PENALTIES), after a traced 32-row Prefill on s2: by row % 4 greedy, drawn, masked greedy,
+    // masked drawn (a fixed random 1,000-id mask holding the argmax), each with frequency 2 and presence 0.5 on its
+    // argmax at count 8 + row % 3 and a few other ids; against sample_logits with the same penalties over logits_rm,
+    // the one-entry lists, the sessions-1 overload on row 31, and a bad count list refused before any readback.
+    TEST_CASE("HEAD: penalized rows equal that row penalized on the host") {
+        BlocksCase c;
+        Timed t("HEAD: penalized rows equal that row penalized on the host");
+        c->ref_moe.use(c->s2);
+        c->ref_engram.use(c->s2);
+        c->stack.run(golden_step(c->s2, Mode::Prefill, 0, 32));
+        constexpr std::size_t kWords = (kVocab + 63) / 64;
+        const std::vector<float> all = testing::buffers(c->stack, 32).get("logits_rm").to_vector<float>();
+        const auto row_of = [&all](int row) {
+            return std::span<const float>(all).subspan(static_cast<std::size_t>(row) * kVocab, kVocab);
+        };
+        std::vector<std::uint64_t> random(kWords, 0);
+        {
+            std::mt19937 gen(13);
+            std::uniform_int_distribution<std::size_t> id(0, kVocab - 1);
+            for (std::size_t n = 0; n < 1'000;) {
+                const std::size_t i = id(gen);
+                const std::uint64_t b = std::uint64_t{1} << (i % 64);
+                n += (random[i / 64] & b) == 0 ? 1 : 0;
+                random[i / 64] |= b;
+            }
+        }
+        std::vector<std::vector<ttiom::dense::TokenCount>> counts(32);
+        std::vector<std::vector<std::uint64_t>> masks(32);
+        std::vector<RowSample> list;
+        list.reserve(32);
+        for (int row = 0; row < 32; ++row) {
+            const auto r = static_cast<std::size_t>(row);
+            const auto a = static_cast<std::int32_t>(argmax(row_of(row)));
+            std::vector<ttiom::dense::TokenCount>& cs = counts[r];
+            for (const std::int32_t id : {7, 1'000 + row, a, 100'000}) {
+                cs.push_back({id, id == a ? 8 + row % 3 : 1});
+            }
+            std::sort(cs.begin(), cs.end(), [](const auto& x, const auto& y) { return x.id < y.id; });
+            cs.erase(
+                std::unique(cs.begin(), cs.end(), [](const auto& x, const auto& y) { return x.id == y.id; }), cs.end());
+            RowSample e{
+                .row = row,
+                .sampling = row % 2 == 0 ? Sampling{.temperature = 0.0f} : drawn_settings(row),
+                .position = 2'000 + row,
+                .penalties = {.presence = 0.5f, .frequency = 2.0f, .counts = cs}};
+            if (row % 4 >= 2) {
+                masks[r] = random;
+                masks[r][static_cast<std::size_t>(a) / 64] |= std::uint64_t{1} << (a % 64);
+                e.allowed = masks[r];
+            }
+            list.push_back(e);
+        }
+        const std::vector<std::int32_t> got = c->stack.sample(list);
+        REQUIRE(got.size() == 32);
+        for (const RowSample& e : list) {
+            const auto i = static_cast<std::size_t>(e.row);
+            CAPTURE(e.row);
+            CHECK(got[i] == ttiom::dense::sample_logits(row_of(e.row), e.sampling, e.position, e.allowed, e.penalties));
+            if (e.row % 4 == 0) {  // greedy unmasked: the penalty moved it off the device argmax
+                CHECK(got[i] != argmax(row_of(e.row)));
+            }
+            CHECK(c->stack.sample(std::span(&e, 1)) == std::vector<std::int32_t>{got[i]});
+        }
+        // The sessions-1 overload on row 31 (its position is the stack's).
+        const RowSample& l = list[31];
+        const RowSample last{
+            .row = 31,
+            .sampling = l.sampling,
+            .position = c->stack.position(),
+            .allowed = l.allowed,
+            .penalties = l.penalties};
+        const std::int32_t one = c->stack.sample(l.sampling, l.allowed, l.penalties);
+        CHECK(one == c->stack.sample(std::span(&last, 1))[0]);
+        CHECK(one == ttiom::dense::sample_logits(row_of(31), l.sampling, last.position, l.allowed, l.penalties));
+        const RowSample& g = list[28];
+        CHECK(
+            c->stack.sample(g.sampling, {}, g.penalties) ==
+            ttiom::dense::sample_logits(row_of(31), g.sampling, c->stack.position(), {}, g.penalties));
+
+        // An id past the vocabulary throws before any readback.
+        ttiom::perf::Breakdown bd;
+        testing::set_breakdown(c->stack, &bd);
+        const std::vector<ttiom::dense::TokenCount> past{{static_cast<std::int32_t>(kVocab), 1}};
+        const std::uint64_t before = bd.totals().readbacks;
+        const std::vector<RowSample> pair{
+            {.row = 31, .sampling = Sampling{.temperature = 0.0f}, .position = 0},
+            {.row = 30,
+             .sampling = Sampling{.temperature = 0.0f},
+             .position = 0,
+             .penalties = {.presence = 1.0f, .counts = past}}};
+        CHECK_THROWS_AS((void)c->stack.sample(pair), std::invalid_argument);
+        CHECK(bd.totals().readbacks == before);
+        testing::set_breakdown(c->stack, nullptr);
+    }
+
     // docs/architecture.md § 3.6's row-sampling times: after a fresh traced 32-row Prefill each time (so the logits are
     // read back, not cached), sample of the last n rows non-greedy, n = 1, 8, 32: wall, readback (sync) and host
     // (sampling) ms, median of 5; then a 32-entry greedy list (the rows argmax) against a one-entry greedy list on the

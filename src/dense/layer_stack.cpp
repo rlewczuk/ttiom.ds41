@@ -940,6 +940,7 @@ std::vector<int32_t> LayerStack::sample(std::span<const RowSample> entries) {
                 ") has a mask of " + std::to_string(allowed.size()) + " words; the vocabulary takes " +
                 std::to_string(words));
         }
+        check_penalties(entries[i].penalties, static_cast<std::size_t>(r.args.vocab_size));
     }
     const auto rows = static_cast<int>(r.last_step.tokens.size());
     const std::vector<std::uint32_t>& head_row = r.last_shape->host_tables.head_row;
@@ -957,7 +958,8 @@ std::vector<int32_t> LayerStack::sample(std::span<const RowSample> entries) {
     return out;
 }
 
-int32_t LayerStack::sample(const Sampling& sampling, std::span<const std::uint64_t> allowed) {
+int32_t LayerStack::sample(
+    const Sampling& sampling, std::span<const std::uint64_t> allowed, const Penalties& penalties) {
     if (runtime_->last_shape == nullptr) {
         throw std::logic_error("LayerStack::sample: no step has run");
     }
@@ -968,7 +970,11 @@ int32_t LayerStack::sample(const Sampling& sampling, std::span<const std::uint64
     const auto rows = static_cast<int>(last.tokens.size());
     const auto session = static_cast<std::size_t>(last.sessions.empty() ? 0 : last.sessions.back());
     const RowSample entry{
-        .row = rows - 1, .sampling = sampling, .position = runtime_->positions[session], .allowed = allowed};
+        .row = rows - 1,
+        .sampling = sampling,
+        .position = runtime_->positions[session],
+        .allowed = allowed,
+        .penalties = penalties};
     return sample(std::span(&entry, 1))[0];
 }
 

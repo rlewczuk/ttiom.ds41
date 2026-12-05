@@ -431,7 +431,8 @@ TEST_SUITE("responses") {
              {"prompt_cache_key", "c"}}));
         CHECK(s.request.temperature == 0.5);
         CHECK(s.request.top_p == 0.9);
-        CHECK(s.request.penalties);
+        CHECK(s.request.presence_penalty == 0.5);
+        CHECK(!s.request.frequency_penalty);
         CHECK(s.request.max_tokens == 64);
         CHECK(s.max_output_tokens == 64);
         CHECK(s.max_tool_calls == 3);
@@ -439,7 +440,8 @@ TEST_SUITE("responses") {
         CHECK(json::parse(s.metadata.dump()) == json{{"k", "v"}});
         CHECK(s.safety_identifier == "s");
         CHECK(s.prompt_cache_key == "c");
-        CHECK(!ok(body({{"frequency_penalty", 0}})).request.penalties);
+        CHECK(ok(body({{"frequency_penalty", -1.5}})).request.frequency_penalty == -1.5);
+        check_400(bad(body({{"frequency_penalty", "x"}})), "invalid_value", "frequency_penalty");
         check_400(bad(body({{"temperature", "hot"}})), "invalid_value", "temperature");
         check_400(bad(body({{"max_output_tokens", 1.5}})), "invalid_value", "max_output_tokens");
 
@@ -1316,6 +1318,40 @@ std::vector<std::string> generate_prompts(InProcess& s) {
 }  // namespace
 
 TEST_SUITE("responses_e2e") {
+    TEST_CASE("penalties on build/ttiom --fake-backend: frequency_penalty 2 changes the greedy text; the echo") {
+        InProcess s(
+            {"engine.command=" + json::array({TTIOM_BIN, "--fake-backend"}).dump(), "log.traffic=all"},
+            {"fake.eos_after=-1"},
+            false);
+        wait_healthy(s.port());
+        json b = resp("hello", {{"temperature", 0}, {"max_output_tokens", 48}, {"reasoning", {{"effort", "none"}}}});
+        const auto run = [&](const json& body) {
+            const ClientResponse r = post(s.port(), body);
+            CAPTURE(r.raw);
+            REQUIRE(r.status == 200);
+            return json::parse(r.body);
+        };
+        const json plain = run(b);
+        json pen = b;
+        pen["frequency_penalty"] = 2;
+        const json penalized = run(pen);
+        CHECK(plain["output"].dump() != penalized["output"].dump());
+        CHECK(plain["frequency_penalty"] == 0.0);
+        CHECK(plain["presence_penalty"] == 0.0);
+        CHECK(penalized["frequency_penalty"] == 2.0);
+        CHECK(penalized["presence_penalty"] == 0.0);
+        int with = 0;
+        for (const json& line : s.logs("engine_traffic")) {
+            const json q = json::parse(line["line"].get<std::string>(), nullptr, false);
+            if (line["dir"] == "in" && q.is_object() && q.value("type", "") == "generate" &&
+                q.contains("frequency_penalty")) {
+                CHECK(q["frequency_penalty"] == 2);
+                ++with;
+            }
+        }
+        CHECK(with == 1);
+    }
+
     TEST_CASE("happy paths: text, reasoning + text, tool call, custom call; streaming and not; key sets") {
         InProcess s({}, {script(scripted_rules())});
         wait_healthy(s.port());

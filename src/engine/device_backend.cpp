@@ -469,7 +469,10 @@ public:
             }
             check_session(rows[0].session);
             check_written(rows[0].session, "sample");
-            out[0] = stack_->sample(dense_sampling(rows[0].sampling), rows[0].allowed);
+            out[0] = stack_->sample(
+                dense_sampling(rows[0].sampling),
+                rows[0].allowed,
+                dense_penalties(rows[0].penalties, sample_counts_[0]));
             return;
         }
         if (rows.empty() || rows.size() > samples_.size()) {
@@ -492,7 +495,8 @@ public:
                 .row = row,
                 .sampling = dense_sampling(rows[i].sampling),
                 .position = stack_->position(s),
-                .allowed = rows[i].allowed};
+                .allowed = rows[i].allowed,
+                .penalties = dense_penalties(rows[i].penalties, sample_counts_[i])};
         }
         const std::vector<std::int32_t> ids =
             stack_->sample(std::span<const dense::RowSample>(samples_).first(rows.size()));
@@ -736,6 +740,7 @@ private:
             logit_rows_.resize(kStepRows);
             samples_.resize(kStepRows);
         }
+        sample_counts_.resize(rows_ ? kStepRows : 1);
         last_row_.fill(-1);
         at_step("info", [&] {
             const Tokenizer& t = codec_->tokenizer();
@@ -1032,6 +1037,15 @@ private:
         return {.temperature = s.temperature, .top_p = s.top_p, .top_k = s.top_k, .seed = s.seed};
     }
 
+    // The counts copied into `store` (the two TokenCount types are kept apart, as the two Sampling types).
+    static dense::Penalties dense_penalties(const Penalties& p, std::vector<dense::TokenCount>& store) {
+        store.clear();
+        for (const TokenCount& c : p.counts) {
+            store.push_back({.id = c.id, .count = c.count});
+        }
+        return {.presence = p.presence, .frequency = p.frequency, .counts = store};
+    }
+
     DeviceParams p_;  // MoeStep refers to its placement and cache members
     Notices& notices_;
     perf::Breakdown breakdown_;  // the stages' timers; before them, so it outlives them
@@ -1063,7 +1077,8 @@ private:
     std::vector<dense::Mode> row_modes_;
     std::vector<std::uint8_t> logit_rows_;
     std::vector<dense::RowSample> samples_;
-    std::array<int, dense::kMaxSessions> last_row_{};  // each Session's row in the last step, -1 if none
+    std::vector<std::vector<dense::TokenCount>> sample_counts_;  // samples_[i]'s penalty counts
+    std::array<int, dense::kMaxSessions> last_row_{};            // each Session's row in the last step, -1 if none
     KvLayout kv_layout_;
     std::unique_ptr<KvReach> reach_;                   // fed by every reset, prefill, window and restore
     std::array<bool, dense::kMaxSessions> written_{};  // write_rows since the Session's last restore or reset

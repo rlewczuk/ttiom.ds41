@@ -493,7 +493,7 @@ Settled:
 3. **Math:** after the grammar mask and before temperature, top-k and top-p, `logit[j] −= frequency · c[j] + presence · [c[j] > 0]`, `c[j]` the count of j among the Request's generated ids, in fp32 on the host. Greedy rows too: a row with a penalty is sampled on the host (its logits read back, as a constrained or non-greedy row today; ≈ 1 MB per row for Qwen's vocabulary).
 4. **Session state:** none in the Session; the engine's generate keeps a per-Request count map on the Step Thread and passes it in `SampleRow::penalties` (`presence`, `frequency`, the (id, count) pairs ascending by id). The backend applies them; `FakeBackend` alike.
 5. **Reproducible Mode:** forces greedy as today, and keeps the request's penalties: the counts and the subtraction are exact host arithmetic in a fixed order, so the run repeats.
-6. **Server:** honours both fields in Chat Completions and Responses (no more `penalties_ignored` for them), with the chat format's defaults when the client gives none (§ 6.8).
+6. **Server:** honours both fields in Chat Completions and Responses, with the chat format's defaults when the client gives none (§ 6.8): presence from the keys `defaults.presence_penalty.chat` and `defaults.presence_penalty.thinking` by mode (which `FormatDefaults` fills when the config leaves them unset), frequency 0.
 
 Docs later: `docs/ENGINE-JSONL.md` (protocol 5, the fields), `docs/SERVER.md` (fields table, sampling), `docs/engine.md` § Generation.
 

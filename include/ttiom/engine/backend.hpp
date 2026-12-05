@@ -131,11 +131,21 @@ struct Part {
 // One id to sample from `session`'s last fed row; `step` is its completion index (0 first). `allowed` empty:
 // unconstrained; else ⌈vocab / 64⌉ words, id i allowed iff bit i % 64 of word i / 64 is set (grammar::Matcher::mask's
 // layout), valid during the sample call only.
+struct TokenCount {
+    std::int32_t id, count;  // count >= 1
+};
+// A row has a penalty iff presence != 0 || frequency != 0 (docs/ENGINE-JSONL.md § generate's penalties).
+struct Penalties {
+    float presence = 0, frequency = 0;
+    std::span<const TokenCount> counts = {};  // the Request's generated ids so far: ascending by id, each id once
+};
+
 struct SampleRow {
     std::int32_t session;
     Sampling sampling;
     std::uint64_t step;
     std::span<const std::uint64_t> allowed = {};
+    Penalties penalties = {};  // valid during the sample call only
 };
 
 struct Picks {  // one session's, since its reset
@@ -189,7 +199,8 @@ public:
     virtual void window(std::span<const Part> parts) = 0;
     // One id per row into out (out.size() == rows.size()), rows of distinct sessions, each from its session's last
     // fed row. Temperature 0: argmax, ties to the lower id. A row's `allowed` masks its draw as dense::sample_logits
-    // does (masked ids count as −∞ before temperature, top_k and top_p).
+    // does (masked ids count as −∞ before temperature, top_k and top_p); its `penalties` lower its listed ids' logits
+    // first, as dense::sample_logits does.
     virtual void sample(std::span<const SampleRow> rows, std::span<std::int32_t> out) = 0;
     virtual Counters counters() const = 0;
     virtual Picks session_picks(std::int32_t session) const = 0;

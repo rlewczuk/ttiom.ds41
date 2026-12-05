@@ -9,6 +9,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ttiom::dense {
@@ -27,7 +28,13 @@ struct Scratch {
     std::vector<double> v;           // l, then exp(l - max), by id
     std::vector<std::int32_t> ids;   // the kept ids
     std::vector<std::int32_t> kept;  // the top_p prefix, sorted by id for its sum
+    std::vector<float> penalized;    // a penalized row's copy
 };
+
+// "Unconstrained greedy": the entry's id comes from the device argmax.
+bool device_argmax(const RowSample& e) {
+    return e.sampling.temperature == 0 && e.allowed.empty() && !has_penalty(e.penalties);
+}
 
 // The allowed ids of a mask over n ids, ascending, into `ids`.
 void allowed_ids(std::span<const std::uint64_t> allowed, std::size_t n, std::vector<std::int32_t>& ids) {
@@ -62,11 +69,58 @@ void check_sampling(const Sampling& s) {
     }
 }
 
+bool has_penalty(const Penalties& p) { return p.presence != 0 || p.frequency != 0; }
+
+void check_penalties(const Penalties& p, std::size_t n) {
+    for (const auto& [name, v] : {std::pair{"presence", p.presence}, std::pair{"frequency", p.frequency}}) {
+        if (!(v >= -2 && v <= 2)) {
+            throw std::invalid_argument(
+                std::string("sampling: ") + name + " penalty " + std::to_string(v) + " is outside [-2, 2]");
+        }
+    }
+    std::int64_t last = -1;
+    for (const TokenCount& t : p.counts) {
+        if (t.id <= last || static_cast<std::size_t>(t.id) >= n) {
+            throw std::invalid_argument(
+                "sampling: penalty id " + std::to_string(t.id) + " after " + std::to_string(last) +
+                " is not ascending or outside " + std::to_string(n) + " ids");
+        }
+        if (t.count < 1) {
+            throw std::invalid_argument(
+                "sampling: penalty id " + std::to_string(t.id) + " has count " + std::to_string(t.count));
+        }
+        last = t.id;
+    }
+}
+
 std::int32_t sample_logits(
-    std::span<const float> logits, const Sampling& s, std::int64_t position, std::span<const std::uint64_t> allowed) {
+    std::span<const float> raw,
+    const Sampling& s,
+    std::int64_t position,
+    std::span<const std::uint64_t> allowed,
+    const Penalties& penalties) {
     check_sampling(s);
-    if (logits.empty()) {
+    check_penalties(penalties, raw.size());
+    if (raw.empty()) {
         throw std::runtime_error("sampling: no logits");
+    }
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (!std::isfinite(raw[i])) {
+            throw std::runtime_error("sampling: logit " + std::to_string(i) + " is not finite");
+        }
+    }
+    thread_local Scratch scratch;
+    std::span<const float> logits = raw;
+    if (has_penalty(penalties) && !penalties.counts.empty()) {
+        std::vector<float>& v = scratch.penalized;
+        v.assign(raw.begin(), raw.end());
+        for (const TokenCount& t : penalties.counts) {
+            // Two statements: no fused multiply-add, the rule's fp32 rounding.
+            const float f = penalties.frequency * static_cast<float>(t.count);
+            const float sub = f + penalties.presence;
+            v[static_cast<std::size_t>(t.id)] -= sub;
+        }
+        logits = v;
     }
     const std::size_t n = logits.size();
     const bool masked = !allowed.empty();
@@ -76,13 +130,9 @@ std::int32_t sample_logits(
     }
     std::size_t best = 0;
     for (std::size_t i = 0; i < n; ++i) {
-        if (!std::isfinite(logits[i])) {
-            throw std::runtime_error("sampling: logit " + std::to_string(i) + " is not finite");
-        }
         best = logits[i] > logits[best] ? i : best;
     }
 
-    thread_local Scratch scratch;
     std::vector<std::int32_t>& ids = scratch.ids;
     if (masked) {
         allowed_ids(allowed, n, ids);
@@ -202,7 +252,7 @@ SampleReads plan_sample_reads(std::span<const RowSample> entries, int rows, int 
                 std::to_string(rows - 1) + " has logits");
         }
         check_sampling(e.sampling);
-        if (e.sampling.temperature == 0 && e.allowed.empty()) {
+        if (device_argmax(e)) {
             id_min = std::min(id_min, e.row);
             id_max = std::max(id_max, e.row);
             r.rows_argmax = r.rows_argmax || e.row != h_row;
@@ -233,14 +283,15 @@ void sample_rows(
     std::size_t vocab) {
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const RowSample& e = entries[i];
-        if (e.sampling.temperature == 0 && e.allowed.empty()) {
+        if (device_argmax(e)) {
             out[i] = static_cast<std::int32_t>(ids[static_cast<std::size_t>(e.row - id_first)]);
         } else {
             out[i] = sample_logits(
                 logits.subspan(static_cast<std::size_t>(e.row - logit_first) * vocab, vocab),
                 e.sampling,
                 e.position,
-                e.allowed);
+                e.allowed,
+                e.penalties);
         }
     }
 }

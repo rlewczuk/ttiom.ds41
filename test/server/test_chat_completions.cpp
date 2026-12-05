@@ -551,12 +551,18 @@ TEST_SUITE("chat_completions") {
         check_400(bad(base({{"temperature", "hot"}})), "invalid_value", "temperature");
         check_400(bad(base({{"top_p", true}})), "invalid_value", "top_p");
 
-        CHECK(!ok(base({{"presence_penalty", 0}, {"frequency_penalty", 0}, {"logit_bias", json::object()}}))
-                   .request.penalties);
-        CHECK(ok(base({{"presence_penalty", 0.5}})).request.penalties);
-        CHECK(ok(base({{"frequency_penalty", -1}})).request.penalties);
-        CHECK(ok(base({{"logit_bias", {{"42", 5}}}})).request.penalties);
+        const auto zero = ok(base({{"presence_penalty", 0}, {"frequency_penalty", 0}, {"logit_bias", json::object()}}));
+        CHECK(zero.request.presence_penalty == 0.0);
+        CHECK(zero.request.frequency_penalty == 0.0);
+        CHECK(!zero.request.logit_bias);
+        CHECK(!ok(base()).request.presence_penalty);
+        CHECK(!ok(base()).request.frequency_penalty);
+        CHECK(ok(base({{"presence_penalty", 0.5}})).request.presence_penalty == 0.5);
+        CHECK(ok(base({{"frequency_penalty", -1}})).request.frequency_penalty == -1.0);
+        CHECK(ok(base({{"presence_penalty", 7}})).request.presence_penalty == 7.0);  // the range is GENERATION's
+        CHECK(ok(base({{"logit_bias", {{"42", 5}}}})).request.logit_bias);
         check_400(bad(base({{"presence_penalty", "x"}})), "invalid_value", "presence_penalty");
+        check_400(bad(base({{"frequency_penalty", true}})), "invalid_value", "frequency_penalty");
         check_400(bad(base({{"logit_bias", 1}})), "invalid_value", "logit_bias");
 
         CHECK(ok(base({{"stop", "END"}})).request.stop == std::vector<std::string>{"END"});
@@ -855,6 +861,44 @@ TEST_SUITE("chat_completions") {
 }
 
 TEST_SUITE("chat_completions_e2e") {
+    TEST_CASE(
+        "penalties on build/ttiom --fake-backend: frequency_penalty 2 changes the greedy text; the generate line") {
+        InProcess s(
+            {"engine.command=" + json::array({TTIOM_BIN, "--fake-backend"}).dump(), "log.traffic=all"},
+            {"fake.eos_after=-1"},
+            false);
+        wait_healthy(s.port());
+        json body = chat("hello", chat_mode);
+        body["temperature"] = 0;
+        body["max_tokens"] = 48;
+        const auto text = [&](const json& b) {
+            const ClientResponse r = post_chat(s.port(), b);
+            CAPTURE(r.raw);
+            REQUIRE(r.status == 200);
+            return json::parse(r.body)["choices"][0]["message"]["content"].get<std::string>();
+        };
+        const std::string plain = text(body);
+        json pen = body;
+        pen["frequency_penalty"] = 2;
+        const std::string penalized = text(pen);
+        CHECK(!plain.empty());
+        CHECK(penalized != plain);
+        CHECK(text(pen) == penalized);
+        int with = 0, without = 0;
+        for (const json& line : s.logs("engine_traffic")) {
+            const json q = json::parse(line["line"].get<std::string>(), nullptr, false);
+            if (line["dir"] == "in" && q.is_object() && q.value("type", "") == "generate") {
+                (q.contains("frequency_penalty") ? with : without) += 1;
+                if (q.contains("frequency_penalty")) {
+                    CHECK(q["frequency_penalty"] == 2);
+                }
+                CHECK(!q.contains("presence_penalty"));
+            }
+        }
+        CHECK(with == 2);
+        CHECK(without == 1);
+    }
+
     TEST_CASE("happy paths: reasoning and content, two calls, a custom call; streaming and not") {
         const json two = cat({open_calls(), call("f", "k", "v1"), call("g", "k", "v2"), close_calls(), json{EOS}});
         const json custom = cat({open_calls(), call("patch", "input", "*** raw\nedit ***"), close_calls(), json{EOS}});

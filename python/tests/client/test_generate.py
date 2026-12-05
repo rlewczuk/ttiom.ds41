@@ -224,6 +224,20 @@ def test_cache_is_sent(engine):
     assert done.final["finish_reason"] in ("stop", "length")
 
 
+def test_penalties_are_sent_only_when_given(engine, engine_bin):
+    # "hello"'s greedy fake answer repeats a byte within 16 tokens; frequency_penalty 2 changes it.
+    prompt = {"text": "hello", "max_tokens": 16, "temperature": 0}
+    fields = {"presence_penalty": 0.5, "frequency_penalty": 2}
+    plain = _raw_tokens(engine_bin, **prompt)
+    penalized = _raw_tokens(engine_bin, **prompt, **fields)
+    assert [e["token"] for e in penalized] != [e["token"] for e in plain]
+    assert engine.complete(**prompt, **fields, timeout=T).tokens == [e["token"] for e in penalized]
+    assert engine.complete(**prompt, timeout=T).tokens == [e["token"] for e in plain]
+    with pytest.raises(RequestError) as caught:
+        engine.complete(**prompt, frequency_penalty=2.5, timeout=T)
+    assert caught.value.final["error"]["message"].startswith("frequency_penalty: ")
+
+
 def test_generation_keeps_stamped_progress_events(engine):
     # A 1,024-token prompt (over prompt_cache.min_tokens): its admission progress carries the lookup.
     ids = [3 + (i * 7919) % 256 for i in range(1024)]

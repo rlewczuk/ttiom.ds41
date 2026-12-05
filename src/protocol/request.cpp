@@ -93,6 +93,8 @@ json to_json(const Generate& g) {
     write_optional(o, "temperature", g.temperature);
     write_optional(o, "top_p", g.top_p);
     write_optional(o, "top_k", g.top_k);
+    write_optional(o, "presence_penalty", g.presence_penalty);
+    write_optional(o, "frequency_penalty", g.frequency_penalty);
     write_optional(o, "seed", g.seed);
     write_optional(o, "max_tokens", g.max_tokens);
     if (!g.stop.empty()) {
@@ -181,6 +183,12 @@ void check_temperature(double t) {
     }
     if (t < 0) {
         bad("temperature", "negative");
+    }
+}
+
+void check_penalty(const char* field, double v) {
+    if (!(v >= -2 && v <= 2)) {
+        bad(field, "outside [-2, 2]");
     }
 }
 
@@ -615,6 +623,13 @@ Generate read_generate(const json& o, std::string id, const Limits& limits) {
         g.top_p = read_number(*it, "top_p");
         check_top_p(*g.top_p);
     }
+    for (const auto& [field, out] :
+         {std::pair{"presence_penalty", &g.presence_penalty}, std::pair{"frequency_penalty", &g.frequency_penalty}}) {
+        if (const auto it = o.find(field); it != o.end()) {
+            *out = read_number(*it, field);
+            check_penalty(field, **out);
+        }
+    }
     if (const auto it = o.find("top_k"); it != o.end()) {
         const std::int64_t k = read_integer(*it, "top_k");
         check_top_k(k);
@@ -731,6 +746,8 @@ const std::array<Kind, 8> kinds{
          "temperature",
          "top_p",
          "top_k",
+         "presence_penalty",
+         "frequency_penalty",
          "seed",
          "max_tokens",
          "stop",
@@ -895,6 +912,12 @@ std::optional<Rejection> check(const Request& request, const Limits& limits) {
                     }
                     if (x.top_p) {
                         check_top_p(*x.top_p);
+                    }
+                    if (x.presence_penalty) {
+                        check_penalty("presence_penalty", *x.presence_penalty);
+                    }
+                    if (x.frequency_penalty) {
+                        check_penalty("frequency_penalty", *x.frequency_penalty);
                     }
                     if (x.top_k) {
                         check_top_k(*x.top_k);

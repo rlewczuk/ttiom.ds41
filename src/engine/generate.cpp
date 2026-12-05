@@ -77,6 +77,7 @@ public:
                 r_.warning("sampling_overridden", q.id + ": Reproducible Mode samples greedily with seed 0");
             }
         }
+        penalties_ = {.presence = q.presence_penalty, .frequency = q.frequency_penalty};
         max_tokens_ = q.max_tokens.value_or(limit_ - n);
         decoder_ = r_.codec.decoder();
         stop_.emplace(q.stop);
@@ -176,7 +177,10 @@ public:
             return std::nullopt;
         }
         const SampleWant want{
-            .sampling = sampling_, .step = static_cast<std::uint64_t>(r_.completion_tokens), .allowed = {}};
+            .sampling = sampling_,
+            .step = static_cast<std::uint64_t>(r_.completion_tokens),
+            .allowed = {},
+            .penalties = penalties_};
         if (!matcher_) {
             return want;
         }
@@ -192,7 +196,7 @@ public:
             bits_[eos / 64] |= eos_bit;
         }
         r_.timings.mask_ms += ms_between(t0, Clock::now());
-        return SampleWant{.sampling = want.sampling, .step = want.step, .allowed = bits_};
+        return SampleWant{.sampling = want.sampling, .step = want.step, .allowed = bits_, .penalties = want.penalties};
     }
 
     void after_step(std::optional<std::int32_t> sampled) override {
@@ -206,6 +210,7 @@ public:
             advance(*matcher_, id);
         }
         previous_ = id;
+        count(id);
         const bool special = r_.codec.is_special(id);
         std::string piece = decoder_->push(id);
         ++r_.completion_tokens;
@@ -243,6 +248,22 @@ public:
     }
 
 private:
+    // A penalized request's count map (docs/adr/007-qwen4-35b.md "Penalties count the request's generated tokens"):
+    // every sampled id, end tokens included, never the prompt.
+    void count(std::int32_t id) {
+        if (penalties_.presence == 0 && penalties_.frequency == 0) {
+            return;
+        }
+        const auto it = std::lower_bound(
+            counts_.begin(), counts_.end(), id, [](const TokenCount& c, std::int32_t v) { return c.id < v; });
+        if (it != counts_.end() && it->id == id) {
+            ++it->count;
+        } else {
+            counts_.insert(it, {.id = id, .count = 1});
+        }
+        penalties_.counts = counts_;
+    }
+
     // The matcher past the sampled id; a masked or unaccepted id is the backend's fault (the failure path).
     void advance(grammar::Matcher& matcher, std::int32_t id) {
         const auto t0 = Clock::now();
@@ -286,6 +307,8 @@ private:
     bool due_ = false;                            // its points not yet asked for
     std::int64_t last_point_ = 0;                 // the position of the previous point, else targets_.start
     Sampling sampling_;
+    Penalties penalties_;             // its counts span counts_
+    std::vector<TokenCount> counts_;  // ascending by id
     std::unique_ptr<PieceDecoder> decoder_;
     std::optional<protocol::StopMatcher> stop_;  // built in start()
     std::int32_t previous_ = 0;

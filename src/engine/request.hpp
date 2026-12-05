@@ -52,6 +52,7 @@ struct Request {
     std::vector<std::int32_t> tokens{};  // a score's
     Sampling sampling{};
     bool asks_sampling = false;  // set temperature != 0, seed != 0, top_p != 1 or top_k != 0 (sampling_overridden)
+    float presence_penalty = 0, frequency_penalty = 0;  // kept in Reproducible Mode; not asks_sampling
     std::optional<std::int64_t> max_tokens{};
     std::vector<std::string> stop{};
     bool ignore_eos = false;
@@ -208,12 +209,13 @@ public:
     // The Restore Points of the prompt call just fed (call_points, `lowest` what the ring reaches after it), at most
     // once per call: empty after a decode step, a second time, or with the Prompt Cache off.
     virtual std::vector<PlannedPoint> due_points(std::int64_t /*lowest*/) { return {}; }
-    // The sample its rows of this step need: the settings, the completion index and its mask (empty: none), valid
-    // until after_step.
+    // The sample its rows of this step need: the settings, the completion index, its mask (empty: none) and its
+    // penalties, valid until after_step.
     struct SampleWant {
         Sampling sampling;
         std::uint64_t step;
         std::span<const std::uint64_t> allowed;
+        Penalties penalties = {};
     };
     virtual std::optional<SampleWant> sample() { return std::nullopt; }
     // The step it took part in is done: its events, and its final if it ends; `id` the sample it asked for.

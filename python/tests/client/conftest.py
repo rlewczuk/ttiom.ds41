@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from ttiom.client import PROTOCOL
+
 ROOT = Path(__file__).resolve().parents[3]
 ENGINE = ROOT / "build" / "ttiom"
 SKIP_REASON = "build/ttiom not built (cmake --build build)"
@@ -44,7 +46,7 @@ def write_stub(path: Path, protocol: int) -> Path:
 
 @pytest.fixture
 def stub_engine(tmp_path) -> Path:
-    return write_stub(tmp_path / "stub-engine", 4)
+    return write_stub(tmp_path / "stub-engine", PROTOCOL)
 
 
 @pytest.fixture

@@ -382,7 +382,8 @@ WireRequest build(const ordered_json& b, const ordered_json& history) {
     r.top_p = w.top_p;
     w.presence_penalty = number_of(b, "presence_penalty");
     w.frequency_penalty = number_of(b, "frequency_penalty");
-    r.penalties = w.presence_penalty.value_or(0) != 0 || w.frequency_penalty.value_or(0) != 0;
+    r.presence_penalty = w.presence_penalty;
+    r.frequency_penalty = w.frequency_penalty;
 
     if (const ordered_json* text = object_of(b, "text", "")) {
         if (const ordered_json* f = object_of(*text, "format", "text")) {

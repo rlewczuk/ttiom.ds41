@@ -429,6 +429,39 @@ TEST_SUITE("seam") {
         }
     }
 
+    TEST_CASE("penalized sampling: sample passes SampleRow::penalties to sample_logits") {
+        const Fake f({"fake.eos_after=-1", "fake.salt=3"});
+        const Ids ids = prompt(4);
+        REQUIRE(f->prefill(ids, {}));
+        const Row last = expected_row(3, -1, false, 3, ids[3], 0);
+        const auto top = static_cast<std::int32_t>(std::max_element(last.begin(), last.end()) - last.begin());
+        const std::vector<ttiom::engine::TokenCount> counts{{3, 2}, {top, 8}, {260, 1}};
+        const std::vector<ttiom::dense::TokenCount> dense_counts{{3, 2}, {top, 8}, {260, 1}};
+        for (const Sampling& s : {Sampling{.temperature = 0.0f}, Sampling{.temperature = 1.0f, .seed = 11}}) {
+            CAPTURE(s.temperature);
+            for (std::uint64_t step = 0; step < 20; ++step) {
+                CAPTURE(step);
+                const ttiom::engine::SampleRow r{
+                    .session = 0,
+                    .sampling = s,
+                    .step = step,
+                    .penalties = {.presence = 0.5f, .frequency = 2.0f, .counts = counts}};
+                std::int32_t out = -1;
+                f->sample(std::span(&r, 1), std::span(&out, 1));
+                CHECK(
+                    out == ttiom::dense::sample_logits(
+                               last,
+                               {s.temperature, s.top_p, s.top_k, s.seed},
+                               static_cast<std::int64_t>(step),
+                               {},
+                               {.presence = 0.5f, .frequency = 2.0f, .counts = dense_counts}));
+                if (s.temperature == 0) {
+                    CHECK(out != top);
+                }
+            }
+        }
+    }
+
     TEST_CASE("steps: prefill chunks, Progress and cancel") {
         const Fake f({"prefill.chunk_tokens=32"});
         int calls = 0;
