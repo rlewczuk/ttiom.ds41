@@ -274,6 +274,11 @@ if(UV_EXECUTABLE)
             TTIOM_GDN_INPUTS="${gdn_inputs}"
     )
 
+    target_include_directories(test_ops_gdn_step
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/src
+    )
+
     target_link_libraries(test_ops_gdn_step
         PRIVATE
             ttiom_dense_test_support
@@ -293,6 +298,11 @@ if(UV_EXECUTABLE)
     # < 1 s, writes nothing.
     ttiom_add_test(NAME op_gdn_step_host COMMAND test_ops_gdn_step --test-suite=host LABEL host)
     set_tests_properties(op_gdn_step_host PROPERTIES FIXTURES_REQUIRED gdn_inputs)
+    # 4.5 s warm, each case <= 1.1 s (2026-12-05, load 0.5-3.3, io full avg60 0.2-3.4); 4.9 s, cases <= 1.3 s at
+    # load 42-48; ~8 s with a fresh tt-metal cache (firmware and its 4 programs compiled in the run; the cache then held
+    # 124 MiB). Writes 0.4 MiB, tt-metal's logs 0.3 MiB. TIMEOUT 180 so that a hang holds the device for minutes.
+    ttiom_add_test(NAME op_gdn_step_device COMMAND test_ops_gdn_step --test-suite=device LABEL device TIMEOUT 180)
+    set_tests_properties(op_gdn_step_device PROPERTIES FIXTURES_REQUIRED gdn_inputs)
 else()
     message(STATUS "uv not found: the gdn_step fixture and its host tests are not registered")
 endif()
