@@ -80,10 +80,12 @@
 #include "bfp8.hpp"
 #include "coded.hpp"
 #include "hc_reference.hpp"
+#include "qsa_attention_reference.hpp"
 #include "qsa_index_list_reference.hpp"
 #include "ops/block_norm/block_norm_detail.hpp"
 #include "ops/hc_mixes/hc_mixes_detail.hpp"
 #include "ops/index_list/index_list_detail.hpp"
+#include "ops/qsa_attention/qsa_attention_detail.hpp"
 #include "ops/qsa_index_list/qsa_index_list_detail.hpp"
 #include "ops/sinkhorn/sinkhorn_detail.hpp"
 #include "ttiom/dense/device.hpp"
@@ -92,6 +94,7 @@
 #include "ttiom/ops/index_candidates.hpp"
 #include "ttiom/ops/bfp8_slot_matmul.hpp"
 #include "ttiom/ops/mxfp4_matmul.hpp"
+#include "ttiom/ops/qsa_attention.hpp"
 #include "ttiom/ops/rounding.hpp"
 #include "ttiom/ops/sinkhorn.hpp"
 #include "ttnn_compat/gather.hpp"
@@ -1890,6 +1893,160 @@ void add_bfp8_slot_matmul(Table& t) {
     }
 }
 
+// ---- qsa_attention: ttiom::ops::qsa_attention on K/V [1, 2, 131,072, 256] of seeded bf16-exact values stored as
+// BFP8_b or bf16, q [1, 16, R, 256] bf16 (fp32: -fp32q), lists by qsa_list at L = 2,052 (K = 512), out filled with
+// 7.0 before the replays. decode-1: R = 32, row 0 n = 2,051 picked over all 131,072 rows, rows 1-31 padded;
+// decode-32: row r n = 2,051 in region r of 4,096 rows; pad-32: every row padded; prefill-2048: causal_lists of an
+// 8k prompt's last chunk (positions 6,144 .. 8,191, K = 512: n 2,048 .. 2,051). Bounding-term variants (BFP8_b,
+// bf16 q, through detail::qsa_attention): -p<P> at P entries a piece (the others: kQsaPieceEntries); decode-1-p2080
+// one piece per KV head (no cross-core merge); decode-1-n128 one row of n = 128 (one piece).
+// check: the worst sampled row's rel L2 (every row at R = 32, every 64th of prefill's) against qsa_reference on q as
+// uploaded and the row's K/V rows as read back; a NaN row, or a padded row not all +0, counts as +inf. GB/s: the K/V
+// bytes the valid entries name (a 256-value row: 272 B BFP8_b, 512 B bf16; 2 heads, K and V), the gather's rate.
+
+namespace qsa = ttiom::test::qsa;
+
+constexpr std::uint32_t kQsaSeq = 131'072;
+constexpr std::uint32_t kQsaListLen = 2052;
+constexpr std::uint32_t kQsaFullRow = 2051;
+constexpr float kQsaScale = 1.0F / 16.0F;
+
+// The worst rel L2 of the sampled rows r = 0, step, 2·step, ...: each row against qsa_reference on a compact copy of
+// the K/V rows it names (entries remapped to 0 .. n − 1: the same fp64 result), so no fp64 copy of all of K/V.
+double qsa_check(
+    const Tensor& q,
+    const Tensor& k,
+    const Tensor& v,
+    const Tensor& out,
+    const std::vector<std::uint32_t>& list,
+    std::uint32_t rows,
+    std::uint32_t step) {
+    constexpr std::size_t kD = qsa::kHeadDim;
+    const std::vector<float> qv = q.to_vector<float>(), kv = k.to_vector<float>(), vv = v.to_vector<float>();
+    const std::vector<float> got = out.to_vector<float>();
+    double worst = 0;
+    for (std::uint32_t r = 0; r < rows; r += step) {
+        const auto row = std::span(list).subspan(std::size_t{r} * kQsaListLen, kQsaListLen);
+        const std::uint32_t n = qsa::valid_entries(row);
+        if (n == 0) {
+            const auto got_row = std::span(got).subspan(std::size_t{r} * qsa::kOutWidth, qsa::kOutWidth);
+            if (std::any_of(
+                    got_row.begin(), got_row.end(), [](float x) { return std::bit_cast<std::uint32_t>(x) != 0; })) {
+                return INFINITY;
+            }
+            continue;
+        }
+        std::vector<double> qc(qsa::kQHeads * kD), kc(qsa::kKvHeads * n * kD), vc(kc.size());
+        for (std::size_t h = 0; h < qsa::kQHeads; ++h) {
+            std::copy_n(&qv[((h * rows) + r) * kD], kD, &qc[h * kD]);
+        }
+        for (std::size_t g = 0; g < qsa::kKvHeads; ++g) {
+            for (std::size_t j = 0; j < n; ++j) {
+                const std::size_t from = ((g * kQsaSeq) + row[j]) * kD, to = ((g * n) + j) * kD;
+                std::copy_n(&kv[from], kD, &kc[to]);
+                std::copy_n(&vv[from], kD, &vc[to]);
+            }
+        }
+        std::vector<std::uint32_t> entries(n);
+        std::iota(entries.begin(), entries.end(), 0U);
+        std::vector<double> want(qsa::kOutWidth);
+        const int ni = static_cast<int>(n);
+        qsa::qsa_reference(1, 1, ni, ni, qc, kc, vc, entries, kQsaScale, want);
+        const double e =
+            qsa::row_rel_l2(want, std::span(got).subspan(std::size_t{r} * qsa::kOutWidth, qsa::kOutWidth), 0);
+        worst = std::isnan(e) ? INFINITY : std::max(worst, e);  // std::max would drop a NaN row
+    }
+    return worst;
+}
+
+void add_qsa_attention(Table& t) {
+    using Rows = std::vector<qsa::RowPicks>;
+    const auto decode = [](std::uint32_t n) {
+        return [=] {
+            Rows rows(R);
+            rows[0] = qsa::region_picks(51, 0, kQsaSeq, n);
+            return rows;
+        };
+    };
+    const auto decode_32 = [] {
+        Rows rows;
+        for (std::uint32_t r = 0; r < R; ++r) {
+            rows.push_back(qsa::region_picks(52 + r, r * 4096, 4096, kQsaFullRow));
+        }
+        return rows;
+    };
+    const auto pad_32 = [] { return Rows(R); };
+    const auto prefill = [] { return qsa::causal_lists(53, kChunk, 6144, 0, 512); };
+    // n of every row, for the GB/s column without building the lists: decode n, decode-32 32 · 2,051, prefill the
+    // causal rows' 2,048 + (p + 1) mod 4.
+    double prefill_entries = 0;
+    for (std::uint32_t p = 6144; p < 6144 + kChunk; ++p) {
+        prefill_entries += 2048 + ((p + 1) % 4);
+    }
+    const auto add = [&](const std::string& name,
+                         std::uint32_t rows,
+                         double entries,
+                         const std::function<Rows()>& lists,
+                         DataType kv_dt,
+                         DataType q_dt,
+                         std::uint32_t piece) {  // 0: ttiom::ops::qsa_attention's own P
+        const auto make = [=](ttnn::MeshDevice& d) {
+            const std::vector<std::uint32_t> list = qsa::qsa_list(lists(), kQsaListLen);
+            std::vector<float> host(std::size_t{qsa::kKvHeads} * kQsaSeq * qsa::kHeadDim);
+            const auto kv_spec = mx_spec(kv_dt, Layout::TILE, {1, qsa::kKvHeads, kQsaSeq, qsa::kHeadDim});
+            qsa::fill(61, host, -1.0F, 1.0F, true);
+            const Tensor k = Tensor::from_vector(host, kv_spec, &d);
+            qsa::fill(62, host, -1.0F, 1.0F, true);
+            const Tensor v = Tensor::from_vector(host, kv_spec, &d);
+            std::vector<float> qh(std::size_t{qsa::kQHeads} * rows * qsa::kHeadDim);
+            qsa::fill(63, qh, -1.0F, 1.0F, q_dt == DataType::BFLOAT16);
+            const Tensor q =
+                Tensor::from_vector(qh, mx_spec(q_dt, Layout::TILE, {1, qsa::kQHeads, rows, qsa::kHeadDim}), &d);
+            const Tensor lt =
+                Tensor::from_vector(list, mx_spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 1, rows, kQsaListLen}), &d);
+            const Tensor out = Tensor::from_vector(
+                std::vector<float>(std::size_t{rows} * qsa::kOutWidth, 7.0F),
+                mx_spec(q_dt, Layout::TILE, {1, 1, rows, qsa::kOutWidth}),
+                &d);
+            const std::uint32_t step = rows == R ? 1 : rows / 32;
+            return Case{
+                .run =
+                    [=] {
+                        if (piece == 0) {
+                            ttiom::ops::qsa_attention(q, k, v, lt, kQsaScale, out);
+                        } else {
+                            ttiom::ops::detail::qsa_attention(q, k, v, lt, kQsaScale, out, piece);
+                        }
+                    },
+                .check = [=] { return qsa_check(q, k, v, out, list, rows, step); },
+                .against = "fp64 host",
+                .bound = q_dt == DataType::FLOAT32 ? 1e-3 : 4e-3};
+        };
+        const double row_bytes = kv_dt == DataType::BFLOAT8_B ? 272 : 512;
+        t.push_back({"qsa_attention/" + name, rows == R ? 20 : 1, entries * qsa::kKvHeads * 2 * row_bytes, make, rows});
+    };
+    const auto f32 = DataType::FLOAT32;
+    const auto bf16 = DataType::BFLOAT16;
+    for (const auto [kv_dt, tag] : {std::pair{DataType::BFLOAT8_B, "bfp8"}, std::pair{bf16, "bf16"}}) {
+        add(std::format("decode-1-{}", tag), R, kQsaFullRow, decode(kQsaFullRow), kv_dt, bf16, 0);
+        if (kv_dt == DataType::BFLOAT8_B) {
+            add("decode-1-bfp8-fp32q", R, kQsaFullRow, decode(kQsaFullRow), kv_dt, f32, 0);
+        }
+        add(std::format("decode-32-{}", tag), R, 32.0 * kQsaFullRow, decode_32, kv_dt, bf16, 0);
+        add(std::format("pad-32-{}", tag), R, 0, pad_32, kv_dt, bf16, 0);
+        add(std::format("prefill-2048-{}", tag), kChunk, prefill_entries, prefill, kv_dt, bf16, 0);
+    }
+    const auto bfp8 = DataType::BFLOAT8_B;
+    for (const std::uint32_t p : {64U, 128U, 256U, 512U}) {
+        add(std::format("decode-1-bfp8-p{}", p), R, kQsaFullRow, decode(kQsaFullRow), bfp8, bf16, p);
+    }
+    add("decode-1-bfp8-p2080", R, kQsaFullRow, decode(kQsaFullRow), bfp8, bf16, 2080);
+    add("decode-1-bfp8-n128", R, 128, decode(128), bfp8, bf16, 0);
+    for (const std::uint32_t p : {64U, 128U, 256U, 512U}) {
+        add(std::format("prefill-2048-bfp8-p{}", p), kChunk, prefill_entries, prefill, bfp8, bf16, p);
+    }
+}
+
 Table benches() {
     Table t;
     add_weight_matmuls(t);
@@ -1913,6 +2070,7 @@ Table benches() {
     add_sdpa_glue(t);
     add_mxfp4_matmul(t);
     add_bfp8_slot_matmul(t);
+    add_qsa_attention(t);
     return t;
 }
 

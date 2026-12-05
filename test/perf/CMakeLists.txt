@@ -47,6 +47,7 @@ set_tests_properties(segment_profile PROPERTIES FAIL_REGULAR_EXPRESSION "markers
 add_executable(opbench
         opbench.cpp
         ${PROJECT_SOURCE_DIR}/test/ops/hc_reference.cpp
+        ${PROJECT_SOURCE_DIR}/test/ops/qsa_attention_reference.cpp
         ${PROJECT_SOURCE_DIR}/test/ops/qsa_index_list_reference.cpp
 )
 
@@ -78,6 +79,9 @@ target_compile_definitions(opbench
 # 10-20, io full avg60 10-23); its 36 programs (18 per op) add to a cold compile.
 # qsa_index_list/*'s 8: 1.1 s warm, 1.8 s with its kernels compiled (2026-12-05, load 2.6-2.5, io full avg60 2.7-2.5);
 # 5 programs.
+# qsa_attention/*'s 19 (cases and their P and bounding-term variants): 38 s (2026-12-05, load 3.1-2.2, io full avg60
+# 0.17-0.13), mostly the host fill, upload and readback of each case's K/V (2 x 67 M values) and its fp64 checks;
+# 12 programs.
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^opbench$' -V
 #   TTIOM_OPBENCH_ARGS='w1/*' scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^opbench$' -V
 ttiom_add_test(NAME opbench COMMAND opbench LABEL model TIMEOUT 1350 LOCKS device ram)
