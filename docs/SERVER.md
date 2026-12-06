@@ -118,8 +118,8 @@ Every key, from `--print-config`. Seconds are numbers (fractions allowed). A lis
 | `log.engine` | `all`, `warnings`, `off`; `warnings` | which engine stderr lines are re-emitted (§ Logs) |
 | `log.level` | `warning`, `info`, `debug`; `info` | which server lines are written (§ Logs) |
 | `log.traffic` | `off`, `http`, `all`; `off` | `http`: request and response bodies and SSE data; `all` adds every engine protocol line (§ Logs) |
-| `model.aliases` | list of non-empty strings, `[]` | more model names the server answers to; distinct, none equal to `model.id` |
-| `model.id` | non-empty string, `deepseek-v4.1-flash` | the model name; any name not this or an alias is 404 `model_not_found` |
+| `model.aliases` | list of non-empty strings, `[]` | more model names the server answers to; distinct, none equal to `model.id` (one equal to the engine's `ready.model` is listed once) |
+| `model.id` | string, `""` | the model name; `""`: the engine's `ready.model`, the served name of the Model its Model Directory holds (`deepseek-v4.1-flash`; `docs/MODELS.md` § 6.1). Any name not this or an alias is 404 `model_not_found`. While unset, an engine whose `ready` has no `model` fails its start as a protocol mismatch (`engine_protocol_mismatch`) |
 | `nonstream.keepalive_s` | seconds > 0, 60 | non-streaming: the headers after this long without a result, then one whitespace byte each such interval (§ Scheduling and timing) |
 | `prompt_cache.api` | bool, true | the `/v1/ttiom/cache` endpoints (§ Prompt cache API); false: unknown paths. The `ttiom:cache` field and the dry run work either way |
 | `queue.max` | int 0–100000, 64 | the Requests that may wait (not yet sent to the engine); one more gets 429. 0 refuses every Request |
@@ -146,8 +146,8 @@ Every key, from `--print-config`. Seconds are numbers (fractions allowed). A lis
 | `POST /v1/responses/input_tokens` | `{"object": "response.input_tokens", "input_tokens": N, "input_tokens_details": {"cached_tokens": C}}` |
 | `GET /v1/ttiom/cache` | `{"object": "ttiom.cache", …}`: the Prompt Cache's store (§ Prompt cache API) |
 | `GET`, `PUT`, `DELETE /v1/ttiom/cache/{entry}` | one Cache Entry: read, fork or set its TTL, delete (§ Prompt cache API) |
-| `GET /v1/models` | `{"object": "list", "data": [model…]}`: `model.id`, then the aliases |
-| `GET /v1/models/{id}` | the bare model `{"id", "object": "model", "created", "owned_by": "ttiom"}` (`created`: the server's start); 404 `model_not_found` for another id |
+| `GET /v1/models` | `{"object": "list", "data": [model…]}`: the served name (`model.id`, or unset the last `ready.model`), then the aliases; while `model.id` is unset, 503 `engine_restarting` (Retry-After: 10) until the engine's first `ready` |
+| `GET /v1/models/{id}` | the bare model `{"id", "object": "model", "created", "owned_by": "ttiom"}` (`created`: the server's start); 404 `model_not_found` for another id; 503 before the first `ready` as the list |
 | `GET`, `DELETE /v1/responses/{id}`; `POST /v1/responses/{id}/cancel`; `GET /v1/responses/{id}/input_items` | 404 `not_found`: the server keeps no Responses |
 | `GET /health` | § Health and supervision; needs no API key |
 | any other method or path | 404 `not_found` |
@@ -158,7 +158,7 @@ Request fields are marked **honoured** (used as the API defines it), **mapped** 
 
 | Field | Class | Note |
 |:--|:--|:--|
-| `model` | honoured | required; `model.id` or an alias, else 404 `model_not_found` |
+| `model` | honoured | required; the served name or an alias, else 404 `model_not_found`; a Request before the first `ready` with `model.id` unset parks and is checked once the name is known (404 then, in-stream if its headers went) |
 | `messages` | mapped | roles `system`, `developer` (as `system`), `user`, `assistant` (`content`, `tool_calls`, `reasoning_content` or `reasoning`, `prefix`), `tool` (`tool_call_id`); `content` a string or `text` parts (and `refusal` parts in assistant content), joined; non-empty. `prefix: true` on the final assistant message continues it as an open prefix (DeepSeek's prefix completion); without it a trailing assistant message is a closed turn and a new one is generated; elsewhere `prefix` has no effect |
 | `messages[].content` parts `image_url`, `input_audio`, `file` | rejected | 400 `unsupported_value` |
 | `tools` | mapped | `function` tools; a `custom` tool becomes a function with one string parameter `input` (the description only on the function), except `apply_patch`, which gets deepseek-recipe's fixed definition; other types are dropped (debug `tool_dropped`) |
@@ -202,7 +202,7 @@ Request fields are marked **honoured** (used as the API defines it), **mapped** 
 
 | Field | Class | Note |
 |:--|:--|:--|
-| `model` | honoured | optional (default `model.id`); another name: 404 `model_not_found` |
+| `model` | honoured | optional (default: the served name, read when the response object is built); another name: 404 `model_not_found`, checked as in Chat Completions |
 | `input` | mapped | a string (one user message) or items: `message` (all roles, `developer` as `system`; `phase` accepted; `input_text`, `output_text`, `refusal` parts), `function_call`, `custom_tool_call`, `function_call_output`, `custom_tool_call_output`, `reasoning` (`content` `reasoning_text`, else `encrypted_content`), `compaction` (its decoded summary as a user message). Consecutive assistant-side items fold into one assistant turn; a trailing assistant turn is always closed (Responses has no `prefix`). Other item types are ignored (debug `item_ignored`) |
 | `input` parts `input_image`, `input_file`, `input_audio`; items `item_reference` | rejected | 400 `unsupported_value` |
 | `instructions` | mapped | the first system message |

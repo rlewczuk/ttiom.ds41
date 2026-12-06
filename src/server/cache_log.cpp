@@ -57,6 +57,7 @@ std::string_view failure_name(Failure::Kind k) {
         case Failure::Kind::queue_timeout: return "queue_timeout";
         case Failure::Kind::engine_restarting: return "engine_restarting";
         case Failure::Kind::context_length_exceeded: return "context_length_exceeded";
+        case Failure::Kind::model_not_found: return "model_not_found";
     }
     return "failure";
 }

@@ -1006,6 +1006,10 @@ TEST_SUITE("supervisor") {
         cases.push_back(
             {"protocol 1", options({script({{"startup", {{"protocol", 1}}}})}), "engine_protocol_mismatch"});
         cases.push_back({"exit 2", options({script({{"startup", {{"exit", {{"code", 2}}}}}})}), "engine_bad_config"});
+        // model.id unset: the served name is ready.model, so a ready without it fails like another protocol.
+        SupervisorOptions no_model = options({script({{"startup", {{"ready", {{"model", nullptr}}}}}})});
+        no_model.ready_model = true;
+        cases.push_back({"ready without model", std::move(no_model), "engine_protocol_mismatch"});
         SupervisorOptions missing = options({});
         missing.argv = {dir.path("no-such-engine")};
         cases.push_back({"missing executable", std::move(missing), "engine_not_executable"});

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "server/http_error.hpp"
+#include "server/models_api.hpp"
 
 namespace ttiom::server {
 
@@ -51,6 +52,8 @@ SchedulerOptions SchedulerOptions::from(const Config& c) {
     o.stream_keepalive = seconds_to_ms(c.get_number("stream.keepalive_s"));
     o.nonstream_keepalive = seconds_to_ms(c.get_number("nonstream.keepalive_s"));
     o.shutdown_grace = seconds_to_ms(c.get_number("server.shutdown_grace_s"));
+    o.model_id = c.get_string("model.id");
+    o.aliases = c.get_strings("model.aliases");
     return o;
 }
 
@@ -77,6 +80,7 @@ struct Handle::Entry {
     std::string count_id, engine_id, next_id;  // next_id: the requeued generate's
     bool retried = false;                      // the one retry after an engine end is used
     bool render_check = false;                 // SubmitOptions::render_check
+    std::optional<std::string> model;          // SubmitOptions::model
     bool check_due = false;                    // a hold was set; no check or decline yet
     bool cancel_sent = false;                  // the Scheduler sent the engine a cancel for engine_id
     bool closed = false;                       // an ending event is queued, or cancelled: nothing more is queued
@@ -200,6 +204,21 @@ struct Scheduler::Impl {
         return false;
     }
 
+    // The arrival check of SubmitOptions::model; false: the entry failed.
+    bool model_known(Entry& e, const EngineInfo& engine) {
+        if (!e.model) {
+            return true;
+        }
+        const auto names = models_api::served_names(o.model_id, o.aliases, engine.model);
+        if (names && std::find(names->begin(), names->end(), *e.model) != names->end()) {
+            return true;
+        }
+        Failure f = failure(Failure::Kind::model_not_found);
+        f.model = *e.model;
+        end_waiting(e, f);
+        return false;
+    }
+
     // Arrival checks for parked Requests, then generates while a Session is free and the head is counted.
     void dispatch() {
         if (state != EngineState::ready || !info) {
@@ -220,7 +239,7 @@ struct Scheduler::Impl {
         }
         std::sort(parked.begin(), parked.end(), [](const EntryPtr& a, const EntryPtr& b) { return a->seq < b->seq; });
         for (const auto& e : parked) {
-            if (!line_fits(*e, engine)) {
+            if (!model_known(*e, engine) || !line_fits(*e, engine)) {
                 continue;
             }
             std::string id = e->fixed_id.empty() ? sup.new_id() : e->fixed_id;
@@ -607,6 +626,7 @@ Handle Scheduler::submit(protocol::Generate request, const SubmitOptions& option
     e->access = options.access;
     e->observer = options.observer;
     e->render_check = options.render_check;
+    e->model = options.model;
     e->arrival = Clock::now();
     const std::lock_guard lock(impl_->mutex);
     e->seq = ++impl_->seq;
@@ -664,6 +684,12 @@ std::variant<protocol::FinalEvent, Failure, Disconnected> Scheduler::command(
         return Disconnected{};
     }
     throw std::logic_error("Scheduler::command: a command was counted");
+}
+
+std::optional<std::vector<std::string>> Scheduler::served_names() const {
+    const std::lock_guard lock(impl_->mutex);
+    return models_api::served_names(
+        impl_->o.model_id, impl_->o.aliases, impl_->info ? impl_->info->model : std::nullopt);
 }
 
 void Scheduler::on_engine_state(EngineState state, const EngineInfo* info) {
@@ -771,6 +797,7 @@ ErrorReply error_for(const Failure& failure) {
             break;
         case Failure::Kind::context_length_exceeded:
             throw std::logic_error("error_for: context_length_exceeded is GENERATION's");
+        case Failure::Kind::model_not_found: throw std::logic_error("error_for: model_not_found is GENERATION's");
     }
     return r;
 }

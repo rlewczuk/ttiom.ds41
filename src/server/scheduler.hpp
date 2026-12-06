@@ -37,12 +37,19 @@ struct Counted {
     std::int64_t cached_tokens = 0;  // the count's estimate
 };
 struct Failure {
-    enum class Kind : std::uint8_t { queue_full, queue_timeout, engine_restarting, context_length_exceeded } kind{};
+    enum class Kind : std::uint8_t {
+        queue_full,
+        queue_timeout,
+        engine_restarting,
+        context_length_exceeded,
+        model_not_found
+    } kind{};
     std::optional<std::int64_t> prompt_tokens{};      // N; none from the line pre-check
     int context_length = 0;                           // L, from EngineInfo
     std::int64_t line_bytes = 0, max_line_bytes = 0;  // the line pre-check: B (without '\n') and M
     std::int64_t queue_max = 0;                       // queue_full: Q
     double queue_timeout_s = 0;                       // queue_timeout: T
+    std::string model{};                              // model_not_found: the Request's model
 };
 struct Disconnected {};
 using RequestEvent = std::variant<
@@ -69,12 +76,18 @@ struct SubmitOptions {
     // the engine's Prompt Cache is on, every generate dispatch is held until its Handle sends the check or declines
     // it, 1 s at most.
     bool render_check = false;
+    // A model name checked at arrival against the served names (models_api::served_names over model_id, aliases
+    // and ready.model): unknown, Failure{model_not_found}. For a Request that came before the first ready while
+    // model.id is unset.
+    std::optional<std::string> model{};
 };
 
 struct SchedulerOptions {
     std::int64_t queue_max = 64;  // waiting Requests (parked, counting or counted; not sent)
     ms queue_timeout{0};          // 0: off
     ms stream_keepalive{15'000}, nonstream_keepalive{60'000}, shutdown_grace{30'000};
+    std::string model_id;              // model.id: served_names() and SubmitOptions::model's check
+    std::vector<std::string> aliases;  // model.aliases
     static SchedulerOptions from(const Config&);
 };
 
@@ -98,7 +111,10 @@ public:
     std::variant<protocol::FinalEvent, Failure, Disconnected> command(
         protocol::Request command, DisconnectSignal* disconnect);
     void on_engine_state(EngineState state, const EngineInfo* info);  // the Supervisor's listener
-    void add_routes(Router& router);                                  // GET /health
+    // models_api::served_names over SchedulerOptions' model_id and aliases and the last ready's model: the one
+    // source of the served names. nullopt: model.id unset and no ready yet.
+    std::optional<std::vector<std::string>> served_names() const;
+    void add_routes(Router& router);  // GET /health
 
     // For run's shutdown sequence.
     struct Active {
@@ -154,7 +170,7 @@ struct ErrorReply {
     std::string message;
     Headers headers;
 };
-ErrorReply error_for(const Failure& failure);  // a logic_error for context_length_exceeded
+ErrorReply error_for(const Failure& failure);  // a logic_error for context_length_exceeded and model_not_found
 void send_error(Response& response, const ErrorReply& reply);
 
 }  // namespace ttiom::server

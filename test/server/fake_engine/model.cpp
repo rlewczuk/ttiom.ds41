@@ -328,6 +328,10 @@ public:
         if (r.contains("prompt_cache")) {
             ready_.prompt_cache = r["prompt_cache"];
         }
+        ready_.model = "deepseek-v4.1-flash";
+        if (const auto m = r.find("model"); m != r.end()) {
+            ready_.model = m->is_null() ? std::nullopt : std::optional<std::string>(m->get<std::string>());
+        }
         uses_.resize(opt_.script.rules.size());
     }
 

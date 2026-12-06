@@ -24,6 +24,7 @@
 #include "engine/cache_reads.hpp"
 #include "engine/kv_reach.hpp"
 #include "ttiom/engine/config.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 
 namespace ttiom::engine {
@@ -99,6 +100,7 @@ std::size_t read_sweep_tokens(const Config& config, std::size_t chunk) {
 
 FakeBackend::FakeBackend(const Config& config, Notices& notices) :
     notices_(notices),
+    model_(config.model().served_name()),
     salt_(static_cast<std::uint64_t>(config.get_int("fake.salt"))),
     eos_after_(config.get_int("fake.eos_after")),
     tie_(config.get_bool("fake.tie_logits")),
@@ -199,7 +201,8 @@ ModelInfo FakeBackend::info() const {
         .prompt_cache_host_bytes = prompt_cache_bytes_,
         .prompt_cache_host_source = prompt_cache_bytes_ == 0 ? "" : prompt_cache_source_,
         .kv_sets = sessions_,
-        .prompt_cache_ssd_dirs = prompt_cache_dirs_};
+        .prompt_cache_ssd_dirs = prompt_cache_dirs_,
+        .model = model_};
 }
 
 void FakeBackend::load_initial_experts(bool wait) {

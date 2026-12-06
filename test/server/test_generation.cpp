@@ -58,6 +58,7 @@ srv::Config config(const std::vector<std::string>& sets = {}) {
     srv::ConfigOptions o;
     o.server_dir = "/opt/ttiom-test/bin";
     srv::Config c(o);
+    c.apply_set("model.id=deepseek-v4.1-flash");  // no engine, so no ready.model
     for (const auto& s : sets) {
         c.apply_set(s);
     }
@@ -88,6 +89,13 @@ gen::Tool tool(const std::string& name, bool custom = false) {
     return t;
 }
 
+// The Scheduler holds the served names: model.id and model.aliases from the Config.
+srv::SchedulerOptions with_names(srv::SchedulerOptions o, const srv::Config& c) {
+    o.model_id = c.get_string("model.id");
+    o.aliases = c.get_strings("model.aliases");
+    return o;
+}
+
 // prepare() without an engine: a Scheduler on a Supervisor that is never started.
 struct Unit {
     explicit Unit(const std::vector<std::string>& sets = {}) :
@@ -95,7 +103,7 @@ struct Unit {
         os(&buf),
         log(os, srv::Level::debug),
         sup(srv::SupervisorOptions{}, log, {}),
-        sched(srv::SchedulerOptions{}, sup, log),
+        sched(with_names({}, cfg), sup, log),
         g(cfg, sched, log) {}
     srv::Config cfg;
     LockedBuf buf;
@@ -206,7 +214,7 @@ public:
         sup_(supervisor_options(sets), log_, [this](srv::EngineState s, const srv::EngineInfo* i) {
             scheduler_->on_engine_state(s, i);
         }) {
-        scheduler_ = std::make_unique<srv::Scheduler>(so, sup_, log_);
+        scheduler_ = std::make_unique<srv::Scheduler>(with_names(so, cfg_), sup_, log_);
         generation_ = std::make_unique<gen::Generation>(cfg_, *scheduler_, log_);
         sup_.start();
         if (wait_ready) {
@@ -422,6 +430,14 @@ TEST_SUITE("generation") {
             "model",
             "The model `gpt-4o` does not exist or you do not have access to it.",
             std::nullopt);
+    }
+
+    TEST_CASE("model before the served names are known: prepare passes it on to be checked at arrival") {
+        const Unit u({"model.id="});  // unset, and no ready
+        gen::Request r = req();
+        CHECK_FALSE(u.ok(r).check_model);
+        r.model = "gpt-4o";
+        CHECK(u.ok(r).check_model == "gpt-4o");
     }
 
     TEST_CASE("validation") {

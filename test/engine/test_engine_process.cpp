@@ -280,17 +280,36 @@ std::string temp_dir() {
     return templ;
 }
 
-Outcome exit3_scenario() {
+// A Model Directory holding only a manifest that names DeepSeek: the Config's Model step passes, ModelDir::open
+// fails at step model_dir.
+std::string manifest_only_dir() {
     const std::string dir = temp_dir();
+    std::ofstream(dir + "/manifest.json") << R"({"model": "DeepSeek-V4.1-Flash-1017"})";
+    return dir;
+}
+
+// --model-dir on a directory whose manifest.json is `text` (nullptr: none): the Config's Model step.
+Outcome manifest_scenario(const char* text) {
+    const std::string dir = temp_dir();
+    if (text != nullptr) {
+        std::ofstream(dir + "/manifest.json") << text;
+    }
+    Outcome o = plain({"--model-dir", dir})();
+    std::filesystem::remove_all(dir);
+    return o;
+}
+
+Outcome exit3_scenario() {
+    const std::string dir = manifest_only_dir();
     Outcome o = plain({"--model-dir", dir}, "", false)();
-    std::filesystem::remove(dir);
+    std::filesystem::remove_all(dir);
     return o;
 }
 
 Outcome calibrate_exit3_scenario() {
-    const std::string dir = temp_dir();
+    const std::string dir = manifest_only_dir();
     Outcome o = plain({"--calibrate-reader", "--model-dir", dir})();
-    std::filesystem::remove(dir);
+    std::filesystem::remove_all(dir);
     return o;
 }
 
@@ -358,6 +377,10 @@ std::map<std::string, std::shared_future<Outcome>>& runs() {
             {"out_of_range", plain({"--fake-backend", "--set", "context_length=131073"})},
             {"skip_inactive", plain({"--fake-backend", "--set", "moe.skip.mass_budget=0.2"}, generate("a", 4))},
             {"skip_out_of_range", plain({"--fake-backend", "--set", "moe.skip.threshold=1.5"})},
+            {"fake_model_unknown", plain({"--fake-backend", "--set", "fake.model=qwen4"})},
+            {"manifest_missing", [] { return manifest_scenario(nullptr); }},
+            {"manifest_no_model", [] { return manifest_scenario(R"({"format": "ttiom-manifest"})"); }},
+            {"manifest_unknown_model", [] { return manifest_scenario(R"({"model": "Llama-9"})"); }},
             {"bogus", plain({"--fake-backend", "--bogus"})},
             {"set_without_eq", plain({"--fake-backend", "--set", "context_length"})},
             {"config_without_value", plain({"--fake-backend", "--config"})},
@@ -883,6 +906,11 @@ TEST_SUITE("process") {
         check_bad_config("wrong_type", "context_length");
         check_bad_config("out_of_range", "context_length");
         check_bad_config("skip_out_of_range", "moe.skip.threshold");
+        check_bad_config("fake_model_unknown", "fake.model");
+        // The Model Directory's manifest names no known Model: exit 2 on model_dir, before the config event.
+        check_bad_config("manifest_missing", "model_dir");
+        check_bad_config("manifest_no_model", "model_dir");
+        check_bad_config("manifest_unknown_model", "model_dir");
         check_bad_config("bogus", "--bogus");
         check_bad_config("set_without_eq", "--set");
         check_bad_config("config_without_value", "--config");
@@ -896,6 +924,14 @@ TEST_SUITE("process") {
         CHECK(o.out[0].value("type", "") == "config");
         CHECK(o.out[0].at("config").contains("fake.salt"));
         CHECK(o.out[0].at("config").at("input.max_line_bytes") == 8388608);
+    }
+
+    TEST_CASE("ready.model: fake.model's served name, deepseek-v4.1-flash by default") {
+        const Outcome& o = run("eof");
+        const auto ready = of_type(o.err, "ready");
+        REQUIRE(ready.size() == 1);
+        CHECK(ready[0].value("model", "") == "deepseek-v4.1-flash");
+        CHECK(o.err[0].at("hardware").at("model") == "deepseek");
     }
 
     TEST_CASE("--version and --help: exit 0, plain text") {
@@ -927,7 +963,7 @@ TEST_SUITE("process") {
         }
     }
 
-    TEST_CASE("exit 3: an empty Model Directory without --fake-backend, after the config event") {
+    TEST_CASE("exit 3: a Model Directory holding only its manifest, without --fake-backend, after the config event") {
         const Outcome& o = run("exit3");
         CHECK(o.f.exit_code == 3);
         CHECK(o.out.empty());
@@ -937,7 +973,9 @@ TEST_SUITE("process") {
         CHECK(o.err[1].value("code", "") == "startup_failed");
     }
 
-    TEST_CASE("--calibrate-reader: no model_dir or a bad --calibrate-seconds exits 2; an empty directory exits 3") {
+    TEST_CASE(
+        "--calibrate-reader: no model_dir or a bad --calibrate-seconds exits 2; a directory holding only its manifest "
+        "exits 3") {
         check_bad_config("calibrate_no_model_dir", "model_dir");
         check_bad_config("calibrate_seconds_zero", "--calibrate-seconds");
         check_bad_config("calibrate_seconds_alone", "--calibrate-seconds");

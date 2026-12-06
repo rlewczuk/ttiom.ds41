@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// The Model a Model Directory holds (docs/MODELS.md § 6.1): its description, read before anything opens. The
+// registry (src/models/registry.cpp) is the only shared engine code that names a Model.
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ttiom/engine/hardware_defaults.hpp"
+
+namespace ttiom::engine {
+
+struct ModelLimits {                      // a shared key's range under this Model
+    std::int64_t max_context;             // context_length's maximum
+    std::int64_t chunk_granule;           // prefill.chunk_tokens, .shared_chunk_tokens: a multiple of it
+    std::int64_t chunk_granule_above;     // above it, also a multiple of it (0: no such step)
+    std::vector<std::string> host_forms;  // host.form's values; the first is the built-in default
+};
+
+struct ModelConstants {  // the fixed values: read where no pack is open; each recipe checks its pack against them
+    int layers;          // Backbone layers
+    int experts;         // Routed Experts per layer
+    int k;               // Routed Experts per token
+    int restore_ids;     // the Engram hash history, ModelInfo::restore_ids and restore()'s tail; 0: no Engram
+};
+
+class Model {  // one per process; const, so thread-safe
+public:
+    virtual ~Model() = default;
+    virtual std::string_view id() const = 0;             // key owners, hardware.model, fake.model
+    virtual std::string_view served_name() const = 0;    // ready.model
+    virtual std::string_view manifest_name() const = 0;  // manifest.json's "model"
+    virtual const ModelLimits& limits() const = 0;
+    virtual const ModelConstants& constants() const = 0;
+    virtual const std::vector<HardwareRow>& hardware_rows() const = 0;
+};
+
+// The Model of a manifest name, or of an id; std::invalid_argument naming it and the known ones.
+const Model& model_for_manifest(std::string_view name);
+const Model& model_by_id(std::string_view id);
+
+}  // namespace ttiom::engine

@@ -60,6 +60,7 @@ struct ModelInfo {
     std::uint64_t prompt_cache_device_bytes = 0;  // the KV of the sets beyond sessions; 0 without them
     // The SSD Tier's usable dirs, in the reader's cache_dirs order; empty: no SSD Tier.
     std::vector<PromptCacheDir> prompt_cache_ssd_dirs{};
+    std::string model{};  // the Model's served name, ready.model; empty: not written (test backends)
 };
 
 // A one-session prefill call's limit: max(chunk_tokens, sweep_tokens).

@@ -24,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-#include "engine/hardware_defaults.hpp"
+#include "ttiom/engine/hardware_defaults.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engine/engine.hpp"
 #include "strict.hpp"

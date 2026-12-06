@@ -430,6 +430,12 @@ Startup parse_startup(const json& j, const std::string& path) {
             }
             s.ready["prompt_cache"] = *v;
         }
+        if (const json* v = x.get("model")) {
+            if (!v->is_string() && !v->is_null()) {
+                bad(x.at("model"), "not a string or null");
+            }
+            s.ready["model"] = *v;
+        }
         for (const char* key : {"kv_mib", "startup_ms"}) {
             if (const json* v = x.get(key)) {
                 if (!v->is_number()) {

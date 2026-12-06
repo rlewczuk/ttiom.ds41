@@ -347,6 +347,9 @@ ApiError invalid_value(std::string param, std::string message) {
 }
 
 ApiError api_error(const Failure& f) {
+    if (f.kind == Failure::Kind::model_not_found) {
+        return model_not_found(f.model);
+    }
     if (f.kind == Failure::Kind::context_length_exceeded) {
         if (f.prompt_tokens) {
             return context_error(f.context_length, *f.prompt_tokens);
@@ -403,12 +406,17 @@ Generation::Generation(const Config& config, Scheduler& scheduler, Log& log) :
     log_cache_(log_cache(config)),
     rng_(std::random_device{}()) {}
 
+std::optional<std::vector<std::string>> Generation::served_names() const { return scheduler_.served_names(); }
+
 std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
-    // Model.
+    // Model, decided once here: unknown names are 404 at once; before the served names are known, the name goes
+    // into Prepared::check_model.
+    std::optional<std::string> check_model;
     if (r.model) {
-        const std::vector<std::string> aliases = config_.get_strings("model.aliases");
-        if (*r.model != config_.get_string("model.id") &&
-            std::find(aliases.begin(), aliases.end(), *r.model) == aliases.end()) {
+        const auto names = served_names();
+        if (!names) {
+            check_model = r.model;
+        } else if (std::find(names->begin(), names->end(), *r.model) == names->end()) {
             return model_not_found(*r.model);
         }
     }
@@ -493,6 +501,7 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
     }
 
     Prepared out;
+    out.check_model = std::move(check_model);
     out.thinking = thinking;
     out.effort = thinking ? effort_value(effort) : 0;
     p::Generate& g = out.generate;
@@ -694,8 +703,8 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
                  log_, log_cache_, log_text_, pr.render, pr.generate.cache ? pr.generate.cache->entry : std::nullopt)](
                 const EngineEvent& event) { record->observe(event); };
     }
-    Handle handle =
-        scheduler_.submit(pr.generate, {r.stream, disconnect, access, std::move(observer), pr.chat != nullptr});
+    Handle handle = scheduler_.submit(
+        pr.generate, {r.stream, disconnect, access, std::move(observer), pr.chat != nullptr, pr.check_model});
 
     chat::OutputParser parser({pr.start, pr.allowed, pr.single_call});
     std::optional<JsonFence> fence;
@@ -947,7 +956,17 @@ std::variant<Counted, ApiError> Generation::count(const Request& r, DisconnectSi
         log_error(*e, r.log_id);
         return *e;
     }
-    auto result = scheduler_.count(std::get<Prepared>(prepared).generate.prompt, disconnect);
+    const Prepared& pr = std::get<Prepared>(prepared);
+    auto result = scheduler_.count(pr.generate.prompt, disconnect);
+    // A model prepare could not check: answered means a ready came, so the served names are known now.
+    if (pr.check_model && !std::holds_alternative<Disconnected>(result)) {
+        if (const auto names = served_names();
+            names && std::find(names->begin(), names->end(), *pr.check_model) == names->end()) {
+            const ApiError e = model_not_found(*pr.check_model);
+            log_error(e, r.log_id);
+            return e;
+        }
+    }
     if (const auto* c = std::get_if<Counted>(&result)) {
         return *c;
     }

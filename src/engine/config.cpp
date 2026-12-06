@@ -17,7 +17,8 @@
 #include <utility>
 
 #include "engine/build_info.hpp"
-#include "engine/hardware_defaults.hpp"
+#include "ttiom/engine/hardware_defaults.hpp"
+#include "ttiom/engine/model.hpp"
 #include "engine/memory_ledger.hpp"
 #include "ttiom/protocol/event.hpp"
 #include "ttiom/protocol/version.hpp"
@@ -64,21 +65,12 @@ struct Config::KeyDef {
     bool non_empty = false;                        // cpulist
     const char* (*check)(std::int64_t) = nullptr;  // an integer's extra rule: the reason it fails, or nullptr
     double num_min = 0.0, num_max = 1.0;           // number
+    std::string_view owner = {};                   // the Model id that owns the key; empty: shared
 };
 
 namespace {
 
 using KeyDef = Config::KeyDef;
-
-const char* chunk_rule(std::int64_t v) {
-    if (v % 32 != 0) {
-        return "must be a multiple of 32";
-    }
-    if (v > 256 && v % 256 != 0) {
-        return "must be a multiple of 256 above 256";
-    }
-    return nullptr;
-}
 
 // A MiB key whose bytes (N << 20) must fit 64 bits.
 const char* mib_bytes_rule(std::int64_t mib) {
@@ -89,7 +81,7 @@ const char* mib_bytes_rule(std::int64_t mib) {
 const std::vector<KeyDef>& engine_keys() {
     static const std::vector<KeyDef> keys = {
         {"model_dir", Kind::path, nullptr},
-        {"context_length", Kind::integer, 131072, 1, 131072},
+        {"context_length", Kind::integer, 131072, 1},  // at most ModelLimits::max_context (Config::finish)
         {"sessions", Kind::integer, 1, 1, 32},
         {"reproducible", Kind::boolean, false},
         {"step_timeout_ms", Kind::integer, 120000, 1000},
@@ -99,17 +91,21 @@ const std::vector<KeyDef>& engine_keys() {
          4096},  // the doc's bound (docs/ENGINE-JSONL.md § Requests)
         {"device.id", Kind::integer, 0},
         {"device.trace_region_mib", Kind::integer, 160, 16},
-        {"prefill.chunk_tokens", Kind::integer, 2048, 32, 131072, {}, false, chunk_rule},
-        {"prefill.shared_chunk_tokens", Kind::integer, 2048, 32, 131072, {}, false, chunk_rule},
+        // Both a multiple of the Model's chunk granule (Config::finish).
+        {"prefill.chunk_tokens", Kind::integer, 2048, 32, 131072},
+        {"prefill.shared_chunk_tokens", Kind::integer, 2048, 32, 131072},
         {"prefill.stream_slots", Kind::budget, "auto", 2},
         {"prefill.sweep_tokens", Kind::budget, "auto", 32},
-        {"prefill.layer_skip", Kind::boolean, false},  // 005-SSD-STREAMING/LAYER-SKIP; docs/engine.md
+        // 005-SSD-STREAMING/LAYER-SKIP; docs/engine.md. Needs DeepSeek's ratio-1 KV source.
+        {"prefill.layer_skip", Kind::boolean, false, 0, int32_max, {}, false, nullptr, 0.0, 1.0, "deepseek"},
         {"threads.step_cpu", Kind::integer, nullptr, 0, 1023},
         {"threads.aux_cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
         {"host.cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
         {"host.spin_us", Kind::integer, 2000},
         {"host.decode_spin_us", Kind::integer, 10000},
-        {"host.form", Kind::enumeration, "iq2_xs", 0, 0, {"iq2_xs", "mxfp4"}},  // rule: the hardware table
+        // Every Host Form the shared code knows; the Model's ModelLimits::host_forms, its first the default, and the
+        // hardware table narrow it (Config::finish).
+        {"host.form", Kind::enumeration, nullptr, 0, 0, {"iq2_xs", "mxfp4"}},
         {"engram.decode_readers", Kind::integer, 4, 1},
         {"engram.batch_readers", Kind::integer, 16, 1},
         {"engram.cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
@@ -176,6 +172,7 @@ const std::vector<KeyDef>& fake_keys() {
         {"fake.special_logit", Kind::number, -30.0, 0, int32_max, {}, false, nullptr, -30.0, 30.0},
         {"fake.markup_logit", Kind::number, nullptr, 0, int32_max, {}, false, nullptr, -30.0, 30.0},
         {"fake.cache_read_ms", Kind::integer, 0},
+        {"fake.model", Kind::string, "deepseek"},  // a Model id (engine::model_by_id), checked in finish
     };
     return keys;
 }
@@ -581,7 +578,8 @@ CpuTopology mask_cpu_topology(const CpuTopology& topology, const std::vector<int
 Config::Config(const ConfigOptions& options) :
     fake_(options.fake),
     memory_limits_(options.memory_limits),
-    hardware_rows_(options.hardware_rows ? options.hardware_rows : &hardware_rows()) {
+    hardware_rows_(options.hardware_rows),
+    model_(options.model) {
     const auto add = [&](const KeyDef& def) {
         entries_[std::string(def.key)] = {&def, def.def, Source::default_value};
     };
@@ -774,8 +772,9 @@ void Config::apply_hardware_row() {
             throw ConfigError("memory.cap_mib", std::string("\"auto\": ") + e.what());
         }
     }
-    const HardwareRow* row = hardware_row(*hardware_rows_, cores_, cap_mib);
-    hardware_ = {{"cores", cores_}, {"cap", cap_mib}, {"row", row ? json(row->name) : json(nullptr)}};
+    const HardwareRow* row = hardware_row(hardware_rows_ ? *hardware_rows_ : model_->hardware_rows(), cores_, cap_mib);
+    hardware_ = {
+        {"cores", cores_}, {"cap", cap_mib}, {"model", model_->id()}, {"row", row ? json(row->name) : json(nullptr)}};
     if (row == nullptr) {
         return;
     }
@@ -791,10 +790,86 @@ void Config::apply_hardware_row() {
     }
 }
 
+// The Model: ConfigOptions::model, else fake.model under --fake-backend, else model_dir's manifest.json "model"
+// (docs/MODELS.md § 6.1 item 2; no other file opens).
+void Config::resolve_model() {
+    const std::string dir = entries_.at("model_dir").value.get<std::string>();
+    if (!fake_ && dir.empty()) {
+        throw ConfigError("model_dir", "empty: give --model-dir, --set model_dir=DIR or TTIOM_MODEL_DIR");
+    }
+    if (model_ != nullptr) {
+        return;
+    }
+    if (fake_) {
+        try {
+            model_ = &model_by_id(entries_.at("fake.model").value.get<std::string>());
+        } catch (const std::invalid_argument& e) {
+            throw ConfigError("fake.model", e.what());
+        }
+        return;
+    }
+    const std::string file = (std::filesystem::path(dir) / "manifest.json").string();
+    json manifest;
+    try {
+        manifest = json::parse(read_text(file));
+    } catch (const json::exception& e) {
+        throw ConfigError("model_dir", file + ": not JSON: " + e.what());
+    } catch (const std::runtime_error& e) {
+        throw ConfigError("model_dir", file + ": " + e.what());
+    }
+    if (!manifest.is_object() || !manifest.contains("model") || !manifest["model"].is_string()) {
+        throw ConfigError("model_dir", file + ": no string \"model\" naming the Model");
+    }
+    try {
+        model_ = &model_for_manifest(manifest["model"].get<std::string>());
+    } catch (const std::invalid_argument& e) {
+        throw ConfigError("model_dir", file + ": " + e.what());
+    }
+}
+
+// The Model's key owners and ranges (docs/MODELS.md § 6.9), after the hardware row.
+void Config::check_model_keys() const {
+    const std::string_view id = model_->id();
+    for (const auto& [key, e] : entries_) {
+        if (!e.def->owner.empty() && e.def->owner != id && e.source != Source::default_value) {
+            throw ConfigError(
+                key,
+                std::format(
+                    "a {} key; {} {}", e.def->owner, fake_ ? "fake.model is" : "the Model Directory holds", id));
+        }
+    }
+    const ModelLimits& limits = model_->limits();
+    if (const std::int64_t n = entries_.at("context_length").value.get<std::int64_t>(); n > limits.max_context) {
+        throw ConfigError("context_length", std::format("out of range 1..{}", limits.max_context));
+    }
+    for (const char* key : {"prefill.chunk_tokens", "prefill.shared_chunk_tokens"}) {
+        const std::int64_t n = entries_.at(key).value.get<std::int64_t>();
+        if (n % limits.chunk_granule != 0) {
+            throw ConfigError(key, std::format("must be a multiple of {}", limits.chunk_granule));
+        }
+        if (const std::int64_t above = limits.chunk_granule_above; above != 0 && n > above && n % above != 0) {
+            throw ConfigError(key, std::format("must be a multiple of {} above {}", above, above));
+        }
+    }
+    const std::string form = entries_.at("host.form").value.get<std::string>();
+    if (std::find(limits.host_forms.begin(), limits.host_forms.end(), form) == limits.host_forms.end()) {
+        throw ConfigError("host.form", std::format("{} is not a Host Form of {}", form, id));
+    }
+}
+
 void Config::finish() {
     check_mutable("finish");
     state_ = State::broken;
+    resolve_model();
+    // The Model's built-in defaults, before the hardware row (which replaces only built-in defaults).
+    if (Entry& form = entries_.at("host.form"); form.source == Source::default_value) {
+        form.value = model_->limits().host_forms.at(0);
+    }
+    if (Entry& context = entries_.at("context_length"); context.source == Source::default_value) {
+        context.value = std::min<std::int64_t>(context.def->def.get<std::int64_t>(), model_->limits().max_context);
+    }
     apply_hardware_row();
+    check_model_keys();
     if (entries_.at("reproducible").value.get<bool>()) {
         Entry& e = entries_.at("placement.profile.shipped_only");
         e.value = true;
@@ -844,10 +919,14 @@ void Config::finish() {
         throw ConfigError(
             "prompt_cache.ssd.dirs", "set with prompt_cache.host.mib 0: the SSD Tier loads through the host Tier");
     }
-    if (!fake_ && entries_.at("model_dir").value.get<std::string>().empty()) {
-        throw ConfigError("model_dir", "empty: give --model-dir, --set model_dir=DIR or TTIOM_MODEL_DIR");
-    }
     state_ = State::finished;
+}
+
+const Model& Config::model() const {
+    if (state_ != State::finished) {
+        throw std::logic_error("Config::model before finish()");
+    }
+    return *model_;
 }
 
 const Config::Entry& Config::entry(std::string_view key, const char* getter) const {
@@ -974,6 +1053,9 @@ void Config::write_config_event(std::ostream& os, double t) const {
     json config = json::object();
     json source = json::object();
     for (const auto& [key, e] : entries_) {
+        if (!e.def->owner.empty() && e.def->owner != model_->id()) {
+            continue;  // another Model's key
+        }
         config[key] = e.value;
         source[key] = source_name(e.source);
     }

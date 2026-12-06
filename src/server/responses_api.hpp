@@ -11,7 +11,7 @@
 // stateless: the routes of stored responses answer 404.
 namespace ttiom::server::responses {
 
-// The Generation must outlive the router's server; model.id and responses.dialect are read here, once.
+// The Generation must outlive the router's server; responses.dialect is read here, once.
 void add_routes(Router& router, generation::Generation& generation, const Config& config, Log& log);
 
 }  // namespace ttiom::server::responses

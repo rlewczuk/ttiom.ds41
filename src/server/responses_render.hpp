@@ -36,13 +36,15 @@ nlohmann::ordered_json message_item(std::string_view id, std::string_view text, 
 class Responder {
 public:
     // compress_reasoning: encrypted_content as tag 1 (zlib) instead of tag 0 (responses.compress_reasoning).
+    // default_model: the response's model when `model` is empty, read when the response object is built.
     Responder(
         const WireRequest& wire,
         std::string model,
         std::int64_t created_at,
         Dialect dialect,
         NewId new_id,
-        bool compress_reasoning = false);
+        bool compress_reasoning = false,
+        std::function<std::string()> default_model = {});
 
     std::vector<Event> reasoning(std::string_view text);
     // The end of a thinking-mode Request's reasoning, before its first content, call or finish: with no reasoning
@@ -87,6 +89,7 @@ private:
     Dialect dialect_;
     NewId new_id_;
     bool compress_reasoning_;
+    std::function<std::string()> default_model_;
     int sequence_ = 0;
     bool started_ = false, reasoned_ = false;  // reasoned_: a reasoning item was opened
     std::string status_ = "in_progress";

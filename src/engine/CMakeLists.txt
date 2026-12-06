@@ -22,7 +22,6 @@ target_sources(libttiom
         engine.cpp
         fake_backend.cpp
         hardware_defaults.cpp
-        hardware_defaults.hpp
         kv_reach.cpp
         kv_reach.hpp
         foreign_output.cpp
@@ -52,6 +51,7 @@ target_sources(libttiom
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/device_backend.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/engine.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/fake_backend.hpp
+        ${PROJECT_SOURCE_DIR}/include/ttiom/engine/hardware_defaults.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/watchdog.hpp
 )
 

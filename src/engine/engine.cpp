@@ -1757,7 +1757,8 @@ int Engine::run(Backend& backend, const Codec& codec) {
                     .vocab = info.vocab,
                     .sessions = std::min<std::int64_t>(s.sessions, info.sessions),
                     .context_length = context_length,
-                    .prompt_cache = prompt_cache_ready});
+                    .prompt_cache = prompt_cache_ready,
+                    .model = info.model.empty() ? std::nullopt : std::optional<std::string>(info.model)});
         };
         if (s.reproducible) {
             backend.load_initial_experts(true);

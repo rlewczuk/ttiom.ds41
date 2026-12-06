@@ -186,6 +186,7 @@ TEST_CASE("startup") {
     CHECK(r.err[loaded].at("ms").get<double>() > 0);
     CHECK(rd.at("cache_slots").get<std::uint64_t>() > 0);
     CHECK(rd.at("vocab").get<int>() == 129280);
+    CHECK(rd.at("model") == "deepseek-v4.1-flash");  // the manifest's Model's served name
     // The memory ledger (docs/architecture.md § 10.8): once, before ready, every entry, no classes yet.
     REQUIRE(r.of("memory_ledger").size() == 1);
     CHECK(index_of(r, "memory_ledger") < ready);

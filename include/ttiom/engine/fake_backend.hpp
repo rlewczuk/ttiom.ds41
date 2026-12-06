@@ -171,6 +171,7 @@ private:
 
     Notices& notices_;
     ByteCodec codec_;
+    std::string model_;  // fake.model's served name: ModelInfo::model
     std::uint64_t salt_;
     std::int64_t eos_after_;
     bool tie_;

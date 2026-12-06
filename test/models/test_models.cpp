@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// The registry and DeepSeek's description against docs/MODELS.md § 6.1 and the SEAMS/MODEL-IDENTITY Spec's table.
+
+#include <doctest/doctest.h>
+
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "models/deepseek/model.hpp"
+#include "ttiom/engine/model.hpp"
+
+namespace {
+
+using ttiom::engine::Model;
+using ttiom::engine::model_by_id;
+using ttiom::engine::model_for_manifest;
+namespace deepseek = ttiom::models::deepseek;
+
+std::string error_of(void (*f)()) {
+    try {
+        f();
+    } catch (const std::invalid_argument& e) {
+        return e.what();
+    }
+    return "";
+}
+
+}  // namespace
+
+TEST_CASE("registry: both lookups find DeepSeek") {
+    CHECK(&model_for_manifest("DeepSeek-V4.1-Flash-1017") == &deepseek::model());
+    CHECK(&model_by_id("deepseek") == &deepseek::model());
+}
+
+TEST_CASE("registry: an unknown name or id throws naming it and the known ones") {
+    const std::string name = error_of([] { (void)model_for_manifest("Llama-9"); });
+    CHECK(name.find("Llama-9") != std::string::npos);
+    CHECK(name.find("DeepSeek-V4.1-Flash-1017") != std::string::npos);
+    const std::string id = error_of([] { (void)model_by_id("qwen4"); });
+    CHECK(id.find("qwen4") != std::string::npos);
+    CHECK(id.find("deepseek") != std::string::npos);
+}
+
+TEST_CASE("DeepSeek: names, limits and constants") {
+    const deepseek::Model& m = deepseek::model();
+    CHECK(m.id() == "deepseek");
+    CHECK(m.served_name() == "deepseek-v4.1-flash");
+    CHECK(m.manifest_name() == "DeepSeek-V4.1-Flash-1017");
+    CHECK(m.limits().max_context == 131072);
+    CHECK(m.limits().chunk_granule == 32);
+    CHECK(m.limits().chunk_granule_above == 256);
+    CHECK(m.limits().host_forms == std::vector<std::string>{"iq2_xs", "mxfp4"});
+    CHECK(m.constants().layers == 40);
+    CHECK(m.constants().experts == 384);
+    CHECK(m.constants().k == 6);
+    CHECK(m.constants().restore_ids == 3);
+}
+
+TEST_CASE("DeepSeek: KV sources and the window ring") {
+    const deepseek::KvSources& kv = deepseek::model().kv_sources();
+    CHECK(kv.sources == std::vector<std::pair<int, int>>{{2, 2}, {8, 2}, {14, 2}, {20, 1}});
+    CHECK(kv.ring_layers == 40);
+    CHECK(kv.ring_positions == 127);
+}
+
+TEST_CASE("DeepSeek: the four hardware rows") {
+    const auto& rows = deepseek::model().hardware_rows();
+    REQUIRE(rows.size() == 4);
+    struct Want {
+        int cores, cap_gib;
+        const char *name, *form;
+        int mx_chunk, mx_sweep;
+        bool mx_skip;
+        int iq_chunk, iq_sweep;
+        bool iq_skip;
+    };
+    const Want want[] = {
+        {8, 128, "8c-128", "mxfp4", 2048, 8192, false, 2048, 8192, false},
+        {8, 160, "8c-top", "iq2_xs", 2048, 8192, false, 2048, 2048, true},
+        {16, 128, "16c-128", "mxfp4", 2048, 8192, false, 2048, 8192, false},
+        {16, 160, "16c-top", "mxfp4", 2048, 8192, false, 4096, 4096, true}};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto& r = rows[i];
+        const Want& w = want[i];
+        CAPTURE(w.name);
+        CHECK(r.cores == w.cores);
+        CHECK(r.cap_mib == static_cast<std::uint64_t>(w.cap_gib) * 1024);
+        CHECK(r.name == w.name);
+        CHECK(r.form == w.form);
+        REQUIRE(r.forms.size() == 2);
+        const auto check_form =
+            [](const ttiom::engine::HardwareForm& f, const char* form, int chunk, int sweep, bool skip) {
+                CHECK(f.form == form);
+                REQUIRE(f.values.size() == 3);
+                CHECK(f.values[0] == std::pair<std::string, nlohmann::json>{"prefill.chunk_tokens", chunk});
+                CHECK(f.values[1] == std::pair<std::string, nlohmann::json>{"prefill.sweep_tokens", sweep});
+                CHECK(f.values[2] == std::pair<std::string, nlohmann::json>{"prefill.layer_skip", skip});
+            };
+        check_form(r.forms[0], "mxfp4", w.mx_chunk, w.mx_sweep, w.mx_skip);
+        check_form(r.forms[1], "iq2_xs", w.iq_chunk, w.iq_sweep, w.iq_skip);
+    }
+}

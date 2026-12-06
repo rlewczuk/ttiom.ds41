@@ -159,15 +159,12 @@ void stateless(const Request&, Response& r) {
 
 void add_routes(Router& router, gen::Generation& generation, const Config& config, Log& log) {
     auto ids = std::make_shared<Ids>();
-    const std::string model_id = config.get_string("model.id");
     const Dialect dialect =
         config.get_string("responses.dialect") == "openresponses" ? Dialect::openresponses : Dialect::openai;
     const bool compress_reasoning = config.get_bool("responses.compress_reasoning");
 
     router.add(
-        "POST",
-        "/v1/responses",
-        [&generation, &log, ids, model_id, dialect, compress_reasoning](const Request& q, Response& r) {
+        "POST", "/v1/responses", [&generation, &log, ids, dialect, compress_reasoning](const Request& q, Response& r) {
             const std::int64_t created = std::time(nullptr);
             const std::string id = ids->next("resp_");
             auto w = wire_request(q, r, log, id, true);
@@ -183,7 +180,12 @@ void add_routes(Router& router, gen::Generation& generation, const Config& confi
                 }
                 return ids->next(prefix);
             };
-            Responder responder(*w, w->model.value_or(model_id), created, dialect, new_id, compress_reasoning);
+            // Without a model, the first served name, read once the engine answered (empty before any ready).
+            const auto served = [&generation] {
+                const auto names = generation.served_names();
+                return names ? names->front() : std::string();
+            };
+            Responder responder(*w, w->model.value_or(""), created, dialect, new_id, compress_reasoning, served);
             if (w->request.stream) {
                 StreamSink sink(r, responder);
                 generation.generate(w->request, sink, &r, &r.access());

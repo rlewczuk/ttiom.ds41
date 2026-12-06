@@ -86,7 +86,7 @@ const std::vector<KeyDef>& server_keys() {
         of_kind("tls.key", Kind::path, ""),
         list("auth.keys", true),
         of_kind("auth.keys_file", Kind::path, ""),
-        {.key = "model.id", .kind = Kind::string, .def = "deepseek-v4.1-flash", .non_empty = true},
+        of_kind("model.id", Kind::string, ""),  // "": the engine's ready.model
         list("model.aliases", true),
         integer("queue.max", 64, 0, 100000),
         number("queue.timeout_s", 0, 0, false),
@@ -391,7 +391,7 @@ void Config::check_cross_keys() const {
     std::set<std::string> aliases;
     for (const auto& alias : entries_.at("model.aliases").value) {
         const auto& a = alias.get_ref<const std::string&>();
-        if (a == id) {
+        if (!id.empty() && a == id) {
             throw ConfigError("model.aliases", "\"" + a + "\" is model.id");
         }
         if (!aliases.insert(a).second) {

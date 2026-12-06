@@ -102,7 +102,7 @@ int run(const Config& config, Log& log, SignalSource& signals, const RunHooks& h
     scheduler->add_routes(router);
     chat_completions::add_routes(router, generation, log);
     responses::add_routes(router, generation, config, log);
-    models_api::add_routes(router, config, created);
+    models_api::add_routes(router, generation, created);
     if (config.get_bool("prompt_cache.api")) {
         cache::add_routes(router, *scheduler, log);
     }

@@ -21,7 +21,7 @@ inline std::vector<std::pair<std::string, nlohmann::json>> spec_defaults(const s
         {"tls.key", ""},
         {"auth.keys", json::array()},
         {"auth.keys_file", ""},
-        {"model.id", "deepseek-v4.1-flash"},
+        {"model.id", ""},
         {"model.aliases", json::array()},
         {"queue.max", 64},
         {"queue.timeout_s", 0},

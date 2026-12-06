@@ -94,7 +94,7 @@ Every key of `docs/engine.md` § Configuration keys (by key or key group), every
 | new `moe.reproducible_tier` (`frozen`, `host`) | shared | works (`frozen` default: today's behaviour) | later: `QWEN-RUNS/REPRO`; `host` gives output independent of the Expert Cache's size (§ 6.11 item 6) | `docs/engine.md` |
 | `step_timeout_ms`, `input.max_line_bytes` | shared | works | works | — |
 | `device.id`, `device.trace_region_mib` | shared | works | works (region sized for Qwen's traces in `QWEN-STACK/ASSEMBLY`) | `docs/engine.md` |
-| `prefill.chunk_tokens`, `prefill.shared_chunk_tokens` | shared, granule from the recipe | multiple of 32, of 256 above 256 | the same granule (`qsa_attention` takes any multiple of 32) | `docs/engine.md` |
+| `prefill.chunk_tokens`, `prefill.shared_chunk_tokens` | shared, granule from `ModelLimits` | multiple of 32, of 256 above 256 | the same granule (`qsa_attention` takes any multiple of 32) | `docs/engine.md` |
 | `prefill.sweep_tokens` (Prefill Sweep) | shared (generalized) | works | works: a sweep runs each layer's chunks in order, so the Recurrent State and KV of layer L flow from chunk c − 1 to c (§ 6.3); later: `QWEN-STACK/ASSEMBLY` | `docs/architecture.md` § 11 |
 | `prefill.layer_skip` (prefill layer skip) | per-Model: DeepSeek's (its ratio-1 KV source, `docs/architecture.md` § 8.2.10 rule 5) | works | config error: every Qwen layer's state is needed for later rows | `docs/engine.md` |
 | `threads.step_cpu`, `threads.aux_cpus` | shared | works | works | — |
@@ -114,7 +114,7 @@ Every key of `docs/engine.md` § Configuration keys (by key or key group), every
 | `prompt_cache.*` (13 keys: `device.sessions`, `host.mib`, `ttl`, `orphan_ttl`, `min_tokens`, `log.break_tokens`, `log.dir`, `salt`, `reproducible`, `ssd.dirs`, `ssd.fsync`, `ssd.write_mib_s`, `ssd.persist`) (Prompt Cache, Cache Entry, Tier, Cache Group) | shared store and engine side, layout per Model (§ 6.6) | works | later: `QWEN-STACK/KV-POLICY` | `docs/PROMPT-CACHE.md` |
 | Cache Block | shared name, contents per Model | KV source rows, 1,638,400 B / 512 positions | QSA K/V and pooled index keys, 5,744,640 B / 512 positions (§ 6.6) | `docs/PROMPT-CACHE.md` |
 | Restore Point | shared rules, contents per Model | ring + odd-R compressor state | Recurrent State, conv states, Engram conv history, index-key tails (§ 6.6) | `docs/PROMPT-CACHE.md` |
-| `fake.*` (15 keys) and new `fake.model` | shared fake, Model from `fake.model` | `fake.model` `deepseek` (default) | `fake.model` `qwen4`: Qwen's specials and end ids, Qwen's KV rules; later: `SEAMS/MODEL-IDENTITY` adds the key, `QWEN-CODEC` the Qwen entry | `docs/engine.md` |
+| `fake.*` (16 keys, with `fake.model`) | shared fake, Model from `fake.model` | `fake.model` `deepseek` (default) | `fake.model` `qwen4`: Qwen's specials and end ids, Qwen's KV rules; later: `QWEN-CODEC` adds the Qwen entry | `docs/engine.md` |
 | Step Thread, Traced Segment, Hook Phase | shared mechanism, segment contents per recipe | works | later: `QWEN-STACK/ASSEMBLY` | `docs/architecture.md` § 11 |
 | KV Group | per-Model: DeepSeek's | works | none (Qwen's QSA layers each keep their own KV) | — |
 | Recurrent State | per-Model: Qwen's | none | later: `QWEN-STACK/GDN` | `docs/architecture.md` § 11 |
@@ -138,37 +138,60 @@ Each seam names its shared part, DeepSeek's and Qwen's parts, the interface betw
 - **Directories:** `include/ttiom/engine/model.hpp`, `src/models/registry.cpp` (shared); `src/models/<model>/model.cpp`.
 
 ```cpp
-namespace ttiom::engine {
+namespace ttiom::engine {  // include/ttiom/engine/model.hpp
+struct ModelLimits {  // a shared key's range under this Model
+    std::int64_t max_context;             // context_length's maximum
+    std::int64_t chunk_granule;           // prefill.chunk_tokens, .shared_chunk_tokens: a multiple of it
+    std::int64_t chunk_granule_above;     // above it, also a multiple of it (0: no such step)
+    std::vector<std::string> host_forms;  // host.form's values; the first is the built-in default
+};
+struct ModelConstants {  // the fixed values: read where no pack is open; each recipe checks its pack against them
+    int layers;       // Backbone layers
+    int experts;      // Routed Experts per layer
+    int k;            // Routed Experts per token
+    int restore_ids;  // the Engram hash history, ModelInfo::restore_ids and restore()'s tail; 0: no Engram
+};
 class Model {  // one per engine process; const after construction, so thread-safe
 public:
     virtual ~Model() = default;
     // Description: what Config and the server need before anything opens.
-    virtual std::string_view id() const = 0;           // "deepseek", "qwen4": key owners, hardware column, fake.model
-    virtual std::string_view served_name() const = 0;  // ready.model
-    virtual const ModelLimits& limits() const = 0;     // the one owner of: context_length max, chunk granule, host.form values
+    virtual std::string_view id() const = 0;             // "deepseek", "qwen4": key owners, hardware.model, fake.model
+    virtual std::string_view served_name() const = 0;    // ready.model
+    virtual std::string_view manifest_name() const = 0;  // manifest.json's "model"
+    virtual const ModelLimits& limits() const = 0;
+    virtual const ModelConstants& constants() const = 0;
     virtual const std::vector<HardwareRow>& hardware_rows() const = 0;
-    virtual ModelFiles files() const = 0;              // the Model Directory's roles, required and optional
-    virtual std::vector<std::string> kv_files(std::string_view host_form) const = 0;  // the roles kv_identity hashes
-    virtual LedgerModel ledger() const = 0;            // the memory ledger's measured constants (§ 6.2)
-    // Factories, in DeviceBackend::open's order (§ 6.2).
-    virtual std::unique_ptr<Codec> open_codec(const ModelDir&) const = 0;
-    virtual std::vector<std::int32_t> end_ids(const Codec&) const = 0;  // the end-token set, primary first (§ 6.7)
-    // Parses the hyperparameters (no device; RecipeShape, MoeShape); LayerStack::open loads it later.
+    // Factories, each added by the SEAMS leaf named, in DeviceBackend::open's order (§ 6.2).
+    virtual ModelFiles files() const = 0;              // MODEL-FILES: the Model Directory's roles
+    virtual std::vector<std::string> kv_files(std::string_view host_form) const = 0;  // MODEL-FILES: kv_identity's
+    virtual LedgerModel ledger() const = 0;            // MODEL-FILES: the memory ledger's measured constants (§ 6.2)
+    virtual std::unique_ptr<Codec> open_codec(const ModelDir&) const = 0;              // END-TOKENS
+    virtual std::vector<std::int32_t> end_ids(const Codec&) const = 0;  // END-TOKENS: primary first (§ 6.7)
+    // LAYER-RECIPE: parses the hyperparameters (no device; RecipeShape, MoeShape); LayerStack::open loads it later.
     virtual std::unique_ptr<dense::LayerRecipe> open_recipe(const ModelDir&, const dense::Config&) const = 0;
-    virtual std::unique_ptr<engram::HashPolicy> engram_policy(const ModelDir&) const = 0;  // nullptr: no Engram
-    // The Prompt Cache's layout and reach rule for this configuration (qwen4.kv_format, the fake's sizes; § 6.6).
+    virtual std::unique_ptr<engram::HashPolicy> engram_policy(const ModelDir&) const = 0;  // ENGRAM-POLICY
+    // KV-POLICY: the Prompt Cache's layout and reach rule for this configuration (qwen4.kv_format, the fake's; § 6.6).
     virtual std::unique_ptr<KvPolicy> kv_policy(const Config&) const = 0;
     virtual std::unique_ptr<KvReachRule> reach_rule(const Config&) const = 0;
 };
-const Model& model_for_manifest(std::string_view manifest_model);  // std::invalid_argument naming it: not a Model
-const Model& model_by_id(std::string_view id);                     // fake.model
+const Model& model_for_manifest(std::string_view name);  // std::invalid_argument naming it and the known ones
+const Model& model_by_id(std::string_view id);           // fake.model; the same
 }  // namespace ttiom::engine
+
+namespace ttiom::models::deepseek {  // src/models/deepseek/model.hpp: for its kv_policy and its recipe's check
+struct KvSources {
+    std::vector<std::pair<int, int>> sources;  // (layer, ratio) in layer order: (2, 2), (8, 2), (14, 2), (20, 1)
+    int ring_layers, ring_positions;           // the window ring: 40 × kv_io::kRingPositions (127)
+};
+class Model final : public engine::Model { /* … */ public: const KvSources& kv_sources() const; };
+const Model& model();
+}  // namespace ttiom::models::deepseek
 ```
 
 Settled:
 
 1. **Where the Model Directory names its Model:** `manifest.json`'s `model` field, which the converter already writes (`docs/formats.md` § Manifest). No new file or key; the converter of each Model writes its manifest name.
-2. **How startup reads it:** `Config::finish` reads the one field from `<model_dir>/manifest.json` (no other file opens, also under `--print-config`), looks it up in the registry and keeps the `Model` for the key checks (§ 6.9) and the hardware row. A missing manifest, a missing field or an unknown name is a config error on `model_dir` (exit 2). `--fake-backend` takes the Model from `fake.model` (`deepseek` by default) and reads no manifest. `ModelDir::open(dir, model.files())` then makes the full checks of today against the Model's file set (§ 6.4).
+2. **How startup reads it:** `Config::finish` reads the one field from `<model_dir>/manifest.json` (no other file opens, also under `--print-config` and `--calibrate-reader`), looks it up in the registry and keeps the `Model` (`Config::model()`) for the key checks (§ 6.9) and the hardware row; `DeviceParams::model` hands it to `DeviceBackend`. Tests give one through `ConfigOptions::model` (no manifest read, `fake.model` ignored). A missing manifest, a missing field or an unknown name is a config error on `model_dir` (exit 2). `--fake-backend` takes the Model from `fake.model` (`deepseek` by default) and reads no manifest. `ModelDir::open(dir, model.files())` then makes the full checks of today against the Model's file set (§ 6.4).
 3. **The factory:** the registry maps the manifest name to the `Model`; `DeviceBackend` and `FakeBackend` take the `Model` and call its factories. The registry is a table of the two Models, the only shared engine code that names them. The served name is the key across the library boundary: the chat library's `format_for` (§ 6.8) and Python's `ttiom.eval.models.model_data` (§ 6.14) each keep their own registry keyed by it, as they link no engine library; a test per Model checks that its `served_name()` is found in both, so a rename fails a test, not a startup.
 4. **`ready` gains `model`**: the served name (`"model": "qwen4-35b-a3b"`). A new event field: no protocol change (`docs/ENGINE-JSONL.md` § Version).
 5. **The server serves under that name:** `model.id` defaults to `""`, meaning `ready.model`; a set `model.id` and `model.aliases` work as today. The chat format is chosen from `ready.model`, never from `model.id` (§ 6.8). Before the first `ready`, Requests park as today; `/v1/models` answers 503 while `model.id` is unset and no `ready` came.
@@ -185,8 +208,8 @@ Docs later: `docs/ENGINE-JSONL.md` (`ready.model`), `docs/engine.md` (`fake.mode
 Settled:
 
 1. **One `DeviceBackend` over per-Model parts, not a Backend per Model.** By the deletion test: of `device_backend.cpp`'s 1,078 lines, the startup order, the reader and Host Form, the Usage Profile, `MoeStep`, the ledger, the Prompt Cache's KV I/O plumbing, counters and perf are the same for both Models; deleting a per-Model Backend would make that complexity reappear in both. What differs is a handful of factory calls, which `engine::Model` answers. Startup becomes: config (with the Model) → `ModelDir::open(dir, model.files())` → `model.open_codec` → `model.open_recipe` (parses the hyperparameters) → Host Form → reader → Usage Profile → memory ledger (`model.ledger()`, the recipe's `MoeShape`) → device → `LayerStack::open(device, dir, config, recipe, moe, engram)` → traces → `ready`.
-2. **`ModelInfo` without DeepSeek fields.** `bos` goes (nothing reads it; Qwen has none); `eos` becomes `end_ids` (§ 6.7); `model` (the served name) and `restore_ids` (the Engram `HashPolicy::history()`, 0 without Engram) are added. `layer_skip_tail` stays: it is a capability ("the backend may skip later layers of a chunk ending T before its target", 0 = never), read by the shared scheduler's `full_from` rule and set by `FakeBackend` too; DeepSeek's recipe sets it from `prefill.layer_skip`, Qwen's is always 0. Rejected: moving the rule into DeepSeek's code, a per-Model scheduler hook for one integer.
-3. **Constants from the Model.** `kLayers` and `kLogitColumns` (`device_backend.cpp`) become `RecipeShape::moe.layers` and `vocab` (§ 6.3); `perf::kLayers` a runtime layer count (§ 6.13); `dense/trace.hpp`'s `kSegments = 2·40 + 1` becomes 2 · layers + 1 from the recipe; `LayerStack::open`'s refusal of anything but 40 layers of 5,120 and its `kMaxContext` 131,072 become the recipe's checks of its parsed hyperparameters, and `context_length`'s check against `ModelLimits::max_context`, its one owner. Each Model constant has one owner: limits in `ModelLimits`, MoE dims in `MoeShape` (which `RecipeShape` holds), the restore ids in the Engram `HashPolicy`.
+2. **`ModelInfo` without DeepSeek fields.** `bos` goes (nothing reads it; Qwen has none); `eos` becomes `end_ids` (§ 6.7); `model` (the served name, added by `SEAMS/MODEL-IDENTITY`) and `restore_ids` (`ModelConstants::restore_ids`, 0 without Engram) are added. `layer_skip_tail` stays: it is a capability ("the backend may skip later layers of a chunk ending T before its target", 0 = never), read by the shared scheduler's `full_from` rule and set by `FakeBackend` too; DeepSeek's recipe sets it from `prefill.layer_skip`, Qwen's is always 0. Rejected: moving the rule into DeepSeek's code, a per-Model scheduler hook for one integer.
+3. **Constants from the Model.** `kLayers` and `kLogitColumns` (`device_backend.cpp`) become `RecipeShape::moe.layers` and `vocab` (§ 6.3); `perf::kLayers` a runtime layer count (§ 6.13); `dense/trace.hpp`'s `kSegments = 2·40 + 1` becomes 2 · layers + 1 from the recipe; `LayerStack::open`'s refusal of anything but 40 layers of 5,120 and its `kMaxContext` 131,072 become the recipe's checks of its parsed hyperparameters, and `context_length`'s check against `ModelLimits::max_context`, its one owner. The fixed values (layers, experts, k, the restore ids) are owned by the Model's description (`ModelConstants`, § 6.1), so the readers that open no pack (`Config::finish`, `FakeBackend`, `kv_policy(config)`) have them; each recipe checks its parsed `ModelArgs` and its Engram `HashPolicy::history()` against them at open, a mismatch being an open error naming the value. Limits are in `ModelLimits`; the MoE dims beyond the fixed values in `MoeShape` (which `RecipeShape` holds).
 4. **Memory ledger constants per Model.** `memory_ledger.cpp`'s measured constants (`kEngramAllowance`, `kFixedBuffers`, `kPrefillPerRow`, `kSweepPerRow`, `kSessionTokenBytes`) become `LedgerModel` fields from `Model::ledger()`; DeepSeek's keep today's values, Qwen's are measured by `QWEN-RUNS/PLACEMENT` (until then, estimates from `docs/architecture.md` § 11.2). The ledger's arithmetic stays shared.
 5. **`kv_identity`** hashes the files `Model::kv_files(host_form)` names: DeepSeek's device pack, coded pack, engram and (IQ2_XS) host pack, as today; Qwen's device pack, the run's Coded Pack and engram.
 
@@ -387,7 +410,7 @@ public:
 }  // namespace ttiom::engine
 ```
 
-`Backend::kv_layout()` becomes `const KvPolicy* kv_policy() const` (nullptr: no KV I/O); `restore(s, R, tail, point)` keeps its shape, `tail` holding `ModelInfo::restore_ids` ids, the Engram `HashPolicy::history()` (DeepSeek 3, Qwen 2; 0 for a Model without Engram), its one owner. `point_reach(s)` stays a Backend virtual, and both shared backends answer it from the `KvReachRule` that `Model::reach_rule(config)` made, which they drive from their calls as `KvReach` is driven today; `DeviceBackend` passes the rule's `source(s, R)` to the Model's `SessionState`, which alone knows what it means, so `KvRingSel` leaves the shared interface. DeepSeek's rule is today's `KvReach`; Qwen's keeps the position (`point_reach` = position, `source` 0). The engine's cut rule becomes: a point target R inside a call cuts the call at R unless `readable(R, R + 1)`, i.e. unless a later call end can still give it. For DeepSeek that is today's rule (odd H and odd Q are cut; marks are cut for the layer skip's target as before); for Qwen every point target is cut. The Chain needs no change: its even-only keys are a storage choice, `Chain::at(r)` hashes any r.
+`Backend::kv_layout()` becomes `const KvPolicy* kv_policy() const` (nullptr: no KV I/O); `restore(s, R, tail, point)` keeps its shape, `tail` holding `ModelInfo::restore_ids` ids, the description's `ModelConstants::restore_ids` (DeepSeek 3, Qwen 2; 0 for a Model without Engram), against which the Engram `HashPolicy::history()` is checked at open. `point_reach(s)` stays a Backend virtual, and both shared backends answer it from the `KvReachRule` that `Model::reach_rule(config)` made, which they drive from their calls as `KvReach` is driven today; `DeviceBackend` passes the rule's `source(s, R)` to the Model's `SessionState`, which alone knows what it means, so `KvRingSel` leaves the shared interface. DeepSeek's rule is today's `KvReach`; Qwen's keeps the position (`point_reach` = position, `source` 0). The engine's cut rule becomes: a point target R inside a call cuts the call at R unless `readable(R, R + 1)`, i.e. unless a later call end can still give it. For DeepSeek that is today's rule (odd H and odd Q are cut; marks are cut for the layer skip's target as before); for Qwen every point target is cut. The Chain needs no change: its even-only keys are a storage choice, `Chain::at(r)` hashes any r.
 
 **Qwen's Cache Block** (512 positions; 10 QSA layers in layer order, per layer K rows, then V rows, then the 128 pooled index keys, each as the device's raw BFP8_b tile rows, whole 32-position tile groups):
 
@@ -484,16 +507,16 @@ Docs later: `docs/SERVER.md` (effort, sampling defaults per Model, client config
 
 ### 6.9 Config keys
 
-- **Shared:** the one key registry (`src/engine/config.cpp`), its sources and precedence, the `config` event, the hardware-defaults mechanism (`src/engine/hardware_defaults.*`).
+- **Shared:** the one key registry (`src/engine/config.cpp`), its sources and precedence, the `config` event, the hardware-defaults mechanism (`include/ttiom/engine/hardware_defaults.hpp`, `src/engine/hardware_defaults.cpp`).
 - **Per-Model:** each key's owner, a shared key's range (`ModelLimits`), the hardware rows (`Model::hardware_rows()`).
 - **Directories:** `src/engine/` (shared); `src/models/<model>/model.cpp` (rows, limits).
 
 Settled:
 
-1. **Ownership:** each `KeyDef` gains an owner: none (shared) or a Model id. A key owned by another Model and set by the file, `--set` or a hardware row is a `ConfigError` naming it and both Models (`prefill.layer_skip: a deepseek key; the Model Directory holds qwen4`), exit 2. Another Model's keys are left out of the `config` event. A shared key's value outside the Model's range is a `ConfigError` too (`host.form: iq2_xs is not a Host Form of qwen4`; `context_length` above `ModelLimits::max_context`; the `moe.skip.*` bounds from `MoeShape`).
-2. **When startup knows the Model:** first thing in `Config::finish`, from `model_dir`'s manifest or `fake.model` (§ 6.1), before the hardware row, Reproducible Mode's forced values and the cross-key checks, so every check sees it. `apply_set` and `load_file` stay Model-free; the ownership check happens in `finish`, where the last `model_dir` is known.
+1. **Ownership:** each `KeyDef` has an owner: none (shared) or a Model id; today only `prefill.layer_skip` is owned (`deepseek`). A key owned by another Model whose source is not `default` (the file, `--set` or a hardware row) is a `ConfigError` naming it and both Models (`prefill.layer_skip: a deepseek key; the Model Directory holds qwen4`; under `--fake-backend` `…; fake.model is qwen4`), exit 2. Other Models' keys keep their defaults in the registry, readable by shared code. Another Model's keys are left out of the `config` event. A shared key's value outside the Model's range is a `ConfigError` too (`host.form: iq2_xs is not a Host Form of qwen4`; `context_length` above `ModelLimits::max_context`; the `moe.skip.*` bounds from `MoeShape`).
+2. **When startup knows the Model:** first thing in `Config::finish`, from `model_dir`'s manifest or `fake.model` (§ 6.1). `finish`'s order: the Model → the built-in `host.form` (the Model's first form) and `context_length` (min(131,072, `max_context`)) → the hardware row from the Model's rows → owner and range checks (`context_length` ≤ `max_context`, the chunk granule, `host.form` in `host_forms`) → Reproducible Mode's forced values → the cross-key checks. So a bad value fails with the key it names, and every check sees the Model. `apply_set` and `load_file` stay Model-free; the ownership check happens in `finish`, where the last `model_dir` is known.
 3. **Names:** existing DeepSeek-only keys keep their names and are documented as DeepSeek's (`prefill.layer_skip`). New keys only one Model uses go under the Model's prefix, the owner-prefix rule of `docs/architecture.md` § 1.1 with the Model as owner: Qwen's `qwen4.kv_format` (`bfp8_b` or `bf16`, default `bfp8_b`) and `qwen4.fp32` (the parts computed in fp32 on the device, a subset of `hc`, `qsa`, `indexer`, `router`, as the Teacher's `--fp32`; default from `007-QWEN4-35B/CEILING`) (`docs/architecture.md` § 11.3).
-4. **Hardware defaults with a Model column:** the row is chosen by (Model, cores, cap); DeepSeek's rows are today's. Qwen starts with one row per measured (cores, cap) holding the built-in values (`host.form` `mxfp4`, chunk 2,048, `sweep_tokens` `"auto"`; no `layer_skip`), replaced by `QWEN-RUNS/BENCH`'s measurements. The `config` event's `hardware` gains `model`.
+4. **Hardware defaults with a Model column:** the row is chosen by (Model, cores, cap) from `Model::hardware_rows()`; DeepSeek's rows are today's, in `src/models/deepseek/model.cpp`. Qwen starts with one row per measured (cores, cap) holding the built-in values (`host.form` `mxfp4`, chunk 2,048, `sweep_tokens` `"auto"`; no `layer_skip`), replaced by `QWEN-RUNS/BENCH`'s measurements. The `config` event's `hardware` gains `model`.
 
 Docs later: `docs/engine.md` (owner column of the key table, the hardware table's Model column, the new keys), `docs/architecture.md` § 10.9.
 
@@ -552,7 +575,7 @@ namespace ttiom::engram {
 class HashPolicy {  // a Model's n-gram hashing; const, thread-safe
 public:
     virtual ~HashPolicy() = default;
-    virtual int history() const = 0;  // ids a Session keeps: DeepSeek 3, Qwen 2; the one owner of ModelInfo::restore_ids
+    virtual int history() const = 0;  // ids a Session keeps: DeepSeek 3, Qwen 2; checked against ModelConstants::restore_ids
     virtual int columns() const = 0;  // rows per token and Engram layer: DeepSeek 24, Qwen 16
     // The row indices of `id` at `layer` (0 .. engram layers − 1) after `previous` (oldest first, history() ids).
     virtual void rows(int layer, std::span<const std::int32_t> previous, std::int32_t id,

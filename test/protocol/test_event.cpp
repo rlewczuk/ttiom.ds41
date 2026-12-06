@@ -422,7 +422,8 @@ TEST_CASE("the Prompt Cache fields and cache_break round-trip strictly") {
              .protocol = 4,
              .sessions = 2,
              .context_length = 4096,
-             .prompt_cache = json{{"ns", "0123456789abcdef0123456789abcdef"}, {"device", {{"sessions", 1}}}}},
+             .prompt_cache = json{{"ns", "0123456789abcdef0123456789abcdef"}, {"device", {{"sessions", 1}}}},
+             .model = "deepseek-v4.1-flash"},
          Stream::err},
         {CacheBreakEvent{
              .t = 3.5,
@@ -531,6 +532,14 @@ TEST_CASE("strict against tolerant for the Prompt Cache fields") {
             R"({"type":"cache_break","kind":"miss","t":1,"id":"r","new":{"segments":[{"index":"0"}]}})",
             "new.segments[0].index");
         CHECK(bad(parse_event(R"({"type":"cache_break","kind":"miss",)" + tail, Mode::strict, Stream::out)) != nullptr);
+    }
+    SUBCASE("ready with and without model") {
+        const std::string head =
+            R"({"type":"ready","t":1,"protocol":5,"startup_ms":1,"kv_mib":0,"cache_slots":0,"vocab":259,"sessions":1,"context_length":4096)";
+        CHECK(as<ReadyEvent>(head + "}", Mode::strict).model == std::nullopt);
+        CHECK(as<ReadyEvent>(head + R"(,"model":"deepseek-v4.1-flash"})", Mode::strict).model == "deepseek-v4.1-flash");
+        CHECK(!json::parse(serialize(ReadyEvent{})).contains("model"));
+        rejected(R"({"type":"ready","model":7})", "model");
     }
     SUBCASE("ready without prompt_cache is the cache off") {
         CHECK(

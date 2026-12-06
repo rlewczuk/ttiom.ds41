@@ -48,13 +48,15 @@ Responder::Responder(
     std::int64_t created_at,
     Dialect dialect,
     NewId new_id,
-    bool compress_reasoning) :
+    bool compress_reasoning,
+    std::function<std::string()> default_model) :
     wire_(wire),
     model_(std::move(model)),
     created_at_(created_at),
     dialect_(dialect),
     new_id_(std::move(new_id)),
     compress_reasoning_(compress_reasoning),
+    default_model_(std::move(default_model)),
     incomplete_details_(nullptr),
     error_(nullptr) {
     id_ = new_id_("resp_");
@@ -79,7 +81,7 @@ ordered_json Responder::response_json() const {
         {"completed_at", integer(completed_at_)},
         {"status", status_},
         {"incomplete_details", incomplete_details_},
-        {"model", model_},
+        {"model", model_.empty() && default_model_ ? default_model_() : model_},
         {"previous_response_id", nullptr},
         {"instructions", string(wire_.instructions)},
         {"output", std::move(output)},

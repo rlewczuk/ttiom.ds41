@@ -129,6 +129,7 @@ SupervisorOptions SupervisorOptions::from(const Config& c) {
     const std::string engine = c.get_string("log.engine");
     o.log_engine = engine == "all" ? EngineLog::all : engine == "off" ? EngineLog::off : EngineLog::warnings;
     o.traffic = c.get_string("log.traffic") == "all";
+    o.ready_model = c.get_string("model.id").empty();
     return o;
 }
 
@@ -156,6 +157,7 @@ struct Child {
     std::optional<p::ConfigEvent> config;
     std::optional<p::ReadyEvent> ready;
     std::optional<std::int64_t> mismatch;  // the protocol of a config or ready that is not ours
+    bool no_model = false;                 // a ready without model while SupervisorOptions::ready_model
     bool desync = false;
     Clock::time_point last_out{}, inflight_since{};
 
@@ -455,6 +457,8 @@ struct Supervisor::Impl {
             } else if (const auto* ready = std::get_if<p::ReadyEvent>(&event)) {
                 if (ready->protocol != p::version) {
                     c.mismatch = ready->protocol;
+                } else if (o.ready_model && !ready->model) {
+                    c.no_model = true;
                 } else {
                     c.ready = *ready;
                 }
@@ -695,7 +699,7 @@ struct Supervisor::Impl {
             std::optional<p::ReadyEvent> ready;
             std::optional<p::ConfigEvent> config;
             std::optional<std::int64_t> mismatch;
-            bool desync = false, stop = false;
+            bool no_model = false, desync = false, stop = false;
             std::size_t in_flight = 0;
             Clock::time_point busy_since;
             {
@@ -703,6 +707,7 @@ struct Supervisor::Impl {
                 ready = c.ready;
                 config = c.config;
                 mismatch = c.mismatch;
+                no_model = c.no_model;
                 desync = c.desync;
                 stop = stopping;
                 in_flight = live.size();
@@ -718,6 +723,12 @@ struct Supervisor::Impl {
                         std::to_string(p::version));
                 kill(SIGTERM);
             }
+            if (no_model && cause_.empty()) {
+                cause_ = "protocol_mismatch";
+                end.persistent = true;
+                fail("engine_protocol_mismatch", "the engine's ready names no model, and model.id is unset");
+                kill(SIGTERM);
+            }
             if (ready && !end.ready && cause_.empty() && !stop) {
                 end.ready = true;
                 end.ready_at = now;
@@ -725,6 +736,7 @@ struct Supervisor::Impl {
                 i.sessions = static_cast<int>(ready->sessions);
                 i.context_length = static_cast<int>(ready->context_length);
                 i.prompt_cache = ready->prompt_cache.has_value();
+                i.model = ready->model;
                 i.step_timeout_ms =
                     config ? p::step_timeout_ms(*config).value_or(default_step_timeout_ms) : default_step_timeout_ms;
                 i.max_line_bytes = config ? p::max_line_bytes(*config).value_or(p::default_max_line_bytes)

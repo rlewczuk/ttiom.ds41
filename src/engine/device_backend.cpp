@@ -40,6 +40,7 @@
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/config.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/engram/engram.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/placement/trace.hpp"
@@ -56,6 +57,7 @@ constexpr std::uint64_t kIq2xsSweepRowScratch = 21'912;
 
 DeviceParams device_params(const Config& c) {
     DeviceParams p;
+    p.model = &c.model();
     p.model_dir = c.get_string("model_dir");
     p.sessions = static_cast<int>(c.get_int("sessions"));
     p.dense.sessions = kv_sets(c);
@@ -775,7 +777,8 @@ private:
                         ? 0
                         : static_cast<std::uint64_t>(p_.dense.sessions - p_.sessions) * stack_->memory().kv_session,
                 .prompt_cache_ssd_dirs =
-                    prompt_cache_host_.bytes == 0 ? std::vector<PromptCacheDir>{} : prompt_cache_dirs_};
+                    prompt_cache_host_.bytes == 0 ? std::vector<PromptCacheDir>{} : prompt_cache_dirs_,
+                .model = std::string(p_.model->served_name())};
         });
     }
 

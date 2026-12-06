@@ -127,6 +127,7 @@ struct ReadyEvent {
     std::int64_t sessions = 0;
     std::int64_t context_length = 0;
     std::optional<json> prompt_cache{};  // absent: the Prompt Cache is off
+    std::optional<std::string> model{};  // the Model's served name; absent when not written
     bool operator==(const ReadyEvent&) const = default;
 };
 struct CacheLoadedEvent {

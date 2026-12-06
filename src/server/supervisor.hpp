@@ -30,7 +30,8 @@ struct EngineInfo {
     int context_length = 0;
     std::int64_t max_line_bytes = 0;
     std::int64_t step_timeout_ms = 0;
-    bool prompt_cache = false;  // ready.prompt_cache is present
+    bool prompt_cache = false;         // ready.prompt_cache is present
+    std::optional<std::string> model;  // ready.model, the Model's served name
 };
 struct EngineEnded {
     bool admitted = false;  // the process ended with no usable final for this id; admitted: it had a progress
@@ -54,6 +55,8 @@ struct SupervisorOptions {                              // from(Config); tests s
     ms drain{1'000}, reset_timeout{300'000};
     EngineLog log_engine = EngineLog::warnings;
     bool traffic = false;  // log.traffic all
+    // model.id unset: the served name is ready.model, so a ready without it fails the start, as a protocol mismatch.
+    bool ready_model = false;
     static SupervisorOptions from(const Config&);
 };
 

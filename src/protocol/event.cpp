@@ -147,6 +147,7 @@ void fields(V& v, ReadyEvent& e) {
     v("sessions", e.sessions);
     v("context_length", e.context_length);
     v("prompt_cache", e.prompt_cache);
+    v("model", e.model);
 }
 
 template <class V>

@@ -42,6 +42,7 @@ struct MemoryLedger;                  // src/engine/memory_ledger.hpp
 enum class CapSource : std::uint8_t;  // src/engine/memory_ledger.hpp
 
 struct DeviceParams {
+    const Model* model = nullptr;  // the Config's Model; non-null after device_params
     std::filesystem::path model_dir;
     int sessions = 1;              // the sessions key: Requests run at once
     dense::Config dense;           // sessions: the KV sets (kv_sets); context_length (per set), prefill.chunk_tokens

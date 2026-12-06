@@ -30,7 +30,7 @@ private:
 };
 
 // Event names: default, hardware, file, set, reproducible. hardware: the hardware-defaults table's row
-// (src/engine/hardware_defaults.hpp), which replaces only a built-in default.
+// (ttiom/engine/hardware_defaults.hpp), which replaces only a built-in default.
 enum class Source : std::uint8_t { default_value, hardware, file, set, reproducible };
 
 struct MemoryLimits {
@@ -39,7 +39,8 @@ struct MemoryLimits {
 };
 MemoryLimits read_memory_limits();  // getrlimit, /proc/meminfo; std::runtime_error on failure
 
-struct HardwareRow;  // src/engine/hardware_defaults.hpp
+struct HardwareRow;  // ttiom/engine/hardware_defaults.hpp
+class Model;         // ttiom/engine/model.hpp
 
 struct CpuTopology {
     std::vector<std::vector<int>> cores;  // each core's logical CPUs ascending; cores by first CPU
@@ -62,7 +63,8 @@ struct ConfigOptions {
     std::optional<CpuTopology> topology;        // unset: read_cpu_topology()
     std::optional<std::string> model_dir_env;   // unset: getenv("TTIOM_MODEL_DIR")
     std::optional<MemoryLimits> memory_limits;  // memory.cap_mib "auto"'s inputs; unset: read_memory_limits()
-    const std::vector<HardwareRow>* hardware_rows = nullptr;  // unset: hardware_rows(), the measured table
+    const std::vector<HardwareRow>* hardware_rows = nullptr;  // unset: the Model's rows, the measured table
+    const Model* model = nullptr;  // set: this Model, no manifest read, fake.model ignored (tests)
 };
 
 // The registry of every engine config key: type, default, range, value and where the value came from.
@@ -76,7 +78,11 @@ public:
     void load_file(const std::filesystem::path&);        // source file
     void apply_set(std::string_view key_equals_value);   // "KEY=VALUE" split at the first '='; source set
     void apply_model_dir(const std::filesystem::path&);  // model_dir, source set
-    void finish();  // the hardware row's values, Reproducible Mode's forced values, then the cross-key checks
+    // The Model (model_dir's manifest.json, or fake.model), the hardware row's values, the owner and range checks,
+    // Reproducible Mode's forced values, then the cross-key checks.
+    void finish();
+
+    const Model& model() const;  // after finish()
 
     bool fake() const { return fake_; }
     bool get_bool(std::string_view key) const;
@@ -112,13 +118,16 @@ private:
     void apply_file_object(const nlohmann::json& object, const std::string& prefix);
     bool is_prefix(const std::string& path) const;
 
+    void resolve_model();
+    void check_model_keys() const;
     void apply_hardware_row();
 
     bool fake_;
     int cores_;  // the topology's cores: the hardware key's
     std::optional<MemoryLimits> memory_limits_;
-    const std::vector<HardwareRow>* hardware_rows_;
-    nlohmann::json hardware_;  // the config event's hardware {cores, cap (MiB), row}
+    const std::vector<HardwareRow>* hardware_rows_;  // ConfigOptions::hardware_rows: nullptr for the Model's
+    const Model* model_;                             // ConfigOptions::model until finish(), then the Model
+    nlohmann::json hardware_;                        // the config event's hardware {cores, cap (MiB), model, row}
     State state_ = State::open;
     std::map<std::string, Entry, std::less<>> entries_;
     placement::Config placement_;

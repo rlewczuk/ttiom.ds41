@@ -150,6 +150,9 @@ struct Prepared {
     // A bound Request's chat as rendered, for the render check's next-shaped render (nullptr: unbound, or an open
     // assistant prefix, which no check follows).
     std::shared_ptr<const chat::Chat> chat;
+    // The Request's model, unchecked because the served names were unknown (model.id unset, no ready yet): generate
+    // has the Scheduler check it at arrival (SubmitOptions::model), count after the count's answer.
+    std::optional<std::string> check_model;
 };
 struct Outcome {
     std::optional<Finish> finish;
@@ -171,6 +174,7 @@ public:
     Generation(const Config&, Scheduler&, Log&);
 
     std::variant<Prepared, ApiError> prepare(const Request&) const;             // pure: the test seam
+    std::optional<std::vector<std::string>> served_names() const;               // Scheduler::served_names
     Outcome generate(const Request&, Sink&, DisconnectSignal*, AccessRecord*);  // blocks until finish or error
     std::variant<Counted, ApiError> count(const Request&, DisconnectSignal*);   // prompt and cached tokens
 

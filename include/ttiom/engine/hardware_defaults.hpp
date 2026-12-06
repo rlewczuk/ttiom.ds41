@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The hardware-defaults table (docs/engine.md § Hardware defaults, 005-SSD-STREAMING/FINAL-BENCH): one row per
-// measured (cores, cap), each holding the default Host Form and, per Host Form, the values selected for it. A row's
-// values replace only built-in defaults (Config::finish).
+// The hardware-defaults table (docs/engine.md § Hardware defaults): one row per measured (cores, cap) of a Model
+// (engine::Model::hardware_rows), each holding the default Host Form and, per Host Form, the values selected for it. A
+// row's values replace only built-in defaults (Config::finish).
 
 #pragma once
 
@@ -26,9 +26,6 @@ struct HardwareRow {
     std::string form;       // the default host.form
     std::vector<HardwareForm> forms;
 };
-
-// The measured table, compiled in.
-const std::vector<HardwareRow>& hardware_rows();
 
 // The row of (cores, cap_mib): the largest core count of `rows` ≤ cores (below every row's: the smallest), then
 // among its rows the largest cap ≤ cap_mib (below every row's: the smallest). nullptr when `rows` is empty.

@@ -20,7 +20,7 @@
 #include <thread>
 #include <vector>
 
-#include "engine/hardware_defaults.hpp"
+#include "ttiom/engine/hardware_defaults.hpp"
 #include "dense/kv_io.hpp"
 #include "dense/layer_table.hpp"
 #include "dense/model_args.hpp"
@@ -31,6 +31,7 @@
 #include "moe/adapters.hpp"
 #include "ttiom/cache/expert_cache.hpp"
 #include "ttiom/engine/config.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/device_backend.hpp"
 #include "ttiom/host/thread_pool.hpp"
@@ -71,6 +72,7 @@ Config with_sets(std::initializer_list<const char*> sets) {
     ConfigOptions o;
     o.topology = smt16();
     o.model_dir_env = "/env/model";
+    o.model = &ttiom::engine::model_by_id("deepseek");  // model_dir is a placeholder: no manifest to read
     o.hardware_rows = &no_rows;
     Config c(o);
     for (const char* s : sets) {

@@ -878,7 +878,7 @@ The result is 123,008 B. Layer 0 starts with the counts 44,694, 21,957, 108,759 
 
 ## Manifest
 
-`manifest.json` lists every Model Directory file except itself, `usage-profile.learned` (and its `.tmp`) and the `.ttiom-` files. Example; the checksums and the creation time are made-up values of the right form:
+`manifest.json` lists every Model Directory file except itself, `usage-profile.learned` (and its `.tmp`) and the `.ttiom-` files. Its `model` names the Model the directory holds (DeepSeek's `DeepSeek-V4.1-Flash-1017`); the engine reads it first at startup, to choose the Model (`docs/MODELS.md` § 6.1), and an unknown name is `bad_config` on `model_dir`. Example; the checksums and the creation time are made-up values of the right form:
 
 ```json
 {

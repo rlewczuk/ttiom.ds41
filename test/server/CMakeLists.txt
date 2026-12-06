@@ -56,6 +56,7 @@ add_executable(test_server
         test_http_writers.cpp
         test_json_schema_check.cpp
         test_log.cpp
+        test_model_identity_e2e.cpp
         test_run.cpp
         test_scheduler.cpp
         test_tls.cpp
@@ -111,6 +112,7 @@ ttiom_add_test(NAME host_server_render_check COMMAND test_server --test-suite=re
 ttiom_add_test(NAME host_server_cache COMMAND test_server --test-suite=cache_identity,cache_e2e LABEL host)
 ttiom_add_test(NAME host_server_cache_api COMMAND test_server --test-suite=cache_api LABEL host)
 ttiom_add_test(NAME host_server_cache_api_e2e COMMAND test_server --test-suite=cache_api_e2e LABEL host)
+ttiom_add_test(NAME host_server_model_identity_e2e COMMAND test_server --test-suite=model_identity_e2e LABEL host)
 ttiom_add_test(NAME host_server_constrained_e2e COMMAND test_server --test-suite=constrained_e2e,json_schema_check
         LABEL host)
 # Their timing bounds go through slack(), which sanitizer builds (TTIOM_TEST_TIMEOUT_FACTOR 3) must widen too.
@@ -118,7 +120,7 @@ set_property(TEST host_server_supervisor host_server_scheduler host_server_run h
         host_server_chat_completions host_server_chat_completions_e2e host_server_responses host_server_responses_e2e
         host_server_responses_compact host_server_constrained_e2e host_server_cache host_server_cache_break
         host_server_cache_break_e2e host_server_cache_api host_server_cache_api_e2e host_server_render_check
-        APPEND PROPERTY ENVIRONMENT
+        host_server_model_identity_e2e APPEND PROPERTY ENVIRONMENT
         "TTIOM_TEST_TIMEOUT_FACTOR=${TTIOM_TEST_TIMEOUT_FACTOR}")
 
 # The Open Responses compliance suite (003-SERVER/COMPACT): its 9 host tests against ttiom-server on the fake engine,

@@ -815,7 +815,7 @@ TEST_SUITE("chat_completions") {
     // ---- Models ----
 
     TEST_CASE("models: list, get by id, alias and alias with a slash, 404, 401") {
-        InProcess s({R"(model.aliases=["short","org/long-name"])"}, {});
+        InProcess s({"model.id=" + model_id, R"(model.aliases=["short","org/long-name"])"}, {});
         const auto list = roundtrip(s.port(), "GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n");
         REQUIRE(list.status == 200);
         const json l = json::parse(list.body);
@@ -847,7 +847,7 @@ TEST_SUITE("chat_completions") {
         const auto nf = roundtrip(s.port(), "GET /v1/models/gpt-4o HTTP/1.1\r\nHost: x\r\n\r\n");
         check_error(nf, 404, "invalid_request_error", "model_not_found", "model");
 
-        InProcess a({"auth.keys=[\"k1\"]"}, {});
+        InProcess a({"model.id=" + model_id, "auth.keys=[\"k1\"]"}, {});
         for (const char* path : {"/v1/models", "/v1/models/deepseek-v4.1-flash"}) {
             CAPTURE(path);
             const auto wrong = roundtrip(
@@ -1196,7 +1196,7 @@ TEST_SUITE("chat_completions_e2e") {
 
     TEST_CASE("errors before headers: 401, 429, 503 queue.timeout_s, process end without final") {
         {
-            InProcess a({"auth.keys=[\"k1\"]"}, {});
+            InProcess a({"model.id=" + model_id, "auth.keys=[\"k1\"]"}, {});
             check_error(
                 post_chat(a.port(), chat("x"), "Authorization: Bearer nope\r\n"),
                 401,
