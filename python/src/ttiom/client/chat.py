@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A chat on the engine: python -m ttiom.client.chat [--fake] [--thinking [--effort N]] [--system TEXT] ...
+"""A chat on the engine: python -m ttiom.client.chat [--fake] [--thinking [--effort E]] [--system TEXT] ...
 
-Each turn renders the history with DeepSeek's encode_messages, sends it as text and streams the reply. A reply is kept
-only when it ended with stop and parses; otherwise its turn is dropped. Ctrl-C while a reply streams cancels it; EOF,
-or Ctrl-C at the prompt, ends the session."""
+Each turn renders the history with the chat encoder of the engine's Model (ttiom.models, by ready.model), sends it
+and streams the reply. A reply is kept only when it ended with stop and parses; otherwise its turn is dropped. Ctrl-C
+while a reply streams cancels it; EOF, or Ctrl-C at the prompt, ends the session."""
 
 import argparse
 import sys
@@ -11,21 +11,22 @@ from collections.abc import Iterable
 from typing import TextIO
 
 from ttiom.client import Engine, EngineError, RequestError
-from ttiom.client.encoding import encode_messages, eos_token, parse_message_from_completion_text
+from ttiom.models import model_data
 
 __all__ = ["main", "run_session"]
 
-EFFORT_NAMES = ("low", "high", "max")  # the encoding's names; otherwise an integer 1-100
 
-
-def _stream(generation, out: TextIO) -> tuple[str, bool]:
-    """Writes every piece as it arrives, without the EOS, then a newline. Returns the whole text and whether a
-    KeyboardInterrupt cancelled the reply (the rest is then drained unprinted; a second one propagates)."""
+def _stream(generation, out: TextIO, ends: tuple[str, ...]) -> bool:
+    """Writes every piece as it arrives, without an end token, then a newline. Returns whether a KeyboardInterrupt
+    cancelled the reply (the rest is then drained unprinted; a second one propagates)."""
     cancelled = False
     try:
         for token in generation:
-            # The EOS piece may begin with the U+FFFD of bytes left incomplete before it (ByteCodec's flush).
-            out.write(token.text.removesuffix(eos_token))
+            # The end piece may begin with the U+FFFD of bytes left incomplete before it (ByteCodec's flush).
+            text = token.text
+            for end in ends:
+                text = text.removesuffix(end)
+            out.write(text)
             out.flush()
     except KeyboardInterrupt:
         cancelled = True
@@ -34,7 +35,7 @@ def _stream(generation, out: TextIO) -> tuple[str, bool]:
             pass
     out.write("\n")
     out.flush()
-    return "".join(t.text for t in generation.tokens), cancelled
+    return cancelled
 
 
 def run_session(
@@ -51,28 +52,28 @@ def run_session(
 ) -> list[dict]:
     """One user turn per line (blank lines skipped); returns the history. Raises EngineError."""
     err = sys.stderr if err is None else err
-    mode = "thinking" if thinking else "chat"
+    encoder = model_data(engine.ready_event["model"]).encoder()
     history = [] if system is None else [{"role": "system", "content": system}]
     for line in lines:
         line = line.rstrip("\r\n")
         if not line.strip():
             continue
         history.append({"role": "user", "content": line})
-        prompt = encode_messages(history, thinking_mode=mode, reasoning_effort=effort)
+        prompt = encoder.prompt(history, thinking=thinking, effort=effort)
         try:
-            generation = engine.generate(prompt, temperature=temperature, max_tokens=max_tokens)
-            text, cancelled = _stream(generation, out)
+            generation = engine.generate(**prompt, temperature=temperature, max_tokens=max_tokens)
+            cancelled = _stream(generation, out, encoder.ends)
         except RequestError as e:
             history.pop()
             print(e.final.get("error", {}).get("message", str(e)), file=err, flush=True)
             continue
         reason = "cancel" if cancelled else generation.final.get("finish_reason")
         if reason == "stop":
-            try:
-                history.append(parse_message_from_completion_text(text, mode))
+            reply = encoder.parse(generation.tokens, thinking=thinking)
+            if reply is not None:
+                history.append(reply)
                 continue
-            except (AssertionError, ValueError) as e:  # the parser's asserts, and its tool-call parsing
-                reason = f"parse: {e}"
+            reason = "parse"
         history.pop()
         print(f"[reply not kept: {reason}]", file=err, flush=True)
     return history
@@ -100,7 +101,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--engine", help="the engine binary (default: build/ttiom)")
     parser.add_argument("--fake", action="store_true", help="run the engine with --fake-backend (no device)")
     parser.add_argument("--thinking", action="store_true", help="thinking mode (default: chat)")
-    parser.add_argument("--effort", help="reasoning effort, 1-100 or low, high, max (with --thinking)")
+    parser.add_argument("--effort", help="reasoning effort, in the Model's own names (with --thinking)")
     parser.add_argument("--system", help="a system message first")
     parser.add_argument("--temperature", type=float)
     parser.add_argument("--max-tokens", type=_positive_int)
@@ -108,31 +109,28 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _effort(parser: argparse.ArgumentParser, args) -> int | str | None:
-    if args.effort is None:
-        return None
-    if not args.thinking:
-        parser.error("--effort needs --thinking")
-    if args.effort in EFFORT_NAMES:
-        return args.effort
-    try:
-        effort = int(args.effort)
-    except ValueError:
-        effort = 0
-    if not 1 <= effort <= 100:
-        parser.error(f"--effort {args.effort}: an integer 1-100 or one of {', '.join(EFFORT_NAMES)}")
-    return effort
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    effort = _effort(parser, args)
+    if args.effort is not None and not args.thinking:
+        parser.error("--effort needs --thinking")
     if any("=" not in s for s in args.set):
         parser.error("--set takes K=V")
     engine = Engine(args.model_dir, engine=args.engine, sets=args.set, fake=args.fake)
     try:
-        engine.wait_ready()
+        ready = engine.wait_ready()
+        try:
+            encoder = model_data(ready["model"]).encoder()
+        except KeyError as e:
+            print(e.args[0], file=sys.stderr)
+            engine.close(timeout=0)
+            return 1
+        if args.effort is not None:
+            try:
+                encoder.prompt([{"role": "user", "content": ""}], thinking=True, effort=args.effort)
+            except ValueError as e:
+                engine.close(timeout=0)
+                parser.error(f"--effort {args.effort}: {e}")
         if sys.stdin.isatty():
             import readline  # noqa: F401 -- line editing for input()
 
@@ -145,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
                 lines,
                 sys.stdout,
                 thinking=args.thinking,
-                effort=effort,
+                effort=args.effort,
                 system=args.system,
                 temperature=args.temperature,
                 max_tokens=args.max_tokens,

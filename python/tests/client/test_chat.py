@@ -75,6 +75,8 @@ def test_two_turns_keep_parsed_replies(engine, sent):  # AC 3 a-b
 class OneReply:
     """An engine whose generate yields these pieces, then a final with finish_reason stop."""
 
+    ready_event = {"model": "deepseek-v4.1-flash"}
+
     def __init__(self, pieces):
         self.pieces = pieces
         self.tokens = []
@@ -162,9 +164,10 @@ def test_request_error_is_reported_and_the_session_goes_on(engine, sent):
 
 
 @pytest.mark.parametrize("argv", [["--fake", "--effort", "50"], ["--fake", "--thinking", "--effort", "0"]])
-def test_bad_effort_is_a_usage_error(argv, capsys):  # AC 4: before any engine starts
+def test_bad_effort_is_a_usage_error(argv, capsys, engine_bin):  # AC 4: without --thinking before the engine starts;
+    # a value the Model refuses once it is ready
     with pytest.raises(SystemExit) as exit_:
-        main(argv)
+        main([*argv, "--engine", str(engine_bin)])
     assert exit_.value.code == 2
     assert "--effort" in capsys.readouterr().err
 
