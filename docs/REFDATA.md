@@ -113,7 +113,7 @@ flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600
   - Weight classes (by owning module and attribute): `expert_gate`, `expert_up`, `expert_down` (the fused `gate_up_proj`'s first and second half of rows quantized separately), `shared_gate`, `shared_up`, `shared_down`, `router`, `shared_expert_gate`, `hc_mix_down`, `hc_mix_up`, `hc_block_inject`, `gdn_qkv`, `gdn_z`, `gdn_a`, `gdn_b`, `gdn_out`, `qsa_q`, `qsa_k`, `qsa_v`, `qsa_o`, `indexer_qk`, `engram_key`, `engram_value`, `lm_head`, `embed`. Never quantized: norms, `conv1d`, `A_log`, `dt_bias`, buffers. Activation classes: `kv` (QSA K after norm and RoPE, and V, as the cache stores them, so every read, also of the same chunk, sees the stored form), `index_keys` (pooled indexer keys, as cached), `engram` (the n-gram table's gathered rows, equal to quantizing the table).
   - Aliases: `experts` (expert_*), `shared` (shared_gate/up/down), `engram_proj` (engram_key, engram_value), `dense` (`qsa_*`, `indexer_qk`, `gdn_qkv`, `gdn_z`, `gdn_out`, `shared`, `hc_mix_down`, `hc_mix_up`, `engram_proj`, `lm_head`).
   - Weight classes are one weight transform, composed with the caller's: Routed Experts are quantized on the GPU from the pristine bf16 copy at every stream-in, so a new spec needs no reload; every tensor is quantized in dim-0 slices of ≤ 32 M elements, which bounds the GPU temporaries. A tensor changed by both the spec and the caller's transform raises: a resident one at `configure` (rolled back), a Routed Expert at its first stream-in.
-- Python API (`ttiom_qwen4_teacher`): `Teacher.load(checkpoint, device)`; `configure(precision=Precision(...), qsa=, transform=, transform_label=, quant=)` (the weight transform `(name, pristine bf16 on the device) -> values or None`, called at `configure` for resident tensors and at every stream-in for Routed Experts); `forward(ids, chunk)`; `rows(segments, chunk, last)`; `write(out, ids_file, rows)`; `model` for forward hooks (our cast hooks come first, so a hook on a part module sees its inputs in the part's dtype).
+- Python API (`ttiom_qwen4_teacher`): `Teacher.load(checkpoint, device)`; `configure(precision=Precision(...), qsa=, transform=, transform_label=, quant=)` (the weight transform `(name, pristine bf16 on the device) -> values or None`, called at `configure` for resident tensors and at every stream-in for Routed Experts); `forward(ids, chunk)`; `calls(ids, ends, cache=None)` (`(start, end, hidden, cache)` per call: the calls ending at `ends` on one cache, a given cache continued at the positions it holds; `forward` is `calls` with uniform ends); `rows(segments, chunk, last)`; `write(out, ids_file, rows)`; `model` for forward hooks (our cast hooks come first, so a hook on a part module sees its inputs in the part's dtype).
 - Tests (`Q` is the prefix; the default ones run a tiny random checkpoint on the CPU in ~3 s and are not in the Quickcheck):
   `set -a; . .cswd/machine.env; set +a; Q="env TTIOM_QWEN4_TEACHER_TREE=$PWD UV_PROJECT_ENVIRONMENT=$PWD/.cswd/venv/qwen4-teacher HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True uv run --project tools/qwen4-teacher --locked"; $Q python -m pytest tools/qwen4-teacher/tests`
   `flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 $Q python -m pytest -m model tools/qwen4-teacher/tests/test_model.py -v -s` (one in-process load; single cases by node ID, still with `-m model`)
@@ -162,6 +162,48 @@ flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600
 - `ttiom-eval quality` (QWEN-RUNS) reads them through `--ids` and `--teacher`: `data/teacher/qwen4.ids.json` with `set/teacher.tsv`; `long/long.ids.json` with `long/teacher.tsv`, scoring the last 2,048 positions.
 - Measured (2026-12-06, fp32, chunk 2,048, quiet machine): set 2 min 12 s wall (load 100 s, rows 21 s), peak host 103.0 GiB; long 16 min 43 s wall (load 99 s, rows 890 s), peak host 105.1 GiB, GPU 27.5 GiB, `teacher.tsv` 273 MB. Teacher ppl / top-1: code 1.95 / 85.5 %, docs 8.90 / 51.2 %, english 5.41 / 56.2 %, multilingual 3.03 / 76.3 %, agent 35.5 / 56.3 %; long sample, last 2,048 positions 2.65 / 69.9 %, whole 126 / 46.3 % (reasoning 2.64, tool calls 1.13, but system, user and tool-result text in the hundreds to thousands: the Teacher degrades on chat-template prose from the first tokens on, with HF's dense attention too).
 - Tests: `python/tests/quality/test_qwen4_data.py` (the manifest; the built files where present), `python/tests/qwen4/test_shipped.py` (opt-in `model`: the shipped transformers tokenizer gives the same ids).
+
+### Qwen golden data
+
+`$TTIOM_DATA_DIR/refdata-qwen4/` holds the fp32 Teacher's values per layer and per op for small prompts, taken through forward hooks and pre-hooks on HF's modules (`ttiom_qwen4_teacher.golden`): QWEN-STACK's stage and layer tests compare the device against them. Like `refdata/`, it is written once and read-only, and once the RTX 5090 is gone it cannot be rewritten.
+
+```sh
+systemd-run --user --scope --quiet --slice=ttiom-jobs.slice -p MemoryMax=150G -- \
+    flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 \
+    scripts/qwen4-teacher golden model --ceiling SPEC [--sets s1,l1] [--force] [--root DIR] [--checkpoint DIR]
+scripts/qwen4-teacher golden verify [--root DIR]               # SHA256SUMS and read-only modes; prints the count
+```
+
+- `--ceiling SPEC` (required) is CEILING's precision as the `precision` string (`bf16`, `bf16+fp32:hc,qsa,indexer,router`), parsed by `Precision.parse`; a malformed or fp32 SPEC, or an unknown set, is a usage error (exit 2). Each set written records it as `ceiling`.
+- Before the model loads: on the default root, uncommitted changes (untracked files too) under `tools/qwen4-teacher/` or `python/src/ttiom/` exit 1 naming them; the plans are resolved against the checkpoint's `config.json` (vocabulary, eos position, layer kinds, calls; a mismatch exits 1 naming the field); existing sets are skipped (`--force` replaces one, the old set staying until the new one is complete); a set whose estimate exceeds its budget exits 1 with nothing written.
+- The Teacher runs `configure()`d: fp32, sparse QSA, no quant or transform. Memory slice first, then the `ram` and `gpu` locks; never beside builds or other full-model jobs.
+
+```
+refdata-qwen4/
+  SHA256SUMS            every file but itself
+  model/<set>/          manifest.json, ids.json, prefill/L{ll}.safetensors, prefill/top.safetensors,
+                        decode/{kk}/L{ll}.safetensors, decode/{kk}/top.safetensors
+```
+
+- Files follow § Model sets › Layout: B dropped, one row per position from `first_pos` (`first_pos.<point>` where a point starts later), `ids.json` `{"prompt", "decode"}` with `n_decode` + 1 greedy ids (lowest id on ties). Metadata: `fixture` (`model/<set>`), `prompt`, `phase`, `step` (empty in the prefill), `start_pos`, `first_pos`, `layer` (`0`… or `top`), `precision` = `fp32`, `commit`, `source` = `teacher`. Tensors are fp32 in HF's layout (heads and dims as HF's modules hold them); `router.picks`, `engram.ids`, `ids` and `argmax` are I64.
+- `manifest.json`: `set`; `prompt` (`name`, `n_tokens`, `n_decode`, `sources`: the ids files with their sha256 and slices); `calls` (the prefill calls); `plan` (the rules); `select` (`{"prefill" | "decode": {"L00" … | "top": {point: first_pos}}}`, `decode` being step 0's; step k holds the same points from n + k); `points`; `logits_rows` (half-open, absolute positions); `budget`, `estimate_bytes` (from the points' shapes, equal to the tensor bytes written), `bytes`; `ceiling`; the run: `wall_seconds`, `peak_gpu_bytes`, `peak_host_bytes`, `load`, `argv`, and the Teacher's `tool`, `checkpoint`, `precision`, `qsa`, `versions` (with `ttiom_commit`).
+
+| Set | Prompt ids | Calls | Decode | Points | Budget |
+|---|---|---|---|---|---|
+| `s1` | 96: `qwen4.ids.json` `agent`[:63], 248044 (HF's eos, the Engram's cut, at 63), `code`[:32] | [0, 64), [64, 96) | 8 | `core` at every layer, `kv` at the QSA layers, top every row | 1.5 GB (estimate 0.75 GB) |
+| `l1` | 2,560: `long.ids.json` `long`[:2560] | [0, 2048), [2048, 2496), [2496, 2560) | 8 | `kv` at the QSA layers every row; `core` at the QSA layers from 2,048, at the GDN layers from 2,496; `ids` every row; `embed`, `final.x`, `logits`, `argmax` from 2,496 | 2.5 GB (estimate 1.28 GB) |
+| `tiny` | 48 ids of the tiny test checkpoint, `torch.randint(0, 290, seed 0)` with its eos 300 at 14 | [0, 16), [16, 48) | 3 | as `s1` | 2 MiB |
+
+The decode steps are 1-position calls on the same cache, each fed the previous argmax (HF runs GDN's recurrent rule there, as the device's decode). Points (T rows; per-row shapes in the real dims; `in`/`out` and the other stream points are hc_count × hidden = 8,192 wide):
+
+| Tier | Points (shape; site) |
+|---|---|
+| `core` | `in`, `out` [T, 8192] (decoder layer input, before the Engram at layer 1, and output); `attn.x` [T, 2048], `attn.post` [T, 4] (`attn_hyper_connection` outputs 0 and 2); `attn.y` [T, 2048] (mixer output); `mid` [T, 8192] (`mlp_hyper_connection` input); `ffn.x`, `ffn.post` (`mlp_hyper_connection` outputs 0 and 2); `router.logits` [T, 256], `router.weights` [T, 8], `router.picks` [T, 8] (`mlp.gate` outputs 0, 1, 2); `shared.out` [T, 2048] (`shared_expert`); `shared.gate` [T, 1] (`shared_expert_gate`, before sigmoid); `routed.out` [T, 2048] (`mlp.experts`); `ffn.y` [T, 2048] (`mlp` output) |
+| `core`, Engram layer 1 | `engram.ids` [T, 16] (`ngram_embedding` input); `engram.rows` [T, 2048] (`ple_embedding` output); `engram.key`, `engram.query` [T, 8192] (`norm_key`, `norm_query` outputs); `engram.value` [T, 2048] (`value_proj`); `engram.gated` [T, 8192] (`norm_conv` input); `engram.conv_in` [T, 8192] (`norm_conv` output); `engram.out` [T, 8192] (`ple` output) |
+| `kv` | `qsa.k`, `qsa.v` [T, 2, 256]: the QSA layer's cache after each call, rows [start, end), after norm and RoPE (as cached) |
+| top | `ids` [T] (what the model was fed); `embed` [T, 2048] (`embed_tokens`); `final.x` [T, 2048] (`hyper_connection_mixer` output, the head's input); `logits` [T, 248320] (`lm_head` on ≤ 1,024-row slices from each call's start, as the Teacher's rows); `argmax` [T] (the lowest id among the maxima) |
+
+- Tests: `tools/qwen4-teacher/tests/test_golden.py` (the tiny set through `golden model` on the CPU; `s1`/`l1` resolved against the real `config.json` and ids files, skipped without them).
 
 ## Kernel sets
 

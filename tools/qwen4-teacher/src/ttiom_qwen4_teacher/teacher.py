@@ -263,16 +263,40 @@ class Teacher:
         between the chunks."""
         if chunk < 1:
             raise ValueError(f"chunk {chunk}: need >= 1")
-        x = torch.as_tensor(list(ids), dtype=torch.long, device=self.device).view(1, -1)
+        n = len(ids)
+        if n == 0:
+            return
+        for start, _, hidden, _ in self.calls(ids, [*range(chunk, n, chunk), n]):
+            yield start, hidden
+
+    def _new_cache(self):
+        """A fresh cache: QuantCache when the quant spec stores K/V or the index keys rounded."""
         q = self.quant or {}
         if q.get("kv", "bf16") != "bf16" or q.get("index_keys", "bf16") != "bf16":
-            cache = _quant.QuantCache(self.model.config, kv=q["kv"], index_keys=q["index_keys"])
+            return _quant.QuantCache(self.model.config, kv=q["kv"], index_keys=q["index_keys"])
+        return DynamicCache(config=self.model.config)
+
+    def calls(
+        self, ids: Sequence[int], ends: Sequence[int], cache=None
+    ) -> Iterator[tuple[int, int, torch.Tensor, object]]:
+        """(start, end, final hidden states [end - start, hidden] in the stream's dtype, cache) per call: the calls
+        [0, ends[0]), [ends[0], ends[1]), ... of `ids` on one cache. `ends` strictly increase and the last is
+        len(ids). `cache` None is a fresh cache; a given cache is continued, positions offset by what it holds."""
+        n = len(ids)
+        ends = list(ends)
+        if not ends or ends[0] < 1 or ends[-1] != n or any(b <= a for a, b in zip(ends, ends[1:], strict=False)):
+            raise ValueError(f"ends {ends}: need strictly increasing positive ends, the last = len(ids) = {n}")
+        x = torch.as_tensor(list(ids), dtype=torch.long, device=self.device).view(1, -1)
+        if cache is None:
+            cache, offset = self._new_cache(), 0
         else:
-            cache = DynamicCache(config=self.model.config)
-        for s in range(0, x.size(1), chunk):
+            offset = int(cache.get_seq_length())  # HF's own positions come from it
+        s = 0
+        for e in ends:
             with torch.no_grad():
-                out = self.model.model(input_ids=x[:, s : s + chunk], cache=cache, use_cache=True)
-            yield s, out.last_hidden_state[0]
+                out = self.model.model(input_ids=x[:, s:e], cache=cache, use_cache=True)
+            yield offset + s, offset + e, out.last_hidden_state[0], cache
+            s = e
 
     def logits(self, hidden: torch.Tensor) -> torch.Tensor:
         """lm_head on ≤ HEAD_ROWS rows, in head's dtype."""
@@ -318,17 +342,21 @@ class Teacher:
         self.run = Run(chunk, last, round(used.wall_s, 1), peak_gpu, used.peak_host_bytes)
         return out
 
+    def checkpoint_info(self) -> dict:
+        """The manifests' checkpoint block: its directory and the sha256 of its config and index."""
+        index = self.checkpoint / "model.safetensors.index.json"
+        return {
+            "dir": str(self.checkpoint),
+            "config_sha256": _manifest.sha256(self.checkpoint / "config.json"),
+            "index_sha256": _manifest.sha256(index) if index.exists() else None,
+        }
+
     def manifest(self, ids_file: Path) -> dict:
         if self.run is None:
             raise ValueError("no rows run to write")
-        index = self.checkpoint / "model.safetensors.index.json"
         return {
             "tool": TOOL,
-            "checkpoint": {
-                "dir": str(self.checkpoint),
-                "config_sha256": _manifest.sha256(self.checkpoint / "config.json"),
-                "index_sha256": _manifest.sha256(index) if index.exists() else None,
-            },
+            "checkpoint": self.checkpoint_info(),
             "ids_sha256": _manifest.sha256(ids_file),
             "precision": str(self.precision),
             "qsa": self.qsa,

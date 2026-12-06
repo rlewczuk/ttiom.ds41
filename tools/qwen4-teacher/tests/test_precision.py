@@ -57,6 +57,26 @@ def test_precision_normalises_and_refuses_unknown_parts():
         Precision("fp16")
 
 
+@pytest.mark.parametrize(
+    "p", [Precision("fp32"), Precision("bf16"), *(Precision("bf16", fp32={part}) for part in PARTS)], ids=str
+)
+def test_parse_is_the_inverse_of_str(p):
+    assert Precision.parse(str(p)) == p
+
+
+def test_parse_takes_the_parts_in_any_order():
+    assert Precision.parse("bf16+fp32:router,hc,qsa") == Precision("bf16", fp32={"hc", "qsa", "router"})
+    assert Precision.parse("bf16+fp32:" + ",".join(PARTS)) == Precision("fp32")
+
+
+@pytest.mark.parametrize(
+    "text", ["fp16", "bf16+", "bf16+fp32:", "bf16+fp32:hc,nope", "bf16+fp32:all", "bf16+fp32:hc,hc", "", "bf16+fp32"]
+)
+def test_parse_refuses_anything_else_naming_the_text(text):
+    with pytest.raises(ValueError, match=re.escape(repr(text))):
+        Precision.parse(text)
+
+
 def test_fp32_equals_bf16_with_all_parts_and_bf16_differs(teacher, make_ids):
     ids = make_ids(32)
     teacher.configure(precision=Precision("fp32"))

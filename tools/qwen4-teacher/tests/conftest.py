@@ -106,6 +106,12 @@ def _write(model, out: Path, extra: dict[str, torch.Tensor]) -> None:
 
 
 @pytest.fixture(scope="session")
+def text() -> dict:
+    """The tiny checkpoint's text config as conftest sets it (the tests' own copy of its dims)."""
+    return dict(TEXT)
+
+
+@pytest.fixture(scope="session")
 def tiny(tmp_path_factory) -> Path:
     out = tmp_path_factory.mktemp("tiny-qwen4")
     torch.manual_seed(0)

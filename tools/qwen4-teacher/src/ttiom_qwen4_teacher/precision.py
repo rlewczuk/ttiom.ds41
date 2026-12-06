@@ -62,6 +62,18 @@ class Precision:
             return "fp32"
         return "bf16" + (f"+fp32:{','.join(p for p in PARTS if p in self.fp32)}" if self.fp32 else "")
 
+    @classmethod
+    def parse(cls, text: str) -> "Precision":
+        """The inverse of str: `fp32`, `bf16` or `bf16+fp32:P[,P...]` (P in PARTS, any order, each once). Anything
+        else is a ValueError naming the text."""
+        if text in ("fp32", "bf16"):
+            return cls(text)
+        head, sep, tail = text.partition("+fp32:")
+        names = tail.split(",")
+        if head != "bf16" or not sep or not all(n in PARTS for n in names) or len(set(names)) != len(names):
+            raise ValueError(f"precision {text!r}: fp32, bf16 or bf16+fp32:PART[,PART...] with PART in {PARTS}")
+        return cls("bf16", fp32=names)
+
 
 def param_parts(model: nn.Module) -> dict[str, str]:
     """{parameter name: part} for every parameter of the CausalLM `model` (names as in named_parameters()). A

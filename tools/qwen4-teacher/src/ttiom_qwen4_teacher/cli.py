@@ -4,6 +4,8 @@
   env                       provenance JSON; no model, no locks
   rows --ids FILE --out DIR one rows run (model: take the ram, then the gpu lock)
   batch PLAN.json           several rows runs in one model load; a run whose manifest.json exists is skipped
+  golden model --ceiling SPEC  the golden sets in refdata-qwen4/ (model: memory slice, then the ram and gpu locks)
+  golden verify             check refdata-qwen4/ against its SHA256SUMS
 
 Exit codes: 0 success, 1 failure, 2 usage error (also a missing checkpoint).
 """
@@ -73,6 +75,26 @@ def _run_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _ceiling(text: str) -> str:
+    try:
+        precision = Precision.parse(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+    if precision == Precision("fp32"):
+        raise argparse.ArgumentTypeError(f"{text}: the ceiling is a bf16 precision, not fp32")
+    return str(precision)
+
+
+def _sets(text: str) -> list[str]:
+    from ttiom_qwen4_teacher.golden.plans import PLANS
+
+    names = text.split(",")
+    unknown = [n for n in names if n not in PLANS]
+    if unknown or not names:
+        raise argparse.ArgumentTypeError(f"unknown sets {unknown}: {','.join(PLANS)}")
+    return names
+
+
 def _checkpoint_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--checkpoint", type=Path, metavar="DIR", help=f"default: ${load.ENV}")
 
@@ -95,7 +117,25 @@ def _parser() -> argparse.ArgumentParser:
     )
     batch.add_argument("plan", type=Path, metavar="PLAN.json")
     _checkpoint_option(batch)
+    golden = sub.add_parser("golden", help="golden sets (docs/REFDATA.md § Qwen golden data)")
+    gsub = golden.add_subparsers(dest="golden", required=True, metavar="COMMAND")
+    model = gsub.add_parser("model", help="capture the sets", description="capture the fp32 Teacher's golden sets")
+    model.add_argument(
+        "--ceiling", type=_ceiling, required=True, metavar="SPEC", help="CEILING's precision, e.g. bf16+fp32:hc,qsa"
+    )
+    model.add_argument("--sets", type=_sets, default=["s1", "l1"], metavar="SET[,SET...]", help="default s1,l1")
+    model.add_argument(
+        "--force", action="store_true", help="replace existing sets (each kept until its new one is done)"
+    )
+    _root_option(model)
+    _checkpoint_option(model)
+    verify = gsub.add_parser("verify", help="check the sets against SHA256SUMS")
+    _root_option(verify)
     return parser
+
+
+def _root_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--root", type=Path, metavar="DIR", help="default: $TTIOM_DATA_DIR/refdata-qwen4")
 
 
 def _precision(compute: str, fp32) -> Precision:
@@ -181,7 +221,59 @@ def _load(checkpoint: Path | None):
     return teacher
 
 
+def _golden(args: argparse.Namespace) -> int:
+    from ttiom_qwen4_teacher import golden
+    from ttiom_qwen4_teacher.golden import capture, plans
+
+    from ttiom import paths, refdata  # isort: skip
+
+    root = args.root or paths.data_dir() / "refdata-qwen4"
+    if args.golden == "verify":
+        print(f"{root}: {refdata.verify(root)} files verified")
+        return 0
+    if args.root is None:
+        dirty = golden.tree_dirty()
+        if dirty:
+            raise RuntimeError("uncommitted changes in the capture's sources:\n  " + "\n  ".join(dirty))
+    try:
+        checkpoint = load.checkpoint_dir(args.checkpoint)
+    except LookupError as e:
+        raise Usage(str(e)) from e
+    config = plans.text_config(checkpoint / "config.json")
+    resolved = {name: plans.resolve(plans.PLANS[name], config) for name in args.sets}
+    for name in list(resolved):
+        if (root / "model" / name).exists() and not args.force:
+            print(f"model/{name}: exists, skipped (--force replaces it)", flush=True)
+            del resolved[name]
+    if not resolved:
+        return 0
+    over = [
+        f"model/{name}: estimated {r.estimate_bytes():,} bytes, over its budget of {r.plan.budget:,}"
+        for name, r in resolved.items()
+        if r.estimate_bytes() > r.plan.budget
+    ]
+    if over:
+        raise ValueError("nothing captured:\n  " + "\n  ".join(over))
+    teacher = _load(checkpoint)
+    for name, r in resolved.items():
+        writer = refdata.SetWriter(f"model/{name}", root=root, source="teacher", force=args.force)
+        try:
+            manifest = capture.capture_set(teacher, r, writer, ceiling=args.ceiling)
+            writer.finish(manifest)
+        except BaseException:
+            writer.abort()
+            raise
+        print(
+            f"wrote model/{name}: {manifest['bytes']:,} bytes, {manifest['wall_seconds']} s, peak GPU"
+            f" {manifest['peak_gpu_bytes'] / 2**30:.1f} GiB, peak host {manifest['peak_host_bytes'] / 2**30:.1f} GiB",
+            flush=True,
+        )
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.command == "golden":
+        return _golden(args)
     if args.command == "env":
         from ttiom_qwen4_teacher.teacher import versions
 

@@ -11,7 +11,10 @@
 #                       | rows --ids FILE --out DIR [--last N] [--chunk 2048] [--compute fp32|bf16]
 #                              [--fp32 PART[,PART...]] [--qsa sparse|hf] [--quant CLASS=FORMAT[,...]]
 #                              [--checkpoint DIR]
-#                       | batch PLAN.json [--checkpoint DIR] | --help
+#                       | batch PLAN.json [--checkpoint DIR]
+#                       | golden model --ceiling SPEC [--sets s1,l1] [--force] [--root DIR] [--checkpoint DIR]
+#                       | golden verify [--root DIR] | --help
+#   golden model writes the golden sets to $TTIOM_DATA_DIR/refdata-qwen4 (docs/REFDATA.md § Qwen golden data).
 
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")

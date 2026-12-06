@@ -123,3 +123,45 @@ def test_a_failing_transform_leaves_the_previous_configuration(teacher, make_ids
     )
     assert torch.equal(_logits(teacher, ids), before)
     teacher.configure()
+
+
+def _old_forward(teacher, ids, chunk):
+    """The chunk loop before `calls` (the reference of `forward`'s results)."""
+    from transformers import DynamicCache
+
+    x = torch.as_tensor(list(ids), dtype=torch.long).view(1, -1)
+    cache = DynamicCache(config=teacher.model.config)
+    for s in range(0, x.size(1), chunk):
+        with torch.no_grad():
+            out = teacher.model.model(input_ids=x[:, s : s + chunk], cache=cache, use_cache=True)
+        yield s, out.last_hidden_state[0]
+
+
+@pytest.mark.parametrize("chunk", [4, 16])
+def test_forward_and_uniform_calls_equal_the_old_chunk_loop_bitwise(teacher, make_ids, chunk):
+    ids = make_ids(40, seed=5)
+    teacher.configure()
+    old = list(_old_forward(teacher, ids, chunk))
+    new = list(teacher.forward(ids, chunk))
+    ends = [*range(chunk, 40, chunk), 40]
+    calls = list(teacher.calls(ids, ends))
+    assert [s for s, _ in new] == [s for s, _ in old] == [s for s, *_ in calls]
+    assert [e for _, e, *_ in calls] == ends
+    for (_, a), (_, b), (_, _, c, _) in zip(old, new, calls, strict=True):
+        assert torch.equal(a, b) and torch.equal(a, c)
+
+
+def test_calls_continue_on_a_given_cache(teacher, make_ids):
+    ids = make_ids(40, seed=6)
+    teacher.configure()
+    *_, (_, _, _, cache) = teacher.calls(ids, [16, 40])
+    ((start, end, hidden, _),) = teacher.calls([7], [1], cache=cache)
+    assert (start, end) == (40, 41)
+    *_, (_, _, longer, _) = teacher.calls([*ids, 7], [16, 40, 41])
+    assert torch.equal(hidden[-1], longer[-1])
+
+
+@pytest.mark.parametrize("ends", [[], [8, 8, 16], [0, 16], [8], [8, 20], [10, 8, 16]])
+def test_calls_refuse_bad_ends(teacher, make_ids, ends):
+    with pytest.raises(ValueError, match="ends"):
+        next(teacher.calls(make_ids(16), ends))
