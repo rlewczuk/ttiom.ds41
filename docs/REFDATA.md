@@ -306,6 +306,60 @@ The selections (`qwen4/selection.hpp`, DeepSeek's descriptor form; a schedule ma
 | `qwen4-fast` | `device` | `s1` per-layer at layers 0, 1, 2, 3, 39: Chunk [0, 96) + Decode, and Rows32 [0, 64) + Score16 [64, 96) + Decode; `l1` per-layer at 3, 39 from state 2,048: Chunk [2048, 2560) + Decode |
 | `qwen4-full` | `model` | `s1` per-layer at every layer (both schedules); `l1` per-layer at the QSA layers from 2,048 and at every layer from 2,496 (Chunk [2496, 2560) + Decode); `s1` and `l1` free, Chunk [0, n) + Decode |
 
+#### Measured
+
+The run that wrote `refdata-qwen4/` (2026-12-06, commit `b4f94a8d` on main, RTX 5090; one attempt, exit 0, no resume):
+
+```sh
+systemd-run --user --scope --quiet --slice=ttiom-jobs.slice -p MemoryMax=150G -- \
+    flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 \
+    scripts/qwen4-teacher golden model --ceiling bf16+fp32:hc,qsa,indexer,router
+scripts/qwen4-teacher golden verify            # 1025 files verified
+```
+
+| Part | Wall | Peak host | Peak GPU | Size (`du -sb`) |
+|---|---|---|---|---|
+| load | 108.3 s | 100.6 GiB | | |
+| `s1` capture + ceiling report | 26.7 s + 51.2 s | 102.4 GiB | 12.5 GiB | 1,123,892,289 B |
+| `l1` capture + ceiling report | 61.7 s + 122.4 s | 110.1 GiB (report run; capture 107.0) | 14.7 GiB | 2,083,055,312 B |
+| `reports/ceiling/` | | | | 3,168,585 B |
+| in all | 370.3 s (6 min 47 s with venv sync and imports) | 110.1 GiB | 14.7 GiB | 3,210,220,022 B |
+
+Peak host is the tool's measure (RssAnon + RssShmem); max RSS was 138.5 GiB, the mapped checkpoint pages included.
+
+The ceiling report's headline numbers. `per-layer`, worst rel L2 over layers and phases (layer, phase):
+
+| Point | `s1` | `l1` |
+|---|---|---|
+| `out` | 4.67e-3 (L25, decode/04) | 4.25e-3 (L25, decode/05) |
+| `attn.x` | 8.76e-3 (L1, decode/02) | 4.10e-3 (L1, decode/03) |
+| `attn.y`, GDN layers | 1.02e-2 (L30, decode/01) | 1.04e-2 (L30, decode/00) |
+| `attn.y`, QSA layers | 0 | 0 |
+| `mid` | 4.67e-3 (L25, decode/04) | 4.25e-3 (L25, decode/05) |
+| `ffn.x` | 6.35e-3 (L0, decode/03) | 6.38e-3 (L0, decode/05) |
+| `routed.out` | 1.15e-2 (L1, decode/02) | 1.01e-2 (L37, decode/00) |
+| `ffn.y` | 1.12e-2 (L1, decode/02) | 1.01e-2 (L37, decode/00) |
+| `engram.out` | 8.41e-3 (L1, decode/02) | 1.01e-2 (L1, decode/03) |
+| `final.x` | 4.10e-3 (top, decode/05) | 3.77e-3 (top, decode/00) |
+| `router.picks` untied, prefill | 4.2 % (L30, 4/96); 48/3,840 in all | 9.4 % (L36, 6/64); 138/7,040 in all |
+| `router.picks` untied, decode | 1/1 at 2 of 320 (step, layer): L0, L6 | 1/1 at 5 of 320 (step, layer): L11, L22, L25, L36 |
+| `indexer.topk` untied | 0 / 312 | 0 / 5,200 |
+
+At the QSA layers every point of the attention side (`attn.x`, `attn.y`, the `qsa.` and `indexer.` points) is bitwise the fp32 capture's: the ceiling keeps hc, QSA and the indexer at fp32.
+
+`free` logits, with the chained bounds and the device's confident top-1 floor they give:
+
+| Set | Phase | Positions | Mean KL | Top-1 | Confident | Confident top-1 | KL bound | Device confident top-1 floor |
+|---|---|---|---|---|---|---|---|---|
+| `s1` | prefill | 96 | 0.166 | 86.5 % | 46 | 95.7 % | 0.331 | 85 % |
+| `s1` | decode | 8 | 0.153 | 75.0 % | 3 | 100 % | 0.306 | 85 % |
+| `l1` | prefill | 64 | 0.597 | 43.8 % | 27 | 74.1 % | 1.19 | 48.1 % |
+| `l1` | decode | 8 | 0.418 | 50.0 % | 2 | 50.0 % | 0.837 | 0 % |
+
+- Per-layer bounds: every float point's c stays under its floor's quarter, so every `per-layer` bound is its floor (8.8e-2 for `out`, `mid`; 5e-2 for the rest). `routed.out` and `ffn.y` are reported only.
+- Untied bounds: `router.picks` prefill at its worst layer 8.3 % (`s1` L30) and 18.8 % (`l1` L36), above the 1 % floor at the layers with an untied row; in decode a step holds one row, so a layer whose worst step has an untied row gets 200 %, i.e. no check. `indexer.topk`: 1 %.
+- Chained: `l1`'s decode has 2 confident positions, one of them disagreeing, so its top-1 bound is 100 % (no check); its KL bound still applies.
+
 ## Kernel sets
 
 All calls use model.py's conventions: `scale_fmt="ue8m0"`, `scale_dtype=float8_e8m0fnu`, block 32, bf16 default dtype.
