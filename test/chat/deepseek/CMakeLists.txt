@@ -34,6 +34,7 @@ target_include_directories(test_chat_deepseek PRIVATE ${PROJECT_SOURCE_DIR}/src 
 
 target_link_libraries(test_chat_deepseek
     PRIVATE
+        ttiom_chat_test_support
         ttiom_test_main
         ttiom_chat
         ttiom_grammar

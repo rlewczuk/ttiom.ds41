@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "chat/case_json.hpp"
 #include "ttiom/chat/chat.hpp"
 #include "ttiom/protocol/request.hpp"
 
@@ -21,7 +22,6 @@ struct Case {
 // One case of DeepSeek's tests/ (or the oracle's): top-level tools onto messages[0], thinking_mode chat by default,
 // effort names low/high/max as 50/75/100, an optional drop_thinking; unknown keys ignored.
 Case load_case(const ttiom::chat::ordered_json& j);
-std::string read_file(const std::string& path);
 
 // The expected text split on encoding.py's special-token strings (this file's own list), coalesced.
 ttiom::protocol::Parts split(const std::string& text);

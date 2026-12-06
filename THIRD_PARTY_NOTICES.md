@@ -134,14 +134,21 @@ SOFTWARE.
 
 https://huggingface.co/Qwen/Qwen4-35B-A3B
 
-Qwen4-35B-A3B's tokenizer and chat-encoder code ships with the checkpoint and
-has no git commit, so the file is named by its sha256.
+Qwen4-35B-A3B's chat-encoder and tool-call detector code ships with the
+checkpoint and has no git commit, so each file is named by its sha256.
 
 - `encoding_qwen4.py` (sha256
   `65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7`) →
   `python/src/ttiom/qwen4/encoding_qwen4.py`: unchanged, with a header added.
   `ttiom.qwen4.encoder()` checks the bytes after the header against that
   sha256 before importing it.
+- `qwen4_detector.py` (sha256
+  `c2d6667ed07497bda43030ad7e5b971d5248dd36a1e95f85fa2d80c8f42c3e05`) →
+  `python/src/ttiom/qwen4/qwen4_detector.py`: unchanged, with a header added.
+  `ttiom.qwen4.detector()` checks the bytes after the header against that
+  sha256 before importing it; when SGLang is not installed it supplies
+  minimal stand-ins for SGLang's base types (`BaseFormatDetector`,
+  `StreamingParseResult`, `ToolCallItem`) while the file executes.
 
 The checkpoint is licensed under the Apache License 2.0 (its `LICENSE`). This
 repository's `LICENSE` contains the applicable Apache 2.0 text.
