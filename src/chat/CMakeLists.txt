@@ -24,11 +24,15 @@ add_library(ttiom_chat STATIC
         deepseek/output_grammar.cpp
         deepseek/output_parser.cpp
         deepseek/template.cpp
+        qwen4/format.cpp
         qwen4/format.hpp
         qwen4/output_grammar.cpp
         qwen4/output_parser.cpp
+        qwen4/python_space.cpp
+        qwen4/python_space.hpp
         qwen4/schema_type.cpp
         qwen4/schema_type.hpp
+        qwen4/template.cpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/chat/cache_cause.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/chat/chat.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/chat/client_json.hpp
