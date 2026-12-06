@@ -10,7 +10,7 @@
 #include "ttiom/grammar/grammar.hpp"
 #include "ttiom/protocol/request.hpp"
 
-// The output grammars' test side: a format's output grammar text compiled by ttiom_grammar on the ByteCodec-shaped
+// The output grammars' test side: a format's output grammar text compiled by ttiom_grammar on a ByteCodec-shaped
 // test vocabulary (test/grammar/vocab.hpp), and outputs fed to it item by item.
 namespace ttiom::test::chat {
 
@@ -37,11 +37,16 @@ inline ttiom::chat::OutputConstraint with_reasoning(ttiom::chat::OutputConstrain
 // first_tool, single_invoke.
 ttiom::chat::OutputConstraint constraint_of(const ttiom::chat::ordered_json& j);
 
-// The compiled grammar. A GrammarError fails the test case, naming the offset and the text.
-ttiom::grammar::Matcher matcher_for_text(const std::string& grammar);
+// DeepSeek's ByteCodec-shaped test vocabulary (test/grammar/vocab.hpp byte_tokens, EOS byte_eos), the default below.
+const ttiom::grammar::Vocabulary& byte_vocabulary();
+
+// The compiled grammar on the vocabulary. A GrammarError fails the test case, naming the offset and the text.
+ttiom::grammar::Matcher matcher_for_text(
+    const std::string& grammar, const ttiom::grammar::Vocabulary& vocabulary = byte_vocabulary());
 ttiom::grammar::Matcher matcher_for(
     std::string (*output_grammar)(const ttiom::chat::OutputConstraint&),
-    const ttiom::chat::OutputConstraint& constraint);
+    const ttiom::chat::OutputConstraint& constraint,
+    const ttiom::grammar::Vocabulary& vocabulary = byte_vocabulary());
 
 // "" when the parts are accepted item by item and the matcher ends accepting; else which item was refused, or
 // "not accepting".

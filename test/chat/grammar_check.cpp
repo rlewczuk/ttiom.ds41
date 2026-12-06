@@ -11,14 +11,10 @@
 
 namespace ttiom::test::chat {
 
-namespace {
-
-const ttiom::grammar::Vocabulary& vocabulary() {
+const ttiom::grammar::Vocabulary& byte_vocabulary() {
     static const ttiom::grammar::Vocabulary v(ttiom::test::grammar::byte_tokens(), {ttiom::test::grammar::byte_eos});
     return v;
 }
-
-}  // namespace
 
 ttiom::chat::OutputConstraint constraint_of(const ttiom::chat::ordered_json& j) {
     using ttiom::chat::OutputConstraint;
@@ -41,9 +37,9 @@ ttiom::chat::OutputConstraint constraint_of(const ttiom::chat::ordered_json& j) 
     return c;
 }
 
-ttiom::grammar::Matcher matcher_for_text(const std::string& grammar) {
+ttiom::grammar::Matcher matcher_for_text(const std::string& grammar, const ttiom::grammar::Vocabulary& vocabulary) {
     try {
-        return ttiom::grammar::Matcher(ttiom::grammar::compile(grammar, vocabulary()));
+        return ttiom::grammar::Matcher(ttiom::grammar::compile(grammar, vocabulary));
     } catch (const ttiom::grammar::GrammarError& e) {
         FAIL("grammar refused at offset " << e.offset() << ": " << e.what() << "\n" << grammar);
         throw;
@@ -52,8 +48,9 @@ ttiom::grammar::Matcher matcher_for_text(const std::string& grammar) {
 
 ttiom::grammar::Matcher matcher_for(
     std::string (*output_grammar)(const ttiom::chat::OutputConstraint&),
-    const ttiom::chat::OutputConstraint& constraint) {
-    return matcher_for_text(output_grammar(constraint));
+    const ttiom::chat::OutputConstraint& constraint,
+    const ttiom::grammar::Vocabulary& vocabulary) {
+    return matcher_for_text(output_grammar(constraint), vocabulary);
 }
 
 std::string refusal(ttiom::grammar::Matcher m, const protocol::Parts& output) {
