@@ -6,6 +6,9 @@ add_executable(test_chat_qwen4
         cases.cpp
         cases.hpp
         test_cases.cpp
+        test_output_parser.cpp
+        test_parser_oracle.cpp
+        test_schema_type.cpp
 )
 
 # The internal headers (src/chat/) and the chat tests' helpers ("chat/<name>.hpp").

@@ -524,6 +524,7 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const cha
     }
     g.prompt = std::move(rendered.prompt);
     out.start = std::move(rendered.start);
+    out.tools = rendered.tools;  // before the constraint takes them
     if (!calls_on && !json_on) {
         return out;
     }
@@ -685,7 +686,8 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
     Handle& handle = *submitted;
     out.usage.thinking = pr.thinking;
 
-    const std::unique_ptr<chat::OutputParser> parser = pr.format->parser({pr.start, pr.allowed, pr.single_call});
+    const std::unique_ptr<chat::OutputParser> parser =
+        pr.format->parser({pr.start, pr.allowed, pr.single_call, pr.tools});
     std::optional<JsonFence> fence;
     if (pr.json_output) {
         fence.emplace();

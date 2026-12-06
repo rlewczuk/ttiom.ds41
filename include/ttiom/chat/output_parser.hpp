@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "ttiom/chat/output_constraint.hpp"
 #include "ttiom/chat/start.hpp"
 #include "ttiom/protocol/event.hpp"
 
@@ -20,6 +21,7 @@ struct ParserOptions {
     Start start;
     std::optional<std::set<std::string>> allowed_tools;  // qualified names; nullopt: every call allowed
     bool single_call = false;                            // parallel_tool_calls false
+    std::vector<ConstraintTool> tools{};  // the Rendered's tools; a format may type call arguments by their parameters
 };
 
 struct ReasoningDelta {

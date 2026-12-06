@@ -865,6 +865,32 @@ TEST_SUITE("generation") {
         }
     }
 
+    TEST_CASE("Prepared::tools: the Rendered's tools, for the parser, with and without a constraint") {
+        const ordered_json params =
+            ordered_json::parse(R"({"type": "object", "properties": {"k": {"type": "string"}}})");
+        const auto names = [&](const gen::Prepared& pr) {
+            std::vector<std::string> n;
+            for (const auto& t : pr.tools) {
+                n.push_back(t.name);
+                CHECK(t.parameters == params);
+            }
+            return n;
+        };
+        const Unit u;
+        const Unit off({"constraints.tool_calls=false"});
+        gen::Request r = req();
+        r.tools = {tool("f"), tool("g")};
+        CHECK(u.ok(r).constraint);
+        CHECK(names(u.ok(r)) == std::vector<std::string>{"f", "g"});
+        CHECK(!off.ok(r).constraint);
+        CHECK(names(off.ok(r)) == std::vector<std::string>{"f", "g"});
+        r.tool_choice.kind = gen::ToolChoice::Kind::allowed;
+        r.tool_choice.allowed = {"g"};
+        CHECK(names(u.ok(r)) == std::vector<std::string>{"g"});
+        CHECK(names(off.ok(r)) == std::vector<std::string>{"g"});
+        CHECK(names(u.ok(req())).empty());
+    }
+
     TEST_CASE("a trailing assistant message: open with prefix, else closed with a new assistant turn") {
         const Unit u;
         gen::Request r = req("Q");

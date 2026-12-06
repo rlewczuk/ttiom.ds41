@@ -6,9 +6,7 @@
 
 #include <doctest/doctest.h>
 
-#include <algorithm>
 #include <map>
-#include <cstdint>
 #include <sstream>
 #include <string>
 #include <variant>
@@ -23,103 +21,6 @@ namespace {
 
 using namespace ttiom::test::chat;
 using namespace ttiom::chat;
-using Tok = ttiom::protocol::TokenEvent;
-
-struct Segment {
-    std::string text;
-    bool flagged;
-};
-
-// The completion split on the special-token strings it can hold.
-std::vector<Segment> segments(const std::string& text) {
-    const std::vector<std::string> specials{EOS, THINK_END, DSML};
-    std::vector<Segment> out;
-    std::size_t i = 0, run = 0;
-    while (i < text.size()) {
-        bool hit = false;
-        for (const auto& s : specials) {
-            if (text.compare(i, s.size(), s) == 0) {
-                if (i > run) {
-                    out.push_back({text.substr(run, i - run), false});
-                }
-                out.push_back({s, true});
-                i += s.size();
-                run = i;
-                hit = true;
-                break;
-            }
-        }
-        if (!hit) {
-            ++i;
-        }
-    }
-    if (run < text.size()) {
-        out.push_back({text.substr(run), false});
-    }
-    return out;
-}
-
-std::vector<std::string> utf8_chars(const std::string& s) {
-    std::vector<std::string> out;
-    for (std::size_t i = 0; i < s.size();) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        const std::size_t n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
-        out.push_back(s.substr(i, n));
-        i += n;
-    }
-    return out;
-}
-
-enum class Fuse : std::uint8_t {
-    none,       // plain runs cut every n characters
-    lt,         // and a `<` or `</` fused to the character before it (the `.</` tokens)
-    into_flag,  // and also the last unit before a flagged token fused into its text (the engine's held-text release)
-};
-
-struct Stream {
-    std::vector<Tok> tokens;
-    std::vector<std::size_t> ends;  // each token's end offset in the completion
-};
-
-Stream cut(const std::vector<Segment>& segs, std::size_t n, Fuse fuse) {
-    Stream st;
-    std::size_t pos = 0;
-    std::string carry;  // fused into the next flagged token
-    for (std::size_t k = 0; k < segs.size(); ++k) {
-        const auto& seg = segs[k];
-        if (seg.flagged) {
-            pos += seg.text.size();
-            st.tokens.push_back(flag(carry + seg.text));
-            st.ends.push_back(pos);
-            carry.clear();
-            continue;
-        }
-        std::vector<std::string> units;
-        for (auto& c : utf8_chars(seg.text)) {
-            const bool lt = c == "<" || (c == "/" && !units.empty() && units.back().back() == '<');
-            if (fuse != Fuse::none && lt && !units.empty()) {
-                units.back() += c;
-            } else {
-                units.push_back(c);
-            }
-        }
-        if (fuse == Fuse::into_flag && k + 1 < segs.size() && !units.empty()) {
-            carry = units.back();
-            units.pop_back();
-        }
-        for (std::size_t i = 0; i < units.size(); i += n) {
-            std::string t;
-            for (std::size_t j = i; j < std::min(units.size(), i + n); ++j) {
-                t += units[j];
-            }
-            pos += t.size();
-            st.tokens.push_back(tok(t));
-            st.ends.push_back(pos);
-        }
-        pos += carry.size();  // the carried unit ends with the flagged token
-    }
-    return st;
-}
 
 // A string="true" value in the completion: [begin, end) and its call and key.
 struct Span {
@@ -277,7 +178,7 @@ TEST_SUITE("parser_oracle") {
             const std::string name = j.at("name").get<std::string>();
             CAPTURE(name);
             const std::string completion = j.at("completion").get<std::string>();
-            const auto segs = segments(completion);
+            const auto segs = segments(completion, {EOS, THINK_END, DSML});
             for (const Fuse fuse : {Fuse::none, Fuse::lt, Fuse::into_flag}) {
                 for (std::size_t cut_every = 1; cut_every <= 3; ++cut_every) {
                     CAPTURE(static_cast<int>(fuse));
