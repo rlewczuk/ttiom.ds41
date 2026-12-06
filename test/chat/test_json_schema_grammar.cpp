@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "grammar/vocab.hpp"
-#include "grammar_check.hpp"
+#include "deepseek/grammar_check.hpp"
 #include "time_bound.hpp"
 #include "ttiom/chat/output_constraint.hpp"
 

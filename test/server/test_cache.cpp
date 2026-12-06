@@ -4,6 +4,7 @@
 // precedence table, prepare()'s generate.cache against chat::render); suite cache_e2e runs the real run() on the fake
 // engine (what the engine got, the usage fields, the access and debug lines, the rejections).
 
+#include "chat/deepseek/format.hpp"
 #include "server/cache_identity.hpp"
 
 #include <doctest/doctest.h>
@@ -28,7 +29,7 @@
 #include "server/responses_compact.hpp"
 #include "server/scheduler.hpp"
 #include "server/supervisor.hpp"
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 #include "ttiom/protocol/request.hpp"
 
 using namespace std::chrono_literals;
@@ -110,7 +111,7 @@ struct Unit {
     gen::Generation g;
 
     p::Generate generate(const gen::Request& r) const {
-        auto x = g.prepare(r);
+        auto x = g.prepare(r, ttiom::chat::deepseek::format());
         if (const auto* e = std::get_if<gen::ApiError>(&x)) {
             FAIL("prepare failed: " << e->param.value_or("") << ": " << e->message);
         }
@@ -184,7 +185,7 @@ json expected_wire(const std::string& text) {
     chat::Chat c;
     c.mode = chat::Mode::chat;
     c.messages = {chat_msg(chat::Role::user, text)};
-    const chat::Rendered r = chat::render(c);
+    const chat::Rendered r = chat::deepseek::format().render(c);
     p::Generate g;
     g.prompt = r.prompt;
     p::GenerateCache gc;
@@ -407,7 +408,7 @@ TEST_SUITE("cache_identity") {
                 {{"type", "function"},
                  {"function", {{"name", t.name}, {"description", t.description}, {"parameters", t.parameters}}}});
         }
-        const chat::Rendered want = chat::render(c);
+        const chat::Rendered want = chat::deepseek::format().render(c);
 
         const p::Generate g = u.generate(r);
         REQUIRE(g.prompt == want.prompt);  // the hand-built chat is the one prepare rendered
@@ -446,7 +447,7 @@ TEST_SUITE("cache_identity") {
         chat::Chat c;
         c.mode = chat::Mode::chat;
         c.messages = {chat_msg(chat::Role::system, "You are terse."), chat_msg(chat::Role::user, "Hi")};
-        const chat::Rendered want = chat::render(c);
+        const chat::Rendered want = chat::deepseek::format().render(c);
 
         const p::Generate g = u.generate(r);
         REQUIRE(g.prompt == want.prompt);
@@ -598,7 +599,7 @@ TEST_SUITE("cache_e2e") {
         chat.messages = {
             chat_msg(chat::Role::user, "hello"),
             chat_msg(chat::Role::user, std::string(ttiom::server::responses::summarization_prompt))};
-        const chat::Rendered want = chat::render(chat);
+        const chat::Rendered want = chat::deepseek::format().render(chat);
         p::Generate g;
         g.prompt = want.prompt;
         g.cache = p::GenerateCache{.history_end = want.history_end, .segments = expected_segments(want)};

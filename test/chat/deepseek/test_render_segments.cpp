@@ -17,7 +17,8 @@
 #include <vector>
 
 #include "cases.hpp"
-#include "ttiom/chat/template.hpp"
+#include "chat/deepseek/format.hpp"
+#include "ttiom/chat/chat.hpp"
 
 namespace {
 
@@ -26,6 +27,8 @@ using ttiom::protocol::Part;
 using ttiom::protocol::Parts;
 using ttiom::test::chat::split;
 using K = Segment::Kind;
+
+Rendered render(const Chat& chat) { return deepseek::format().render(chat); }
 
 const std::string BOS = "<｜begin▁of▁sentence｜>";
 const std::string EOS = "<｜end▁of▁sentence｜>";
@@ -249,7 +252,6 @@ Chat chat_of(const ttiom::test::chat::Case& c) {
     Chat chat;
     chat.messages = c.messages;
     chat.mode = c.mode;
-    chat.effort = c.effort;
     chat.drop_thinking = c.drop_thinking;
     return chat;
 }
@@ -641,21 +643,22 @@ TEST_SUITE("render_segments") {
     TEST_CASE("invariants over the oracle cases and DeepSeek's golden pairs") {
         using ttiom::test::chat::load_case;
         using ttiom::test::chat::read_file;
-        std::istringstream in(read_file(TTIOM_SOURCE_DIR "/test/data/chat/encoding_cases.jsonl"));
+        std::istringstream in(read_file(TTIOM_SOURCE_DIR "/test/data/chat/deepseek/encoding_cases.jsonl"));
         int n = 0;
         for (std::string line; std::getline(in, line); ++n) {
             const auto j = ordered_json::parse(line);
             CAPTURE(j.at("name").get<std::string>());
-            const Chat chat = chat_of(load_case(j.at("case")));
-            check_invariants(render(chat), chat.messages.size());
+            const auto c = load_case(j.at("case"));
+            const Chat chat = chat_of(c);
+            check_invariants(deepseek::render(chat, c.effort), chat.messages.size());
         }
         CHECK(n == 26);
         const std::string dir = TTIOM_SOURCE_DIR "/python/tests/client/encoding/";
         for (int g = 1; g <= 5; ++g) {
             CAPTURE(g);
-            const Chat chat =
-                chat_of(load_case(ordered_json::parse(read_file(dir + "test_input_" + std::to_string(g) + ".json"))));
-            check_invariants(render(chat), chat.messages.size());
+            const auto c = load_case(ordered_json::parse(read_file(dir + "test_input_" + std::to_string(g) + ".json")));
+            const Chat chat = chat_of(c);
+            check_invariants(deepseek::render(chat, c.effort), chat.messages.size());
         }
     }
 

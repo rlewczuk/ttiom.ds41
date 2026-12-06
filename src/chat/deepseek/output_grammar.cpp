@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "ttiom/chat/output_constraint.hpp"
+// DeepSeek's calls block of the output grammar: encoding.py's DSML calls with the declared tools and their typed
+// arguments.
 
 #include <set>
-#include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
-#include "chat/grammar_writer.hpp"
+#include "chat/deepseek/format.hpp"
 #include "chat/json_schema_grammar.hpp"
+#include "chat/output_grammar.hpp"
 
-namespace ttiom::chat {
+namespace ttiom::chat::deepseek {
 
 namespace {
 
-using detail::Alt;
-using detail::GrammarWriter;
-using detail::literal;
-using detail::member;
-using detail::SchemaConverter;
+using chat::detail::Alt;
+using chat::detail::GrammarWriter;
+using chat::detail::literal;
+using chat::detail::member;
+using chat::detail::SchemaConverter;
 
 // encoding.py's DSML layout: `<` then the special ｜DSML｜ then the tag name.
 constexpr const char* dsml = R"(<"｜DSML｜">)";
@@ -27,56 +27,11 @@ constexpr const char* free_text = ".*";  // the engine's any-text fast path; nev
 
 std::string close_tag(const char* tag) { return std::string(R"("</" )") + dsml + " \" " + tag + ">\""; }
 
-class Builder {
+class Writer {
 public:
-    Builder(const OutputConstraint& c, bool loose) : c_(c), loose_(loose) {}
-
-    std::string text() {
-        std::string root;
-        if (c_.reasoning) {
-            root = std::string(free_text) + R"( <"</think>"> )";
-        }
-        using Calls = OutputConstraint::Calls;
-        if (c_.calls == Calls::required) {
-            root += wblock();
-        } else if (!c_.json) {
-            root += free_text;
-            if (c_.calls == Calls::optional) {
-                root += " " + block() + "?";  // .* already takes the whitespace before the opener
-            }
-        } else {
-            const std::string ws = detail::jws(w_);
-            SchemaConverter conv(w_, *c_.json, loose_);
-            const std::string v = conv.root_value();
-            if (c_.calls == Calls::none) {
-                root += ws + " " + v + " " + ws;
-            } else {
-                // Bounded whitespace and EOS after the value, or any opener whitespace and the block; or no
-                // content and the block.
-                const std::string wb = wblock();
-                const std::string after = w_.rule(ws + " | " + wb, {Alt{{ws}}, Alt{{wb}}});
-                const std::string content = w_.rule(ws + " " + v + " " + after, {Alt{{v, after}}});
-                root += w_.rule(content + " | " + wb, {Alt{{content}}, Alt{{wb}}});
-            }
-        }
-        return w_.text(root);
-    }
-
-    const GrammarWriter& writer() const { return w_; }
-
-private:
-    // The output parser's whitespace (output_parser.cpp is_space), any amount, then the calls block.
-    std::string wblock() {
-        const std::string b = block();
-        const std::string name = w_.reserve();
-        w_.define(name, "[ \\t\\n\\r] " + name + " | " + b, {Alt{{name}}, Alt{{b}}});
-        return name;
-    }
+    Writer(GrammarWriter& w, const OutputConstraint& c, bool loose) : w_(w), c_(c), loose_(loose) {}
 
     std::string block() {
-        if (!block_.empty()) {
-            return block_;
-        }
         // Invokes: the tools' alternatives after one shared opening; the first one fixed with first_tool.
         std::set<std::string> names;
         std::vector<std::string> tools;
@@ -105,10 +60,9 @@ private:
         const std::string invokes = c_.single_invoke
                                         ? first_invoke
                                         : w_.rule(first_invoke + " ( \"\\n\" " + invoke + " )*", {Alt{{first_invoke}}});
-        block_ = w_.rule(
+        return w_.rule(
             std::string("\"<\" ") + dsml + R"( " calls>\n" )" + invokes + " \"\\n\" " + close_tag("calls"),
             {Alt{{invokes}}});
-        return block_;
     }
 
     // A tool's parameters: any sequence of its declared names joined by \n, each with its value forms.
@@ -171,39 +125,22 @@ private:
             {Alt{forms == 1 ? needs : std::vector<std::string>{}}});
     }
 
+    GrammarWriter& w_;
     const OutputConstraint& c_;
     bool loose_;
-    GrammarWriter w_;
-    std::string block_;
+};
+
+struct DsmlBlock final : chat::detail::CallsBlock {
+    std::string define(GrammarWriter& w, const OutputConstraint& c, bool loose) const override {
+        return Writer(w, c, loose).block();
+    }
 };
 
 }  // namespace
 
 std::string output_grammar(const OutputConstraint& c) {
-    if (c.calls != OutputConstraint::Calls::none) {
-        if (c.tools.empty()) {
-            throw std::invalid_argument("output constraint: calls without tools");
-        }
-        if (c.first_tool) {
-            bool found = false;
-            for (const ConstraintTool& t : c.tools) {
-                found = found || t.name == *c.first_tool;
-            }
-            if (!found) {
-                throw std::invalid_argument("output constraint: first_tool is not one of tools");
-            }
-        }
-    }
-    Builder exact(c, false);
-    std::string text = exact.text();
-    const GrammarWriter& w = exact.writer();
-    if (text.size() <= detail::max_grammar_bytes && w.rules() <= detail::max_grammar_rules && !w.unproductive()) {
-        return text;
-    }
-    // Too large, or a schema with no finite instance: every schema becomes any JSON value. Still too large, the
-    // text goes as built and the engine refuses it.
-    Builder loose(c, true);
-    return loose.text();
+    static const DsmlBlock block;
+    return chat::detail::output_grammar(c, block);
 }
 
-}  // namespace ttiom::chat
+}  // namespace ttiom::chat::deepseek

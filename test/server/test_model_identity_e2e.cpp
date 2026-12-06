@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 007-QWEN4-35B/SEAMS/MODEL-IDENTITY, suite model_identity_e2e: with model.id unset the server serves under the
-// engine's ready.model (docs/MODELS.md § 6.1 item 5), on build/ttiom --fake-backend and on the scripted fake.
+// engine's ready.model (docs/MODELS.md § 6.1 item 5), on build/ttiom --fake-backend and on the scripted fake; a
+// ready.model with no chat format, or another than the first ready's, ends the server (SEAMS/CHAT-FORMAT).
 
 #include <doctest/doctest.h>
 
@@ -12,6 +13,7 @@
 #include "e2e_helpers.hpp"
 #include "fake_scripts.hpp"
 #include "run_fixture.hpp"
+#include "temp_dir.hpp"
 
 using nlohmann::json;
 using ttiom::test::server::check_error;
@@ -33,6 +35,18 @@ std::vector<std::string> listed(const ClientResponse& r) {
         ids.push_back(m.at("id").get<std::string>());
     }
     return ids;
+}
+
+// The run() ended with the error engine_unknown_model, its message naming each of models.
+void check_unknown_model(InProcess& s, const std::vector<std::string>& models) {
+    CHECK(s.wait_exit(std::chrono::seconds(10)).first == 1);
+    const auto errors = s.logs("error");
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].at("code") == "engine_unknown_model");
+    const std::string message = errors[0].at("message").get<std::string>();
+    for (const std::string& m : models) {
+        CHECK_MESSAGE(message.find(m) != std::string::npos, message);
+    }
 }
 
 std::string chat(const std::string& model) {
@@ -100,12 +114,33 @@ TEST_SUITE("model_identity_e2e") {
             "model");
     }
 
-    TEST_CASE("the scripted fake's ready.model names the served model") {
+    TEST_CASE("a ready.model with no chat format ends the server: engine_unknown_model, exit 1") {
         InProcess s({}, {script({{"startup", {{"ready", {{"model", "other-name"}}}}}})});
+        check_unknown_model(s, {"other-name"});
+    }
+
+    TEST_CASE("a second ready naming another Model ends the server: engine_unknown_model naming both, exit 1") {
+        // Boot 0 serves deepseek-v4.1-flash and exits at its first Request's admission; boot 1 names another Model
+        // (with a format or not, the server refuses the change).
+        const ttiom::test::TempDir dir;
+        const json boots = {
+            {"boots",
+             {{{"rules", {{{"actions", {{{"at", "admission"}, {"exit", {{"code", 3}}}}}}}}}},
+              {{"startup", {{"ready", {{"model", "deepseek-other"}}}}}}}}};
+        InProcess s({}, {script(boots), "fake.boot_file=" + dir.path("boot")});
         wait_healthy(s.port());
-        const ClientResponse list = roundtrip(s.port(), request("GET", "/v1/models", ""));
-        CAPTURE(list.raw);
-        REQUIRE(list.status == 200);
-        CHECK(listed(list) == std::vector<std::string>{"other-name"});
+        const ClientResponse r = roundtrip(s.port(), chat(served));
+        CAPTURE(r.raw);
+        CHECK(r.status == 503);  // the engine ended under it, then for good
+        check_unknown_model(s, {"deepseek-other", served});
+    }
+
+    TEST_CASE("a Chat Completions Request sent before a delayed ready is answered after it") {
+        InProcess s({}, {script({{"startup", {{"ready_ms", 300}}}})});
+        const ClientResponse r = roundtrip(s.port(), chat(served));
+        CAPTURE(r.raw);
+        REQUIRE(r.status == 200);
+        CHECK(json::parse(r.body).at("model") == served);
+        CHECK(s.sent("generate").size() == 1);
     }
 }

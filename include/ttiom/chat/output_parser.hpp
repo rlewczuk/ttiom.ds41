@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -13,9 +12,8 @@
 #include "ttiom/protocol/event.hpp"
 
 // The incremental output parser (003-SERVER/OUTPUT-PARSER): one Request's engine `token` events in, reasoning,
-// content and tool-call events out as they arrive. `</think>`, DSML markers and EOS are read from flagged tokens
-// only (docs/adr/003-server.md, "Prompts are sent as parts"); the tool-call grammar and the arguments format are
-// encoding.py's parse_tool_calls and decode_dsml_to_arguments.
+// content and tool-call events out as they arrive. A format's markers are read from flagged tokens only
+// (docs/adr/003-server.md, "Prompts are sent as parts"); each format has its own (ChatFormat::parser).
 namespace ttiom::chat {
 
 struct ParserOptions {
@@ -64,19 +62,12 @@ struct ParseSummary {
 // carries empty text; adjacent deltas of one push or finish are merged.
 class OutputParser {
 public:
-    explicit OutputParser(ParserOptions);
-    ~OutputParser();
-    OutputParser(OutputParser&&) noexcept;
-    OutputParser& operator=(OutputParser&&) noexcept;
+    virtual ~OutputParser() = default;
 
-    void push(const protocol::TokenEvent&, std::vector<OutputEvent>& out);  // one token event, in order
+    virtual void push(const protocol::TokenEvent&, std::vector<OutputEvent>& out) = 0;  // one token event, in order
     // After the `final` (length: its finish_reason); flushes held text, closes an open call.
-    void finish(bool length, std::vector<OutputEvent>& out);
-    const ParseSummary& summary() const;
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+    virtual void finish(bool length, std::vector<OutputEvent>& out) = 0;
+    virtual const ParseSummary& summary() const = 0;
 };
 
 }  // namespace ttiom::chat

@@ -2,6 +2,8 @@
 
 #include "parser_stream.hpp"
 
+#include "chat/deepseek/format.hpp"
+
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -23,15 +25,15 @@ ttiom::protocol::TokenEvent flag(std::string text) {
 }
 
 Run run(const ParserOptions& options, const std::vector<ttiom::protocol::TokenEvent>& tokens, bool length) {
-    OutputParser parser(options);
+    const auto parser = deepseek::format().parser(options);
     Run r;
     for (const auto& t : tokens) {
-        parser.push(t, r.events);
+        parser->push(t, r.events);
         r.after.push_back(r.events.size());
     }
-    parser.finish(length, r.events);
+    parser->finish(length, r.events);
     r.after.push_back(r.events.size());
-    r.summary = parser.summary();
+    r.summary = parser->summary();
     return r;
 }
 

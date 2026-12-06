@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "cases.hpp"
+#include "chat/deepseek/format.hpp"
 #include "grammar/vocab.hpp"
 
 namespace ttiom::test::chat {
@@ -31,7 +32,7 @@ ttiom::grammar::Matcher matcher_for_text(const std::string& grammar) {
 }
 
 ttiom::grammar::Matcher matcher_for(const ttiom::chat::OutputConstraint& constraint) {
-    return matcher_for_text(ttiom::chat::output_grammar(constraint));
+    return matcher_for_text(ttiom::chat::deepseek::format().output_grammar(constraint));
 }
 
 std::string refusal(ttiom::grammar::Matcher m, const std::string& output) {

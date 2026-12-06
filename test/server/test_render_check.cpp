@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include "chat/deepseek/format.hpp"
 #include "e2e_helpers.hpp"
 #include "fake_scripts.hpp"
 #include "run_fixture.hpp"
@@ -26,7 +27,7 @@
 #include "temp_dir.hpp"
 #include "server/log.hpp"
 #include "ttiom/chat/cache_cause.hpp"
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 #include "ttiom/protocol/event.hpp"
 
 namespace {
@@ -72,12 +73,14 @@ struct Turn {
         chat::Chat c;
         c.mode = chat::Mode::chat;
         c.messages = {msg(chat::Role::user, "Hi")};
-        prompt = chat::render(c);
+        prompt = chat::deepseek::format().render(c);
         c.messages.push_back(turn);
         c.messages.push_back(msg(chat::Role::user, ""));
-        next = chat::render(c);
+        next = chat::deepseek::format().render(c);
     }
-    srv::RenderCheckFacts facts() const { return {"g-1", "e", 20, 5, next, prompt.history_end, turn}; }
+    srv::RenderCheckFacts facts() const {
+        return {"g-1", "e", 20, 5, next, prompt.history_end, turn, chat::deepseek::format()};
+    }
 };
 
 json mismatch_answer() {
@@ -180,7 +183,7 @@ json expected_parts(chat::Chat c, const chat::Message& turn, std::int64_t from) 
     const std::size_t at = c.messages.size();
     c.messages.push_back(turn);
     c.messages.push_back(msg(chat::Role::user, ""));
-    const chat::Rendered r = chat::render(c);
+    const chat::Rendered r = chat::deepseek::format().render(c);
     const auto& parts = std::get<p::Parts>(r.prompt).parts;
     p::Parts slice;
     slice.parts.assign(parts.begin() + from, parts.begin() + r.message_ends.at(at));
@@ -189,7 +192,7 @@ json expected_parts(chat::Chat c, const chat::Message& turn, std::int64_t from) 
 chat::Chat chat_of(const std::string& text, bool thinking = false, bool tools = false) {
     chat::Chat c;
     c.mode = thinking ? chat::Mode::thinking : chat::Mode::chat;
-    c.effort = 75;
+    c.effort = chat::Effort::high;
     c.messages = {msg(chat::Role::user, text)};
     if (tools) {
         c.tools = chat::ordered_json::array({chat::ordered_json(weather_tool())});
@@ -236,8 +239,8 @@ std::vector<json> engine_in(InProcess& s) {
 TEST_SUITE("render_check") {
     TEST_CASE("log_render_check: a mismatch is one render_mismatch line, its fields in order, under breaks and all") {
         const Turn t;
-        const chat::RenderCause cause =
-            chat::classify_render(chat::read_render_check(mismatch_answer()), t.next, t.prompt.history_end, 20, t.turn);
+        const chat::RenderCause cause = chat::deepseek::format().classify_render(
+            chat::read_render_check(mismatch_answer()), t.next, t.prompt.history_end, 20, t.turn);
         json segment{{"kind", cause.segment.kind}};
         if (cause.segment.message >= 0) {
             segment["message"] = cause.segment.message;
@@ -464,7 +467,7 @@ TEST_SUITE("render_check") {
             const std::int64_t from = gen["cache"]["history_end"];
             chat::Chat request = chat_of(c.text, c.thinking, c.tools);
             if (!c.tools) {
-                CHECK(from == chat::render(request).history_end);
+                CHECK(from == chat::deepseek::format().render(request).history_end);
             }
             CHECK(check["parts"] == expected_parts(request, turn, from));
             // The parts end with the turn's EOS.
@@ -634,14 +637,14 @@ TEST_SUITE("render_check") {
         chat::Chat request = chat_of("days-turn");
         request.tools = chat::ordered_json::array({chat::ordered_json(tool)});
         request.constrain_calls = true;
-        const std::int64_t sent_from = chat::render(request).history_end;
+        const std::int64_t sent_from = chat::deepseek::format().render(request).history_end;
         chat::Message turn{chat::Role::assistant};
         turn.tool_calls.push_back(chat::ToolCall{"c1", "get_weather", "", R"({"days": [1,2]})"});
         chat::Chat next = request;
         next.constrain_calls = false;
         next.messages.push_back(turn);
         next.messages.push_back(msg(chat::Role::user, ""));
-        const chat::Rendered rendered = chat::render(next);
+        const chat::Rendered rendered = chat::deepseek::format().render(next);
         std::int64_t part = -1, start = 0;
         for (const chat::Segment& seg : rendered.segments) {
             if (seg.kind == chat::Segment::Kind::tool_call && start >= sent_from) {

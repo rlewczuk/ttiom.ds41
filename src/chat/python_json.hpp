@@ -4,7 +4,7 @@
 
 #include <string>
 
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 
 namespace ttiom::chat::detail {
 

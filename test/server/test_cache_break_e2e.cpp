@@ -26,7 +26,7 @@
 #include "run_fixture.hpp"
 #include "server_render.hpp"
 #include "temp_dir.hpp"
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 
 namespace {
 

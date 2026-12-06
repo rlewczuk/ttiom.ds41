@@ -2,6 +2,8 @@
 
 #include "ttiom/chat/output_parser.hpp"
 
+#include <memory>
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -9,12 +11,13 @@
 #include <string_view>
 #include <utility>
 
+#include "chat/deepseek/format.hpp"
 #include "chat/python_json.hpp"
 
 // The parser is a state machine over the flagged-token stream (spec: 003-SERVER/OUTPUT-PARSER § States and
 // markers). Each token becomes a plain prefix plus one flag; a DSML flag can start a pending marker: the held `<` or
 // `</`, the flagged `｜DSML｜` and its plain tail up to `>`, judged against the markers valid in the current state.
-namespace ttiom::chat {
+namespace ttiom::chat::deepseek {
 namespace {
 
 constexpr std::string_view k_think_end = "</think>";
@@ -39,10 +42,10 @@ bool ends_with(std::string_view s, std::string_view p) {
 bool is_prefix(std::string_view t, std::string_view p) { return t.size() <= p.size() && starts_with(p, t); }
 
 std::string escape(std::string_view s) {  // the JSON string body, as Python's json.dumps(ensure_ascii=False)
-    std::string q = detail::to_json(ordered_json(std::string(s)));
+    std::string q = chat::detail::to_json(ordered_json(std::string(s)));
     return q.substr(1, q.size() - 2);
 }
-std::string quote(std::string_view s) { return detail::to_json(ordered_json(std::string(s))); }
+std::string quote(std::string_view s) { return chat::detail::to_json(ordered_json(std::string(s))); }
 
 std::string_view trim(std::string_view s) {
     while (!s.empty() && is_space(s.front())) {
@@ -106,9 +109,8 @@ std::optional<Marker> parse_marker(bool close, std::string_view tail) {
 bool could_open_calls(std::string_view t) { return is_prefix(t, " calls"); }
 bool could_open_named(std::string_view t, std::string_view head) { return is_prefix(t, head) || starts_with(t, head); }
 
-}  // namespace
-
-struct OutputParser::Impl {
+// The DSML machine of one Request.
+struct Machine {
     ParserOptions opt;
     ParseSummary sum;
     std::vector<OutputEvent>* out = nullptr;
@@ -146,7 +148,7 @@ struct OutputParser::Impl {
     bool value_sent = false;
     std::string value;  // string="false": the whole value
 
-    explicit Impl(ParserOptions o) : opt(std::move(o)) {
+    explicit Machine(ParserOptions o) : opt(std::move(o)) {
         switch (opt.start.kind) {
             case Start::Kind::reasoning: state = State::reasoning; break;
             case Start::Kind::content: state = State::content; break;
@@ -654,21 +656,26 @@ struct OutputParser::Impl {
     }
 };
 
-OutputParser::OutputParser(ParserOptions o) : impl_(std::make_unique<Impl>(std::move(o))) {}
-OutputParser::~OutputParser() = default;
-OutputParser::OutputParser(OutputParser&&) noexcept = default;
-OutputParser& OutputParser::operator=(OutputParser&&) noexcept = default;
+class Parser final : public OutputParser {
+public:
+    explicit Parser(ParserOptions o) : m_(std::move(o)) {}
 
-void OutputParser::push(const protocol::TokenEvent& tok, std::vector<OutputEvent>& out) {
-    impl_->begin(out);
-    impl_->push(tok);
-}
+    void push(const protocol::TokenEvent& tok, std::vector<OutputEvent>& out) override {
+        m_.begin(out);
+        m_.push(tok);
+    }
+    void finish(bool length, std::vector<OutputEvent>& out) override {
+        m_.begin(out);
+        m_.finish(length);
+    }
+    const ParseSummary& summary() const override { return m_.sum; }
 
-void OutputParser::finish(bool length, std::vector<OutputEvent>& out) {
-    impl_->begin(out);
-    impl_->finish(length);
-}
+private:
+    Machine m_;
+};
 
-const ParseSummary& OutputParser::summary() const { return impl_->sum; }
+}  // namespace
 
-}  // namespace ttiom::chat
+std::unique_ptr<OutputParser> make_parser(ParserOptions o) { return std::make_unique<Parser>(std::move(o)); }
+
+}  // namespace ttiom::chat::deepseek

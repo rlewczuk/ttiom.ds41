@@ -7,7 +7,7 @@
 #include <string>
 
 #include "cases.hpp"
-#include "chat/encode.hpp"
+#include "chat/deepseek/encode.hpp"
 
 namespace {
 
@@ -24,7 +24,8 @@ TEST_SUITE("golden") {
             const auto input =
                 ttiom::chat::ordered_json::parse(read_file(dir + "test_input_" + std::to_string(n) + ".json"));
             const Case c = load_case(input);
-            const auto parts = ttiom::chat::detail::encode_messages(c.messages, c.mode, c.effort, c.drop_thinking);
+            const auto parts =
+                ttiom::chat::deepseek::detail::encode_messages(c.messages, c.mode, c.effort, c.drop_thinking);
             check_case(parts, read_file(dir + "test_output_" + std::to_string(n) + ".txt"));
         }
     }

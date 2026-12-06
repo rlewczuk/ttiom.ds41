@@ -9,8 +9,8 @@
 #include <utility>
 
 #include "server/json_fence.hpp"
+#include "ttiom/chat/chat.hpp"
 #include "ttiom/chat/output_parser.hpp"
-#include "ttiom/chat/template.hpp"
 
 namespace ttiom::server::generation {
 
@@ -30,20 +30,6 @@ constexpr std::array<std::pair<std::string_view, Effort>, 8> effort_names{{
     {"ultra", Effort::ultra},
 }};
 
-int effort_value(Effort e) {
-    switch (e) {
-        case Effort::none: return 0;
-        case Effort::minimal:
-        case Effort::low: return 50;
-        case Effort::medium:
-        case Effort::high:
-        case Effort::xhigh: return 75;
-        case Effort::max:
-        case Effort::ultra: return 100;
-    }
-    return 75;
-}
-
 std::string number_text(double v) {
     std::ostringstream s;
     s << v;
@@ -61,7 +47,7 @@ chat::Role chat_role(Role r) {
     return chat::Role::user;
 }
 
-// A custom tool's one string parameter; its description stays on the function only, as deepseek-recipe renders it.
+// A custom tool's one string parameter; its description stays on the function only.
 ordered_json custom_parameters() {
     return {
         {"type", "object"},
@@ -69,105 +55,8 @@ ordered_json custom_parameters() {
         {"required", ordered_json::array({"input"})}};
 }
 
-// Codex's apply_patch as deepseek-recipe defines it for DeepSeek-V4.1-Flash (the client's description is ignored):
-// src/protocol/openai/responses/request/tools.rs:369-400 at commit 935817c, MIT, Copyright (c) 2026 DeepSeek
-// (THIRD_PARTY_NOTICES.md § deepseek-recipe). Its non-ASCII characters (‑ “ ” ’) are part of the text.
-constexpr std::string_view apply_patch_description =
-    "Use the `apply_patch` tool to edit files.\n"
-    "Your patch language is a stripped‑down, file‑oriented diff format designed to be easy to parse and safe to apply. "
-    "You can think of it as a high‑level envelope:\n"
-    "\n"
-    "*** Begin Patch\n"
-    "[ one or more file sections ]\n"
-    "*** End Patch\n"
-    "\n"
-    "Within that envelope, you get a sequence of file operations.\n"
-    "You MUST include a header to specify the action you are taking.\n"
-    "Each operation starts with one of three headers:\n"
-    "\n"
-    "*** Add File: <path> - create a new file. Every following line is a + line (the initial contents).\n"
-    "*** Delete File: <path> - remove an existing file. Nothing follows.\n"
-    "*** Update File: <path> - patch an existing file in place (optionally with a rename).\n"
-    "\n"
-    "May be immediately followed by *** Move to: <new path> if you want to rename the file.\n"
-    "Then one or more “hunks”, each introduced by @@ (optionally followed by a hunk header).\n"
-    "Within a hunk each line starts with:\n"
-    "\n"
-    "For instructions on [context_before] and [context_after]:\n"
-    "- By default, show 3 lines of code immediately above and 3 lines immediately below each change. If a change is "
-    "within 3 lines of a previous change, do NOT duplicate the first change’s [context_after] lines in the second "
-    "change’s [context_before] lines.\n"
-    "- If 3 lines of context is insufficient to uniquely identify the snippet of code within the file, use the @@ "
-    "operator to indicate the class or function to which the snippet belongs. For instance, we might have:\n"
-    "@@ class BaseClass\n"
-    "[3 lines of pre-context]\n"
-    "- [old_code]\n"
-    "+ [new_code]\n"
-    "[3 lines of post-context]\n"
-    "\n"
-    "- If a code block is repeated so many times in a class or function such that even a single `@@` statement and 3 "
-    "lines of context cannot uniquely identify the snippet of code, you can use multiple `@@` statements to jump to "
-    "the right context. For instance:\n"
-    "\n"
-    "@@ class BaseClass\n"
-    "@@ \t def method():\n"
-    "[3 lines of pre-context]\n"
-    "- [old_code]\n"
-    "+ [new_code]\n"
-    "[3 lines of post-context]\n"
-    "\n"
-    "The full grammar definition is below:\n"
-    "Patch := Begin { FileOp } End\n"
-    "Begin := \"*** Begin Patch\" NEWLINE\n"
-    "End := \"*** End Patch\" NEWLINE\n"
-    "FileOp := AddFile | DeleteFile | UpdateFile\n"
-    "AddFile := \"*** Add File: \" path NEWLINE { \"+\" line NEWLINE }\n"
-    "DeleteFile := \"*** Delete File: \" path NEWLINE\n"
-    "UpdateFile := \"*** Update File: \" path NEWLINE [ MoveTo ] { Hunk }\n"
-    "MoveTo := \"*** Move to: \" newPath NEWLINE\n"
-    "Hunk := \"@@\" [ header ] NEWLINE { HunkLine } [ \"*** End of File\" NEWLINE ]\n"
-    "HunkLine := (\" \" | \"-\" | \"+\") text NEWLINE\n"
-    "\n"
-    "A full patch can combine several operations:\n"
-    "\n"
-    "*** Begin Patch\n"
-    "*** Add File: hello.txt\n"
-    "+Hello world\n"
-    "*** Update File: src/app.py\n"
-    "*** Move to: src/main.py\n"
-    "@@ def greet():\n"
-    "-print(\"Hi\")\n"
-    "+print(\"Hello, world!\")\n"
-    "*** Delete File: obsolete.txt\n"
-    "*** End Patch\n"
-    "\n"
-    "It is important to remember:\n"
-    "\n"
-    "- You must include a header with your intended action (Add/Delete/Update)\n"
-    "- You must prefix new lines with `+` even when creating a new file\n"
-    "- File references can only be relative, NEVER ABSOLUTE.\n";
-
-ordered_json apply_patch_parameters() {
-    return {
-        {"type", "object"},
-        {"additionalProperties", false},
-        {"properties",
-         {{"input",
-           {{"type", "string"},
-            {"description",
-             "The entire contents of the apply_patch command (the *** Begin Patch ... *** End Patch envelope)."}}}}},
-        {"required", ordered_json::array({"input"})}};
-}
-
-ordered_json chat_tool(const Tool& t) {
-    if (t.custom && t.name == "apply_patch") {
-        return {
-            {"type", "function"},
-            {"function",
-             {{"name", t.name},
-              {"description", std::string(apply_patch_description)},
-              {"parameters", apply_patch_parameters()}}}};
-    }
+// The function as the server builds it, then as the format renders it (a format may replace a tool's texts).
+ordered_json chat_tool(const Tool& t, const chat::ChatFormat& format) {
     ordered_json f{{"name", t.name}};
     if (!t.description.empty()) {
         f["description"] = t.description;
@@ -177,7 +66,7 @@ ordered_json chat_tool(const Tool& t) {
     } else if (!t.parameters.is_null()) {
         f["parameters"] = t.parameters;
     }
-    return {{"type", "function"}, {"function", std::move(f)}};
+    return {{"type", "function"}, {"function", format.tool(std::move(f), t.custom)}};
 }
 
 chat::Message chat_message(const Message& m) {
@@ -396,6 +285,17 @@ ApiError api_error(const p::FinalEvent& f) {
     }
 }
 
+namespace {
+
+// A ready with no format: the Supervisor never accepts one, so only a race with its end; retried like a restart.
+ApiError no_format() {
+    Failure f;
+    f.kind = Failure::Kind::engine_restarting;
+    return api_error(f);
+}
+
+}  // namespace
+
 // ---- Generation ----
 
 Generation::Generation(const Config& config, Scheduler& scheduler, Log& log) :
@@ -408,7 +308,12 @@ Generation::Generation(const Config& config, Scheduler& scheduler, Log& log) :
 
 std::optional<std::vector<std::string>> Generation::served_names() const { return scheduler_.served_names(); }
 
-std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
+const chat::ChatFormat* Generation::format() const {
+    const auto model = scheduler_.ready_model();
+    return model ? chat::format_for(*model) : nullptr;
+}
+
+std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const chat::ChatFormat& format) const {
     // Model, decided once here: unknown names are 404 at once; before the served names are known, the name goes
     // into Prepared::check_model.
     std::optional<std::string> check_model;
@@ -503,17 +408,22 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
     Prepared out;
     out.check_model = std::move(check_model);
     out.thinking = thinking;
-    out.effort = thinking ? effort_value(effort) : 0;
+    out.effort = thinking ? effort : Effort::none;
+    out.format = &format;
     p::Generate& g = out.generate;
 
-    // Sampling.
-    const double default_t = config_.get_number("defaults.temperature");
-    const double default_p = config_.get_number("defaults.top_p");
+    // Sampling: a key the config leaves unset takes the format's default (spec § Server 5).
+    const chat::FormatDefaults& defaults = format.defaults();
+    const auto pick = [&](const char* key, double value) {
+        return config_.source(key) == Source::default_value ? value : config_.get_number(key);
+    };
+    const double default_t = pick("defaults.temperature", defaults.chat.temperature);
+    const double default_p = pick("defaults.top_p", defaults.chat.top_p);
     double temperature = r.temperature.value_or(default_t);
     double top_p = r.top_p.value_or(default_p);
     if (thinking && config_.get_bool("sampling.thinking_overrides")) {
-        temperature = config_.get_number("sampling.thinking.temperature");
-        top_p = std::max(top_p, config_.get_number("sampling.thinking.min_top_p"));
+        temperature = pick("sampling.thinking.temperature", defaults.thinking.temperature);
+        top_p = std::max(top_p, pick("sampling.thinking.min_top_p", defaults.thinking.top_p));
     }
     if (top_p == 0) {  // the engine takes (0, 1]
         temperature = 0;
@@ -521,9 +431,11 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
     }
     g.temperature = temperature;
     g.top_p = top_p;
+    g.top_k = (thinking ? defaults.thinking : defaults.chat).top_k;
     // Penalties: the client's, else presence by mode (never replaced by thinking_overrides: R7); sent when nonzero.
     const double presence = r.presence_penalty.value_or(
-        config_.get_number(thinking ? "defaults.presence_penalty.thinking" : "defaults.presence_penalty.chat"));
+        thinking ? pick("defaults.presence_penalty.thinking", defaults.thinking.presence_penalty)
+                 : pick("defaults.presence_penalty.chat", defaults.chat.presence_penalty));
     const double frequency = r.frequency_penalty.value_or(0);
     if (presence != 0) {
         g.presence_penalty = presence;
@@ -541,7 +453,8 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
     } else if (!thinking) {
         g.max_tokens = config_.get_int("defaults.max_tokens.chat");
     } else {
-        g.max_tokens = config_.get_int(out.effort == 100 ? "defaults.max_tokens.max" : "defaults.max_tokens.thinking");
+        const bool max = out.effort == Effort::max || out.effort == Effort::ultra;
+        g.max_tokens = config_.get_int(max ? "defaults.max_tokens.max" : "defaults.max_tokens.thinking");
     }
     g.stop = std::move(stop);
     g.seed = r.seed;
@@ -549,14 +462,14 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
     // The chat.
     chat::Chat c;
     c.mode = thinking ? chat::Mode::thinking : chat::Mode::chat;
-    c.effort = thinking ? out.effort : 75;
+    c.effort = out.effort;
     for (const Message& m : r.messages) {
         c.messages.push_back(chat_message(m));
     }
     for (const Tool& t : r.tools) {
         // allowed_tools: the prompt lists only the allowed tools; a call outside the set is still caught on output.
         if (rendered_tool(t)) {
-            c.tools.push_back(chat_tool(t));
+            c.tools.push_back(chat_tool(t, format));
         }
         if (t.custom) {
             out.custom_tools.insert(t.name);
@@ -594,7 +507,7 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
 
     chat::Rendered rendered;
     try {
-        rendered = chat::render(c);
+        rendered = format.render(c);
     } catch (const chat::RenderError& e) {
         return invalid_value(e.param, e.what());
     }
@@ -646,7 +559,7 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r) const {
     }
     k.single_invoke = out.single_call;
     try {
-        g.grammar = chat::output_grammar(k);
+        g.grammar = format.output_grammar(k);
     } catch (const std::invalid_argument& e) {
         return invalid_value(k.json ? "response_format" : "tools", e.what());
     }
@@ -689,24 +602,90 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
             access->error_code = e.code;
         }
     };
-    auto prepared = prepare(r);
-    if (auto* e = std::get_if<ApiError>(&prepared)) {
-        end_error(*e, false);
-        return out;
-    }
-    const Prepared& pr = std::get<Prepared>(prepared);
-    out.usage.thinking = pr.thinking;
-    EngineObserver observer;
-    if (log_cache_ != LogCache::off) {
-        observer =
-            [record = std::make_shared<CacheRecord>(
-                 log_, log_cache_, log_text_, pr.render, pr.generate.cache ? pr.generate.cache->entry : std::nullopt)](
-                const EngineEvent& event) { record->observe(event); };
-    }
-    Handle handle = scheduler_.submit(
-        pr.generate, {r.stream, disconnect, access, std::move(observer), pr.chat != nullptr, pr.check_model});
+    const auto observer_for = [&](const Prepared& pr) {
+        EngineObserver observer;
+        if (log_cache_ != LogCache::off) {
+            observer = [record = std::make_shared<CacheRecord>(
+                            log_,
+                            log_cache_,
+                            log_text_,
+                            *pr.format,
+                            pr.render,
+                            pr.generate.cache ? pr.generate.cache->entry : std::nullopt)](const EngineEvent& event) {
+                record->observe(event);
+            };
+        }
+        return observer;
+    };
+    bool headers_sent = false;
+    // The headers and keep-alives of a Request waiting in the Scheduler, before and after its prepare; false: the
+    // client is gone (cancelled once).
+    const auto waiting_event = [&](Handle& h, const RequestEvent& event) {
+        bool ok = true;
+        if (std::holds_alternative<HeadersDue>(event)) {
+            headers_sent = true;
+            ok = sink.headers();
+        } else if (std::holds_alternative<KeepaliveDue>(event)) {
+            ok = sink.keepalive(h.prompt_tokens().value_or(0));
+        }
+        if (!ok) {
+            out.client_gone = true;
+            h.cancel();
+        }
+        return ok;
+    };
 
-    chat::OutputParser parser({pr.start, pr.allowed, pr.single_call});
+    std::optional<Prepared> prepared;
+    std::optional<Handle> submitted;
+    if (const chat::ChatFormat* format = this->format()) {
+        auto p = prepare(r, *format);
+        if (auto* e = std::get_if<ApiError>(&p)) {
+            end_error(*e, false);
+            return out;
+        }
+        prepared = std::get<Prepared>(std::move(p));
+        submitted.emplace(scheduler_.submit(
+            prepared->generate,
+            {r.stream, disconnect, access, observer_for(*prepared), prepared->chat != nullptr, prepared->check_model}));
+    } else {
+        // Before the first ready the format is unknown: the Request waits in the FIFO, then is prepared.
+        SubmitOptions options;
+        options.stream = r.stream;
+        options.disconnect = disconnect;
+        options.access = access;
+        options.deferred = true;
+        submitted.emplace(scheduler_.submit({}, options));
+        for (;;) {
+            const RequestEvent event = submitted->next();
+            if (const auto* failure = std::get_if<Failure>(&event)) {
+                end_error(api_error(*failure), headers_sent);
+                return out;
+            }
+            if (std::holds_alternative<Disconnected>(event)) {
+                out.client_gone = true;
+                return out;
+            }
+            if (!waiting_event(*submitted, event)) {
+                return out;
+            }
+            if (std::holds_alternative<EngineReady>(event)) {
+                break;
+            }
+        }
+        const chat::ChatFormat* ready_format = this->format();  // the Supervisor accepts only a ready with a format
+        auto p = ready_format != nullptr ? prepare(r, *ready_format) : std::variant<Prepared, ApiError>(no_format());
+        if (auto* e = std::get_if<ApiError>(&p)) {
+            end_error(*e, headers_sent);  // ~Handle cancels it
+            return out;
+        }
+        prepared = std::get<Prepared>(std::move(p));
+        submitted->fill(prepared->generate, observer_for(*prepared), prepared->chat != nullptr);
+    }
+    const Prepared& pr = *prepared;
+    Handle& handle = *submitted;
+    out.usage.thinking = pr.thinking;
+
+    const std::unique_ptr<chat::OutputParser> parser = pr.format->parser({pr.start, pr.allowed, pr.single_call});
     std::optional<JsonFence> fence;
     if (pr.json_output) {
         fence.emplace();
@@ -720,7 +699,7 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
     // The produced turn as the sink got it, for the render check: reasoning, content and the complete calls.
     Message turn{Role::assistant};
     std::map<int, ToolCall> turn_calls;  // the sink's index → the call so far
-    bool headers_sent = false, output_started = false, any_done = false;
+    bool output_started = false, any_done = false;
     std::vector<chat::OutputEvent> events;
 
     // A sink call's result; false: cancel once, and the caller returns at once.
@@ -811,7 +790,7 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
         // Field by field: usage.cache's tier and restore_ms came with the admission progress.
         out.usage.prompt = f.prompt_tokens;
         out.usage.completion = f.completion_tokens;
-        out.usage.reasoning = parser.summary().reasoning_tokens;
+        out.usage.reasoning = parser->summary().reasoning_tokens;
         out.usage.cached = f.cached_tokens;
         out.usage.cache.final = f.cache ? final_cache_json(*f.cache) : ordered_json(nullptr);
         out.queue_ms = f.timings.queue_ms;
@@ -829,17 +808,12 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
 
     for (;;) {
         RequestEvent event = handle.next();
-        if (std::holds_alternative<HeadersDue>(event)) {
-            headers_sent = true;
-            if (!alive(sink.headers())) {
-                return out;
-            }
-        } else if (std::holds_alternative<KeepaliveDue>(event)) {
-            if (!alive(sink.keepalive(handle.prompt_tokens().value_or(0)))) {
+        if (std::holds_alternative<HeadersDue>(event) || std::holds_alternative<KeepaliveDue>(event)) {
+            if (!waiting_event(handle, event)) {
                 return out;
             }
         } else if (const auto* token = std::get_if<p::TokenEvent>(&event)) {
-            parser.push(*token, events);
+            parser->push(*token, events);
             if (!deliver()) {
                 return out;
             }
@@ -850,8 +824,8 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
                 return out;
             }
             const bool length = f->finish_reason == p::FinishReason::length;
-            parser.finish(length, events);
-            out.usage.reasoning = parser.summary().reasoning_tokens;
+            parser->finish(length, events);
+            out.usage.reasoning = parser->summary().reasoning_tokens;
             if (access != nullptr) {
                 access->reasoning_tokens = out.usage.reasoning;
             }
@@ -924,7 +898,7 @@ void Generation::render_check(Handle& handle, const Prepared& pr, const Message&
     next.constrain_json = false;
     chat::Rendered rendered;
     try {
-        rendered = chat::render(next);
+        rendered = pr.format->render(next);
     } catch (const chat::RenderError& e) {
         handle.decline_check();
         log_render_check_failed(log_, f.id, "render_error", e.what());
@@ -946,12 +920,29 @@ void Generation::render_check(Handle& handle, const Prepared& pr, const Message&
         log_,
         log_cache_,
         log_text_,
-        {f.id, entry, f.prompt_tokens, f.completion_tokens, rendered, from, produced},
+        {f.id, entry, f.prompt_tokens, f.completion_tokens, rendered, from, produced, *pr.format},
         answer);
 }
 
 std::variant<Counted, ApiError> Generation::count(const Request& r, DisconnectSignal* disconnect) {
-    auto prepared = prepare(r);
+    if (format() == nullptr) {  // before the first ready: the format is unknown
+        const auto waited = scheduler_.wait_ready(disconnect);
+        if (std::holds_alternative<Disconnected>(waited)) {
+            return ApiError{499, "", "client_disconnected", std::nullopt, "The client disconnected.", std::nullopt};
+        }
+        if (const auto* f = std::get_if<Failure>(&waited)) {
+            const ApiError e = api_error(*f);
+            log_error(e, r.log_id);
+            return e;
+        }
+    }
+    const chat::ChatFormat* format = this->format();
+    if (format == nullptr) {  // the Supervisor accepts only a ready with a format
+        const ApiError e = no_format();
+        log_error(e, r.log_id);
+        return e;
+    }
+    auto prepared = prepare(r, *format);
     if (auto* e = std::get_if<ApiError>(&prepared)) {
         log_error(*e, r.log_id);
         return *e;

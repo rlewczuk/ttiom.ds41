@@ -7,7 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 
 // A cache.check_render answer as the engine builds it (006-CACHE/RENDER-CHECK/CHECK-ENGINE § Interfaces), on
 // ByteCodec's token model (break_event.hpp): the head is the prompt plus the completion (template text, split on the

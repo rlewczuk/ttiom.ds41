@@ -55,8 +55,8 @@ Model identifiers are `deepseek` and `qwen4` (the `ttiom.qwen4` package and the 
 | Tokenizer (BPE core, unicode tables, pre-tokenizers chosen by `tokenizer.ggml.pre`) | shared | `src/tokenizer/` |
 | Loader: GGUF reader, pack readers, `ModelDir` checks | shared, with the Model's file set | `src/loader/` |
 | Prompt Cache store, grammar, protocol | shared (no per-Model code) | `src/prompt_cache/`, `src/grammar/`, `src/protocol/` |
-| Chat: `Chat`, `Rendered`, `OutputEvent`, `PartsBuilder`, `Recorder`, JSON-Schema grammar, cause classification's generic rules, `chat::ChatFormat` and its registry | shared | `src/chat/`, `include/ttiom/chat/` |
-| A Model's chat format: template, output parser, calls grammar, cause rules, effort and sampling defaults, tool texts | per-Model | `src/chat/<model>/` (namespace `ttiom::chat::<model>`) |
+| Chat: `Chat`, `Effort`, `Rendered`, `OutputEvent`, `PartsBuilder`, `Recorder` and the segment marks, the output grammar's composition, JSON-Schema grammar, cause classification's generic rules, `chat::ChatFormat` and `format_for` | shared | `src/chat/`, `include/ttiom/chat/`; tests `test/chat/` |
+| A Model's chat format: template, output parser, calls block, `CauseRules`, effort mapping and sampling defaults, tool texts | per-Model | `src/chat/<model>/` (namespace `ttiom::chat::<model>`, DeepSeek's `src/chat/deepseek/`); tests and oracles `test/chat/<model>/`, oracle data `test/data/chat/<model>/` |
 | Server | shared (no per-Model code) | `src/server/` |
 | Converter: GGUF writer, pack writers, journal, checksums, manifest, verify, tile layout, Coded page encoder, RTN codecs | shared | `python/src/ttiom/convert/` |
 | A Model's converter rules, hyperparameter keys, tokenizer and Engram sources, expert quantization choice | per-Model | `python/src/ttiom/<model>/convert/`; Qwen's tokenizer builder stays `ttiom.convert.qwen4_tokenizer` (TOKENIZER's interface) |
@@ -461,33 +461,40 @@ Docs later: `docs/ENGINE-JSONL.md` (`ignore_eos`, `finish_reason`, `logp_eos`), 
 
 ### 6.8 Chat format
 
-- **Shared:** the neutral types `Chat`, `Rendered` (parts, `Start`, segments, anchor, message ends), `OutputEvent`, `ParserOptions`, `OutputConstraint`; `PartsBuilder`, `Recorder`; the JSON-Schema grammar (`json_schema_grammar.cpp`, `grammar_writer.cpp`); the cause classifier's generic rules over segments; the server's generation path, which calls the format and nothing Model-specific.
-- **Per-Model:** the template, the output parser, the calls part of the output grammar, the format's cause rules, the effort mapping, sampling defaults, tool-text quirks.
-- **Directories:** `include/ttiom/chat/format.hpp`, `src/chat/format.cpp` (interface and registry); `src/chat/deepseek/` (today's `template.cpp`, `output_parser.cpp`'s DSML machine, `output_constraint.cpp`'s DSML wrapper, `cache_cause.cpp`'s DSML and think rules, the server's `effort_value` and deepseek-recipe tool texts); `src/chat/qwen4/`; tests `test/chat/<model>/`.
+- **Shared:** the neutral types (`include/ttiom/chat/chat.hpp`: `Chat` with `Effort`, `Rendered` with parts, `Start`, segments, anchor and message ends; `OutputEvent`, `ParserOptions`, `OutputConstraint`); `src/chat/parts.hpp`'s `PartsBuilder` (template text split on the special texts the format gives it), `Recorder` and the segment marks; the output grammar's composition (`output_grammar.cpp`: the reasoning before `</think>`, free or JSON content, where the calls block goes, the checks and the loose fallback) around the format's `CallsBlock`; the JSON-Schema grammar (`json_schema_grammar.cpp`, `grammar_writer.cpp`); the cause classifiers' rules over segments (`cache_cause.cpp`) with the format's `CauseRules`; the server's generation path, which calls the format and nothing Model-specific.
+- **Per-Model:** the template, the output parser, the calls block of the output grammar, the `CauseRules` (special texts, the effort line, reasoning, argument values and order, the open argument), the effort mapping, sampling defaults, tool-text quirks.
+- **Directories:** `include/ttiom/chat/format.hpp`, `src/chat/format.cpp` (interface and `format_for`'s table, the only chat code naming a Model); `src/chat/deepseek/` (namespace `ttiom::chat::deepseek`: `template.cpp`, `output_parser.cpp`'s DSML machine, `output_grammar.cpp`'s DSML calls block, `cause_rules.cpp`, `format.cpp` with the effort mapping and the deepseek-recipe tool texts); `src/chat/qwen4/`; tests `test/chat/<model>/`, oracle data `test/data/chat/<model>/`.
 
 ```cpp
 namespace ttiom::chat {
-class OutputParser {  // was a concrete class; its events and options unchanged
+enum class Effort : std::uint8_t { none, minimal, low, medium, high, xhigh, max, ultra };  // the server's wire names
+struct Sampling {
+    double temperature = 1.0;
+    double top_p = 1.0;                 // thinking: the floor (sampling.thinking.min_top_p); chat: defaults.top_p
+    std::optional<std::int32_t> top_k;  // sent as generate.top_k by mode; nullopt: none sent
+    double presence_penalty = 0;
+};
+struct FormatDefaults { Sampling thinking, chat; };
+class OutputParser {  // was a concrete class: methods, events, options and ParseSummary unchanged
 public:
     virtual ~OutputParser() = default;
-    virtual std::vector<OutputEvent> push(std::int32_t id, std::string_view text, bool special) = 0;
-    virtual std::vector<OutputEvent> finish() = 0;
-    virtual ParseSummary summary() const = 0;
+    virtual void push(const protocol::TokenEvent&, std::vector<OutputEvent>& out) = 0;
+    virtual void finish(bool length, std::vector<OutputEvent>& out) = 0;
+    virtual const ParseSummary& summary() const = 0;
 };
-struct FormatDefaults {
-    std::function<std::string(Effort)> effort;  // the Model's rendering of the server's effort enum
-    Sampling thinking, chat;                    // recommended temperature, top_p floor, top_k, presence penalty
-};
-class ChatFormat {  // one per Model, stateless, chosen once
+class ChatFormat {  // one per Model, stateless, thread-safe
 public:
     virtual ~ChatFormat() = default;
     virtual Rendered render(const Chat&) const = 0;                          // throws RenderError
-    virtual std::string output_grammar(const OutputConstraint&) const = 0;
-    virtual std::unique_ptr<OutputParser> parser(const ParserOptions&) const = 0;
-    virtual BreakCause classify_break(const protocol::CacheBreakEvent&, const Rendered&) const = 0;
-    virtual RenderCause classify_render(const RenderCheck&, const Rendered&) const = 0;
+    virtual std::string output_grammar(const OutputConstraint&) const = 0;  // throws std::invalid_argument
+    virtual std::unique_ptr<OutputParser> parser(ParserOptions) const = 0;
+    virtual BreakCause classify_break(const protocol::CacheBreakEvent&, const Rendered& new_render) const = 0;
+    virtual RenderCause classify_render(const RenderCheck&, const Rendered& next, std::int64_t sent_from,
+                                        std::int64_t P, const Message& turn) const = 0;
     virtual const FormatDefaults& defaults() const = 0;
-    virtual std::string tool_text(std::string_view tool, std::string_view description) const = 0;
+    // The function object the server built from a client tool ({name, description?, parameters?}); custom: a
+    // Responses custom tool. Returns the object the template renders.
+    virtual ordered_json tool(ordered_json function, bool custom) const = 0;
 };
 const ChatFormat* format_for(std::string_view served_model);  // ready.model; nullptr: none
 }  // namespace ttiom::chat
@@ -495,15 +502,15 @@ const ChatFormat* format_for(std::string_view served_model);  // ready.model; nu
 
 Settled:
 
-1. **One per-Model object, chosen once from the Model name:** the server calls `format_for(ready.model)` at each `ready` and keeps the pointer; no format means the server fails the engine start (`startup_failed`, naming the Model). Every `chat::` call of `generation.cpp` and `cache_log.cpp` goes through it. Rejected: a server key naming the format (two settings to keep in step with the engine), `if (qwen)` in the prepare path (`research/serving-coupling.md` § 8).
-2. **Neutral types stay neutral:** `Chat::effort` becomes the server's effort enum (none … ultra), which each format renders (DeepSeek: the 50/75/100 lines of `docs/SERVER.md`; Qwen: the system line `Reasoning effort is set to …`: none and minimal → off, low → low, medium → high, high → xhigh, xhigh, max and ultra → xhigh; default high, `defaults.effort` unchanged). DeepSeek-only fields of `Chat` (`Role::latest_reminder`, `Task`, `Message::task`, `prefix`) stay optional fields; a format without a rendering for one rejects the Chat with `RenderError`, and the server sets them only where DeepSeek's format is used today.
-3. **Output grammar:** `output_grammar` composes the shared JSON-Schema grammar with the format's calls block (DeepSeek's DSML; Qwen's `<tool_call>\n<function=NAME>\n<parameter=ARG>\nVALUE\n</parameter>…`) and reasoning wrapper (`</think>`).
-4. **Cause rules:** `classify_render`/`classify_break` keep the generic segment rules shared and take the format's marker rules (DeepSeek's DSML and think rules; Qwen's think, tool-call and preserved-reasoning rules).
-5. **Sampling defaults and `thinking_overrides`:** `sampling.thinking.*` and `defaults.temperature` take their defaults from `FormatDefaults` at `ready` when the server config leaves them unset: DeepSeek's are today's values; Qwen's thinking temperature 1.0, top_p ≥ 0.95, top_k 20; chat temperature 0.7, top_p 0.8, top_k 20, presence penalty 1.5 (the model card; § 6.10 makes the penalty real). With `sampling.thinking_overrides`, thinking-mode values replace the client's as today.
-6. **Tool-text quirks:** the deepseek-recipe texts (Codex's `apply_patch` and custom tools) are DeepSeek's `tool_text`; Qwen's returns the description unchanged until a measured need.
-7. **Python client and oracles per Model:** `ttiom.client.chat` picks the encoder from `ready.model` (DeepSeek's `ttiom.client.encoding`, unchanged; Qwen's `ttiom.qwen4.encoder()`, TEXTS's vendored `encoding_qwen4.py`); `test/chat/qwen4/` holds Qwen's encoding oracle (the shipped encoder), parser oracle (the shipped `qwen4_detector.py`) and grammar oracle, writing `test/data/chat/qwen4/`.
+1. **One per-Model object, chosen from the Model name:** the server's format is `format_for(ready.model)`. A `ready` whose model has no format, that names no model while `model.id` is set, or that names another Model than the first `ready`'s (the Requests already rendered are the first one's) is a persistent failure: the `error` `engine_unknown_model` naming the Model(s), exit 1. A Request that arrives before the first `ready` waits in the Scheduler's FIFO without a generate (deferred: `queue.max`, `queue.timeout_s`, disconnect and keep-alives as a parked Request) and is prepared at the `ready`; a count waits for it first. Every `chat::` call of `generation.cpp` and `cache_log.cpp` that depends on the Model goes through the format. Rejected: a server key naming the format (two settings to keep in step with the engine), `if (qwen)` in the prepare path (`research/serving-coupling.md` § 8).
+2. **Neutral types stay neutral:** `Chat::effort` is `Effort` (the resolved effort in thinking mode, `none` in chat mode, default `high`), which each format's `render` maps itself (DeepSeek: the 50/75/100 lines of `docs/SERVER.md`, through `deepseek::render(chat, n)`; Qwen: the system line `Reasoning effort is set to …`: none and minimal → off, low → low, medium → high, high → xhigh, xhigh, max and ultra → xhigh). There is no effort in `FormatDefaults`: nothing outside a format reads the mapping. DeepSeek-only fields of `Chat` (`Role::latest_reminder`, `Task`, `Message::task`, `prefix`) stay optional fields; a format without a rendering for one rejects the Chat with `RenderError`.
+3. **Output grammar:** the shared composition takes the format's calls block (`CallsBlock::define(writer, constraint, loose)`, which defines the whole block and returns its rule: DeepSeek's DSML; Qwen's `<tool_call>\n<function=NAME>\n<parameter=ARG>\nVALUE\n</parameter>…`); the reasoning wrapper (`</think>`) is shared.
+4. **Cause rules:** `classify_break`/`classify_render` keep the generic rules and their order shared and take the format's `CauseRules` for every marker read: `specials()` (a message start), `effort_line`, `in_reasoning`, `args_equal`, `args_reordered`, `open_argument`. EOS and whitespace differences fall under the generic rules.
+5. **Sampling defaults:** a key whose `Config::source` is the built-in default takes the format's value for the mode; a key set by the file or `--set` wins. `defaults.temperature` and `defaults.top_p` ← `chat`; `sampling.thinking.temperature` and `.min_top_p` ← `thinking`; `defaults.presence_penalty.chat` and `.thinking` ← each mode's penalty; `generate.top_k` is the resolved mode's `top_k`, with no server key. DeepSeek's defaults are the keys' built-in values (no `top_k`); Qwen's thinking temperature 1.0, top_p ≥ 0.95, top_k 20; chat temperature 0.7, top_p 0.8, top_k 20, presence penalty 1.5 (the model card; § 6.10 makes the penalty real). With `sampling.thinking_overrides`, thinking-mode values replace the client's as before.
+6. **Tool-text quirks:** the server builds a tool's function object (custom tools get one string `input`) and the format's `tool(function, custom)` may replace its texts: DeepSeek's replaces the description and parameters of a custom `apply_patch` with the deepseek-recipe texts; Qwen's returns the function unchanged until a measured need.
+7. **Python client and oracles per Model:** `ttiom.client.chat` picks the encoder from `ready.model` (DeepSeek's `ttiom.client.encoding`, unchanged; Qwen's `ttiom.qwen4.encoder()`, TEXTS's vendored `encoding_qwen4.py`); `test/chat/deepseek/` holds DeepSeek's encoding, parser and grammar oracles writing `test/data/chat/deepseek/`, and `test/chat/qwen4/` Qwen's (the shipped encoder, the shipped `qwen4_detector.py`, the grammar), writing `test/data/chat/qwen4/`.
 
-Docs later: `docs/SERVER.md` (effort, sampling defaults per Model, client configs for Qwen in opencode and omp), `AGENTS.md` § Layout (`ttiom_chat`).
+Docs later: `docs/SERVER.md`'s Qwen effort and sampling defaults and its client configs for Qwen in opencode and omp.
 
 ### 6.9 Config keys
 

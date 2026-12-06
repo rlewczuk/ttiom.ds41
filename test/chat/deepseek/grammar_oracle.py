@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The oracle of ttiom_chat's output grammars: assistant turns rendered by DeepSeek's own encode_messages.
 
-    uv run --project python python test/chat/grammar_oracle.py --write   rewrite test/data/chat/grammar_cases.jsonl
-    uv run --project python python test/chat/grammar_oracle.py --check   fail unless it is current
+    uv run --project python python test/chat/deepseek/grammar_oracle.py --write   rewrite its cases (OUT)
+    uv run --project python python test/chat/deepseek/grammar_oracle.py --check   fail unless it is current
 
 Each line is {"name", "constraint", "output", "accept"}. `output` is the text encode_messages adds for the final
 assistant turn (the conversation with it minus the conversation without it), without the trailing EOS; `constraint`
@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ttiom.client import encoding
 
-OUT = Path(__file__).resolve().parents[2] / "test" / "data" / "chat" / "grammar_cases.jsonl"
+OUT = Path(__file__).resolve().parents[3] / "test" / "data" / "chat" / "deepseek" / "grammar_cases.jsonl"
 EOS = "<｜end▁of▁sentence｜>"
 
 

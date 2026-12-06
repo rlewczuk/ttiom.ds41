@@ -66,7 +66,7 @@ void log_mismatch(Log& log, LogCache mode, bool log_text, const RenderCheckFacts
     if (mode == LogCache::off) {
         return;
     }
-    const chat::RenderCause cause = chat::classify_render(check, f.next, f.sent_from, f.P, f.turn);
+    const chat::RenderCause cause = f.format.classify_render(check, f.next, f.sent_from, f.P, f.turn);
     const std::int64_t d = check.start + check.offset.value_or(0);
     ordered_json j{{"type", "render_mismatch"}, {"id", f.id}, {"entry", f.entry}, {"position", d}, {"offset", d - f.P}};
     ordered_json segment{{"kind", cause.segment.kind}};
@@ -152,9 +152,15 @@ CacheRecord::CacheRecord(
     Log& log,
     LogCache mode,
     bool log_text,
+    const chat::ChatFormat& format,
     std::shared_ptr<const chat::Rendered> render,
     std::optional<std::string> entry) :
-    log_(log), mode_(mode), log_text_(log_text), render_(std::move(render)), entry_(std::move(entry)) {}
+    log_(log),
+    mode_(mode),
+    log_text_(log_text),
+    format_(format),
+    render_(std::move(render)),
+    entry_(std::move(entry)) {}
 
 void CacheRecord::observe(const EngineEvent& event) {
     if (mode_ == LogCache::off || std::holds_alternative<p::TokenEvent>(event)) {
@@ -180,7 +186,7 @@ void CacheRecord::observe(const EngineEvent& event) {
 }
 
 void CacheRecord::on_break(const p::CacheBreakEvent& e) {
-    const chat::BreakCause cause = chat::classify_break(e, render_ ? *render_ : empty_render());
+    const chat::BreakCause cause = format_.classify_break(e, render_ ? *render_ : empty_render());
     ordered_json j{{"type", "cache_break"}, {"id", e.id}};
     if (e.entry) {
         j["entry"] = *e.entry;

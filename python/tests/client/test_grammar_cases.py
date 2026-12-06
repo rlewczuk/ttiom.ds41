@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""test/data/chat/grammar_cases.jsonl is current with encoding.py and test/chat/grammar_oracle.py."""
+"""test/data/chat/deepseek/grammar_cases.jsonl is current with encoding.py and its oracle (grammar_oracle.py)."""
 
 import importlib.util
 from pathlib import Path
 
-ORACLE = Path(__file__).resolve().parents[3] / "test" / "chat" / "grammar_oracle.py"
+ORACLE = Path(__file__).resolve().parents[3] / "test" / "chat" / "deepseek" / "grammar_oracle.py"
 
 
 def load_oracle():

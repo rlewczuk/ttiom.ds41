@@ -19,6 +19,7 @@
 #include "server/log.hpp"
 #include "server/request.hpp"
 #include "server/scheduler.hpp"
+#include "ttiom/chat/format.hpp"
 #include "ttiom/chat/output_constraint.hpp"
 #include "ttiom/chat/start.hpp"
 #include "ttiom/protocol/event.hpp"
@@ -31,7 +32,7 @@
 namespace ttiom::server::generation {
 
 enum class Role : std::uint8_t { system, developer, user, assistant, tool };
-enum class Effort : std::uint8_t { none, minimal, low, medium, high, xhigh, max, ultra };
+using Effort = chat::Effort;
 std::optional<Effort> parse_effort(std::string_view);  // the eight wire names
 
 struct ToolCall {
@@ -125,8 +126,9 @@ struct Sink {
     virtual bool tool_call_start(const ToolCallStart&) = 0;
     virtual bool tool_call_arguments(int index, std::string_view delta) = 0;
     virtual bool tool_call_done(int index, std::string_view input) = 0;  // input: custom calls only
-    // A started call the parser ended incomplete (malformed DSML, or the token limit inside the block); its raw text
-    // follows as content. input: a custom call's input so far. Only Responses marks it; the default ignores it.
+    // A started call the parser ended incomplete (a malformed calls block, or the token limit inside the block); its
+    // raw text follows as content. input: a custom call's input so far. Only Responses marks it; the default ignores
+    // it.
     virtual bool tool_call_incomplete(int /*index*/, std::string_view /*input*/) { return true; }
     // Once, for a Request whose output starts in reasoning, where the reasoning ended (empty or not): before the first
     // content, call or finish, never on an error. Only Responses marks it; the default ignores it.
@@ -141,7 +143,8 @@ struct Prepared {
     std::optional<std::set<std::string>> allowed;
     bool single_call = false, json_output = false;
     bool thinking = false;
-    int effort = 0;                                    // 50, 75 or 100; 0 in chat mode
+    Effort effort = Effort::none;                      // the resolved effort; none in chat mode
+    const chat::ChatFormat* format = nullptr;          // the one it was prepared with
     std::set<std::string> custom_tools;                // names whose calls get no argument deltas
     std::optional<chat::OutputConstraint> constraint;  // nullopt: no grammar; else generate.grammar is its grammar
     // For the cache_break cause, under log.cache breaks or all: the render's prompt and segments only (nullptr when
@@ -173,8 +176,10 @@ class Generation {
 public:
     Generation(const Config&, Scheduler&, Log&);
 
-    std::variant<Prepared, ApiError> prepare(const Request&) const;             // pure: the test seam
-    std::optional<std::vector<std::string>> served_names() const;               // Scheduler::served_names
+    // Pure: the test seam. format: the served Model's (format_for over ready.model).
+    std::variant<Prepared, ApiError> prepare(const Request&, const chat::ChatFormat& format) const;
+    std::optional<std::vector<std::string>> served_names() const;  // Scheduler::served_names
+    const chat::ChatFormat* format() const;  // the last ready's model's; nullptr before the first ready
     Outcome generate(const Request&, Sink&, DisconnectSignal*, AccessRecord*);  // blocks until finish or error
     std::variant<Counted, ApiError> count(const Request&, DisconnectSignal*);   // prompt and cached tokens
 

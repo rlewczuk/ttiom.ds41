@@ -15,12 +15,14 @@
 #include "ttiom/chat/start.hpp"
 #include "ttiom/protocol/request.hpp"
 
-// DeepSeek-V4.1's chat template (a C++ port of encoding/encoding.py) plus the server's prompt additions, rendering a
-// neutral chat into a `parts` prompt: template text becomes special-token items, client text always stays plain.
+// The neutral chat every format renders (ttiom/chat/format.hpp) into a `parts` prompt, and what a render gives:
+// template text becomes special-token items, client text always stays plain.
 namespace ttiom::chat {
 
 using ordered_json = nlohmann::ordered_json;
 
+// The reasoning effort of the APIs' wire names; each format renders it its own way.
+enum class Effort : std::uint8_t { none, minimal, low, medium, high, xhigh, max, ultra };
 enum class Role : std::uint8_t { system, developer, user, assistant, tool, latest_reminder };
 enum class Task : std::uint8_t { action, query, authority, domain, title, read_url };  // golden fidelity only
 struct Block {
@@ -38,7 +40,7 @@ struct Message {
     std::string tool_call_id{};               // tool
     ordered_json tools{}, response_format{};  // per message, as encoding.py (null: none); the APIs use Chat's
     std::optional<Task> task{};
-    bool prefix = false;  // assistant, last message only: an open prefix to continue (DeepSeek's prefix completion)
+    bool prefix = false;  // assistant, last message only: an open prefix to continue
 };
 enum class Mode : std::uint8_t { chat, thinking };
 struct ToolChoice {
@@ -53,12 +55,12 @@ struct Chat {
     std::vector<Message> messages;
     ordered_json tools = ordered_json::array();  // OpenAI Chat function tools: {type, function{name,…}, namespace?}
     Mode mode = Mode::thinking;
-    int effort = 75;  // 1..100, rendered in thinking mode only
+    Effort effort = Effort::high;  // thinking mode: the resolved effort; chat mode: none
     bool drop_thinking = true;
     ToolChoice tool_choice;
     ResponseFormat response_format;
     // Set when the Request's Output Constraint covers them (the grammar enforces what the prompt then leaves out):
-    // calls: no tool_choice none sentence, forced calls keep the mode and get no DSML opener; json: no JSON-only
+    // calls: no tool_choice none sentence, forced calls keep the mode and get no calls opener; json: no JSON-only
     // sentence, and json_object gets its Response Format block.
     bool constrain_calls = false, constrain_json = false;
 };
@@ -102,7 +104,5 @@ struct RenderError : std::invalid_argument {
         std::invalid_argument(message), param(std::move(param)) {}
     std::string param;  // e.g. "tool_choice", "messages[3].tool_calls[0]"
 };
-
-Rendered render(const Chat&);  // throws RenderError
 
 }  // namespace ttiom::chat

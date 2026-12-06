@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The cases of test/chat/parser_oracle.py (test/data/chat/parser_cases.jsonl, expected from DeepSeek's
-// parse_message_from_completion_text) through OutputParser, each completion cut into token streams as the engine
-// could send it (003-SERVER/OUTPUT-PARSER spec § Tests).
+// The cases of test/chat/deepseek/parser_oracle.py (test/data/chat/deepseek/parser_cases.jsonl, expected from
+// DeepSeek's parse_message_from_completion_text) through OutputParser, each completion cut into token streams as the
+// engine could send it (003-SERVER/OUTPUT-PARSER spec § Tests).
 
 #include <doctest/doctest.h>
 
@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "cases.hpp"
+#include "chat/deepseek/format.hpp"
 #include "chat/python_json.hpp"
 #include "parser_stream.hpp"
 
@@ -200,14 +201,14 @@ void collect(Collected& c, const std::vector<OutputEvent>& events, std::size_t f
 void check_stream(
     const std::string& mode, const std::string& completion, const ordered_json& expected, const Stream& st) {
     ParserOptions o = mode == "thinking" ? thinking_mode() : chat_mode();
-    OutputParser parser(o);
+    const auto parser = deepseek::format().parser(o);
     std::vector<OutputEvent> events;
     Collected got;
     const auto value_spans = spans(completion);
     const auto& calls = expected.at("tool_calls");
     for (std::size_t t = 0; t < st.tokens.size(); ++t) {
         const std::size_t from = events.size();
-        parser.push(st.tokens[t], events);
+        parser->push(st.tokens[t], events);
         collect(got, events, from);
         // After each token ending inside a string="true" value: its deltas so far are its escaped text, less at most
         // the held tail (`<` or `</`).
@@ -246,7 +247,7 @@ void check_stream(
         }
     }
     const std::size_t from = events.size();
-    parser.finish(false, events);
+    parser->finish(false, events);
     collect(got, events, from);
     CHECK(got.content == expected.at("content").get<std::string>());
     CHECK(got.reasoning == expected.at("reasoning").get<std::string>());
@@ -260,8 +261,8 @@ void check_stream(
         CHECK(c.done == c.args);
         CHECK(c.complete);
     }
-    CHECK(parser.summary().complete_calls == static_cast<int>(calls.size()));
-    CHECK_FALSE(parser.summary().malformed);
+    CHECK(parser->summary().complete_calls == static_cast<int>(calls.size()));
+    CHECK_FALSE(parser->summary().malformed);
 }
 
 }  // namespace
@@ -269,7 +270,7 @@ void check_stream(
 // The suites stand outside the anonymous namespace: cppcheck 2.13 fails to parse a TEST_SUITE inside one.
 TEST_SUITE("parser_oracle") {
     TEST_CASE("encoding.py's parse_message_from_completion_text cases, every cut") {
-        std::istringstream in(read_file(TTIOM_SOURCE_DIR "/test/data/chat/parser_cases.jsonl"));
+        std::istringstream in(read_file(TTIOM_SOURCE_DIR "/test/data/chat/deepseek/parser_cases.jsonl"));
         int n = 0;
         for (std::string line; std::getline(in, line); ++n) {
             const auto j = ordered_json::parse(line);

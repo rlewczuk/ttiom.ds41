@@ -20,7 +20,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "chat/encode.hpp"
 #include "ttiom/chat/cache_cause.hpp"
 
 namespace ttiom::chat {
@@ -33,14 +32,6 @@ using C = CauseKind;
 
 constexpr std::size_t common_run = 8;  // "differing runs" end at the first common run of this many bytes
 constexpr std::int64_t head_points = 32;
-constexpr std::string_view think_start = "<think>";
-constexpr std::string_view think_end = "</think>";
-constexpr std::string_view effort_text = "Reasoning Effort: ";
-constexpr std::string_view false_value = "string=\"false\">";
-constexpr std::string_view param_end = "</｜DSML｜ parameter>";
-constexpr std::string_view invoke_start = "<｜DSML｜ invoke name=\"";
-constexpr std::string_view invoke_end = "</｜DSML｜ invoke>";
-constexpr std::string_view param_start = "<｜DSML｜ parameter name=\"";
 
 bool continuation(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
 
@@ -73,9 +64,8 @@ std::optional<std::string_view> suffix(std::string_view s, std::int64_t n) {
 // The first head_points code points of s, or all of it.
 std::string_view head(std::string_view s) { return s.substr(0, prefix_bytes(s, head_points).value_or(s.size())); }
 
-bool only_specials(std::string_view s) {
+bool only_specials(std::string_view s, const std::vector<std::string_view>& tokens) {
     while (!s.empty()) {
-        const auto& tokens = detail::special_tokens();
         const auto it =
             std::find_if(tokens.begin(), tokens.end(), [&](std::string_view t) { return s.starts_with(t); });
         if (it == tokens.end()) {
@@ -146,6 +136,7 @@ NewText new_text(const Rendered& r) {
 }
 
 struct Facts {
+    const CauseRules& rules;
     const CacheBreakEvent& e;
     const Rendered& render;
     const BreakSide& o;
@@ -184,9 +175,7 @@ std::optional<BreakCause> system(const Facts& f) {
     if (!both_system && !(f.os.kind == "header" && f.ns.kind == "header")) {
         return std::nullopt;
     }
-    if (const auto pos = f.e.before.rfind(effort_text);
-        pos != std::string::npos &&
-        all_of(std::string_view(f.e.before).substr(pos + effort_text.size()), "0123456789")) {
+    if (f.rules.effort_line(f.e.before)) {
         return BreakCause{C::system_edited, "effort"};
     }
     if (timestamp_runs(f.runs)) {
@@ -209,7 +198,11 @@ bool assistant_kind(std::string_view kind) { return kind == "reasoning" || kind 
 
 // B is at a message start on this side: its segment is its message's first entry, with only template special
 // tokens before B.
-bool at_message_start(const BreakSide& side, const SegmentAt& seg, std::string_view before) {
+bool at_message_start(
+    const BreakSide& side,
+    const SegmentAt& seg,
+    std::string_view before,
+    const std::vector<std::string_view>& specials) {
     if (seg.message) {
         const auto first = std::find_if(
             side.segments.begin(), side.segments.end(), [&](const SegmentAt& s) { return s.message == seg.message; });
@@ -218,7 +211,7 @@ bool at_message_start(const BreakSide& side, const SegmentAt& seg, std::string_v
         }
     }
     const auto text = suffix(before, side.char_offset);
-    return text && only_specials(*text);
+    return text && only_specials(*text, specials);
 }
 
 // The new text from B holds a copy of the old excerpt's head, past B: the old text moved later.
@@ -245,10 +238,12 @@ std::optional<BreakCause> side_request(const Facts& f, const NewText& text) {
     // The side Request itself: the new tail is one user message where the reference's assistant turn was, or, a
     // join's merged token earlier, at the last token of the message before that turn.
     const SegmentAt* tail = after_message(f.n, f.ns);
-    if (f.ns.kind != "user" || !at_message_start(f.n, f.ns, f.e.before) || !tail || tail->kind != "generation_prompt") {
+    const auto& specials = f.rules.specials();
+    if (f.ns.kind != "user" || !at_message_start(f.n, f.ns, f.e.before, specials) || !tail ||
+        tail->kind != "generation_prompt") {
         return std::nullopt;
     }
-    if (assistant_kind(f.os.kind) && at_message_start(f.o, f.os, f.e.before)) {
+    if (assistant_kind(f.os.kind) && at_message_start(f.o, f.os, f.e.before, specials)) {
         return BreakCause{C::side_request, ""};
     }
     const auto next = std::find_if(
@@ -264,15 +259,7 @@ bool old_in_reasoning(const Facts& f) {
     if (f.os.kind == "reasoning") {
         return true;
     }
-    if (f.os.kind != "generated") {
-        return false;
-    }
-    const auto open = f.e.before.rfind(think_start), close = f.e.before.rfind(think_end);
-    if (open != std::string::npos && (close == std::string::npos || open > close)) {
-        return true;
-    }
-    const auto after_close = f.o.after.find(think_end);
-    return after_close != std::string::npos && f.o.after.substr(0, after_close).find(think_start) == std::string::npos;
+    return f.os.kind == "generated" && f.rules.in_reasoning(f.e.before, f.o.after);
 }
 
 std::optional<BreakCause> reasoning(const Facts& f, const NewText& text) {
@@ -301,83 +288,19 @@ std::optional<BreakCause> reasoning(const Facts& f, const NewText& text) {
     return std::nullopt;
 }
 
-// The DSML parameter value around B on one side: from the last string="false"> before B to the next parameter end.
-std::optional<std::string> param_value(std::string_view before, std::string_view after) {
-    const std::string text = std::string(before) + std::string(after);
-    const auto open = std::string_view(before).rfind(false_value);
-    if (open == std::string_view::npos) {
-        return std::nullopt;
-    }
-    const std::size_t start = open + false_value.size();
-    const auto end = text.find(param_end, start);
-    if (end == std::string::npos || end < before.size()) {
-        return std::nullopt;
-    }
-    return text.substr(start, end - start);
-}
-
-// The DSML invoke holding B on one side: its tool name, then its parameters sorted, a string="false" value as its
-// parsed JSON's dump; from the last invoke start before B to its end. nullopt when the invoke is not whole in before +
-// after, or ends before B (an earlier, shared invoke says nothing about the edit at B).
-std::optional<std::vector<std::pair<std::string, std::string>>> invoke_params(
-    std::string_view before, std::string_view after) {
-    const auto open = before.rfind(invoke_start);
-    if (open == std::string_view::npos) {
-        return std::nullopt;
-    }
-    const std::string text = std::string(before.substr(open)) + std::string(after);
-    const auto end = text.find(invoke_end);
-    const std::size_t at_b = before.size() - open;
-    if (end == std::string::npos || end + invoke_end.size() <= at_b) {
-        return std::nullopt;
-    }
-    const auto name_end = text.find('"', invoke_start.size());
-    if (name_end == std::string::npos || name_end > end) {
-        return std::nullopt;
-    }
-    std::vector<std::pair<std::string, std::string>> params;
-    for (std::size_t at = text.find(param_start); at < end; at = text.find(param_start, at)) {
-        const std::size_t name = at + param_start.size();
-        const auto value = text.find("\">", name);
-        const auto close = text.find(param_end, name);
-        if (value == std::string::npos || close == std::string::npos || close > end || value > close) {
-            return std::nullopt;
-        }
-        std::string head = text.substr(name, value + 2 - name);  // name" string="…">
-        std::string v = text.substr(value + 2, close - value - 2);
-        if (std::string_view(head).ends_with(false_value)) {
-            const auto j = nlohmann::json::parse(v, nullptr, false);
-            if (j.is_discarded()) {
-                return std::nullopt;
-            }
-            v = j.dump();
-        }
-        params.emplace_back(std::move(head), std::move(v));
-        at = close + param_end.size();
-    }
-    std::sort(params.begin(), params.end());
-    params.insert(params.begin(), {text.substr(invoke_start.size(), name_end - invoke_start.size()), ""});
-    return params;
-}
-
 std::optional<BreakCause> tool_args(const Facts& f) {
     if (f.ns.kind != "tool_call") {
         return std::nullopt;
     }
-    const auto ov = param_value(f.e.before, f.o.after), nv = param_value(f.e.before, f.n.after);
-    if (ov && nv) {
-        const auto a = nlohmann::json::parse(*ov, nullptr, false), b = nlohmann::json::parse(*nv, nullptr, false);
-        if (!a.is_discarded() && !b.is_discarded() && a == b) {
-            return BreakCause{C::tool_args_reserialized, ""};
-        }
+    if (f.rules.args_equal(f.e.before, f.o.after, f.n.after)) {
+        return BreakCause{C::tool_args_reserialized, ""};
     }
     const auto [a, b] = f.runs;
     if ((!a.empty() || !b.empty()) && all_of(a, " \t\n\r") && all_of(b, " \t\n\r")) {
         return BreakCause{C::tool_args_reserialized, ""};
     }
     // The same parameters and values in another order: the client re-sent the arguments with its keys reordered.
-    const auto op = invoke_params(f.e.before, f.o.after), np = invoke_params(f.e.before, f.n.after);
-    if (op && np && op->size() > 1 && *op == *np) {
+    if (f.rules.args_reordered(f.e.before, f.o.after, f.n.after)) {
         return BreakCause{C::tool_args_reserialized, ""};
     }
     return std::nullopt;
@@ -425,7 +348,7 @@ std::optional<BreakCause> messages(const Facts& f, const NewText& text) {
     return std::nullopt;
 }
 
-// The render keeps DeepSeek's text and its canonical tokens, so a join's merged token puts B inside the earlier
+// The render keeps the template's text and its canonical tokens, so a join's merged token puts B inside the earlier
 // message: the texts agree from B (c bytes) past a message join of the new render, whose earlier message holds the old
 // side's B.
 std::optional<BreakCause> token_merge(const Facts& f, const NewText& text) {
@@ -468,19 +391,8 @@ const Segment* holding(const Rendered& r, std::int64_t x) {
     return it == r.segments.end() ? nullptr : &*it;
 }
 
-// The name of the DSML parameter whose element holds the end of before: the last opening not closed in before. ""
-// when there is none, or its name is cut at the end.
-std::string open_parameter(std::string_view before) {
-    const auto open = before.rfind(param_start);
-    if (open == std::string_view::npos || before.find(param_end, open) != std::string_view::npos) {
-        return "";
-    }
-    const std::size_t name = open + param_start.size();
-    const auto quote = before.find('"', name);
-    return quote == std::string_view::npos ? "" : std::string(before.substr(name, quote - name));
-}
-
-RenderSegment render_segment(const RenderCheck& c, const Rendered& next, std::int64_t sent_from, std::int64_t P) {
+RenderSegment render_segment(
+    const RenderCheck& c, const Rendered& next, std::int64_t sent_from, std::int64_t P, const CauseRules& rules) {
     RenderSegment out;
     const std::int64_t k = *c.offset, d = c.start + k;
     const Segment* seg = holding(next, sent_from + c.part);
@@ -495,7 +407,7 @@ RenderSegment render_segment(const RenderCheck& c, const Rendered& next, std::in
     } else if (seg) {
         out.kind = std::string(name(seg->kind));
         if (seg->kind == Segment::Kind::tool_call) {
-            out.argument = open_parameter(c.before);
+            out.argument = rules.open_argument(c.before);
         }
     }
     return out;
@@ -573,7 +485,7 @@ std::string_view name(CauseKind kind) {
     return "";
 }
 
-BreakCause classify_break(const CacheBreakEvent& event, const Rendered& new_render) {
+BreakCause classify_break(const CacheBreakEvent& event, const Rendered& new_render, const CauseRules& rules) {
     const BreakSide& o = event.old_side;
     const BreakSide& n = event.new_side;
     if (!o.segment || !n.segment || n.segment->index < 0 ||
@@ -581,7 +493,7 @@ BreakCause classify_break(const CacheBreakEvent& event, const Rendered& new_rend
         !std::holds_alternative<protocol::Parts>(new_render.prompt)) {
         return {C::unknown, ""};
     }
-    const Facts f{event, new_render, o, n, *o.segment, *n.segment, differing_runs(o.after, n.after)};
+    const Facts f{rules, event, new_render, o, n, *o.segment, *n.segment, differing_runs(o.after, n.after)};
     const NewText text = new_text(new_render);
     if (auto c = tools(f)) {
         return *c;
@@ -604,7 +516,8 @@ BreakCause classify_break(const CacheBreakEvent& event, const Rendered& new_rend
     if (f.os.kind == "turn_instruction") {
         return {C::instruction_moved, ""};
     }
-    if (at_message_start(o, f.os, event.before) && at_message_start(n, f.ns, event.before)) {
+    if (at_message_start(o, f.os, event.before, rules.specials()) &&
+        at_message_start(n, f.ns, event.before, rules.specials())) {
         if (auto c = history(f)) {
             return *c;
         }
@@ -634,12 +547,17 @@ std::string_view name(RenderCauseKind kind) {
 }
 
 RenderCause classify_render(
-    const RenderCheck& check, const Rendered& next, std::int64_t sent_from, std::int64_t P, const Message& turn) {
+    const RenderCheck& check,
+    const Rendered& next,
+    std::int64_t sent_from,
+    std::int64_t P,
+    const Message& turn,
+    const CauseRules& rules) {
     using K = RenderCauseKind;
     if (!check.offset) {
         return {{}, K::other};
     }
-    const RenderSegment seg = render_segment(check, next, sent_from, P);
+    const RenderSegment seg = render_segment(check, next, sent_from, P, rules);
     if (seg.kind == "eos") {
         return {seg, K::eos};
     }
@@ -652,15 +570,8 @@ RenderCause classify_render(
             return {seg, K::reasoning_dropped};
         }
     }
-    if (seg.kind == "tool_call") {
-        const auto ov = param_value(check.before, check.old_side.after);
-        const auto nv = param_value(check.before, check.new_side.after);
-        if (ov && nv) {
-            const auto a = nlohmann::json::parse(*ov, nullptr, false), b = nlohmann::json::parse(*nv, nullptr, false);
-            if (!a.is_discarded() && !b.is_discarded() && a == b) {
-                return {seg, K::args_reserialized};
-            }
-        }
+    if (seg.kind == "tool_call" && rules.args_equal(check.before, check.old_side.after, check.new_side.after)) {
+        return {seg, K::args_reserialized};
     }
     const auto [a, b] = differing_runs(check.old_side.after, check.new_side.after);
     if ((!a.empty() || !b.empty()) && all_of(a, " \t\n\r") && all_of(b, " \t\n\r")) {

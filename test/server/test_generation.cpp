@@ -4,6 +4,7 @@
 // generate() and count() through a real Supervisor and Scheduler on the fake engine with a recording Sink. What the
 // engine got comes from the fake's transcript; warnings from the captured Log.
 
+#include "chat/deepseek/format.hpp"
 #include "server/generation.hpp"
 
 #include <doctest/doctest.h>
@@ -31,7 +32,7 @@
 #include "server/log.hpp"
 #include "server/supervisor.hpp"
 #include "temp_dir.hpp"
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 #include "ttiom/protocol/event.hpp"
 #include "ttiom/protocol/request.hpp"
 
@@ -96,6 +97,36 @@ srv::SchedulerOptions with_names(srv::SchedulerOptions o, const srv::Config& c) 
     return o;
 }
 
+// DeepSeek's format under other sampling defaults, for the fill.
+struct TestFormat final : ttiom::chat::ChatFormat {
+    const ttiom::chat::ChatFormat& base = ttiom::chat::deepseek::format();
+    ttiom::chat::Rendered render(const ttiom::chat::Chat& c) const override { return base.render(c); }
+    std::string output_grammar(const ttiom::chat::OutputConstraint& c) const override { return base.output_grammar(c); }
+    std::unique_ptr<ttiom::chat::OutputParser> parser(ttiom::chat::ParserOptions o) const override {
+        return base.parser(std::move(o));
+    }
+    ttiom::chat::BreakCause classify_break(const p::CacheBreakEvent& e, const ttiom::chat::Rendered& r) const override {
+        return base.classify_break(e, r);
+    }
+    ttiom::chat::RenderCause classify_render(
+        const ttiom::chat::RenderCheck& check,
+        const ttiom::chat::Rendered& next,
+        std::int64_t sent_from,
+        std::int64_t P,
+        const ttiom::chat::Message& turn) const override {
+        return base.classify_render(check, next, sent_from, P, turn);
+    }
+    const ttiom::chat::FormatDefaults& defaults() const override {
+        static const ttiom::chat::FormatDefaults d{
+            .thinking = {.temperature = 0.6, .top_p = 0.9, .top_k = 30, .presence_penalty = 0.5},
+            .chat = {.temperature = 0.7, .top_p = 0.8, .top_k = 20, .presence_penalty = 1.5}};
+        return d;
+    }
+    ordered_json tool(ordered_json function, bool custom) const override {
+        return base.tool(std::move(function), custom);
+    }
+};
+
 // prepare() without an engine: a Scheduler on a Supervisor that is never started.
 struct Unit {
     explicit Unit(const std::vector<std::string>& sets = {}) :
@@ -113,15 +144,15 @@ struct Unit {
     srv::Scheduler sched;
     gen::Generation g;
 
-    gen::Prepared ok(const gen::Request& r) const {
-        auto x = g.prepare(r);
+    gen::Prepared ok(const gen::Request& r, const ttiom::chat::ChatFormat& f = ttiom::chat::deepseek::format()) const {
+        auto x = g.prepare(r, f);
         if (const auto* e = std::get_if<gen::ApiError>(&x)) {
             FAIL("prepare failed: " << e->code << " " << e->param.value_or("") << ": " << e->message);
         }
         return std::get<gen::Prepared>(std::move(x));
     }
     gen::ApiError error(const gen::Request& r) const {
-        auto x = g.prepare(r);
+        auto x = g.prepare(r, ttiom::chat::deepseek::format());
         REQUIRE(std::holds_alternative<gen::ApiError>(x));
         return std::get<gen::ApiError>(x);
     }
@@ -677,6 +708,66 @@ TEST_SUITE("generation") {
         }
     }
 
+    TEST_CASE("sampling: unset keys take the format's defaults by mode, set keys keep theirs, top_k by mode") {
+        const TestFormat f;
+        gen::Request r = req();
+        SUBCASE("every key unset") {
+            const Unit u;
+            r.thinking = false;
+            p::Generate g = u.ok(r, f).generate;
+            CHECK(g.temperature == 0.7);
+            CHECK(g.top_p == 0.8);
+            CHECK(g.top_k == 20);
+            CHECK(g.presence_penalty == 1.5);
+            r.thinking = true;
+            g = u.ok(r, f).generate;
+            CHECK(g.temperature == 0.6);
+            CHECK(g.top_p == 0.9);  // the floor over the chat default 0.8
+            CHECK(g.top_k == 30);
+            CHECK(g.presence_penalty == 0.5);
+        }
+        SUBCASE("every key set by --set, one of them to its built-in value") {
+            const Unit u(
+                {"defaults.temperature=1.0",
+                 "defaults.top_p=0.4",
+                 "sampling.thinking.temperature=0.2",
+                 "sampling.thinking.min_top_p=0.5",
+                 "defaults.presence_penalty.chat=-1",
+                 "defaults.presence_penalty.thinking=-0.5"});
+            r.thinking = false;
+            p::Generate g = u.ok(r, f).generate;
+            CHECK(g.temperature == 1.0);
+            CHECK(g.top_p == 0.4);
+            CHECK(g.top_k == 20);
+            CHECK(g.presence_penalty == -1.0);
+            r.thinking = true;
+            g = u.ok(r, f).generate;
+            CHECK(g.temperature == 0.2);
+            CHECK(g.top_p == 0.5);
+            CHECK(g.top_k == 30);
+            CHECK(g.presence_penalty == -0.5);
+        }
+        SUBCASE("DeepSeek's format: no top_k in either mode") {
+            const Unit u;
+            for (const bool thinking : {false, true}) {
+                CAPTURE(thinking);
+                r.thinking = thinking;
+                CHECK(!u.ok(r).generate.top_k);
+            }
+        }
+    }
+
+    TEST_CASE("DeepSeek's format defaults are the six keys' built-in values") {
+        const Unit u;
+        const ttiom::chat::FormatDefaults& d = ttiom::chat::deepseek::format().defaults();
+        CHECK(u.cfg.get_number("defaults.temperature") == d.chat.temperature);
+        CHECK(u.cfg.get_number("defaults.top_p") == d.chat.top_p);
+        CHECK(u.cfg.get_number("defaults.presence_penalty.chat") == d.chat.presence_penalty);
+        CHECK(u.cfg.get_number("sampling.thinking.temperature") == d.thinking.temperature);
+        CHECK(u.cfg.get_number("sampling.thinking.min_top_p") == d.thinking.top_p);
+        CHECK(u.cfg.get_number("defaults.presence_penalty.thinking") == d.thinking.presence_penalty);
+    }
+
     TEST_CASE("stop and seed are passed") {
         const Unit u;
         gen::Request r = req();
@@ -714,7 +805,7 @@ TEST_SUITE("generation") {
             r.thinking = true;
             auto pr = u.ok(r);
             CHECK(pr.thinking);
-            CHECK(pr.effort == 75);
+            CHECK(pr.effort == gen::Effort::high);
             CHECK(effort_line(pr) == 75);
             CHECK(pr.generate.max_tokens == 65536);
             CHECK(!pr.allowed);
@@ -846,7 +937,7 @@ TEST_SUITE("generation") {
             }
             CHECK(got.first_tool == want.first_tool);
             CHECK(got.single_invoke == want.single_invoke);
-            CHECK(pr.generate.grammar == ttiom::chat::output_grammar(want));
+            CHECK(pr.generate.grammar == ttiom::chat::deepseek::format().output_grammar(want));
         };
 
         SUBCASE("no tools, no format: no grammar, thinking and chat") {
@@ -990,7 +1081,7 @@ TEST_SUITE("generation") {
         namespace c = ttiom::chat;
         c::Chat chat;
         chat.mode = c::Mode::thinking;
-        chat.effort = 75;
+        chat.effort = c::Effort::high;
         chat.tools = ordered_json::array(
             {{{"type", "function"},
               {"function",
@@ -1009,7 +1100,7 @@ TEST_SUITE("generation") {
         c::Message ct{c::Role::tool, {c::Block{c::Block::Kind::text, "done"}}};
         ct.tool_call_id = "call_1";
         chat.messages.push_back(ct);
-        CHECK(pr.generate.prompt == c::render(chat).prompt);
+        CHECK(pr.generate.prompt == c::deepseek::format().render(chat).prompt);
         CHECK(prompt_text(pr).find("<｜System｜>") != std::string::npos);
         // The description once, on the function; the input parameter has none.
         const std::string text = prompt_text(pr);

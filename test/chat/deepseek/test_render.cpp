@@ -12,8 +12,9 @@
 #include <vector>
 
 #include "cases.hpp"
+#include "chat/deepseek/format.hpp"
 #include "chat/python_json.hpp"
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 
 namespace {
 
@@ -23,6 +24,8 @@ using ttiom::protocol::Parts;
 using ttiom::protocol::Special;
 using ttiom::test::chat::coalesced;
 using ttiom::test::chat::split;
+
+Rendered render(const Chat& chat) { return deepseek::format().render(chat); }
 
 const Special BOS{"<｜begin▁of▁sentence｜>"};
 const Special EOS{"<｜end▁of▁sentence｜>"};
@@ -612,9 +615,15 @@ TEST_SUITE("errors") {
     TEST_CASE("effort outside 1..100") {
         Chat chat;
         chat.messages = {msg(Role::user, "Hi")};
-        chat.effort = 0;
-        CHECK(param_of(chat) == "reasoning_effort");
-        chat.effort = 101;
-        CHECK(param_of(chat) == "reasoning_effort");
+        for (const int effort : {0, 101}) {
+            CAPTURE(effort);
+            std::string param = "<no error>";
+            try {
+                deepseek::render(chat, effort);
+            } catch (const RenderError& e) {
+                param = e.param;
+            }
+            CHECK(param == "reasoning_effort");
+        }
     }
 }

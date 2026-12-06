@@ -52,6 +52,8 @@ struct Failure {
     std::string model{};                              // model_not_found: the Request's model
 };
 struct Disconnected {};
+// A deferred Request's engine is ready (SubmitOptions::deferred): Handle::fill its generate now.
+struct EngineReady {};
 using RequestEvent = std::variant<
     HeadersDue,
     KeepaliveDue,
@@ -60,7 +62,8 @@ using RequestEvent = std::variant<
     protocol::TokenEvent,
     protocol::FinalEvent,
     Failure,
-    Disconnected>;
+    Disconnected,
+    EngineReady>;
 
 // Sees every progress, cache_break and final (or EngineEnded) of the generate's current engine id, also once the
 // Request is dropped (cancelled, client gone); never tokens. On a pipe or the control thread, outside the Scheduler's
@@ -80,6 +83,12 @@ struct SubmitOptions {
     // and ready.model): unknown, Failure{model_not_found}. For a Request that came before the first ready while
     // model.id is unset.
     std::optional<std::string> model{};
+    // A Request that came before the first ready, whose generate needs the served Model's format: it waits in the FIFO
+    // (queue.max, queue.timeout_s, disconnect, headers and keep-alives as a parked Request) without a generate, gets
+    // EngineReady once a ready came, and parks as an ordinary Request at its place once its Handle is filled. The
+    // submitted request is ignored. Until filled it holds the generates behind it at the FIFO head; its connection
+    // thread fills it after any send in progress, so at most limits.send_timeout_s to a stalled client.
+    bool deferred = false;
 };
 
 struct SchedulerOptions {
@@ -111,6 +120,10 @@ public:
     std::variant<protocol::FinalEvent, Failure, Disconnected> command(
         protocol::Request command, DisconnectSignal* disconnect);
     void on_engine_state(EngineState state, const EngineInfo* info);  // the Supervisor's listener
+    // Waits on the caller's thread until a ready came, as a count waits for one (queue.timeout_s, disconnect, the
+    // engine failed for good); at once when one has.
+    std::variant<std::monostate, Failure, Disconnected> wait_ready(DisconnectSignal* disconnect);
+    std::optional<std::string> ready_model() const;  // the last ready's model; nullopt before one
     // models_api::served_names over SchedulerOptions' model_id and aliases and the last ready's model: the one
     // source of the served names. nullopt: model.id unset and no ready yet.
     std::optional<std::vector<std::string>> served_names() const;
@@ -144,6 +157,9 @@ public:
     void output_started();  // ends the streaming keep-alives
     void cancel();          // idempotent: waiting → removed; sent → one engine cancel; next() → Disconnected
     std::optional<std::int64_t> prompt_tokens() const;
+    // A deferred Request's generate, once next() gave EngineReady, with SubmitOptions' observer and render_check; it
+    // parks at its FIFO place. Nothing when the Request has ended meanwhile.
+    void fill(protocol::Generate request, EngineObserver observer, bool render_check);
 
     // The render check (SubmitOptions::render_check), after the Request's final. check_due: a hold was set for it and
     // neither the check nor a decline has followed. check_render: the cache.check_render command with this Request's

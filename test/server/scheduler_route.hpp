@@ -26,7 +26,7 @@ namespace srv = ttiom::server;
 
 inline const char* event_name(const srv::RequestEvent& e) {
     static constexpr const char* names[] = {
-        "headers", "keepalive", "counted", "progress", "token", "final", "failure", "disconnected"};
+        "headers", "keepalive", "counted", "progress", "token", "final", "failure", "disconnected", "engine_ready"};
     return names[e.index()];
 }
 

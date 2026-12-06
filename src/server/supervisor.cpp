@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "server/engine_child.hpp"
+#include "ttiom/chat/format.hpp"
 #include "ttiom/protocol/line_splitter.hpp"
 #include "ttiom/protocol/request.hpp"
 
@@ -156,8 +157,9 @@ struct Child {
     bool close_stdin = false, abandoned = false, out_eof = false, err_eof = false;
     std::optional<p::ConfigEvent> config;
     std::optional<p::ReadyEvent> ready;
-    std::optional<std::int64_t> mismatch;  // the protocol of a config or ready that is not ours
-    bool no_model = false;                 // a ready without model while SupervisorOptions::ready_model
+    std::optional<std::int64_t> mismatch;      // the protocol of a config or ready that is not ours
+    bool no_model = false;                     // a ready without model while SupervisorOptions::ready_model
+    std::optional<std::string> unknown_model;  // why a ready's model cannot be served: engine_unknown_model's message
     bool desync = false;
     Clock::time_point last_out{}, inflight_since{};
 
@@ -459,6 +461,8 @@ struct Supervisor::Impl {
                     c.mismatch = ready->protocol;
                 } else if (o.ready_model && !ready->model) {
                     c.no_model = true;
+                } else if (auto why = unservable(*ready)) {
+                    c.unknown_model = std::move(why);
                 } else {
                     c.ready = *ready;
                 }
@@ -472,6 +476,21 @@ struct Supervisor::Impl {
             log.warning("engine_desync", "an engine error without an id: " + error->message);
         }
         engine_event(std::move(object));
+    }
+
+    // Why the server cannot serve a ready's model (engine_unknown_model), under the mutex: no model, one with no chat
+    // format, or another than the first ready's (the Requests already rendered are the first one's).
+    std::optional<std::string> unservable(const p::ReadyEvent& ready) const {
+        if (!ready.model) {
+            return "the engine's ready names no model";
+        }
+        if (info && info->model && *info->model != *ready.model) {
+            return "the engine serves " + *ready.model + ", but the server started with " + *info->model;
+        }
+        if (chat::format_for(*ready.model) == nullptr) {
+            return "the engine serves " + *ready.model + ", which has no chat format";
+        }
+        return std::nullopt;
     }
 
     void write_loop(Child& c) {
@@ -700,6 +719,7 @@ struct Supervisor::Impl {
             std::optional<p::ConfigEvent> config;
             std::optional<std::int64_t> mismatch;
             bool no_model = false, desync = false, stop = false;
+            std::optional<std::string> unknown_model;
             std::size_t in_flight = 0;
             Clock::time_point busy_since;
             {
@@ -708,6 +728,7 @@ struct Supervisor::Impl {
                 config = c.config;
                 mismatch = c.mismatch;
                 no_model = c.no_model;
+                unknown_model = c.unknown_model;
                 desync = c.desync;
                 stop = stopping;
                 in_flight = live.size();
@@ -727,6 +748,12 @@ struct Supervisor::Impl {
                 cause_ = "protocol_mismatch";
                 end.persistent = true;
                 fail("engine_protocol_mismatch", "the engine's ready names no model, and model.id is unset");
+                kill(SIGTERM);
+            }
+            if (unknown_model && cause_.empty()) {
+                cause_ = "unknown_model";
+                end.persistent = true;
+                fail("engine_unknown_model", *unknown_model);
                 kill(SIGTERM);
             }
             if (ready && !end.ready && cause_.empty() && !stop) {

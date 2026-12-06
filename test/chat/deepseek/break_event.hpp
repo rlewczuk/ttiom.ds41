@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 #include "ttiom/protocol/event.hpp"
 
 // A cache_break event as the engine builds it (006-CACHE/BREAK-LOG/BREAK-DETECT spec § Event content), on ByteCodec's

@@ -7,10 +7,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 #include "ttiom/protocol/event.hpp"
 
 // The cause of a cache_break (006-CACHE/BREAK-LOG § Cause classifier): ordered rules over the event's facts and the
@@ -42,8 +43,25 @@ struct BreakCause {
 };
 std::string_view name(CauseKind);  // the enumerator's name
 
+// A format's marker reads, for the rules that look at prompt text: every argument is UTF-8 text around B (before: the
+// shared text up to B; old_after, new_after: each side's text from B).
+struct CauseRules {
+    virtual ~CauseRules() = default;
+    virtual const std::vector<std::string_view>& specials() const = 0;  // the template's special-token texts
+    virtual bool effort_line(std::string_view before) const = 0;        // B is in the effort line: system_edited effort
+    // B is inside reasoning on the old side, a "generated" segment.
+    virtual bool in_reasoning(std::string_view before, std::string_view old_after) const = 0;
+    // B is inside one argument value whose two sides parse as equal JSON.
+    virtual bool args_equal(std::string_view before, std::string_view old_after, std::string_view new_after) const = 0;
+    // B is inside one call whose two sides have the same arguments and values (more than one), in another order.
+    virtual bool args_reordered(
+        std::string_view before, std::string_view old_after, std::string_view new_after) const = 0;
+    // The name of the argument whose element holds the end of before; "" when none (RenderSegment::argument).
+    virtual std::string open_argument(std::string_view before) const = 0;
+};
+
 // new_render: the render whose parts the new side's segment indices count (generate.cache.segments, one-to-one).
-BreakCause classify_break(const protocol::CacheBreakEvent& event, const Rendered& new_render);
+BreakCause classify_break(const protocol::CacheBreakEvent& event, const Rendered& new_render, const CauseRules& rules);
 
 // A cache.check_render answer, the command final's result (006-CACHE/RENDER-CHECK/CHECK-ENGINE § Interfaces).
 struct RenderCheck {
@@ -78,6 +96,11 @@ std::string_view name(RenderCauseKind);  // the enumerator's name
 // next: the next-shaped render; sent_from: the parts index the sent slice starts at; P: the generate's prompt_tokens;
 // turn: the produced assistant message. Pure, never throws; check.result should be mismatch (else other, no segment).
 RenderCause classify_render(
-    const RenderCheck& check, const Rendered& next, std::int64_t sent_from, std::int64_t P, const Message& turn);
+    const RenderCheck& check,
+    const Rendered& next,
+    std::int64_t sent_from,
+    std::int64_t P,
+    const Message& turn,
+    const CauseRules& rules);
 
 }  // namespace ttiom::chat

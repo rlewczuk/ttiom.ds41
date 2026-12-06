@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 #include "ttiom/protocol/request.hpp"
 
 // The tests' side of encoding.py: load_cases' JSON shape as Messages, and an independent splitter for the checks.

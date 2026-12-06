@@ -13,8 +13,9 @@
 #include <vector>
 
 #include "break_event.hpp"
+#include "chat/deepseek/format.hpp"
 #include "ttiom/chat/cache_cause.hpp"
-#include "ttiom/chat/template.hpp"
+#include "ttiom/chat/chat.hpp"
 
 namespace {
 
@@ -23,6 +24,11 @@ using ttiom::protocol::CacheBreakEvent;
 using ttiom::protocol::SegmentAt;
 using ttiom::test::chat::break_event;
 using ttiom::test::chat::break_event_generated;
+
+Rendered render(const Chat& c) { return deepseek::format().render(c); }
+BreakCause classify_break(const CacheBreakEvent& e, const Rendered& r) {
+    return deepseek::format().classify_break(e, r);
+}
 
 const std::string EFFORT_75 =
     "Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n";
@@ -240,11 +246,9 @@ TEST_CASE("classify_break: system edited, its timestamp and the effort") {
     CHECK(cause(break_event(sys("Now: 2026-11-28T10:00:00Z. Be brief."), later), later) == "system_edited/timestamp");
     Chat c = chat_of({msg(Role::user, "Hi")});
     const Rendered e75 = render(c);
-    c.effort = 70;
-    const Rendered e70 = render(c);
+    const Rendered e70 = deepseek::render(c, 70);
     CHECK(cause(break_event(e75, e70), e70) == "system_edited/effort");
-    c.effort = 100;
-    const Rendered e100 = render(c);
+    const Rendered e100 = deepseek::render(c, 100);
     CHECK(cause(break_event(e75, e100), e100) == "system_edited/effort");
 }
 

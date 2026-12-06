@@ -86,10 +86,10 @@ files and ports `encoding/encoding.py`'s rendering (and follows its parser) in C
 - `encoding/encoding.py` (sha256
   `13231c592e958fb39e2af6001dae69d90e7a36b265702b9b390236fb387599e2`) →
   `python/src/ttiom/client/encoding.py`: unchanged, with a header added; and
-  `src/chat/template.cpp`: a C++ port of its rendering (`encode_messages` and
+  `src/chat/deepseek/template.cpp`: a C++ port of its rendering (`encode_messages` and
   the functions it calls, without `context` and the parsers), with
   `src/chat/python_json.cpp` its `to_json` (Python's `json.dumps`); and
-  `src/chat/output_parser.cpp`, an incremental parser written to its
+  `src/chat/deepseek/output_parser.cpp`, an incremental parser written to its
   `parse_tool_calls` / `decode_dsml_to_arguments` grammar and arguments format.
 - `encoding/test_encoding.py` (sha256
   `288b79c9ea7d018ae03b0dd3e54a8220cc3a2df1ff97f59907e75ed8112765d6`) →
@@ -432,7 +432,7 @@ https://github.com/deepseek-ai/deepseek-recipe
 - `src/protocol/openai/responses/request/tools.rs` lines 369-400
   (`apply_patch_tool`, for `ModelVersion::DeepseekV41Flash`), at commit
   `935817c66f5d6e64838f419692545f06787e485f` → `apply_patch_description` and
-  `apply_patch_parameters` in `src/server/generation.cpp`: the fixed
+  `apply_patch_parameters` in `src/chat/deepseek/format.cpp`: the fixed
   description and one-parameter `input` schema of Codex's `apply_patch` tool,
   copied unchanged (the Rust line continuations decoded) as C++ string
   literals.

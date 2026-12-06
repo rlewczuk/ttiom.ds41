@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The oracle of ttiom_chat's port of encoding.py: DeepSeek's own encode_messages over the cases below.
 
-    uv run --project python python test/chat/encoding_oracle.py --write   rewrite test/data/chat/encoding_cases.jsonl
-    uv run --project python python test/chat/encoding_oracle.py --check   fail unless it is current
+    uv run --project python python test/chat/deepseek/encoding_oracle.py --write   rewrite its cases (OUT)
+    uv run --project python python test/chat/deepseek/encoding_oracle.py --check   fail unless it is current
 
 Each line is {"name", "case", "expected"}: `case` in the JSON shape of DeepSeek's tests/ inputs (load_cases: top-level
 tools onto messages[0], thinking_mode chat by default) plus an optional drop_thinking; `expected` is
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ttiom.client import encoding
 
-OUT = Path(__file__).resolve().parents[2] / "test" / "data" / "chat" / "encoding_cases.jsonl"
+OUT = Path(__file__).resolve().parents[3] / "test" / "data" / "chat" / "deepseek" / "encoding_cases.jsonl"
 
 
 def tool(name, description="", properties=None, namespace=None, **extra):

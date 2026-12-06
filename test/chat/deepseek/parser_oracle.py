@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The oracle of ttiom_chat's output parser: DeepSeek's own parse_message_from_completion_text over the cases below.
 
-    uv run --project python python test/chat/parser_oracle.py --write   rewrite test/data/chat/parser_cases.jsonl
-    uv run --project python python test/chat/parser_oracle.py --check   fail unless it is current
+    uv run --project python python test/chat/deepseek/parser_oracle.py --write   rewrite its cases (OUT)
+    uv run --project python python test/chat/deepseek/parser_oracle.py --check   fail unless it is current
 
 Each case is an assistant message after a short chat, in one mode. Its completion is what encode_messages renders
 after the prompt (the text following the prompt's <think> or </think>, EOS included), and `expected` is
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ttiom.client import encoding
 
-OUT = Path(__file__).resolve().parents[2] / "test" / "data" / "chat" / "parser_cases.jsonl"
+OUT = Path(__file__).resolve().parents[3] / "test" / "data" / "chat" / "deepseek" / "parser_cases.jsonl"
 
 SYSTEM = {"role": "system", "content": "You are a helpful assistant."}
 

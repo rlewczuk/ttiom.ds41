@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The cases of test/chat/grammar_oracle.py (test/data/chat/grammar_cases.jsonl): encoding.py's renders of assistant
-// turns, each accepted by its constraint's grammar item by item, and edits of them refused.
+// The cases of test/chat/deepseek/grammar_oracle.py (test/data/chat/deepseek/grammar_cases.jsonl): encoding.py's
+// renders of assistant turns, each accepted by its constraint's grammar item by item, and edits of them refused.
 
 #include <doctest/doctest.h>
 
@@ -40,7 +40,8 @@ OutputConstraint constraint_of(const ordered_json& j) {
 
 TEST_SUITE("output_grammar_oracle") {
     TEST_CASE("encoding.py's renders are accepted, their edits refused") {
-        std::istringstream in(ttiom::test::chat::read_file(TTIOM_SOURCE_DIR "/test/data/chat/grammar_cases.jsonl"));
+        std::istringstream in(
+            ttiom::test::chat::read_file(TTIOM_SOURCE_DIR "/test/data/chat/deepseek/grammar_cases.jsonl"));
         int accepted = 0, refused = 0;
         for (std::string line; std::getline(in, line);) {
             const auto j = ordered_json::parse(line);
