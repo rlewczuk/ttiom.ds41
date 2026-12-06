@@ -406,7 +406,7 @@ std::vector<float> routed(Shared& s, std::uint32_t R) {
         ttnn::Layout::TILE,
         std::ref(device()),
         tt::tt_metal::MemoryConfig{});
-    s.moe.combine(ttiom::dense::MoeDeviceInput{.layer = 39, .x_fp8 = out}, out);  // x_fp8 unused
+    s.moe.combine(ttiom::dense::MoeDeviceInput{.layer = 39, .x = out}, out);  // x unused
     return out.to_vector<float>();
 }
 

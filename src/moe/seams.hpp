@@ -36,8 +36,7 @@ public:
     virtual void allocate_scan(std::span<const std::uint16_t> slots, int sets) = 0;
     // `set`: a Prefill Sweep chunk's table set, 0 outside sweeps.
     virtual int write_picks(int layer, int R, std::span<const HotPick> picks, int set) = 0;  // the writes it made
-    virtual void enqueue(
-        int layer, const SlotTensors& slots, const ttnn::Tensor& x_fp8, ttnn::Tensor& out, int set) = 0;
+    virtual void enqueue(int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set) = 0;
 };
 
 class ColdSeam {  // host::ColdExpertFfn
@@ -116,15 +115,15 @@ public:
     virtual reader::Ticket submit(reader::ReadRequest) = 0;
 };
 
-// MOE's own buffers and device work, per shape R (32 or chunk_tokens): the Hot sum (fp32 [1,1,R,5120] TILE) and the
-// Cold staging (fp32 [1,1,R,5120] ROW_MAJOR), both zero-filled at allocation. The chunk shape has one Hot sum per
+// MOE's own buffers and device work, per shape R (32 or chunk_tokens): the Hot sum (fp32 [1,1,R,dim] TILE) and the
+// Cold staging (fp32 [1,1,R,dim] ROW_MAJOR), both zero-filled at allocation. The chunk shape has one Hot sum per
 // Prefill Sweep chunk (`chunk`, docs/architecture.md § 4.4); the 32-row shape has chunk 0 only.
 class DeviceWork {
 public:
     virtual ~DeviceWork() = default;
     virtual ttnn::Tensor& hot_sum(int R, int chunk) = 0;
     virtual void zero_hot(int R, int chunk) = 0;  // device: the Hot sum = +0.0
-    // host: staging rows [first_row, first_row + rows) = rows × 5120 values of src; an empty src writes zeros.
+    // host: staging rows [first_row, first_row + rows) = rows × dim values of src; an empty src writes zeros.
     virtual void write_cold(int R, int first_row, int rows, std::span<const float> src) = 0;
     virtual void combine(int R, int chunk, ttnn::Tensor& out) = 0;  // device: out = Hot sum + tilized staging, one add
     virtual void wait_device() = 0;                                 // host: CQ0's work so far has finished

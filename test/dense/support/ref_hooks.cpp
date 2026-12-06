@@ -283,7 +283,7 @@ void RecordingMoeHook::route(const MoeInput& in) {
 }
 
 void RecordingMoeHook::hot(const MoeDeviceInput& in) {
-    log_.calls.push_back(device_call('M', HookPhase::Hot, in.layer, rows_of(in.x_fp8), {info(in.x_fp8)}));
+    log_.calls.push_back(device_call('M', HookPhase::Hot, in.layer, rows_of(in.x), {info(in.x)}));
     if (inner_ != nullptr) {
         inner_->hot(in);
     }
@@ -304,7 +304,7 @@ void RecordingMoeHook::cold_sum(const MoeInput& in) {
 }
 
 void RecordingMoeHook::combine(const MoeDeviceInput& in, ttnn::Tensor& out) {
-    log_.calls.push_back(device_call('M', HookPhase::Combine, in.layer, rows_of(out), {info(in.x_fp8), info(out)}));
+    log_.calls.push_back(device_call('M', HookPhase::Combine, in.layer, rows_of(out), {info(in.x), info(out)}));
     if (inner_ != nullptr) {
         inner_->combine(in, out);
     }

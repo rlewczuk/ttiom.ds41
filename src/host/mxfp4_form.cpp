@@ -8,7 +8,6 @@
 #include <stdexcept>
 #include <string>
 
-#include "dense/model_args.hpp"
 #include "host/cpu_features.hpp"
 #include "host/mxfp4_kernels.hpp"
 #include "host/sweep.hpp"
@@ -19,27 +18,32 @@ namespace ttiom::host::detail {
 namespace {
 
 // The units of MXFP4-KERNEL-BENCH's Mxfp4Ffn (research/mxfp4-kernel-bench 1e109c0, test/host/mxfp4/mxfp4_ffn.cpp)
-// on the ordered sweep instead of three pool phases.
-constexpr int hidden = 5120;                               // K of gate and up, N of down
-constexpr int inter = 2304;                                // N of gate and up, K of down
-constexpr std::size_t x_bytes = mxfp4::act_bytes(hidden);  // 10,240
-constexpr std::size_t h_bytes = mxfp4::act_bytes(inter);   // 4,608
-constexpr int gate_up_cols = 64;                           // 2 tile rows: 2 blocks of h
-constexpr int gate_up_units = inter / gate_up_cols;
-constexpr int down_cols = 32;  // 1 tile row of down
-constexpr int down_blocks = hidden / down_cols;
+// on the ordered sweep instead of three pool phases; the dims are the layout's.
+constexpr int gate_up_cols = 64;  // 2 tile rows: 2 blocks of h
+constexpr int down_cols = 32;     // 1 tile row of down
 constexpr int quantize_rows = 4;
 constexpr int chunk = 16;                                    // slots per rows_dot call
 constexpr std::size_t fixed_bytes = std::size_t{64} * 1024;  // the kernel object, its Sweep and small vectors
 const char* const who = "HostKernel (mxfp4)";
 
-static_assert(x_bytes % 64 == 0 && h_bytes % 64 == 0);
-
 [[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument(std::string(who) + ": " + what); }
+
+// n with thousands grouped: 5,120.
+std::string grouped(int n) {
+    std::string s = std::to_string(n);
+    for (auto at = static_cast<std::ptrdiff_t>(s.size()) - 3; at > 0; at -= 3) {
+        s.insert(static_cast<std::size_t>(at), ",");
+    }
+    return s;
+}
 
 int max_picks_of(const Mxfp4Layout& layout, int max_rows) {
     return PickTable::max_picks_for(who, max_rows, layout.expert_used_count);
 }
+
+// x and h in the kernel's activation form (both multiples of 64 B at the checked dims).
+std::size_t x_bytes_of(const Mxfp4Layout& layout) { return mxfp4::act_bytes(layout.dim); }
+std::size_t h_bytes_of(const Mxfp4Layout& layout) { return mxfp4::act_bytes(layout.inter); }
 
 // The checks before any allocation, then the pick table.
 PickTable table_of(const Mxfp4Layout& layout, int max_rows) {
@@ -50,6 +54,11 @@ PickTable table_of(const Mxfp4Layout& layout, int max_rows) {
     if (layout.experts < 1) {
         invalid("no experts");
     }
+    if (layout.dim < 32 || layout.dim % 32 != 0 || layout.inter < 64 || layout.inter % 64 != 0) {
+        invalid(
+            "dim " + std::to_string(layout.dim) + " and inter " + std::to_string(layout.inter) +
+            ": dim must be a multiple of 32 and inter of 64");
+    }
     return PickTable(who, max_rows, max_picks_of(layout, max_rows), layout.experts);
 }
 
@@ -58,8 +67,14 @@ public:
     Mxfp4Kernel(const Mxfp4Layout& layout, ThreadPool& pool, int max_rows) :
         layout_(layout),
         table_(table_of(layout, max_rows)),
-        xa_(static_cast<std::size_t>(max_rows) * x_bytes),
-        ha_(static_cast<std::size_t>(table_.max_picks()) * h_bytes),
+        hidden_(layout.dim),
+        inter_(layout.inter),
+        x_bytes_(x_bytes_of(layout)),
+        h_bytes_(h_bytes_of(layout)),
+        matrix_bytes_(mxfp4_matrix_bytes(layout.inter, layout.dim)),
+        quantize_(layout.round_fp8 ? &mxfp4::quantize_row : &mxfp4::round_row),
+        xa_(static_cast<std::size_t>(max_rows) * x_bytes_),
+        ha_(static_cast<std::size_t>(table_.max_picks()) * h_bytes_),
         sweep_(pool, units(), layout.experts) {}
 
     ~Mxfp4Kernel() override { sweep_.wait(); }
@@ -79,10 +94,10 @@ public:
         }
         const auto t0 = std::chrono::steady_clock::now();
         times_ = {t0, t0, t0, t0};
-        const int n_picks = table_.prepare(layer, layout_.layers, x, rows, picks, y, hidden);
+        const int n_picks = table_.prepare(layer, layout_.layers, x, rows, picks, y, hidden_);
         const int n_waves = table_.prepare_waves(waves);
         if (n_picks == 0) {
-            std::fill(y.begin(), y.begin() + static_cast<std::ptrdiff_t>(rows) * hidden, 0.0F);
+            std::fill(y.begin(), y.begin() + static_cast<std::ptrdiff_t>(rows) * hidden_, 0.0F);
             return;
         }
         x_data_ = x.data();
@@ -110,8 +125,8 @@ public:
 private:
     SweepUnits units() {
         SweepUnits u;
-        u.gate_up_units = gate_up_units;
-        u.down_blocks = down_blocks;
+        u.gate_up_units = inter_ / gate_up_cols;
+        u.down_blocks = hidden_ / down_cols;
         u.prologue = &Mxfp4Kernel::quantize_task;
         u.gate_up = &Mxfp4Kernel::gate_up_unit;
         u.down = &Mxfp4Kernel::down_unit;
@@ -119,16 +134,16 @@ private:
         return u;
     }
 
-    const std::byte* x_row(int r) const { return xa_.as<std::byte>() + static_cast<std::size_t>(r) * x_bytes; }
-    std::byte* h_slot(int s) const { return ha_.as<std::byte>() + static_cast<std::size_t>(s) * h_bytes; }
+    const std::byte* x_row(int r) const { return xa_.as<std::byte>() + static_cast<std::size_t>(r) * x_bytes_; }
+    std::byte* h_slot(int s) const { return ha_.as<std::byte>() + static_cast<std::size_t>(s) * h_bytes_; }
 
     // 1. x to the kernel's activations, once per row.
     static void quantize_task(void* ctx, std::size_t task, int /*worker*/) {
         const Mxfp4Kernel& m = *static_cast<const Mxfp4Kernel*>(ctx);
         const int r1 = std::min(m.n_rows_, static_cast<int>(task + 1) * quantize_rows);
         for (int r = static_cast<int>(task) * quantize_rows; r < r1; ++r) {
-            mxfp4::quantize_row(
-                m.x_data_ + static_cast<std::size_t>(r) * hidden, hidden, const_cast<std::byte*>(m.x_row(r)));
+            m.quantize_(
+                m.x_data_ + static_cast<std::size_t>(r) * m.hidden_, m.hidden_, const_cast<std::byte*>(m.x_row(r)));
         }
     }
 
@@ -139,7 +154,8 @@ private:
         const int e = t.active()[a];
         const int* es = t.exp_start();
         const std::byte* gate = t.record(e);
-        const std::byte* up = gate + mxfp4_matrix_bytes;
+        const std::byte* up = gate + m.matrix_bytes_;
+        const int k_tiles = m.hidden_ / 32;
         const float limit = m.layout_.limit;
         alignas(64) float g[chunk][32];
         alignas(64) float u[chunk][32];
@@ -157,11 +173,11 @@ private:
                 acts[i] = m.x_row(t.slot_row()[s0 + i]);
             }
             for (int tr = unit * gate_up_cols / 32; tr < (unit + 1) * gate_up_cols / 32; ++tr) {
-                mxfp4::rows_dot(gate, hidden / 32, tr, n, acts, gp);
-                mxfp4::rows_dot(up, hidden / 32, tr, n, acts, up_);
+                mxfp4::rows_dot(gate, k_tiles, tr, n, acts, gp);
+                mxfp4::rows_dot(up, k_tiles, tr, n, acts, up_);
                 for (int i = 0; i < n; ++i) {
                     mxfp4::h_block(g[i], u[i], t.slot_weight()[s0 + i], limit, h);
-                    mxfp4::quantize_row(h, 32, m.h_slot(s0 + i) + mxfp4::act_bytes(32 * tr));
+                    m.quantize_(h, 32, m.h_slot(s0 + i) + mxfp4::act_bytes(32 * tr));
                 }
             }
         }
@@ -172,6 +188,7 @@ private:
         const Mxfp4Kernel& m = *static_cast<const Mxfp4Kernel*>(ctx);
         const PickTable& t = m.table_;
         const int c0 = c * down_cols;
+        const int hidden = m.hidden_;
         if (a == 0) {
             for (int r = 0; r < m.n_rows_; ++r) {
                 std::fill_n(m.y_data_ + static_cast<std::size_t>(r) * hidden + c0, down_cols, 0.0F);
@@ -179,7 +196,7 @@ private:
         }
         const int e = t.active()[a];
         const int* es = t.exp_start();
-        const std::byte* down = t.record(e) + 2 * mxfp4_matrix_bytes;
+        const std::byte* down = t.record(e) + 2 * m.matrix_bytes_;
         alignas(64) float o[chunk][32];
         const std::byte* acts[chunk];
         float* op[chunk];
@@ -191,7 +208,7 @@ private:
             for (int i = 0; i < n; ++i) {
                 acts[i] = m.h_slot(s0 + i);
             }
-            mxfp4::rows_dot(down, inter / 32, c, n, acts, op);
+            mxfp4::rows_dot(down, m.inter_ / 32, c, n, acts, op);
             for (int i = 0; i < n; ++i) {
                 float* yr = m.y_data_ + static_cast<std::size_t>(t.slot_row()[s0 + i]) * hidden + c0;
                 for (int j = 0; j < down_cols; ++j) {
@@ -203,8 +220,12 @@ private:
 
     Mxfp4Layout layout_;
     PickTable table_;
-    Scratch xa_;  // max_rows × x_bytes: x in the kernel's form
-    Scratch ha_;  // max_picks × h_bytes: h per slot
+    int hidden_;  // K of gate and up, N of down
+    int inter_;   // N of gate and up, K of down
+    std::size_t x_bytes_, h_bytes_, matrix_bytes_;
+    void (*quantize_)(const float*, int, std::byte*);  // x and h to the activation form: act_quant or bf16 only
+    Scratch xa_;                                       // max_rows × x_bytes_: x in the kernel's form
+    Scratch ha_;                                       // max_picks × h_bytes_: h per slot
     JobTimes times_;
     std::chrono::steady_clock::time_point started_;
 
@@ -218,13 +239,16 @@ private:
 
 class Mxfp4Form final : public HostForm {
 public:
-    explicit Mxfp4Form(const CodedPack& pack) : pack_(pack) {
+    Mxfp4Form(const CodedPack& pack, const moe::MoeShape& shape) : pack_(pack) {
         require_mxfp4_cpu_features("HostForm (mxfp4)");
-        const auto args = dense::ModelArgs::parse(pack.metadata().get<std::string>("ttiom-coded.config.inference"));
-        layout_.layers = pack.layers();
-        layout_.experts = pack.experts();
-        layout_.expert_used_count = args.n_activated_experts;
-        layout_.limit = static_cast<float>(args.swiglu_limit);
+        layout_ = Mxfp4Layout{
+            .layers = pack.layers(),
+            .experts = pack.experts(),
+            .expert_used_count = shape.k,
+            .limit = shape.swiglu_limit,
+            .dim = shape.dim,
+            .inter = shape.inter,
+            .round_fp8 = shape.round_fp8};
     }
 
     FormKind kind() const override { return FormKind::mxfp4; }
@@ -238,23 +262,25 @@ public:
     std::uint64_t scratch_bytes(int max_rows) const override { return mxfp4_scratch_bytes(layout_, max_rows); }
     std::unique_ptr<HostKernel> make_kernel(ThreadPool& pool, int max_rows) const override {
         require_mxfp4_cpu_features(who);
-        constexpr std::uint32_t shapes[3][2] = {{inter, hidden}, {inter, hidden}, {hidden, inter}};  // n, k
+        const auto dim = static_cast<std::uint32_t>(layout_.dim), inter = static_cast<std::uint32_t>(layout_.inter);
+        const std::uint32_t shapes[3][2] = {{inter, dim}, {inter, dim}, {dim, inter}};  // n, k
+        const std::size_t matrix_bytes = mxfp4_matrix_bytes(layout_.inter, layout_.dim);
         for (int l = 0; l < pack_.layers(); ++l) {
             for (int e = 0; e < pack_.experts(); ++e) {
                 const CodedExpert& x = pack_.expert(l, e);
-                bool fits = x.bytes.size == mxfp4_record_bytes;
+                bool fits = x.bytes.size == 3 * matrix_bytes;
                 for (int m = 0; m < 3; ++m) {
                     const CodedMatrix& t = x.matrices[static_cast<std::size_t>(m)];
                     fits = fits && t.n == shapes[m][0] && t.k == shapes[m][1] &&
-                           t.bytes.offset == x.bytes.offset + static_cast<std::uint64_t>(m) * mxfp4_matrix_bytes;
+                           t.bytes.offset == x.bytes.offset + static_cast<std::uint64_t>(m) * matrix_bytes;
                 }
                 if (!fits) {
                     const CodedMatrix& g = x.matrices[0];
+                    const std::string d = grouped(layout_.dim), i = grouped(layout_.inter);
                     invalid(
                         "layer " + std::to_string(l) + " expert " + std::to_string(e) + "'s gate is [" +
-                        std::to_string(g.n) + ", " + std::to_string(g.k) +
-                        "]: the kernel needs gate and up [2,304, 5,120] and down [5,120, 2,304] (5,120 × 2,304), back "
-                        "to back");
+                        std::to_string(g.n) + ", " + std::to_string(g.k) + "]: the kernel needs gate and up [" + i +
+                        ", " + d + "] and down [" + d + ", " + i + "] (" + d + " × " + i + "), back to back");
                 }
             }
         }
@@ -268,7 +294,9 @@ private:
 
 }  // namespace
 
-std::unique_ptr<HostForm> make_mxfp4_form(const CodedPack& pack) { return std::make_unique<Mxfp4Form>(pack); }
+std::unique_ptr<HostForm> make_mxfp4_form(const CodedPack& pack, const moe::MoeShape& shape) {
+    return std::make_unique<Mxfp4Form>(pack, shape);
+}
 
 std::unique_ptr<HostKernel> make_mxfp4_kernel(const Mxfp4Layout& layout, ThreadPool& pool, int max_rows) {
     return std::make_unique<Mxfp4Kernel>(layout, pool, max_rows);
@@ -277,7 +305,7 @@ std::unique_ptr<HostKernel> make_mxfp4_kernel(const Mxfp4Layout& layout, ThreadP
 std::size_t mxfp4_scratch_bytes(const Mxfp4Layout& layout, int max_rows) {
     const int picks = max_picks_of(layout, max_rows);
     const auto rows = static_cast<std::size_t>(std::max(max_rows, 1));
-    return rows * x_bytes + static_cast<std::size_t>(picks) * h_bytes +
+    return rows * x_bytes_of(layout) + static_cast<std::size_t>(picks) * h_bytes_of(layout) +
            PickTable::bytes_for(std::max(max_rows, 1), picks, std::max(layout.experts, 1)) + fixed_bytes;
 }
 

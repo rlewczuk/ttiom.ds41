@@ -2,7 +2,7 @@
 
 Where ttiom keeps DeepSeek-V4.1-Flash's Routed Experts, how they move between the card, host RAM and the SSD, and how the defaults for a machine are chosen. It is written for a reader who knows Mixture-of-Experts models but not this engine. Terms are those of `GLOSSARY.md`; the detail is in `docs/architecture.md` § 10, the keys in `docs/engine.md`, the numbers in `docs/PERF.md` § SSD-Streaming matrix.
 
-The model has 40 MoE layers of 384 Routed Experts each, and the router picks 6 per token and layer: 15,360 experts and 240 picks per token. One 32 GB card holds about 800 of them as Hot Experts. The rest are Cold Experts, computed on the CPU from Host Variants in host RAM, and when RAM cannot hold them all (the lossless MXFP4 form is 289 GB), the remainder are Offline Experts, read from the SSD when a step needs them. The engine serves one or up to 32 Sessions this way on 64-256 GB of RAM.
+DeepSeek's model has 40 MoE layers of 384 Routed Experts each, and the router picks 6 per token and layer: 15,360 experts and 240 picks per token (another Model's counts and dims are its `MoeShape`, `docs/MODELS.md` § 6.11; the mechanism is the same). One 32 GB card holds about 800 of them as Hot Experts. The rest are Cold Experts, computed on the CPU from Host Variants in host RAM, and when RAM cannot hold them all (the lossless MXFP4 form is 289 GB), the remainder are Offline Experts, read from the SSD when a step needs them. The engine serves one or up to 32 Sessions this way on 64-256 GB of RAM.
 
 ## 1. Three tiers
 

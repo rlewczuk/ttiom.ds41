@@ -359,7 +359,7 @@ TEST_SUITE("host") {
         using ttiom::HotPick;
         using ttiom::ops::skip_row;
         const std::vector<HotPick> picks{{5, 70, 2, 0.5F}, {1, 70, 2, 0.25F}, {1, 9, 0, 0.75F}};
-        const auto passes = ttiom::devexp::prefill_passes(4, 128, picks);
+        const auto passes = ttiom::devexp::prefill_passes(4, 128, 6, picks);
         REQUIRE(passes.size() == 1);
         const auto& p = passes[0];
         CHECK(p.groups == 2);
@@ -378,7 +378,7 @@ TEST_SUITE("host") {
         CHECK(p.targets[1][32] == 1);
         CHECK(std::count(p.targets[0].begin(), p.targets[0].end(), skip_row) == 62);
         CHECK(std::count(p.targets[1].begin(), p.targets[1].end(), skip_row) == 63);
-        CHECK(ttiom::devexp::prefill_passes(4, 128, {}).empty());
+        CHECK(ttiom::devexp::prefill_passes(4, 128, 6, {}).empty());
     }
 
     TEST_CASE("prefill passes refuse a row with more than 6 picks: the tables hold 6 per row") {
@@ -387,9 +387,9 @@ TEST_SUITE("host") {
         for (std::int16_t s = 0; s < 6; ++s) {
             picks.push_back({3, s, s, 0.1F});
         }
-        CHECK(ttiom::devexp::prefill_passes(8, 128, picks).size() == 1);
+        CHECK(ttiom::devexp::prefill_passes(8, 128, 6, picks).size() == 1);
         picks.push_back({3, 6, 6, 0.1F});
-        CHECK_THROWS_AS(ttiom::devexp::prefill_passes(8, 128, picks), std::invalid_argument);
+        CHECK_THROWS_AS(ttiom::devexp::prefill_passes(8, 128, 6, picks), std::invalid_argument);
     }
 
     TEST_CASE("prefill passes: large groups split at 128 rows, passes hold at most 2R rows and `slots` groups") {
@@ -401,7 +401,7 @@ TEST_SUITE("host") {
         }
         picks.push_back({7, 2, 0, 1.0F});  // slot 0: one row
         const int R = 320;
-        const auto passes = ttiom::devexp::prefill_passes(3, R, picks);
+        const auto passes = ttiom::devexp::prefill_passes(3, R, 6, picks);
         int groups = 0;
         std::vector<std::uint16_t> order;
         for (const auto& p : passes) {
@@ -423,7 +423,7 @@ TEST_SUITE("host") {
         CHECK(passes[0].targets[1][128 + 7] == 7);
         // A pass of 2R = 128 rows at Mg 128 holds one group.
         const auto narrow =
-            ttiom::devexp::prefill_passes(8, 64, std::vector<HotPick>{{0, 1, 1, 1.0F}, {0, 2, 2, 1.0F}});
+            ttiom::devexp::prefill_passes(8, 64, 6, std::vector<HotPick>{{0, 1, 1, 1.0F}, {0, 2, 2, 1.0F}});
         CHECK(narrow.size() == 1);  // two 1-row groups at Mg 32: 4 groups fit
         std::vector<HotPick> full;  // three 64-row groups: two fill 2R = 128 rows
         for (int r = 0; r < 64; ++r) {
@@ -431,7 +431,7 @@ TEST_SUITE("host") {
                 full.push_back({r, slot, slot, 1.0F});
             }
         }
-        const auto split = ttiom::devexp::prefill_passes(8, 64, full);
+        const auto split = ttiom::devexp::prefill_passes(8, 64, 6, full);
         REQUIRE(split.size() == 2);
         CHECK(split[0].group_rows == 64);
         CHECK(split[0].groups == 2);
@@ -461,14 +461,14 @@ TEST_SUITE("host") {
                 }
                 std::size_t rows = 0;
                 std::size_t grouped = 0;
-                for (const auto& p : ttiom::devexp::prefill_passes(slots, R, picks)) {
+                for (const auto& p : ttiom::devexp::prefill_passes(slots, R, 6, picks)) {
                     rows += p.rows();
                     for (const auto& t : p.targets) {
                         grouped += t.size() - std::count(t.begin(), t.end(), ttiom::ops::skip_row);
                     }
                 }
                 CHECK(grouped == picks.size());
-                CHECK(rows <= ttiom::devexp::max_prefill_rows(slots, R));
+                CHECK(rows <= ttiom::devexp::max_prefill_rows(slots, R, 6));
             }
         }
     }

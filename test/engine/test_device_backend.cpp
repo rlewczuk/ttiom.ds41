@@ -20,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "deepseek_shape.hpp"
 #include "ttiom/engine/hardware_defaults.hpp"
 #include "engine/memory_ledger.hpp"
 #include "engine/prompt_cache.hpp"
@@ -399,7 +400,8 @@ TEST_SUITE("device") {
 
     TEST_CASE("ledger_inputs: the Promotion staging is CACHE's ExpertCache::staging_bytes") {
         const ModelDir dir = open_fixture("model");
-        const auto form = ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs);
+        const auto form =
+            ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs, ttiom::test::kDeepSeekShape);
         const ttiom::reader::Reader reader(dir, {});
         for (const char* part : {"reader.part_kib=4096", "reader.part_kib=68", "reader.part_kib=204"}) {
             CAPTURE(part);
@@ -412,7 +414,8 @@ TEST_SUITE("device") {
 
     TEST_CASE("ledger_inputs: the Host Form's slot bytes and scratch, floor = the Host Pack's lanes + host.cpus") {
         const ModelDir dir = open_fixture("model");
-        const auto form = ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs);
+        const auto form =
+            ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs, ttiom::test::kDeepSeekShape);
         const ttiom::reader::Reader reader(dir, {});
         for (const char* cpus : {"host.cpus=4-6", "host.cpus=4-11"}) {
             CAPTURE(cpus);
@@ -444,7 +447,8 @@ TEST_SUITE("device") {
 
     TEST_CASE("ledger_inputs: S is the KV sets, sessions + prompt_cache.device.sessions") {
         const ModelDir dir = open_fixture("model");
-        const auto form = ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs);
+        const auto form =
+            ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs, ttiom::test::kDeepSeekShape);
         const ttiom::reader::Reader reader(dir, {});
         const auto S = [&](std::initializer_list<const char*> sets) {
             return ttiom::engine::ledger_inputs(
@@ -458,7 +462,8 @@ TEST_SUITE("device") {
 
     TEST_CASE("ledger_inputs: the per-row sweep scratch by host.form, IQ2_XS 21,912 B, MXFP4 0 (in scratch_bytes)") {
         const ModelDir dir = open_fixture("model");
-        const auto form = ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs);  // the fixture's form
+        const auto form = ttiom::engine::open_host_form(
+            dir, ttiom::host::FormKind::iq2_xs, ttiom::test::kDeepSeekShape);  // the fixture's form
         const ttiom::reader::Reader reader(dir, {});
         for (const auto& [form_key, row] :
              {std::pair{"host.form=iq2_xs", std::uint64_t{21'912}}, std::pair{"host.form=mxfp4", std::uint64_t{0}}}) {
@@ -489,7 +494,7 @@ TEST_SUITE("device") {
     TEST_CASE("open_host_form: a Model Directory without the Host Pack names the file and the converter step") {
         const ModelDir dir = open_fixture("model-no-host");
         try {
-            (void)ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs);
+            (void)ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs, ttiom::test::kDeepSeekShape);
             FAIL("open_host_form did not throw");
         } catch (const ttiom::engine::DeviceError& e) {
             const std::string what = e.what();
@@ -632,10 +637,13 @@ TEST_SUITE("device") {
 
     TEST_CASE("make_backend: constructs") {
         const ModelDir dir = open_fixture("model");
-        const auto form = ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs);
+        const auto form =
+            ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs, ttiom::test::kDeepSeekShape);
         ttiom::reader::Reader reader(dir, {});
         const ttiom::HostCacheConfig host_config;
         CHECK(
-            ttiom::moe::make_backend(dir, *form, fixture_pool(), ExpertCacheConfig{}, reader, host_config) != nullptr);
+            ttiom::moe::make_backend(
+                dir, ttiom::test::kDeepSeekShape, *form, fixture_pool(), ExpertCacheConfig{}, reader, host_config) !=
+            nullptr);
     }
 }

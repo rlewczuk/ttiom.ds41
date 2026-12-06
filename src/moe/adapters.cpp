@@ -29,22 +29,22 @@
 namespace ttiom::moe {
 namespace {
 
-constexpr std::uint32_t kDim = 5120;
-
 class RealHot final : public HotSeam {
 public:
-    RealHot(ttnn::MeshDevice& device, int max_rows) : ffn_(device, max_rows) {}
-    std::uint64_t scan_bytes(int slots) const override { return HotExpertFfn::scan_bytes(slots); }
+    RealHot(ttnn::MeshDevice& device, const MoeShape& shape, int max_rows) :
+        shape_(shape), ffn_(device, shape, max_rows) {}
+    std::uint64_t scan_bytes(int slots) const override { return HotExpertFfn::scan_bytes(shape_, slots); }
     std::uint64_t table_bytes(int slots) const override { return ffn_.prefill_table_bytes(slots); }
     void allocate_scan(std::span<const std::uint16_t> slots, int sets) override { ffn_.allocate_scan(slots, sets); }
     int write_picks(int layer, int R, std::span<const HotPick> picks, int set) override {
         return ffn_.write_picks(layer, R, picks, set);
     }
-    void enqueue(int layer, const SlotTensors& slots, const ttnn::Tensor& x_fp8, ttnn::Tensor& out, int set) override {
-        ffn_.enqueue(layer, slots, x_fp8, out, set);
+    void enqueue(int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set) override {
+        ffn_.enqueue(layer, slots, x, out, set);
     }
 
 private:
+    MoeShape shape_;
     HotExpertFfn ffn_;
 };
 
@@ -186,9 +186,9 @@ private:
     HostCache cache_;
 };
 
-ttnn::Tensor zeros(ttnn::MeshDevice& device, int R, ttnn::Layout layout) {
+ttnn::Tensor zeros(ttnn::MeshDevice& device, int R, int dim, ttnn::Layout layout) {
     return ttnn::zeros(
-        ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), kDim}),
+        ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(dim)}),
         ttnn::DataType::FLOAT32,
         layout,
         std::ref(device),
@@ -197,16 +197,18 @@ ttnn::Tensor zeros(ttnn::MeshDevice& device, int R, ttnn::Layout layout) {
 
 class RealDeviceWork final : public DeviceWork {
 public:
-    RealDeviceWork(ttnn::MeshDevice& device, int decode_rows, int chunk_tokens, int chunk_sets) :
-        device_(device), zero_host_(static_cast<std::size_t>(chunk_tokens) * kDim * sizeof(float), std::byte{0}) {
+    RealDeviceWork(ttnn::MeshDevice& device, int dim, int decode_rows, int chunk_tokens, int chunk_sets) :
+        device_(device),
+        row_bytes_(static_cast<std::size_t>(dim) * sizeof(float)),
+        zero_host_(static_cast<std::size_t>(chunk_tokens) * row_bytes_, std::byte{0}) {
         for (const int R : {decode_rows, chunk_tokens}) {
             if (!shapes_.contains(R)) {
                 Shape& s = shapes_[R];
                 const int sums = R == chunk_tokens ? chunk_sets : 1;
                 for (int c = 0; c < sums; ++c) {
-                    s.hot.push_back(zeros(device, R, ttnn::Layout::TILE));
+                    s.hot.push_back(zeros(device, R, dim, ttnn::Layout::TILE));
                 }
-                s.cold = zeros(device, R, ttnn::Layout::ROW_MAJOR);
+                s.cold = zeros(device, R, dim, ttnn::Layout::ROW_MAJOR);
             }
         }
     }
@@ -218,7 +220,7 @@ public:
     // A non-blocking write copies its payload into the issue ring at the call (docs/architecture.md § 2), so src may
     // be reused right after.
     void write_cold(int R, int first_row, int rows, std::span<const float> src) override {
-        constexpr std::size_t row_bytes = std::size_t{kDim} * sizeof(float);
+        const std::size_t row_bytes = row_bytes_;
         const auto* bytes = src.empty() ? zero_host_.data() : reinterpret_cast<const std::byte*>(src.data());
         ttnn::copy_to_device(
             device_.mesh_command_queue(0),
@@ -254,6 +256,7 @@ private:
     }
 
     ttnn::MeshDevice& device_;
+    std::size_t row_bytes_;  // a row of dim fp32
     std::map<int, Shape> shapes_;
     std::vector<std::byte> zero_host_;
 };
@@ -264,11 +267,13 @@ class RealBackend final : public Backend {
 public:
     RealBackend(
         const ModelDir& model_dir,
+        const MoeShape& shape,
         const host::HostForm& form,
         host::ThreadPool& pool,
         const ExpertCacheConfig& config,
         reader::Reader& reader,
         const HostCacheConfig& host_config) :
+        shape_(shape),
         form_(form),
         pool_(pool),
         config_(config),
@@ -279,7 +284,9 @@ public:
         demand_reads_(reads_) {}
     void bind(ttnn::MeshDevice& device) override { device_ = &device; }
     placement::TraceDims dims() const override { return pack_dims(pack_); }
-    std::unique_ptr<HotSeam> make_hot(int max_rows) override { return std::make_unique<RealHot>(device(), max_rows); }
+    std::unique_ptr<HotSeam> make_hot(int max_rows) override {
+        return std::make_unique<RealHot>(device(), shape_, max_rows);
+    }
     std::unique_ptr<ColdSeam> make_cold(int max_rows) override {
         return make_cold_seam(form_.make_kernel(pool_, max_rows));
     }
@@ -293,7 +300,7 @@ public:
         return std::make_unique<RealCache>(device(), pack_, placement, config_, reader_);
     }
     std::unique_ptr<DeviceWork> make_device_work(int decode_rows, int chunk_tokens, int chunk_sets) override {
-        return std::make_unique<RealDeviceWork>(device(), decode_rows, chunk_tokens, chunk_sets);
+        return std::make_unique<RealDeviceWork>(device(), shape_.dim, decode_rows, chunk_tokens, chunk_sets);
     }
     std::unique_ptr<HostSeam> make_host(const placement::HostBudget& budget) override {
         const int layers = static_cast<int>(pack_.layers()), experts = static_cast<int>(pack_.experts());
@@ -310,6 +317,7 @@ private:
         return *device_;
     }
 
+    MoeShape shape_;
     const host::HostForm& form_;
     host::ThreadPool& pool_;
     const ExpertCacheConfig& config_;
@@ -362,12 +370,13 @@ placement::TraceDims pack_dims(const CodedPack& pack) {
 
 std::unique_ptr<Backend> make_backend(
     const ModelDir& model_dir,
+    const MoeShape& shape,
     const host::HostForm& form,
     host::ThreadPool& pool,
     const ExpertCacheConfig& config,
     reader::Reader& reader,
     const HostCacheConfig& host_config) {
-    return std::make_unique<RealBackend>(model_dir, form, pool, config, reader, host_config);
+    return std::make_unique<RealBackend>(model_dir, shape, form, pool, config, reader, host_config);
 }
 
 }  // namespace ttiom::moe

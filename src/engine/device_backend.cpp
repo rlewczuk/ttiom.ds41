@@ -49,7 +49,6 @@
 namespace ttiom::engine {
 
 namespace {
-constexpr int kRouterPicks = 6;  // k: moe.skip.substitute_top counts the picks among its alternates
 // The IQ2_XS kernel's scratch a row (src/host/iq2xs_form.cpp, its x quants and windows), which the prefill-window
 // slope holds at R and its scratch_bytes does not count: the prefill-sweep entry's per-row part past R (§ 10.8).
 constexpr std::uint64_t kIq2xsSweepRowScratch = 21'912;
@@ -119,18 +118,20 @@ DeviceParams device_params(const Config& c) {
     skip.candidates = candidates == "cold"      ? SkipCandidates::cold
                       : candidates == "offline" ? SkipCandidates::offline
                                                 : SkipCandidates::off;
+    const ModelConstants& constants = c.model().constants();
     skip.threshold.assign(
-        static_cast<std::size_t>(kSkipLayers), static_cast<float>(c.get_number("moe.skip.threshold")));
-    for (const auto& [layer, v] : parse_layer_thresholds(c.get_string("moe.skip.layer_thresholds"))) {
+        static_cast<std::size_t>(constants.layers), static_cast<float>(c.get_number("moe.skip.threshold")));
+    for (const auto& [layer, v] : parse_layer_thresholds(c.get_string("moe.skip.layer_thresholds"), constants.layers)) {
         skip.threshold.at(static_cast<std::size_t>(layer)) = static_cast<float>(v);
     }
     skip.mass_budget = c.get_number("moe.skip.mass_budget");
     skip.min_keep = static_cast<int>(c.get_int("moe.skip.min_keep"));
     skip.renormalize = c.get_bool("moe.skip.renormalize");
     skip.substitute = c.get_bool("moe.skip.substitute");
-    // The router sorts to substitute_top only when stand-ins can run (Spec: off computes no alternates).
+    // The router sorts to substitute_top only when stand-ins can run (Spec: off computes no alternates);
+    // substitute_top counts the k picks among them.
     p.dense.alternates = skip.candidates != SkipCandidates::off && skip.substitute
-                             ? static_cast<int>(c.get_int("moe.skip.substitute_top")) - kRouterPicks
+                             ? static_cast<int>(c.get_int("moe.skip.substitute_top")) - constants.k
                              : 0;
     p.host_form = c.get_string("host.form") == "mxfp4" ? host::FormKind::mxfp4 : host::FormKind::iq2_xs;
     p.debug = c.get_string("log.level") == "debug";
@@ -196,12 +197,20 @@ LedgerInputs ledger_inputs(
         .copies_feed_promotions = form.slots_hold_coded_form()};
 }
 
-std::unique_ptr<host::HostForm> open_host_form(const ModelDir& dir, host::FormKind kind) {
+namespace {
+// f() inside step host_form: its errors as DeviceError "host_form: …" (host:: and Model messages carry no step name).
+template <typename F>
+auto at_host_form(F&& f) {
     try {
-        return host::make_host_form(kind, dir);
+        return f();
     } catch (const std::exception& e) {
-        throw DeviceError(std::string("host_form: ") + e.what());  // host:: messages carry no step name
+        throw DeviceError(std::string("host_form: ") + e.what());
     }
+}
+}  // namespace
+
+std::unique_ptr<host::HostForm> open_host_form(const ModelDir& dir, host::FormKind kind, const moe::MoeShape& shape) {
+    return at_host_form([&] { return host::make_host_form(kind, dir, shape); });
 }
 
 bool sweeps_run(const DeviceParams& p) { return !(p.moe.reproducible && p.sessions > 1); }
@@ -638,7 +647,9 @@ private:
                     .tail;
             });
         }
-        form_ = open_host_form(*dir_, p_.host_form);
+        // Until SEAMS/LAYER-RECIPE: then RecipeShape::moe from open_recipe.
+        moe_shape_ = at_host_form([&] { return p_.model->moe_shape(*dir_); });
+        form_ = open_host_form(*dir_, p_.host_form, moe_shape_);
         at_step("reader", [&] { open_reader(); });
         at_step("usage profile", [&] {
             p_.profile.layers = static_cast<std::uint16_t>(dir_->coded_pack().layers());
@@ -677,6 +688,7 @@ private:
         at_step("moe", [&] {
             moe_ = std::make_unique<MoeStep>(
                 *dir_,
+                moe_shape_,
                 *form_,
                 *pool_,
                 p_.placement,
@@ -1074,6 +1086,7 @@ private:
     Notices& notices_;
     perf::Breakdown breakdown_;  // the stages' timers; before them, so it outlives them
     std::optional<ModelDir> dir_;
+    moe::MoeShape moe_shape_{};                      // the Model's, at step host_form
     std::unique_ptr<host::HostForm> form_;           // refers into dir_
     MemoryLedger ledger_;                            // MoeStep's Host Cache takes its classes from ledger_.host
     PromptCacheHost prompt_cache_host_;              // bytes 0: the Prompt Cache is off

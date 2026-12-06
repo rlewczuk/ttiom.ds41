@@ -21,10 +21,14 @@ constexpr std::size_t act_bytes(int K) { return static_cast<std::size_t>(K) * 2;
 // Rounds n_vals fp32 values (a multiple of 32) to bf16, then act_quant (kernel.py, scale_fmt ue8m0, block 32) into
 // out (act_bytes(n_vals)): the float path. The bf16 step is the identity on bf16-exact values such as h.
 void quantize_row(const float* v, int n_vals, std::byte* out);
-// The values quantize_row wrote, as fp32.
+// Rounds n_vals fp32 values (a multiple of 32) to bf16 into out (act_bytes(n_vals)), without act_quant: the activation
+// form of a Model without FP8 rounding (MoeShape::round_fp8 false).
+void round_row(const float* v, int n_vals, std::byte* out);
+// The values quantize_row or round_row wrote, as fp32.
 void act_values(const std::byte* act, int n_vals, float* dst);
 
-// h = bf16(weight · silu(min(bf16(g), limit)) · clamp(bf16(u), ±limit)) for 32 values (AVX-512 exp, ~1 ulp).
+// h = bf16(weight · silu(min(bf16(g), limit)) · clamp(bf16(u), ±limit)) for 32 values (AVX-512 exp, ~1 ulp); limit 0:
+// bf16(weight · silu(bf16(g)) · bf16(u)), no clamp.
 void h_block(const float* g, const float* u, float weight, float limit, float* h);
 
 // The 32 outputs of tile row tr of the matrix at mat (ct = K / 32) for n_rows ≥ 1 rows: out[r] gets 32 floats from

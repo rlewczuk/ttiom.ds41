@@ -168,8 +168,8 @@ void SweepMoeHook::route(const MoeInput& in) {
 
 void SweepMoeHook::hot(const MoeDeviceInput& in) {
     calls.push_back({'M', "hot", in.layer, in.chunk, 1, 0, -1});
-    const std::uint32_t R = in.x_fp8.logical_shape()[-2];
-    ttnn::typecast(in.x_fp8, ttnn::DataType::FLOAT32, std::nullopt, hot_.at(R).at(static_cast<std::size_t>(in.chunk)));
+    const std::uint32_t R = in.x.logical_shape()[-2];
+    ttnn::typecast(in.x, ttnn::DataType::FLOAT32, std::nullopt, hot_.at(R).at(static_cast<std::size_t>(in.chunk)));
 }
 
 void SweepMoeHook::write_cold(int chunk, int rows) {

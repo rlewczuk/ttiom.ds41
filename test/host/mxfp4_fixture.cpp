@@ -11,6 +11,7 @@
 
 #include "coded.hpp"
 #include "ggml/ref_mxfp4.h"
+#include "host/mxfp4_form.hpp"
 #include "host/mxfp4_kernels.hpp"
 #include "synthetic.hpp"
 
@@ -20,8 +21,6 @@ namespace devexp = ttiom::test::devexp;
 namespace mx = ttiom::host::detail::mxfp4;
 
 namespace {
-
-constexpr int dims[3][2] = {{2304, 5120}, {2304, 5120}, {5120, 2304}};  // N, K of gate, up, down
 
 float bf16r(float v) {
     std::uint32_t b = 0;
@@ -91,26 +90,34 @@ const Mxfp4Records& Mxfp4Records::get() {
     return records;
 }
 
-Mxfp4Records::Mxfp4Records() :
-    records_(std::make_unique<AlignedBytes>(mxfp4_record_bytes * mxfp4_layers * mxfp4_experts)),
-    experts_(static_cast<std::size_t>(mxfp4_layers * mxfp4_experts)) {
+Mxfp4Records::Mxfp4Records() : Mxfp4RecordSet(mxfp4_layers, mxfp4_experts, 5120, 2304) {}
+
+Mxfp4RecordSet::Mxfp4RecordSet(int layers, int experts, int dim, int inter) :
+    experts_per_layer_(experts),
+    dim_(dim),
+    inter_(inter),
+    record_bytes_(ttiom::host::detail::mxfp4_record_bytes(dim, inter)),
+    records_(std::make_unique<AlignedBytes>(record_bytes_ * static_cast<std::size_t>(layers * experts))),
+    experts_(static_cast<std::size_t>(layers * experts)) {
+    const std::size_t matrix_bytes = record_bytes_ / 3;
+    const int dims[3][2] = {{inter, dim}, {inter, dim}, {dim, inter}};  // N, K of gate, up, down
     std::vector<std::thread> threads;
-    for (int l = 0; l < mxfp4_layers; ++l) {
+    for (int l = 0; l < layers; ++l) {
         for (int m = 0; m < 3; ++m) {
-            threads.emplace_back([this, l, m] {
+            threads.emplace_back([this, l, m, &dims, matrix_bytes] {
                 const int N = dims[m][0], K = dims[m][1];
                 const auto pages = devexp::make_coded_pages(N, K, 0x3F40000ULL + static_cast<std::uint64_t>(l * 3 + m));
                 const devexp::Matrix w = devexp::decode_coded(pages, N, K);
                 const int rt = N / 32;
                 const std::size_t row_bytes = static_cast<std::size_t>(K / 64) * mx::page_bytes;  // one tile row
-                for (int e = 0; e < mxfp4_experts; ++e) {
+                for (int e = 0; e < experts_per_layer_; ++e) {
                     const int by = 3 * e % rt;
-                    auto* dst = const_cast<std::byte*>(record(l, e)) + static_cast<std::size_t>(m) * mxfp4_matrix_bytes;
+                    auto* dst = const_cast<std::byte*>(record(l, e)) + static_cast<std::size_t>(m) * matrix_bytes;
                     const std::size_t head = static_cast<std::size_t>(rt - by) * row_bytes;
                     std::memcpy(dst, pages.data() + static_cast<std::size_t>(by) * row_bytes, head);
                     std::memcpy(dst + head, pages.data(), static_cast<std::size_t>(by) * row_bytes);
                     devexp::Expert& x =
-                        experts_[static_cast<std::size_t>(l) * mxfp4_experts + static_cast<std::size_t>(e)];
+                        experts_[static_cast<std::size_t>(l) * experts_per_layer_ + static_cast<std::size_t>(e)];
                     (m == 0 ? x.gate : m == 1 ? x.up : x.down) = w.shifted(32 * by);
                 }
             });
@@ -121,12 +128,12 @@ Mxfp4Records::Mxfp4Records() :
     }
 }
 
-const std::byte* Mxfp4Records::record(int layer, int expert) const {
-    return records_->data() + static_cast<std::size_t>(layer * mxfp4_experts + expert) * mxfp4_record_bytes;
+const std::byte* Mxfp4RecordSet::record(int layer, int expert) const {
+    return records_->data() + static_cast<std::size_t>(layer * experts_per_layer_ + expert) * record_bytes_;
 }
 
-const devexp::Expert& Mxfp4Records::expert(int layer, int e) const {
-    return experts_.at(static_cast<std::size_t>(layer) * mxfp4_experts + static_cast<std::size_t>(e));
+const devexp::Expert& Mxfp4RecordSet::expert(int layer, int e) const {
+    return experts_.at(static_cast<std::size_t>(layer) * experts_per_layer_ + static_cast<std::size_t>(e));
 }
 
 std::vector<float> mxfp4_rows(int n_rows, int K, double scale, std::uint64_t seed) {

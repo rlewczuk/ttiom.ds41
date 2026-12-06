@@ -13,6 +13,11 @@
 
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/model.hpp"
+#include "ttiom/moe/moe_shape.hpp"
+
+namespace ttiom::dense {
+struct ModelArgs;
+}
 
 namespace ttiom::models::deepseek {
 
@@ -36,6 +41,7 @@ public:
     std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir) const override;
     std::vector<std::int32_t> end_ids(const engine::Codec& codec) const override;
     const engine::FakeCodec& fake_codec() const override { return fake_; }
+    moe::MoeShape moe_shape(const ModelDir& dir) const override;
     std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir) const override;
     std::unique_ptr<engine::KvPolicy> kv_policy(const engine::Config& config) const override;
     std::unique_ptr<engine::KvReachRule> reach_rule(
@@ -52,5 +58,10 @@ private:
 };
 
 const Model& model();
+
+// DeepSeek's MoeShape: layers, experts and k from the description, which the Device Pack's n_layers, n_routed_experts
+// and n_activated_experts must equal (std::invalid_argument naming the key and both numbers); dim, moe_inter_dim and
+// swiglu_limit from the pack; round_fp8 (its QAT) always.
+moe::MoeShape moe_shape_of(const dense::ModelArgs& args, const engine::ModelConstants& constants);
 
 }  // namespace ttiom::models::deepseek

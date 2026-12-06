@@ -42,7 +42,7 @@ TEST_SUITE("hostform_mini") {
         const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", mini_files());
         REQUIRE(dir.has_host_pack());
         const ttiom::HostPack& pack = dir.host_pack();
-        const auto form = ttiom::host::make_host_form(FormKind::iq2_xs, dir);
+        const auto form = ttiom::host::make_host_form(FormKind::iq2_xs, dir, th::deepseek_shape);
         CHECK(form->kind() == FormKind::iq2_xs);
         CHECK_FALSE(form->slots_hold_coded_form());
         CHECK(form->scratch_bytes(2048) == 0);
@@ -82,7 +82,7 @@ TEST_SUITE("hostform_mini") {
         const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, mini_files());
         REQUIRE_FALSE(dir.has_host_pack());
         CHECK_THROWS_WITH_AS(
-            (void)ttiom::host::make_host_form(FormKind::iq2_xs, dir),
+            (void)ttiom::host::make_host_form(FormKind::iq2_xs, dir, th::deepseek_shape),
             doctest::Contains("HostForm (iq2_xs): needs host-pack.gguf"),
             std::runtime_error);
     }
@@ -93,7 +93,7 @@ TEST_SUITE("hostform_mini") {
         const NoHostPackDir copy;
         const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, mini_files());
         REQUIRE_FALSE(dir.has_host_pack());
-        const auto form = ttiom::host::make_host_form(FormKind::mxfp4, dir);
+        const auto form = ttiom::host::make_host_form(FormKind::mxfp4, dir, th::deepseek_shape);
         CHECK(form->kind() == FormKind::mxfp4);
         CHECK(form->slots_hold_coded_form());
         const ttiom::CodedPack& pack = dir.coded_pack();
@@ -117,7 +117,7 @@ TEST_SUITE("hostform_mini") {
             (std::string(feature) == "AVX512_BF16" ? fake.avx512bf16 : fake.avx512dq) = false;
             const hd::ScopedCpuFeatures scoped(fake);
             CHECK_THROWS_WITH_AS(
-                (void)ttiom::host::make_host_form(FormKind::mxfp4, dir),
+                (void)ttiom::host::make_host_form(FormKind::mxfp4, dir, th::deepseek_shape),
                 doctest::Contains(feature),
                 std::runtime_error);
         }

@@ -21,6 +21,7 @@
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 #include "ttiom/loader/model_dir.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 #include "ttiom/perf/breakdown.hpp"
 #include "ttiom/placement/config.hpp"
 #include "ttiom/placement/policy.hpp"
@@ -98,8 +99,10 @@ struct MoeCounters {  // counters(): since construction, ENGINE takes deltas; co
 class MoeStep final : public dense::MoeHook {
 public:
     // All references outlive it. prepare() builds the Host Cache over the HostBudget's classes and starts its fill.
+    // std::invalid_argument when the Coded Pack's layers or experts differ from the MoeShape's.
     MoeStep(
         const ModelDir&,
+        const moe::MoeShape&,
         const host::HostForm&,  // the Cold Experts' records and kernel
         host::ThreadPool&,
         const placement::Config&,

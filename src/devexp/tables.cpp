@@ -129,14 +129,14 @@ PrefillPass make_pass(int slots, int R, const std::vector<const Group*>& groups,
 
 }  // namespace
 
-std::vector<PrefillPass> prefill_passes(int slots, int R, std::span<const HotPick> picks) {
+std::vector<PrefillPass> prefill_passes(int slots, int R, int k, std::span<const HotPick> picks) {
     check_picks(slots, R, picks);
     std::map<std::int16_t, std::vector<const HotPick*>> by_slot;
     std::map<std::int32_t, int> per_row;
     for (const HotPick& p : picks) {
-        if (++per_row[p.row] > kMaxRowPicks) {
+        if (++per_row[p.row] > k) {
             throw std::invalid_argument(
-                "HotExpertFfn: row " + std::to_string(p.row) + " has more than " + std::to_string(kMaxRowPicks) +
+                "HotExpertFfn: row " + std::to_string(p.row) + " has more than " + std::to_string(k) +
                 " picks in the prefill shape");
         }
         by_slot[p.slot].push_back(&p);
@@ -170,9 +170,10 @@ std::vector<PrefillPass> prefill_passes(int slots, int R, std::span<const HotPic
     return passes;
 }
 
-std::size_t max_prefill_rows(int slots, int R) {
+std::size_t max_prefill_rows(int slots, int R, int k) {
     return std::size_t{2} * kMaxGroupRows *
-           (static_cast<std::size_t>(slots) + kMaxRowPicks * static_cast<std::size_t>(R) / kMaxGroupRows + 1);
+           (static_cast<std::size_t>(slots) +
+            static_cast<std::size_t>(k) * static_cast<std::size_t>(R) / kMaxGroupRows + 1);
 }
 
 }  // namespace ttiom::devexp

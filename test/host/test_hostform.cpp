@@ -58,7 +58,7 @@ std::unique_ptr<HostKernel> kernel_on(ThreadPool& pool) {
 }
 
 std::vector<float> run_cold(int layer, const th::Batch& b) {
-    ColdExpertFfn ffn(th::RecordModel::get().source(), pool_of(14), kMaxRows);
+    ColdExpertFfn ffn(th::RecordModel::get().source(), th::deepseek_shape, pool_of(14), kMaxRows);
     std::vector<float> y(static_cast<std::size_t>(b.n_rows) * th::hidden);
     ffn.run(layer, b.x, b.n_rows, b.picks, y);
     return y;
@@ -146,7 +146,7 @@ TEST_SUITE("hostform") {
         const JobTimes t = pool.last_job();
         CHECK(t.resident_done == t.done);
         const th::Batch b = th::decode_batch(700, x_scale, kExperts);
-        ColdExpertFfn ffn(th::RecordModel::get().source(), pool, kMaxRows);
+        ColdExpertFfn ffn(th::RecordModel::get().source(), th::deepseek_shape, pool, kMaxRows);
         std::vector<float> y(th::hidden);
         ffn.start(0, b.x, 1, b.picks, y);
         const JobTimes f = ffn.wait();

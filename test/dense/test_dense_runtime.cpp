@@ -339,7 +339,7 @@ public:
 
     void hot(const MoeDeviceInput& in) override {
         r_.add("moe.hot", in.layer);
-        check_role(in.x_fp8, r_.shape(in.x_fp8), kDim, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE);
+        check_role(in.x, r_.shape(in.x), kDim, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE);
     }
 
     void cold(const MoeInput& in) override {
@@ -350,7 +350,7 @@ public:
     void combine(const MoeDeviceInput& in, ttnn::Tensor& out) override {
         r_.add("moe.combine", in.layer);
         const int R = r_.shape(out);
-        check_role(in.x_fp8, R, kDim, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE);
+        check_role(in.x, R, kDim, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE);
         check_role(out, R, kDim, ttnn::DataType::FLOAT32, ttnn::Layout::TILE);
     }
 

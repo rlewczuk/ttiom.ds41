@@ -66,8 +66,9 @@ struct MoeInput {  // host phases: one layer of one step
 
 struct MoeDeviceInput {  // device phases: device tensors only
     int layer;
-    const ttnn::Tensor& x_fp8;  // [1,1,R,5120] bf16 TILE: ffn_norm output after FP8 rounding
-    int chunk = 0;              // a Prefill Sweep's chunk (MoeInput::chunk); 0 in a chunk step
+    // [1,1,R,dim] bf16 TILE: the MoE input as the recipe made it (DeepSeek's: the ffn_norm output after FP8 rounding)
+    const ttnn::Tensor& x;
+    int chunk = 0;  // a Prefill Sweep's chunk (MoeInput::chunk); 0 in a chunk step
 };
 
 class MoeHook : public Hook {

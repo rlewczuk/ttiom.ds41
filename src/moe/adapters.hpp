@@ -42,11 +42,13 @@ private:
 // Backend's dims(), and the engine's routing trace's.
 placement::TraceDims pack_dims(const CodedPack&);
 
-// The real Backend: HotExpertFfn and the ExpertCache on the Model Directory's Coded Pack, which ModelDir::open
-// requires (docs/architecture.md § 5), the Host Form's kernel over the HostCache's slots (records: HostForm::locate)
-// and MOE's TTNN buffers on the device that bind() gives; both caches read through the Reader. References outlive it.
+// The real Backend: HotExpertFfn at the MoeShape and the ExpertCache on the Model Directory's Coded Pack, which
+// ModelDir::open requires (docs/architecture.md § 5), the Host Form's kernel over the HostCache's slots (records:
+// HostForm::locate) and MOE's TTNN buffers ([R, dim]) on the device that bind() gives; both caches read through the
+// Reader. References outlive it.
 std::unique_ptr<Backend> make_backend(
     const ModelDir&,
+    const MoeShape&,
     const host::HostForm&,
     host::ThreadPool&,
     const ExpertCacheConfig&,

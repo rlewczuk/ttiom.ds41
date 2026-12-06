@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -11,6 +12,7 @@
 #include <utility>
 
 #include "dense/kv_io.hpp"
+#include "dense/model_args.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
 #include "models/deepseek/kv_policy.hpp"
 #include "models/deepseek/kv_reach.hpp"
@@ -154,6 +156,12 @@ std::vector<std::int32_t> Model::end_ids(const engine::Codec& codec) const {
     return {*id};
 }
 
+moe::MoeShape Model::moe_shape(const ModelDir& dir) const {
+    return moe_shape_of(
+        dense::ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
+        constants_);
+}
+
 std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& dir) const {
     return engram::HashPolicy::open(dir.engram());
 }
@@ -174,6 +182,26 @@ std::unique_ptr<engine::KvReachRule> Model::reach_rule(
 
 std::unique_ptr<engine::FakeKvPolicy> Model::fake_kv_policy() const {
     return std::make_unique<FakeFormat1Policy>(*this);
+}
+
+moe::MoeShape moe_shape_of(const dense::ModelArgs& args, const engine::ModelConstants& constants) {
+    const auto check = [](std::string_view key, int pack, int fixed) {
+        if (pack != fixed) {
+            throw std::invalid_argument(
+                std::format("deepseek: the Device Pack's {} is {}, the Model's {}", key, pack, fixed));
+        }
+    };
+    check("n_layers", args.n_layers, constants.layers);
+    check("n_routed_experts", args.n_routed_experts, constants.experts);
+    check("n_activated_experts", args.n_activated_experts, constants.k);
+    return moe::MoeShape{
+        .layers = constants.layers,
+        .experts = constants.experts,
+        .k = constants.k,
+        .dim = args.dim,
+        .inter = args.moe_inter_dim,
+        .swiglu_limit = static_cast<float>(args.swiglu_limit),
+        .round_fp8 = true};
 }
 
 const Model& model() {

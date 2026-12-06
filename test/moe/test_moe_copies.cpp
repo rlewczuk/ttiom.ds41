@@ -39,8 +39,8 @@ struct CopyRig {
         placement::HostBudget budget;
         budget.copies_feed_promotions = feed;
         auto p = std::make_unique<RecordingPolicy>(world, std::vector<CardPlacement>{uniform(4)});
-        step =
-            ttiom::moe::testing::make(make_backend(world), std::move(p), profile, nullptr, std::move(options), budget);
+        step = ttiom::moe::testing::make(
+            make_backend(world), kShape, std::move(p), profile, nullptr, std::move(options), budget);
         ttiom::moe::testing::prepare(*step, kDecodeRows, kChunk);
     }
     // Picks of experts 300 and up: none of the tests' promoted experts is routed.

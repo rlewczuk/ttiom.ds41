@@ -27,6 +27,7 @@
 #include <tt-metalium/bfloat16.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
+#include "deepseek_shape.hpp"
 #include "act_quant.hpp"
 #include "coded.hpp"
 #include "device_fixture.hpp"
@@ -87,7 +88,7 @@ const CodedPack& coded_pack() {
 HotExpertFfn& ffn() {
     static std::unique_ptr<HotExpertFfn> f;
     if (!f) {
-        f = std::make_unique<HotExpertFfn>(device(), kChunkRows);
+        f = std::make_unique<HotExpertFfn>(device(), ttiom::test::kDeepSeekShape, kChunkRows);
         f->allocate_scan(std::vector<std::uint16_t>(kLayers, kSlots));
         test::dense::before_device_close([] { f.reset(); });
     }

@@ -13,6 +13,7 @@
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/loader/gguf.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 
 namespace ttiom {
 class HostPack;
@@ -31,16 +32,19 @@ struct RecordLayout {
     std::vector<RecordLayer> layers;
     int experts = 0;            // per layer
     int expert_used_count = 0;  // picks per row, at most
+    int dim = 0;                // K of gate and up, N of down: a multiple of 256
+    int inter = 0;              // N of gate and up, K of down: a multiple of 256
 };
 
 // ColdExpertFfn's computation on records: the same units, matmul_rows calls, Q8_K, clamp and weight, so y equals
 // ColdExpertFfn's bit for bit on the same bytes, summed by the ordered sweep (host/sweep.hpp). Throws as
 // ColdExpertFfn's constructor (std::runtime_error for the CPU, std::invalid_argument for types, max_rows), and
-// std::invalid_argument for a layer whose matrices are not 5,120 × 2,304 (gate, up) and 2,304 × 5,120 (down) or
-// whose rec is not their sum.
+// std::invalid_argument for dims that are not multiples of 256, or a layer whose matrices are not dim × inter (gate,
+// up) and inter × dim (down) or whose rec is not their sum.
 std::unique_ptr<HostKernel> make_iq2xs_kernel(const RecordLayout& layout, ThreadPool& pool, int max_rows);
 
-// The IQ2_XS form over the Host Pack's records (make_host_form's choice); it refers into pack.
-std::unique_ptr<HostForm> make_iq2xs_form(const HostPack& pack);
+// The IQ2_XS form over the Host Pack's records (make_host_form's choice) at the MoeShape's dims; k and the clamp from
+// the pack's deepseek41.* keys. It refers into pack.
+std::unique_ptr<HostForm> make_iq2xs_form(const HostPack& pack, const moe::MoeShape& shape);
 
 }  // namespace ttiom::host::detail

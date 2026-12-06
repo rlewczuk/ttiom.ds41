@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+#include "deepseek_shape.hpp"
 #include "moe_stack.hpp"
 
 #include <sched.h>
@@ -162,6 +163,14 @@ MoeOptions kit_moe(MoeOptions o, KitHost host, const std::shared_ptr<std::promis
     return o;
 }
 
+// DeepSeek's dims at the Model Directory's Coded Pack's layers and experts.
+ttiom::moe::MoeShape kit_shape(const ModelDir& dir) {
+    ttiom::moe::MoeShape s = ttiom::test::kDeepSeekShape;
+    s.layers = dir.coded_pack().layers();
+    s.experts = dir.coded_pack().experts();
+    return s;
+}
+
 }  // namespace
 
 MoeStepKit::MoeStepKit(const ModelDir& dir, const MoeStepOptions& o, std::vector<int> cpus) :
@@ -176,11 +185,12 @@ MoeStepKit::MoeStepKit(const ModelDir& dir, const MoeStepOptions& o, std::vector
          .shipped_only = true})),
     reader_(dir, reader::ReaderConfig{.cpus = {1}}),
     host_config_(kit_host_config(dir)),
-    form_(host::make_host_form(host::FormKind::iq2_xs, dir)),
+    form_(host::make_host_form(host::FormKind::iq2_xs, dir, kit_shape(dir))),
     host_(o.host),
     host_budget_(kit_budget(o.host, dir, *form_, reader_, static_cast<std::size_t>(pool_->size()), profile_)),
     step_(ttiom::moe::testing::make(
-        ttiom::moe::make_backend(dir, *form_, *pool_, cache_, reader_, host_config_),
+        ttiom::moe::make_backend(dir, kit_shape(dir), *form_, *pool_, cache_, reader_, host_config_),
+        kit_shape(dir),
         ttiom::moe::make_policy(placement_, o.moe),
         profile_,
         o.trace,

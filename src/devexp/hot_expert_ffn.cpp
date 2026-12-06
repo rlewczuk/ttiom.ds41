@@ -37,13 +37,8 @@ using ttnn::DataType;
 using ttnn::operations::unary::EltwiseUnaryWithParam;
 using ttnn::operations::unary::UnaryOpType;
 
-constexpr std::uint32_t kDim = 5120;
-constexpr std::uint32_t kInter = 2304;
 constexpr std::uint32_t kTile = 32;
-constexpr float kSwigluLimit = 10.0F;
 constexpr const char* kWho = "HotExpertFfn";
-constexpr std::uint64_t kScanBytesPerSlot =
-    std::uint64_t{devexp::kScanRows} * (kInter * 2 * 3 + kDim * 4);  // gate, up, h bf16; y fp32
 
 mt::TensorSpec tile_spec(DataType dtype, std::vector<std::uint32_t> shape) {
     return mt::TensorSpec(
@@ -129,9 +124,9 @@ void check_tensor(const ttnn::Tensor& t, DataType dtype, const ttnn::Shape& shap
     }
 }
 
-// x_fp8's row count R for write_picks in run(): its dim 2, or 0 for a tensor not of rank 4 (enqueue then refuses it).
-int rows_of(const ttnn::Tensor& x_fp8) {
-    return x_fp8.logical_shape().rank() == 4 ? static_cast<int>(x_fp8.logical_shape()[2]) : 0;
+// x's row count R for write_picks in run(): its dim 2, or 0 for a tensor not of rank 4 (enqueue then refuses it).
+int rows_of(const ttnn::Tensor& x) {
+    return x.logical_shape().rank() == 4 ? static_cast<int>(x.logical_shape()[2]) : 0;
 }
 
 // The FFN's buffers seen at one pass's shape [1, n, M, ...] (the 32-row shape: n = S, M = 32): gate and up as the
@@ -162,16 +157,18 @@ struct PassViews {
 
 struct HotExpertFfn::State {
     ttnn::MeshDevice& device;
+    moe::MoeShape shape;
+    std::uint32_t dim, inter;  // shape's: K of gate and up, N of down; N of gate and up, K of down
     int max_rows;
 
     bool scan_allocated = false;
     ttnn::Tensor gate_buf, up_buf, h_buf, y_buf;
     std::map<int, FfnViews> views;     // per distinct slot count
-    std::vector<ttnn::Tensor> y_slot;  // [1, 1, 32, 5120] views of y, per slot
+    std::vector<ttnn::Tensor> y_slot;  // [1, 1, 32, dim] views of y, per slot
     std::vector<LayerTables> layers;
 
     // The prefill shape (R = max_rows > 32): buffers for ARCH's 2R grouped rows (x, gate, up and h bf16; y fp32, which
-    // also holds gate's and up's fp32 copies); the row-major fp32 [R, 5120] stage of the back-scatter over x's memory,
+    // also holds gate's and up's fp32 copies); the row-major fp32 [R, dim] stage of the back-scatter over x's memory,
     // idle by then.
     ttnn::Tensor pre_x, pre_gate, pre_up, pre_h, pre_y, stage;
     // The flat prefill tables' geometry (allocate_scan, sized by devexp::max_prefill_rows for the largest layer) and
@@ -194,15 +191,20 @@ struct HotExpertFfn::State {
     };
     std::vector<PrefillSet> sets;
 
-    State(ttnn::MeshDevice& d, int rows) : device(d), max_rows(rows) {
+    State(ttnn::MeshDevice& d, const moe::MoeShape& s, int rows) :
+        device(d),
+        shape(s),
+        dim(static_cast<std::uint32_t>(s.dim)),
+        inter(static_cast<std::uint32_t>(s.inter)),
+        max_rows(rows) {
         if (max_rows > static_cast<int>(kTile)) {
             const auto T = static_cast<std::uint32_t>(2 * max_rows);
-            pre_x = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, kDim}));
-            pre_gate = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, kInter}));
-            pre_up = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, kInter}));
-            pre_h = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, kInter}));
-            pre_y = zeros(tile_spec(DataType::FLOAT32, {1, 1, T, kDim}));
-            stage = alias(pre_x, row_major_spec(DataType::FLOAT32, {1, 1, static_cast<std::uint32_t>(max_rows), kDim}));
+            pre_x = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, dim}));
+            pre_gate = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, inter}));
+            pre_up = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, inter}));
+            pre_h = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, inter}));
+            pre_y = zeros(tile_spec(DataType::FLOAT32, {1, 1, T, dim}));
+            stage = alias(pre_x, row_major_spec(DataType::FLOAT32, {1, 1, static_cast<std::uint32_t>(max_rows), dim}));
         }
     }
 
@@ -214,7 +216,7 @@ struct HotExpertFfn::State {
 
     Geometry geometry(int largest) const {
         Geometry g{};
-        g.table_rows = devexp::max_prefill_rows(largest, max_rows);
+        g.table_rows = devexp::max_prefill_rows(largest, max_rows, shape.k);
         g.pass_cap = g.table_rows / (std::size_t{2} * devexp::kMaxGroupRows);  // >= the groups, so >= the passes
         const std::uint32_t alignment = device.allocator()->get_alignment(mt::BufferType::DRAM);
         g.index_stride = (static_cast<std::size_t>(largest) * 2 + alignment - 1) / alignment * alignment / 2;
@@ -236,7 +238,7 @@ struct HotExpertFfn::State {
             return (bank_bytes(size, page, banks) + alignment - 1) / alignment * alignment * banks;
         };
         const std::uint64_t one_page[] = {
-            g.table_rows * 4, g.table_rows * devexp::kMaxRowPicks * 4, g.pass_cap * g.index_stride * 2};
+            g.table_rows * 4, g.table_rows * static_cast<std::size_t>(shape.k) * 4, g.pass_cap * g.index_stride * 2};
         std::uint64_t bytes = taken(g.weight_rows / kTile * kTile * kTile * 4, std::uint64_t{kTile} * kTile * 4);
         for (const std::uint64_t b : one_page) {
             bytes += taken(b, b);
@@ -247,7 +249,7 @@ struct HotExpertFfn::State {
     void allocate_prefill_tables(int largest, int count) {
         geo = geometry(largest);
         gather_host.assign(geo.table_rows, 0);
-        target_host.assign(geo.table_rows * devexp::kMaxRowPicks, ops::skip_row);
+        target_host.assign(geo.table_rows * static_cast<std::size_t>(shape.k), ops::skip_row);
         index_host.assign(geo.pass_cap * geo.index_stride, 0);
         weight_host.assign(geo.weight_rows / kTile * kTile * kTile, 0.0F);
         for (int i = 0; i < count; ++i) {
@@ -274,7 +276,7 @@ struct HotExpertFfn::State {
     int write_prefill(int layer, std::span<const HotPick> picks, int set) {
         const LayerTables& t = tables(layer);
         PrefillSet& tables_of_set = prefill_set(set);
-        const std::vector<devexp::PrefillPass> passes = devexp::prefill_passes(t.slots, max_rows, picks);
+        const std::vector<devexp::PrefillPass> passes = devexp::prefill_passes(t.slots, max_rows, shape.k, picks);
         std::size_t all_rows = 0, all_targets = 0, all_weights = 0;
         for (const devexp::PrefillPass& p : passes) {
             const auto rows = static_cast<std::size_t>(p.rows());
@@ -317,15 +319,15 @@ struct HotExpertFfn::State {
                     p.weights[j];
             }
             v.weights = view(tables_of_set.weight_table, tile_spec(DataType::FLOAT32, {1, n, m, 1}), weight_at / kTile);
-            v.x_rows = view(pre_x, tile_spec(DataType::BFLOAT16, {1, 1, r, kDim}), 0);
-            v.x = view(pre_x, tile_spec(DataType::BFLOAT16, {1, n, m, kDim}), 0);
-            v.ffn.gate = view(pre_gate, tile_spec(DataType::BFLOAT16, {1, n, m, kInter}), 0);
-            v.ffn.up = view(pre_up, tile_spec(DataType::BFLOAT16, {1, n, m, kInter}), 0);
-            v.ffn.h = view(pre_h, tile_spec(DataType::BFLOAT16, {1, n, m, kInter}), 0);
-            v.ffn.gate32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, kInter}), 0);
-            v.ffn.up32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, kInter}), rows / kTile * (kInter / kTile));
-            v.ffn.y = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, kDim}), 0);
-            v.y_rows = view(pre_y, tile_spec(DataType::FLOAT32, {1, 1, r, kDim}), 0);
+            v.x_rows = view(pre_x, tile_spec(DataType::BFLOAT16, {1, 1, r, dim}), 0);
+            v.x = view(pre_x, tile_spec(DataType::BFLOAT16, {1, n, m, dim}), 0);
+            v.ffn.gate = view(pre_gate, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
+            v.ffn.up = view(pre_up, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
+            v.ffn.h = view(pre_h, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
+            v.ffn.gate32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), 0);
+            v.ffn.up32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), rows / kTile * (inter / kTile));
+            v.ffn.y = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, dim}), 0);
+            v.y_rows = view(pre_y, tile_spec(DataType::FLOAT32, {1, 1, r, dim}), 0);
             built.push_back(std::move(v));
             gather_at += rows;
             weight_at += (rows + geo.weight_align - 1) / geo.weight_align * geo.weight_align;
@@ -351,31 +353,41 @@ struct HotExpertFfn::State {
     }
 
     // The Numerics (Spec § Numerics) over one pass's buffers, into v.y: the gate and up GEMMs, the SiLU-GLU and the
-    // routing weight in fp32, bf16 and FP8 rounding, the down GEMM. Scan mode (no indices) reads all of x against every
-    // slot, the mask selecting the active ones (inactive places +0 on every call); grouped mode reads x as the pass's
-    // groups, group g against slot indices[g], padding groups included (their zero rows and weights make their rows 0).
-    // Both shapes run this one chain, so prefill adds each row's picks with the bits of the 32-row path.
-    static void ffn(
+    // routing weight in fp32, bf16 and FP8 rounding (shape.round_fp8), the down GEMM. Scan mode (no indices) reads all
+    // of x against every slot, the mask selecting the active ones (inactive places +0 on every call); grouped mode
+    // reads x as the pass's groups, group g against slot indices[g], padding groups included (their zero rows and
+    // weights make their rows 0). Both shapes run this one chain, so prefill adds each row's picks with the bits of the
+    // 32-row path.
+    void ffn(
         const FfnViews& v,
         const SlotTensors& slots,
         const ttnn::Tensor& mask,
         const ttnn::Tensor& x,
         const ttnn::Tensor& weights,
-        const std::optional<ttnn::Tensor>& indices) {
+        const std::optional<ttnn::Tensor>& indices) const {
         const ops::Mxfp4Mode mode = indices ? ops::Mxfp4Mode::grouped : ops::Mxfp4Mode::scan;
         const ttnn::Tensor& select = indices ? *indices : mask;
         ops::mxfp4_matmul(mode, x, slots.gate, select, v.gate);
         ops::mxfp4_matmul(mode, x, slots.up, select, v.up);
         ttnn::typecast(v.gate, DataType::FLOAT32, std::nullopt, v.gate32);
         ttnn::typecast(v.up, DataType::FLOAT32, std::nullopt, v.up32);
-        // ttnn::clamped_silu_glu's multiply, here with an output: silu(min(gate, 10)) * clamp(up, -10, 10), fp32.
-        const EltwiseUnaryWithParam gate_acts[] = {{UnaryOpType::MINIMUM, kSwigluLimit}, {UnaryOpType::SILU}};
-        const EltwiseUnaryWithParam up_acts[] = {{UnaryOpType::CLAMP_TSS, -kSwigluLimit, kSwigluLimit}};
-        ttnn::multiply(v.gate32, v.up32, DataType::FLOAT32, std::nullopt, v.gate32, {}, gate_acts, up_acts);
+        // ttnn::clamped_silu_glu's multiply, here with an output: silu(min(gate, L)) * clamp(up, -L, L), fp32; L 0
+        // (no clamp): silu(gate) * up.
+        const float limit = shape.swiglu_limit;
+        if (limit > 0.0F) {
+            const EltwiseUnaryWithParam gate_acts[] = {{UnaryOpType::MINIMUM, limit}, {UnaryOpType::SILU}};
+            const EltwiseUnaryWithParam up_acts[] = {{UnaryOpType::CLAMP_TSS, -limit, limit}};
+            ttnn::multiply(v.gate32, v.up32, DataType::FLOAT32, std::nullopt, v.gate32, {}, gate_acts, up_acts);
+        } else {
+            const EltwiseUnaryWithParam gate_acts[] = {{UnaryOpType::SILU}};
+            ttnn::multiply(v.gate32, v.up32, DataType::FLOAT32, std::nullopt, v.gate32, {}, gate_acts, {});
+        }
         // The routing weight before w2, as REF: a row without a pick in the slot gets exactly 0 there.
         ttnn::multiply(v.gate32, weights, DataType::FLOAT32, std::nullopt, v.gate32);
         ttnn::typecast(v.gate32, DataType::BFLOAT16, std::nullopt, v.h);
-        ops::round_fp8_e4m3(v.h, v.h);
+        if (shape.round_fp8) {
+            ops::round_fp8_e4m3(v.h, v.h);
+        }
         ops::mxfp4_matmul(mode, v.h, slots.down, select, v.y);
     }
 
@@ -420,14 +432,14 @@ struct HotExpertFfn::State {
 
     FfnViews make_views(int s) {
         const auto S = static_cast<std::uint32_t>(s);
-        const std::uint64_t inter_pages = std::uint64_t{S} * (kInter / kTile);
+        const std::uint64_t inter_pages = std::uint64_t{S} * (inter / kTile);
         return {
-            .gate = view(gate_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, kInter}), 0),
-            .up = view(up_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, kInter}), 0),
-            .gate32 = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, kInter}), 0),
-            .up32 = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, kInter}), inter_pages),
-            .h = view(h_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, kInter}), 0),
-            .y = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, kDim}), 0)};
+            .gate = view(gate_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, inter}), 0),
+            .up = view(up_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, inter}), 0),
+            .gate32 = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, inter}), 0),
+            .up32 = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, inter}), inter_pages),
+            .h = view(h_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, inter}), 0),
+            .y = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, dim}), 0)};
     }
 
     const LayerTables& tables(int layer) const {
@@ -486,20 +498,29 @@ struct HotExpertFfn::State {
     }
 };
 
-HotExpertFfn::HotExpertFfn(ttnn::MeshDevice& device, int max_rows) {
+HotExpertFfn::HotExpertFfn(ttnn::MeshDevice& device, const moe::MoeShape& shape, int max_rows) {
     if (max_rows < static_cast<int>(kTile) || max_rows % kTile != 0) {
         throw std::invalid_argument(std::string(kWho) + ": max_rows must be a positive multiple of 32");
     }
-    state_ = std::make_unique<State>(device, max_rows);
+    // mxfp4_matmul's K % 64 and N % 32 for gate and up (K dim, N inter) and down (K inter, N dim).
+    if (shape.dim < 64 || shape.dim % 64 != 0 || shape.inter < 64 || shape.inter % 64 != 0 || shape.k < 1) {
+        throw std::invalid_argument(
+            std::string(kWho) + ": dim " + std::to_string(shape.dim) + " and inter " + std::to_string(shape.inter) +
+            " must be multiples of 64, k at least 1");
+    }
+    state_ = std::make_unique<State>(device, shape, max_rows);
 }
 
 HotExpertFfn::~HotExpertFfn() = default;
 
-std::uint64_t HotExpertFfn::scan_bytes(int slots) {
+std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots) {
     if (slots < 0) {
         throw std::invalid_argument(std::string(kWho) + "::scan_bytes: negative slots");
     }
-    return kScanBytesPerSlot * static_cast<std::uint64_t>(slots);
+    // gate, up, h bf16; y fp32
+    const std::uint64_t per_slot = std::uint64_t{devexp::kScanRows} * (static_cast<std::uint64_t>(shape.inter) * 2 * 3 +
+                                                                       static_cast<std::uint64_t>(shape.dim) * 4);
+    return per_slot * static_cast<std::uint64_t>(slots);
 }
 
 std::uint64_t HotExpertFfn::prefill_table_bytes(int slots) const {
@@ -520,13 +541,13 @@ void HotExpertFfn::allocate_scan(std::span<const std::uint16_t> slots, int prefi
     const int largest = slots.empty() ? 0 : *std::max_element(slots.begin(), slots.end());
     if (largest > 0) {
         const auto S = static_cast<std::uint32_t>(largest);
-        s.gate_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, kInter}));
-        s.up_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, kInter}));
-        s.h_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, kInter}));
-        s.y_buf = s.zeros(tile_spec(DataType::FLOAT32, {1, S, kTile, kDim}));
+        s.gate_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, s.inter}));
+        s.up_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, s.inter}));
+        s.h_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, s.inter}));
+        s.y_buf = s.zeros(tile_spec(DataType::FLOAT32, {1, S, kTile, s.dim}));
         for (std::uint32_t slot = 0; slot < S; ++slot) {
-            s.y_slot.push_back(
-                view(s.y_buf, tile_spec(DataType::FLOAT32, {1, 1, kTile, kDim}), std::uint64_t{slot} * (kDim / kTile)));
+            s.y_slot.push_back(view(
+                s.y_buf, tile_spec(DataType::FLOAT32, {1, 1, kTile, s.dim}), std::uint64_t{slot} * (s.dim / kTile)));
         }
     }
     for (const std::uint16_t count : slots) {
@@ -566,29 +587,29 @@ int HotExpertFfn::write_picks(int layer, int R, std::span<const HotPick> picks, 
     throw std::invalid_argument(std::string(kWho) + ": R must be 32 or max_rows");
 }
 
-void HotExpertFfn::enqueue(int layer, const SlotTensors& slots, const ttnn::Tensor& x_fp8, ttnn::Tensor& out, int set) {
+void HotExpertFfn::enqueue(int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set) {
     const State& s = *state_;
-    const auto R = static_cast<std::uint32_t>(rows_of(x_fp8));
-    check_tensor(x_fp8, DataType::BFLOAT16, ttnn::Shape({1, 1, R, kDim}), "x_fp8");
-    check_tensor(out, DataType::FLOAT32, ttnn::Shape({1, 1, R, kDim}), "out");
+    const auto R = static_cast<std::uint32_t>(rows_of(x));
+    check_tensor(x, DataType::BFLOAT16, ttnn::Shape({1, 1, R, s.dim}), "x");
+    check_tensor(out, DataType::FLOAT32, ttnn::Shape({1, 1, R, s.dim}), "out");
     if (R != kTile && static_cast<int>(R) != s.max_rows) {
-        throw std::invalid_argument(std::string(kWho) + ": x_fp8 must have 32 or max_rows rows");
+        throw std::invalid_argument(std::string(kWho) + ": x must have 32 or max_rows rows");
     }
     const LayerTables& t = state_->tables(layer, slots);
     if (R == kTile) {
         if (set != 0) {
             throw std::out_of_range(std::string(kWho) + ": the 32-row shape has table set 0 only");
         }
-        state_->enqueue_scan(t, slots, x_fp8, out);
+        state_->enqueue_scan(t, slots, x, out);
     } else {
-        state_->enqueue_prefill(layer, t, slots, x_fp8, out, set);
+        state_->enqueue_prefill(layer, t, slots, x, out, set);
     }
 }
 
 void HotExpertFfn::run(
-    int layer, const SlotTensors& slots, const ttnn::Tensor& x_fp8, std::span<const HotPick> picks, ttnn::Tensor& out) {
-    write_picks(layer, rows_of(x_fp8), picks);
-    enqueue(layer, slots, x_fp8, out);
+    int layer, const SlotTensors& slots, const ttnn::Tensor& x, std::span<const HotPick> picks, ttnn::Tensor& out) {
+    write_picks(layer, rows_of(x), picks);
+    enqueue(layer, slots, x, out);
 }
 
 }  // namespace ttiom

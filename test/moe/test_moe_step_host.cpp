@@ -56,7 +56,7 @@ struct Rig {
         bool prepare = true) {
         auto p = std::make_unique<RecordingPolicy>(world, std::move(placements));
         policy = p.get();
-        step = ttiom::moe::testing::make(make_backend(world), std::move(p), profile, trace, std::move(options));
+        step = ttiom::moe::testing::make(make_backend(world), kShape, std::move(p), profile, trace, std::move(options));
         if (prepare) {
             ttiom::moe::testing::prepare(*step, kDecodeRows, kChunk);
         }
@@ -1170,6 +1170,29 @@ TEST_CASE("MOE: per-session counters") {
     CHECK(rig.step->counters().hot_picks == total.hot_picks);
 }
 
+TEST_CASE("MOE: a MoeShape whose layers or experts differ from the Coded Pack's is refused, naming both numbers") {
+    // The fake Backend's dims(): 40 layers × 384 experts.
+    for (const auto& [layers, experts] : {std::pair{40, 256}, std::pair{48, 384}}) {
+        CAPTURE(layers);
+        CAPTURE(experts);
+        World world;
+        placement::UsageProfile profile = load_profile();
+        placement::Config config;
+        ttiom::moe::MoeShape shape = kShape;
+        shape.layers = layers;
+        shape.experts = experts;
+        try {
+            (void)ttiom::moe::testing::make(
+                make_backend(world), shape, ttiom::moe::make_policy(config, {}), profile, nullptr, {});
+            FAIL("no throw");
+        } catch (const std::invalid_argument& e) {
+            const std::string what = e.what();
+            CHECK(what.find("40 layers / 384 experts") != std::string::npos);
+            CHECK(what.find(std::to_string(layers) + " / " + std::to_string(experts)) != std::string::npos);
+        }
+    }
+}
+
 TEST_CASE("MOE: ticks of a frozen Policy promote nothing") {
     // docs/architecture.md § 8.2.7 row 8: Reproducible Mode's StaticPolicy, over steps of several Sessions.
     World world;
@@ -1178,7 +1201,7 @@ TEST_CASE("MOE: ticks of a frozen Policy promote nothing") {
     placement::Config config;
     const MoeOptions options{.reproducible = true};
     auto step = ttiom::moe::testing::make(
-        make_backend(world), ttiom::moe::make_policy(config, options), profile, nullptr, options);
+        make_backend(world), kShape, ttiom::moe::make_policy(config, options), profile, nullptr, options);
     ttiom::moe::testing::prepare(*step, kDecodeRows, kChunk);
     step->load_initial_experts(false);
     Driver d{.step = *step, .world = &world};
@@ -1383,7 +1406,7 @@ TEST_CASE("MOE: Host Cache at prepare: region, heat copy, then the Policy's host
     world.drives = {{.rate_bps = 2.5e9, .depth = 4, .card_links = 1}};
     auto* policy = new RecordingPolicy(world, std::vector<CardPlacement>{uniform(4)});
     auto step = ttiom::moe::testing::make(
-        make_backend(world), std::unique_ptr<RecordingPolicy>(policy), profile, nullptr, {}, budget);
+        make_backend(world), kShape, std::unique_ptr<RecordingPolicy>(policy), profile, nullptr, {}, budget);
     ttiom::moe::testing::prepare(*step, kDecodeRows, kChunk);
     const auto& log = world.log;
     CHECK(index_in(log, "make_cache") < index_in(log, "make_host"));
@@ -1415,6 +1438,7 @@ TEST_CASE("MOE: a forced placement fills by the profile rank over every expert, 
     o.forced = uniform(2);
     auto step = ttiom::moe::testing::make(
         make_backend(world),
+        kShape,
         std::make_unique<RecordingPolicy>(world, std::vector<CardPlacement>{uniform(4)}),
         profile,
         nullptr,
@@ -1855,8 +1879,8 @@ struct TickRig {
         policy = p.get();
         placement::HostBudget budget;
         budget.copies_feed_promotions = true;
-        step =
-            ttiom::moe::testing::make(make_backend(world), std::move(p), profile, nullptr, std::move(options), budget);
+        step = ttiom::moe::testing::make(
+            make_backend(world), kShape, std::move(p), profile, nullptr, std::move(options), budget);
         ttiom::moe::testing::prepare(*step, kDecodeRows, kChunk);
     }
     Driver driver() { return Driver{.step = *step, .world = &world}; }
@@ -2008,7 +2032,7 @@ TEST_CASE("MOE: Reproducible Mode waits for the fill before the first step; stat
     auto policy = std::make_unique<RecordedStatic>();
     RecordedStatic* fixed = policy.get();
     auto step = ttiom::moe::testing::make(
-        make_backend(world), std::move(policy), profile, nullptr, {.reproducible = true}, budget);
+        make_backend(world), kShape, std::move(policy), profile, nullptr, {.reproducible = true}, budget);
     ttiom::moe::testing::prepare(*step, kDecodeRows, kChunk);
     const std::vector<placement::Prefetch>& loads = fixed->placement.host_loads;
     REQUIRE(loads.size() == 4 + 4);

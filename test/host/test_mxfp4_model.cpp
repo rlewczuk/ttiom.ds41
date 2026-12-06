@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "models/deepseek/model.hpp"
 #include "act_quant.hpp"
 #include "coded.hpp"
 #include "emulation.hpp"
@@ -56,7 +57,8 @@ const ttiom::ModelDir& model_dir() {
 TEST_SUITE("mxfp4_model") {
     TEST_CASE("the MXFP4 kernel on real Coded Pack records: the ggml check at 1, 8 and 32 rows and the FFN rows") {
         const ttiom::ModelDir& dir = model_dir();
-        const auto form = ttiom::host::make_host_form(FormKind::mxfp4, dir);
+        const auto form =
+            ttiom::host::make_host_form(FormKind::mxfp4, dir, ttiom::models::deepseek::model().moe_shape(dir));
         const ttiom::io::DirectReader& reader = dir.coded_pack().reader(0);
         ThreadPool pool(th::pool_options(16));
         const auto kernel = form->make_kernel(pool, 32);

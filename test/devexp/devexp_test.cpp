@@ -16,29 +16,29 @@ namespace ttiom::test::devexp {
 
 namespace {
 
-tt::tt_metal::TensorSpec row_spec(ttnn::DataType dtype, int R) {
+tt::tt_metal::TensorSpec row_spec(ttnn::DataType dtype, int R, int dim) {
     return tt::tt_metal::TensorSpec(
-        ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(kDim)}),
+        ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(dim)}),
         tt::tt_metal::TensorLayout(dtype, tt::tt_metal::PageConfig(ttnn::Layout::TILE), tt::tt_metal::MemoryConfig{}));
 }
 
 }  // namespace
 
-ttnn::Tensor device_x(std::span<const float> x, int R) {
-    if (x.size() > static_cast<std::size_t>(R) * kDim || x.size() % kDim != 0) {
-        throw std::invalid_argument("device_x: x is not [rows <= R, 5120]");
+ttnn::Tensor device_x(std::span<const float> x, int R, int dim) {
+    if (x.size() > static_cast<std::size_t>(R) * dim || x.size() % dim != 0) {
+        throw std::invalid_argument("device_x: x is not [rows <= R, dim]");
     }
-    std::vector<bfloat16> v(static_cast<std::size_t>(R) * kDim, bfloat16(0.0F));
+    std::vector<bfloat16> v(static_cast<std::size_t>(R) * dim, bfloat16(0.0F));
     for (std::size_t i = 0; i < x.size(); ++i) {
         v[i] = std::bit_cast<bfloat16>(float_to_bf16(x[i]));
     }
-    return ttnn::Tensor::from_vector(v, row_spec(ttnn::DataType::BFLOAT16, R), &dense::device());
+    return ttnn::Tensor::from_vector(v, row_spec(ttnn::DataType::BFLOAT16, R, dim), &dense::device());
 }
 
-ttnn::Tensor device_out(int R) {
+ttnn::Tensor device_out(int R, int dim) {
     return ttnn::Tensor::from_vector(
-        std::vector<float>(static_cast<std::size_t>(R) * kDim, 7.0F),
-        row_spec(ttnn::DataType::FLOAT32, R),
+        std::vector<float>(static_cast<std::size_t>(R) * dim, 7.0F),
+        row_spec(ttnn::DataType::FLOAT32, R, dim),
         &dense::device());
 }
 

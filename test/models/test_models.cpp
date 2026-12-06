@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "dense/dense_model_config.hpp"
+#include "dense/model_args.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/model.hpp"
@@ -60,6 +62,40 @@ TEST_CASE("DeepSeek: names, limits and constants") {
     CHECK(m.constants().experts == 384);
     CHECK(m.constants().k == 6);
     CHECK(m.constants().restore_ids == 3);
+}
+
+TEST_CASE("DeepSeek: the MoeShape of its ModelArgs and fixed values") {
+    const auto args = ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
+    const ttiom::moe::MoeShape s = deepseek::moe_shape_of(args, deepseek::model().constants());
+    CHECK(s.layers == 40);
+    CHECK(s.experts == 384);
+    CHECK(s.k == 6);
+    CHECK(s.dim == 5120);
+    CHECK(s.inter == 2304);
+    CHECK(s.swiglu_limit == 10.0F);
+    CHECK(s.round_fp8);
+}
+
+TEST_CASE("DeepSeek: a ModelArgs value unequal to its fixed value is an invalid_argument naming both") {
+    const auto args = ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
+    const auto refused =
+        [&](void (*edit)(ttiom::dense::ModelArgs&), const char* key, const char* fixed, const char* pack) {
+            CAPTURE(key);
+            ttiom::dense::ModelArgs a = args;
+            edit(a);
+            try {
+                (void)deepseek::moe_shape_of(a, deepseek::model().constants());
+                FAIL("no throw");
+            } catch (const std::invalid_argument& e) {
+                const std::string what = e.what();
+                CHECK(what.find(key) != std::string::npos);
+                CHECK(what.find(fixed) != std::string::npos);
+                CHECK(what.find(pack) != std::string::npos);
+            }
+        };
+    refused([](ttiom::dense::ModelArgs& a) { a.n_routed_experts = 256; }, "n_routed_experts", "384", "256");
+    refused([](ttiom::dense::ModelArgs& a) { a.n_layers = 43; }, "n_layers", "40", "43");
+    refused([](ttiom::dense::ModelArgs& a) { a.n_activated_experts = 8; }, "n_activated_experts", "6", "8");
 }
 
 TEST_CASE("DeepSeek: KV sources and the window ring") {

@@ -37,6 +37,7 @@
 #include <tt-metalium/distributed.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
+#include "deepseek_shape.hpp"
 #include "act_quant.hpp"
 #include "coded.hpp"
 #include "device_fixture.hpp"
@@ -316,7 +317,7 @@ std::vector<float> run_layer(MoeStep& m, int layer, const Call& c, const ttiom::
             return std::span<const bfloat16>(c.x_bf16);
         }};
     Shape& s = shapes().at(c.R);
-    const ttiom::dense::MoeDeviceInput dev{.layer = layer, .x_fp8 = s.x_fp8};
+    const ttiom::dense::MoeDeviceInput dev{.layer = layer, .x = s.x_fp8};
     m.route(in);
     m.hot(dev);
     m.cold(in);
@@ -370,7 +371,7 @@ std::unique_ptr<HotExpertFfn> host_hot_ffn(std::vector<int> (*placement)(int)) {
     for (const int l : layers()) {
         slots[l] = static_cast<std::uint16_t>(placement(l).size());
     }
-    auto f = std::make_unique<HotExpertFfn>(device(), kChunk);
+    auto f = std::make_unique<HotExpertFfn>(device(), ttiom::test::kDeepSeekShape, kChunk);
     f->allocate_scan(slots);
     return f;
 }
@@ -607,14 +608,14 @@ std::vector<float> sweep_direct(MoeStep& m, int layer, const Call& c) {
         m.route(chunk_in(ch, true));
     }
     for (int ch = 0; ch < W; ++ch) {
-        m.hot({.layer = layer, .x_fp8 = sh.x_fp8[static_cast<std::size_t>(ch)], .chunk = ch});
+        m.hot({.layer = layer, .x = sh.x_fp8[static_cast<std::size_t>(ch)], .chunk = ch});
     }
     m.cold(chunk_in(W - 1, true));
     std::vector<float> out;
     for (int ch = 0; ch < W; ++ch) {
         const ttiom::dense::MoeInput in = chunk_in(ch, false);
         m.cold_sum(in);
-        m.combine({.layer = layer, .x_fp8 = sh.x_fp8[static_cast<std::size_t>(ch)], .chunk = ch}, sh.out);
+        m.combine({.layer = layer, .x = sh.x_fp8[static_cast<std::size_t>(ch)], .chunk = ch}, sh.out);
         const std::vector<float> rows = valid_rows(sh.out, in.rows);
         out.insert(out.end(), rows.begin(), rows.end());
     }

@@ -337,6 +337,7 @@ public:
     std::unique_ptr<ttiom::engine::Codec> open_codec(const ttiom::ModelDir&) const override { never(); }
     std::vector<std::int32_t> end_ids(const ttiom::engine::Codec&) const override { never(); }
     const ttiom::engine::FakeCodec& fake_codec() const override { never(); }
+    ttiom::moe::MoeShape moe_shape(const ttiom::ModelDir&) const override { never(); }
     std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ttiom::ModelDir&) const override { never(); }
     std::unique_ptr<ttiom::engine::KvPolicy> kv_policy(const Config&) const override { never(); }
     std::unique_ptr<ttiom::engine::KvReachRule> reach_rule(const Config&, std::int32_t, std::int64_t) const override {
@@ -348,7 +349,7 @@ private:
     [[noreturn]] static void never() { throw std::logic_error("OtherModel: never opened"); }
     ttiom::engine::ModelLimits limits_{
         .max_context = 4096, .chunk_granule = 64, .chunk_granule_above = 512, .host_forms = {"mxfp4"}};
-    ttiom::engine::ModelConstants constants_{.layers = 2, .experts = 8, .k = 2, .restore_ids = 0};
+    ttiom::engine::ModelConstants constants_{.layers = 2, .experts = 16, .k = 2, .restore_ids = 0};
     std::vector<HardwareRow> rows_;
 };
 
@@ -754,7 +755,7 @@ TEST_SUITE("config") {
         CHECK(c.get_int("moe.skip.min_keep") == 6);
         CHECK(c.get_int("moe.skip.substitute_top") == 384);
         CHECK(
-            ttiom::engine::parse_layer_thresholds(c.get_string("moe.skip.layer_thresholds")) ==
+            ttiom::engine::parse_layer_thresholds(c.get_string("moe.skip.layer_thresholds"), 40) ==
             std::vector<std::pair<int, double>>{{3, 0.1}, {39, 0.0}});
         CHECK(ttiom::engine::inactive_skip_keys(c).empty());  // candidates on
         CHECK(with_sets({"moe.skip.candidates=offline"}).get_string("moe.skip.candidates") == "offline");
@@ -782,9 +783,40 @@ TEST_SUITE("config") {
             const std::string set = bad;
             check_names(set_error(bad), set.substr(0, set.find('=')));
         }
-        CHECK_THROWS_AS(ttiom::engine::parse_layer_thresholds("3"), ConfigError);  // --set reads 3 as a number
-        CHECK_THROWS_AS(ttiom::engine::parse_layer_thresholds("3:0.1,"), ConfigError);
-        CHECK(ttiom::engine::parse_layer_thresholds("").empty());
+        CHECK_THROWS_AS(ttiom::engine::parse_layer_thresholds("3", 40), ConfigError);  // --set reads 3 as a number
+        CHECK_THROWS_AS(ttiom::engine::parse_layer_thresholds("3:0.1,", 40), ConfigError);
+        CHECK(ttiom::engine::parse_layer_thresholds("", 40).empty());
+    }
+
+    TEST_CASE("moe.skip.*: check_skip_bounds takes the bounds from the Model's layers, experts and k") {
+        const ttiom::engine::ModelConstants m{.layers = 40, .experts = 256, .k = 8, .restore_ids = 0};
+        using ttiom::engine::check_skip_bounds;
+        CHECK_NOTHROW(check_skip_bounds(m, 8, 9, "39:0.1"));
+        CHECK_NOTHROW(check_skip_bounds(m, 1, 256, ""));
+        const auto refused =
+            [&](std::int64_t min_keep, std::int64_t top, const char* thresholds, const char* key, const char* range) {
+                CAPTURE(min_keep);
+                CAPTURE(top);
+                CAPTURE(thresholds);
+                const ConfigError e = error_of([&] { check_skip_bounds(m, min_keep, top, thresholds); });
+                check_names(e, key);
+                CHECK(std::string(e.what()).find(range) != std::string::npos);
+            };
+        refused(9, 12, "", "moe.skip.min_keep", "out of range 1..8");
+        refused(0, 12, "", "moe.skip.min_keep", "out of range 1..8");
+        refused(2, 8, "", "moe.skip.substitute_top", "out of range 9..256");
+        refused(2, 257, "", "moe.skip.substitute_top", "out of range 9..256");
+        refused(2, 12, "40:0.1", "moe.skip.layer_thresholds", "L 0..39");
+    }
+
+    TEST_CASE("moe.skip.*: DeepSeek's bounds keep their texts") {
+        CHECK(std::string(set_error("moe.skip.min_keep=7").what()) == "moe.skip.min_keep: out of range 1..6");
+        CHECK(
+            std::string(set_error("moe.skip.substitute_top=6").what()) ==
+            "moe.skip.substitute_top: out of range 7..384");
+        CHECK(
+            std::string(set_error("moe.skip.layer_thresholds=40:0.1").what()) ==
+            "moe.skip.layer_thresholds: item \"40:0.1\": the layer is out of range (\"L:v,L:v\", L 0..39, v 0..1)");
     }
 
     TEST_CASE("moe.skip.*: inactive_skip_keys lists the non-default rule keys while candidates is off") {

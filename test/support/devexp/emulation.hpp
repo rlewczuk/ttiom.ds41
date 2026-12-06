@@ -45,12 +45,18 @@ struct Pick {
     const Expert* ffn;
 };
 
-// Per pick: weight * FFN(x[row]) in fp32, [picks.size(), dim] row-major. x [rows, dim] holds the FP8-rounded
-// MoE input (not rounded again). gate and up are rounded to bf16 as fp4_gemm returns them; h = silu(min(gate,
-// 10)) * clamp(up, -10, 10) and weight * h in fp32; then bf16 and act_quant_fp8; then the down GEMM accumulated in
-// fp32. GEMMs accumulate in fp32 in a fixed order; the work runs on up to 16 threads. The experts' shapes give
-// the intermediate size (the real ones: dim kDim, kInter).
-std::vector<float> pick_outputs(std::span<const float> x, std::span<const Pick> picks, int dim = kDim);
+// Per pick: weight * FFN(x[row]) in fp32, [picks.size(), dim] row-major. x [rows, dim] holds the MoE input as the
+// recipe made it (DeepSeek's FP8-rounded; not rounded again). gate and up are rounded to bf16 as fp4_gemm returns
+// them; h = silu(min(gate, limit)) * clamp(up, -limit, limit) (limit 0: silu(gate) * up) and weight * h in fp32; then
+// bf16, and act_quant_fp8 when round_fp8; then the down GEMM accumulated in fp32. GEMMs accumulate in fp32 in a fixed
+// order; the work runs on up to 16 threads. The experts' shapes give the intermediate size (the real ones: dim kDim,
+// kInter).
+std::vector<float> pick_outputs(
+    std::span<const float> x,
+    std::span<const Pick> picks,
+    int dim = kDim,
+    float limit = kSwigluLimit,
+    bool round_fp8 = true);
 
 // Per row of x: the fp32 sum of its picks' outputs in ascending expert id from +0, [rows, kDim]; 0 for a row
 // without picks.

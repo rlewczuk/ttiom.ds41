@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 
+#include "deepseek_shape.hpp"
 #include "engine/memory_ledger.hpp"
 #include "host/cpu_features.hpp"
 #include "mini_model_dir.hpp"
@@ -52,7 +53,7 @@ TEST_SUITE("form_mini") {
             CAPTURE(cpus);
             const engine::DeviceParams p = params("mxfp4", cpus);
             REQUIRE(p.host_form == FormKind::mxfp4);
-            const auto form = engine::open_host_form(dir, p.host_form);
+            const auto form = engine::open_host_form(dir, p.host_form, ttiom::test::kDeepSeekShape);
             CHECK(form->kind() == FormKind::mxfp4);
             const engine::LedgerInputs in = engine::ledger_inputs(p, 0, engine::CapSource::set, dir, *form, reader);
             const std::set<std::uint64_t> sizes(in.slot_bytes.begin(), in.slot_bytes.end());
@@ -65,7 +66,7 @@ TEST_SUITE("form_mini") {
             CHECK(in.copies_feed_promotions);
         }
         CHECK_THROWS_WITH_AS(
-            (void)engine::open_host_form(dir, FormKind::iq2_xs),
+            (void)engine::open_host_form(dir, FormKind::iq2_xs, ttiom::test::kDeepSeekShape),
             doctest::Contains("host-pack.gguf"),
             engine::DeviceError);
     }
@@ -75,7 +76,7 @@ TEST_SUITE("form_mini") {
         const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, ttiom::test::mini::files(mini_dir));
         const ttiom::reader::Reader reader(dir, {});
         const engine::DeviceParams p = params("mxfp4", "host.cpus=4-6", "prefill.chunk_tokens=8192");
-        const auto form = engine::open_host_form(dir, p.host_form);
+        const auto form = engine::open_host_form(dir, p.host_form, ttiom::test::kDeepSeekShape);
         const engine::LedgerInputs in = engine::ledger_inputs(p, 0, engine::CapSource::set, dir, *form, reader);
         CHECK(in.chunk_tokens == 8192);  // split_memory's prefill_window: 170,514 B × R (test_memory_ledger)
         CHECK(in.host_form_scratch == form->scratch_bytes(8192));
@@ -86,12 +87,12 @@ TEST_SUITE("form_mini") {
         namespace hd = ttiom::host::detail;
         const ttiom::test::mini::NoHostPackDir copy(mini_dir, "engine-form-mini");
         const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, ttiom::test::mini::files(mini_dir));
-        CHECK_NOTHROW((void)engine::open_host_form(dir, FormKind::mxfp4));
+        CHECK_NOTHROW((void)engine::open_host_form(dir, FormKind::mxfp4, ttiom::test::kDeepSeekShape));
         hd::CpuFeatures fake = hd::detect_cpu_features();
         fake.avx512bf16 = false;
         const hd::ScopedCpuFeatures scoped(fake);
         try {
-            (void)engine::open_host_form(dir, FormKind::mxfp4);
+            (void)engine::open_host_form(dir, FormKind::mxfp4, ttiom::test::kDeepSeekShape);
             FAIL("open_host_form did not throw");
         } catch (const engine::DeviceError& e) {
             const std::string what = e.what();

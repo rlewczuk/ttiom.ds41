@@ -30,16 +30,9 @@ static_assert(static_cast<int>(gguf::Type::IQ2_S) == detail::type_iq2_s);
 
 namespace {
 
-constexpr int hidden = 5120;  // K of gate and up, N of down
-constexpr int inter = 2304;   // N of gate and up, K of down
-constexpr int hidden_blocks = hidden / detail::qk_k;
-constexpr int inter_blocks = inter / detail::qk_k;
-constexpr std::size_t xq_row_bytes = hidden_blocks * detail::q8k_block_bytes;
-constexpr std::size_t hq_row_bytes = inter_blocks * detail::q8k_block_bytes;
 constexpr int gate_up_cols = detail::qk_k;  // columns per gate/up task: one Q8_K block of h
 constexpr int down_cols = 64;               // columns per down task (TILED_MMID_GROUP)
-constexpr int down_tasks = hidden / down_cols;
-constexpr int quantize_rows = 4;  // rows of x per quantize task
+constexpr int quantize_rows = 4;            // rows of x per quantize task
 constexpr int window = detail::tiled_max_rows;
 
 [[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument("ColdExpertFfn: " + what); }
@@ -104,6 +97,11 @@ struct ColdExpertFfn::Impl {
     std::vector<float> clamp;  // swiglu_clamp_exp per layer
     std::vector<Worker> workers;
 
+    int hidden;                              // K of gate and up, N of down (MoeShape::dim)
+    int inter;                               // N of gate and up, K of down (MoeShape::inter)
+    int hidden_blocks, inter_blocks;         // Q8_K blocks of x and h
+    std::size_t xq_row_bytes, hq_row_bytes;  // x and h rows in Q8_K
+
     // Scratch of one run(), sized in the constructor.
     Scratch xq;           // max_rows × xq_row_bytes
     Scratch hq;           // max_picks × hq_row_bytes
@@ -120,10 +118,23 @@ struct ColdExpertFfn::Impl {
     int n_active = 0;
     JobTimes times;
 
-    Impl(const detail::ExpertSource& source, ThreadPool& p, int rows) : pool(p), max_rows(rows) {
+    Impl(const detail::ExpertSource& source, const moe::MoeShape& shape, ThreadPool& p, int rows) :
+        pool(p),
+        max_rows(rows),
+        hidden(shape.dim),
+        inter(shape.inter),
+        hidden_blocks(shape.dim / detail::qk_k),
+        inter_blocks(shape.inter / detail::qk_k),
+        xq_row_bytes(static_cast<std::size_t>(hidden_blocks) * detail::q8k_block_bytes),
+        hq_row_bytes(static_cast<std::size_t>(inter_blocks) * detail::q8k_block_bytes) {
         detail::require_cpu_features("ColdExpertFfn");
         if (max_rows < 1) {
             invalid("max_rows must be at least 1");
+        }
+        if (hidden < detail::qk_k || hidden % detail::qk_k != 0 || inter < detail::qk_k || inter % detail::qk_k != 0) {
+            invalid(
+                "dim " + std::to_string(hidden) + " and inter " + std::to_string(inter) + " must be multiples of " +
+                std::to_string(detail::qk_k));
         }
         // Row independence: every row takes the vec_dots, which compute each row as alone, only while no expert
         // reaches the tiled threshold. Below it an expert's rows of other sessions could move a row onto the tiled
@@ -249,7 +260,7 @@ struct ColdExpertFfn::Impl {
         }
         const std::size_t values = static_cast<std::size_t>(n_rows) * hidden;
         if (x.size() < values || y.size() < values) {
-            invalid("x and y must hold n_rows × 5120 values");
+            invalid("x and y must hold n_rows × " + std::to_string(hidden) + " values");
         }
         if (picks.size() > static_cast<std::size_t>(max_picks)) {
             invalid(std::to_string(picks.size()) + " picks exceed the capacity of " + std::to_string(max_picks));
@@ -355,7 +366,7 @@ struct ColdExpertFfn::Impl {
             ThreadPool::Phase{
                 static_cast<std::size_t>((rows + quantize_rows - 1) / quantize_rows), &Impl::quantize_task, this},
             ThreadPool::Phase{static_cast<std::size_t>(n_active) * (inter / gate_up_cols), &Impl::gate_up_task, this},
-            ThreadPool::Phase{down_tasks, &Impl::down_task, this}};
+            ThreadPool::Phase{static_cast<std::size_t>(hidden / down_cols), &Impl::down_task, this}};
         pool.start(phases, spin_us);
         in_flight = true;
         times.start = t0;
@@ -379,9 +390,9 @@ struct ColdExpertFfn::Impl {
         const int r1 = std::min(m.n_rows, static_cast<int>(task + 1) * quantize_rows);
         for (int r = static_cast<int>(task) * quantize_rows; r < r1; ++r) {
             detail::quantize_q8k(
-                m.x_data + static_cast<std::size_t>(r) * hidden,
-                m.xq.as<std::byte>() + static_cast<std::size_t>(r) * xq_row_bytes,
-                hidden);
+                m.x_data + static_cast<std::size_t>(r) * m.hidden,
+                m.xq.as<std::byte>() + static_cast<std::size_t>(r) * m.xq_row_bytes,
+                m.hidden);
         }
     }
 
@@ -389,7 +400,7 @@ struct ColdExpertFfn::Impl {
     //    of each of the expert's h rows.
     static void gate_up_task(void* ctx, std::size_t task, int worker) {
         Impl& m = *static_cast<Impl*>(ctx);
-        constexpr int blocks = inter / gate_up_cols;
+        const int blocks = m.inter / gate_up_cols;
         Worker& w = m.workers[static_cast<std::size_t>(worker)];
         const int* es = m.exp_start.as<int>();
         const auto* sweight = m.slot_weight.as<float>();
@@ -401,8 +412,8 @@ struct ColdExpertFfn::Impl {
         const IstaExperts& up = m.lm->m[1];
         const std::byte* gate_w = m.lm->data[0] + static_cast<std::size_t>(e) * gate.slice_size;
         const std::byte* up_w = m.lm->data[1] + static_cast<std::size_t>(e) * up.slice_size;
-        const std::size_t gate_row = gate.slice_size / inter;
-        const std::size_t up_row = up.slice_size / inter;
+        const std::size_t gate_row = gate.slice_size / m.inter;
+        const std::size_t up_row = up.slice_size / m.inter;
         const float limit = m.limit;
         float* h = w.h.as<float>();
         const bool tiled = detail::path_tiled(es[e + 1] - es[e]);  // once per expert, for every window
@@ -412,7 +423,7 @@ struct ColdExpertFfn::Impl {
                 {type_id(gate),
                  gate_w,
                  gate_row,
-                 hidden_blocks,
+                 m.hidden_blocks,
                  c0,
                  c0 + gate_up_cols,
                  n,
@@ -425,7 +436,7 @@ struct ColdExpertFfn::Impl {
                 {type_id(up),
                  up_w,
                  up_row,
-                 hidden_blocks,
+                 m.hidden_blocks,
                  c0,
                  c0 + gate_up_cols,
                  n,
@@ -446,7 +457,7 @@ struct ColdExpertFfn::Impl {
                 }
                 detail::quantize_q8k(
                     h,
-                    m.hq.as<std::byte>() + static_cast<std::size_t>(s0 + i) * hq_row_bytes +
+                    m.hq.as<std::byte>() + static_cast<std::size_t>(s0 + i) * m.hq_row_bytes +
                         static_cast<std::size_t>(b) * detail::q8k_block_bytes,
                     gate_up_cols);
             }
@@ -463,6 +474,7 @@ struct ColdExpertFfn::Impl {
         const auto* srow = m.slot_row.as<std::int32_t>();
         const auto* const* hp = m.hq_ptr.as<const void*>();
         const int c0 = static_cast<int>(task) * down_cols;
+        const int hidden = m.hidden;
         for (int r = 0; r < m.n_rows; ++r) {
             std::fill_n(m.y_data + static_cast<std::size_t>(r) * hidden + c0, down_cols, 0.0F);
         }
@@ -479,7 +491,7 @@ struct ColdExpertFfn::Impl {
                 {type_id(down),
                  m.lm->data[2] + static_cast<std::size_t>(e) * down.slice_size,
                  down_row,
-                 inter_blocks,
+                 m.inter_blocks,
                  c0,
                  c0 + down_cols,
                  n,
@@ -492,8 +504,9 @@ struct ColdExpertFfn::Impl {
     }
 };
 
-ColdExpertFfn::ColdExpertFfn(const detail::ExpertSource& source, ThreadPool& pool, int max_rows) :
-    impl_(std::make_unique<Impl>(source, pool, max_rows)) {}
+ColdExpertFfn::ColdExpertFfn(
+    const detail::ExpertSource& source, const moe::MoeShape& shape, ThreadPool& pool, int max_rows) :
+    impl_(std::make_unique<Impl>(source, shape, pool, max_rows)) {}
 
 ColdExpertFfn::~ColdExpertFfn() { impl_->wait(); }
 

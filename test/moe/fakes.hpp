@@ -40,6 +40,9 @@ inline constexpr int kChunk = 64;
 inline constexpr int kLayers = 40;
 inline constexpr int kK = 6;
 inline constexpr std::size_t kDim = 5120;
+// The fake Backend's MoeShape: its dims() layers and experts, k, and DeepSeek's dims.
+inline constexpr ttiom::moe::MoeShape kShape{
+    .layers = kLayers, .experts = 384, .k = kK, .dim = 5120, .inter = 2304, .swiglu_limit = 10.0F, .round_fp8 = true};
 inline constexpr std::uint64_t kScanPerSlot = 1000;  // the fake scan_bytes per slot
 inline constexpr std::uint64_t kTablePerSlot = 300;  // the fake table_bytes per slot (one prefill table set)
 inline constexpr int kPickWrites = 2;                // the writes the fake write_picks reports

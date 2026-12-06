@@ -71,7 +71,7 @@ void check_layer(ColdExpertFfn& ffn, int layer, const th::Batch& b, bool check_c
 
 TEST_SUITE("ffn") {
     TEST_CASE("decode: one row with 6 experts matches the fp64 oracle, for every type pairing") {
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 512);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512);
         for (int layer = 0; layer < 4; ++layer) {
             check_layer(ffn, layer, th::decode_batch(100 + static_cast<std::uint64_t>(layer), x_scale), false);
         }
@@ -82,7 +82,7 @@ TEST_SUITE("ffn") {
     // ~0.5 s; no faster version keeps its coverage, the only multi-expert check at every row count 1-64 with the
     // clamps active (002-ENGINE/SLOW-UNDER-LOAD-REASONS, 003-SERVER/HOSTEXP-FFN-BATCH-512-43S-AT-LOAD-22).
     TEST_CASE("batch: 512 rows over 64 experts match the fp64 oracle, with the clamps active") {
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 512);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512);
         for (int layer = 0; layer < 4; ++layer) {
             check_layer(ffn, layer, th::prefill_batch(200 + static_cast<std::uint64_t>(layer), x_scale), true);
         }
@@ -94,7 +94,7 @@ TEST_SUITE("ffn") {
     // coverage, phase 2's second window on all 4 layers (002-ENGINE/SLOW-UNDER-LOAD-REASONS,
     // 002-ENGINE/FFN-260-ROWS-UNDER-LOAD).
     TEST_CASE("an expert with 260 rows (two windows) matches the fp64 oracle") {
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 512);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512);
         for (int layer = 0; layer < 4; ++layer) {
             check_layer(ffn, layer, th::skewed_batch(250 + static_cast<std::uint64_t>(layer), x_scale), false);
         }
@@ -106,7 +106,7 @@ TEST_SUITE("ffn") {
         // 8-row expert, bit for bit. A vec_dot slip shows only where it flips a Q8_K
         // rounding of h, hence several seeds. The tiled path is forced: no expert reaches
         // tiled_min_rows (kernels.hpp).
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 512);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512);
         const th::ScopedPath tiled(hd::Path::tiled);
         constexpr int rows = 263;
         constexpr std::size_t first = rows - 8;
@@ -151,7 +151,7 @@ TEST_SUITE("ffn") {
                 small.picks.push_back({r, 10 + 3 * static_cast<int>(i), static_cast<float>(rng.uniform(0.1, 0.6))});
             }
         }
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 64);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 64);
         int differing = 0;
         for (int layer = 0; layer < 4; ++layer) {
             for (const auto& b : {th::decode_batch(510 + static_cast<std::uint64_t>(layer), x_scale), small}) {
@@ -168,7 +168,7 @@ TEST_SUITE("ffn") {
     }
 
     TEST_CASE("experts of 16 and 260 rows take the vec_dots: the ggml vec_dots' bits, over two windows too") {
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 512);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512);
         int differing = 0;
         for (int layer = 0; layer < 4; ++layer) {
             for (const int rows : {16, 260}) {
@@ -187,7 +187,7 @@ TEST_SUITE("ffn") {
 
     TEST_CASE("the forced path holds for every expert: 16 rows on the vec_dots give the ggml vec_dots' bits") {
         // The tiled path gives other bits, so the forced vec_dot run is not the tiled one.
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 16);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 16);
         int differing = 0;
         int tiled_differing = 0;
         for (int layer = 0; layer < 4; ++layer) {
@@ -213,7 +213,7 @@ TEST_SUITE("ffn") {
     }
 
     TEST_CASE("run() allocates no heap memory") {
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 512);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512);
         const auto batch = th::prefill_batch(300, x_scale);
         const auto decode = th::decode_batch(301, x_scale);
         const auto groups = th::groups_batch(302, x_scale);
@@ -234,7 +234,7 @@ TEST_SUITE("ffn") {
     }
 
     TEST_CASE("rows without picks are 0, and no picks give all zeros") {
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 16);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 16);
         const auto b = th::decode_batch(400, x_scale);
         std::vector<float> x(4 * row_values, 1.0F);
         std::vector<float> y(4 * row_values, 5.0F);
@@ -255,7 +255,7 @@ TEST_SUITE("ffn") {
     }
 
     TEST_CASE("invalid arguments throw std::invalid_argument") {
-        ColdExpertFfn ffn(th::SyntheticModel::get().source(), test_pool(), 4);
+        ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 4);
         std::vector<float> x(5 * row_values, 0.5F);
         std::vector<float> y(5 * row_values);
         const auto run = [&](int layer, int n_rows, const std::vector<ColdPick>& picks) {
@@ -289,7 +289,7 @@ TEST_SUITE("ffn") {
         auto source = th::SyntheticModel::get().source();
         source.metadata = &meta;
         CHECK_THROWS_WITH_AS(
-            ColdExpertFfn(source, test_pool(), 4),
+            ColdExpertFfn(source, th::deepseek_shape, test_pool(), 4),
             doctest::Contains("deepseek41.swiglu_clamp_exp"),
             std::invalid_argument);
     }
@@ -299,7 +299,7 @@ TEST_SUITE("ffn") {
         fake.avx512vnni = false;
         const hd::ScopedCpuFeatures scoped(fake);
         CHECK_THROWS_WITH_AS(
-            ColdExpertFfn(th::SyntheticModel::get().source(), test_pool(), 4),
+            ColdExpertFfn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 4),
             doctest::Contains("AVX512_VNNI"),
             std::runtime_error);
     }
@@ -309,7 +309,7 @@ TEST_SUITE("ffn") {
         fake.avx512vpopcntdq = false;
         const hd::ScopedCpuFeatures scoped(fake);
         CHECK_THROWS_WITH_AS(
-            ColdExpertFfn(th::SyntheticModel::get().source(), test_pool(), 4),
+            ColdExpertFfn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 4),
             doctest::Contains("AVX512_VPOPCNTDQ"),
             std::runtime_error);
     }
@@ -318,23 +318,27 @@ TEST_SUITE("ffn") {
         auto unmapped = th::SyntheticModel::get().source();
         unmapped.data[4] = nullptr;
         CHECK_THROWS_WITH_AS(
-            ColdExpertFfn(unmapped, test_pool(), 4), doctest::Contains("has no data"), std::invalid_argument);
+            ColdExpertFfn(unmapped, th::deepseek_shape, test_pool(), 4),
+            doctest::Contains("has no data"),
+            std::invalid_argument);
         auto short_data = th::SyntheticModel::get().source();
         short_data.data.pop_back();
-        CHECK_THROWS_AS(ColdExpertFfn(short_data, test_pool(), 4), std::invalid_argument);
+        CHECK_THROWS_AS(ColdExpertFfn(short_data, th::deepseek_shape, test_pool(), 4), std::invalid_argument);
         auto shape = th::SyntheticModel::get().source();
         shape.experts[2].ne[0] = 5120;
-        CHECK_THROWS_AS(ColdExpertFfn(shape, test_pool(), 4), std::invalid_argument);
-        CHECK_THROWS_AS(ColdExpertFfn(th::SyntheticModel::get().source(), test_pool(), 0), std::invalid_argument);
+        CHECK_THROWS_AS(ColdExpertFfn(shape, th::deepseek_shape, test_pool(), 4), std::invalid_argument);
+        CHECK_THROWS_AS(
+            ColdExpertFfn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 0),
+            std::invalid_argument);
     }
 
     TEST_CASE("construction throws when max_rows reaches tiled_min_rows") {
         // before any scratch: at 1 << 30 rows it would be terabytes
         CHECK_THROWS_WITH_AS(
-            ColdExpertFfn(th::SyntheticModel::get().source(), test_pool(), hd::tiled_min_rows),
+            ColdExpertFfn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), hd::tiled_min_rows),
             doctest::Contains("tiled"),
             std::invalid_argument);
-        CHECK_NOTHROW(ColdExpertFfn(th::SyntheticModel::get().source(), test_pool(), 512));
+        CHECK_NOTHROW(ColdExpertFfn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512));
     }
 
     TEST_CASE("construction throws when max_rows × expert_used_count overflows int") {
@@ -343,7 +347,7 @@ TEST_SUITE("ffn") {
         constexpr int rows = std::numeric_limits<int>::max() / 6 + 1;
         static_assert(rows < hd::tiled_min_rows);
         CHECK_THROWS_WITH_AS(
-            ColdExpertFfn(th::SyntheticModel::get().source(), test_pool(), rows),
+            ColdExpertFfn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), rows),
             doctest::Contains("overflow"),
             std::invalid_argument);
     }

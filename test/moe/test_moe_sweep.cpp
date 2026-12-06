@@ -48,7 +48,8 @@ struct Rig {
         bool prepare = true) {
         auto p = std::make_unique<RecordingPolicy>(world, std::move(placements));
         policy = p.get();
-        step = ttiom::moe::testing::make(make_backend(world), std::move(p), profile, nullptr, std::move(options));
+        step =
+            ttiom::moe::testing::make(make_backend(world), kShape, std::move(p), profile, nullptr, std::move(options));
         if (prepare) {
             ttiom::moe::testing::prepare(*step, kDecodeRows, kChunk, sweep_tokens);
         }
@@ -354,9 +355,19 @@ TEST_SUITE("sweep") {
             World wa, wb;
             placement::UsageProfile pfa = load_profile(), pfb = load_profile();
             auto sa = ttiom::moe::testing::make(
-                make_backend(wa), std::make_unique<RecordingPolicy>(wa, std::vector{uniform(4)}), pfa, ta.get(), {});
+                make_backend(wa),
+                kShape,
+                std::make_unique<RecordingPolicy>(wa, std::vector{uniform(4)}),
+                pfa,
+                ta.get(),
+                {});
             auto sb = ttiom::moe::testing::make(
-                make_backend(wb), std::make_unique<RecordingPolicy>(wb, std::vector{uniform(4)}), pfb, tb.get(), {});
+                make_backend(wb),
+                kShape,
+                std::make_unique<RecordingPolicy>(wb, std::vector{uniform(4)}),
+                pfb,
+                tb.get(),
+                {});
             ttiom::moe::testing::prepare(*sa, kDecodeRows, kChunk, 4 * kChunk);
             ttiom::moe::testing::prepare(*sb, kDecodeRows, kChunk, 4 * kChunk);
             wa.slot = wb.slot = hot_slot;

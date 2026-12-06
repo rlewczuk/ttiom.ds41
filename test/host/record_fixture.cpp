@@ -32,6 +32,8 @@ const RecordModel& RecordModel::get() {
 RecordModel::RecordModel() : metadata_(ffn_metadata(4).read()) {
     layout_.experts = record_experts;
     layout_.expert_used_count = 6;
+    layout_.dim = 5120;
+    layout_.inter = 2304;
     std::uint64_t total = 0;
     for (int l = 0; l < 4; ++l) {
         hd::RecordLayer rl;

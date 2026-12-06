@@ -12,6 +12,7 @@
 
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/loader/io.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 #include "ttiom/reader/reader.hpp"
 
 namespace ttiom {
@@ -84,9 +85,9 @@ public:
     virtual std::unique_ptr<HostKernel> make_kernel(ThreadPool& pool, int max_rows) const = 0;
 };
 
-// The one choice point: host.form, once at startup, right after ModelDir::open. The form refers into dir, which must
-// outlive it. Throws std::runtime_error for iq2_xs without the Host Pack, and for mxfp4 on a CPU without the MXFP4
-// kernel's set (AVX-512 F, BW, DQ, VL and AVX512_BF16), naming the first missing one.
-std::unique_ptr<HostForm> make_host_form(FormKind kind, const ModelDir& dir);
+// The one choice point: host.form, once at startup, right after ModelDir::open, at the Model's MoeShape. The form
+// refers into dir, which must outlive it. Throws std::runtime_error for iq2_xs without the Host Pack, and for mxfp4 on
+// a CPU without the MXFP4 kernel's set (AVX-512 F, BW, DQ, VL and AVX512_BF16), naming the first missing one.
+std::unique_ptr<HostForm> make_host_form(FormKind kind, const ModelDir& dir, const moe::MoeShape& shape);
 
 }  // namespace ttiom::host

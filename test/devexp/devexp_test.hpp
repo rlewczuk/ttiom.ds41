@@ -17,10 +17,10 @@
 
 namespace ttiom::test::devexp {
 
-// x [rows, 5120] (bf16-exact values) in a [1, 1, R, 5120] bf16 TILE device tensor, rows past x.size() zero.
-ttnn::Tensor device_x(std::span<const float> x, int R);
-// A [1, 1, R, 5120] fp32 TILE device tensor holding 7.0 everywhere, so that a test sees what a call overwrote.
-ttnn::Tensor device_out(int R);
+// x [rows, dim] (bf16-exact values) in a [1, 1, R, dim] bf16 TILE device tensor, rows past x.size() zero.
+ttnn::Tensor device_x(std::span<const float> x, int R, int dim = kDim);
+// A [1, 1, R, dim] fp32 TILE device tensor holding 7.0 everywhere, so that a test sees what a call overwrote.
+ttnn::Tensor device_out(int R, int dim = kDim);
 std::vector<float> to_host(const ttnn::Tensor& t);
 
 // The emulation's picks for HotPicks whose slot s holds experts[s].

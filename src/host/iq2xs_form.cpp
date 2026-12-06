@@ -27,20 +27,22 @@ namespace {
 
 // The units of ColdExpertFfn (src/host/cold_expert_ffn.cpp), copied with the weights' addresses inside each pick's
 // record; ColdExpertFfn stays as this kernel's test oracle (no engine path uses it).
-constexpr int hidden = 5120;  // K of gate and up, N of down
-constexpr int inter = 2304;   // N of gate and up, K of down
-constexpr int hidden_blocks = hidden / qk_k;
-constexpr int inter_blocks = inter / qk_k;
-constexpr std::size_t xq_row_bytes = hidden_blocks * q8k_block_bytes;
-constexpr std::size_t hq_row_bytes = inter_blocks * q8k_block_bytes;
+// The dims are the layout's (multiples of qk_k).
 constexpr int gate_up_cols = qk_k;  // columns per gate/up unit: one Q8_K block of h
-constexpr int gate_up_units = inter / gate_up_cols;
-constexpr int down_cols = 64;  // columns per down block (TILED_MMID_GROUP)
-constexpr int down_blocks = hidden / down_cols;
-constexpr int quantize_rows = 4;  // rows of x per quantize task
+constexpr int down_cols = 64;       // columns per down block (TILED_MMID_GROUP)
+constexpr int quantize_rows = 4;    // rows of x per quantize task
 constexpr int window = tiled_max_rows;
 
 [[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument("HostKernel (iq2_xs): " + what); }
+
+// n with thousands grouped: 5,120.
+std::string grouped(int n) {
+    std::string s = std::to_string(n);
+    for (auto at = static_cast<std::ptrdiff_t>(s.size()) - 3; at > 0; at -= 3) {
+        s.insert(static_cast<std::size_t>(at), ",");
+    }
+    return s;
+}
 
 bool supported(gguf::Type t) {
     return t == gguf::Type::IQ2_XXS || t == gguf::Type::IQ2_XS || t == gguf::Type::IQ2_S || t == gguf::Type::IQ3_XXS;
@@ -56,6 +58,11 @@ PickTable table_of(const RecordLayout& layout, int max_rows) {
     require_cpu_features("HostKernel (iq2_xs)");
     if (layout.experts < 1) {
         invalid("no experts");
+    }
+    if (layout.dim < qk_k || layout.dim % qk_k != 0 || layout.inter < qk_k || layout.inter % qk_k != 0) {
+        invalid(
+            "dim " + std::to_string(layout.dim) + " and inter " + std::to_string(layout.inter) +
+            " must be multiples of " + std::to_string(qk_k));
     }
     const int picks = PickTable::max_picks_for("HostKernel (iq2_xs)", max_rows, layout.expert_used_count);
     return PickTable("HostKernel (iq2_xs)", std::max(max_rows, 1), picks, layout.experts);
@@ -78,7 +85,16 @@ public:
     };
 
     Iq2XsKernel(const RecordLayout& layout, ThreadPool& p, int rows) :
-        pool_(p), max_rows_(rows), table_(table_of(layout, rows)), sweep_(p, units(), std::max(layout.experts, 1)) {
+        pool_(p),
+        max_rows_(rows),
+        table_(table_of(layout, rows)),
+        hidden_(layout.dim),
+        inter_(layout.inter),
+        hidden_blocks_(layout.dim / qk_k),
+        inter_blocks_(layout.inter / qk_k),
+        xq_row_bytes_(static_cast<std::size_t>(hidden_blocks_) * q8k_block_bytes),
+        hq_row_bytes_(static_cast<std::size_t>(inter_blocks_) * q8k_block_bytes),
+        sweep_(p, units(), std::max(layout.experts, 1)) {
         if (max_rows_ < 1) {
             invalid("max_rows must be at least 1");
         }
@@ -103,31 +119,32 @@ public:
                 }
                 out.types[m] = static_cast<int>(t);
             }
-            const std::uint64_t g = matrix_bytes(rl.types[0], hidden, inter);
-            const std::uint64_t u = matrix_bytes(rl.types[1], hidden, inter);
-            const std::uint64_t d = matrix_bytes(rl.types[2], inter, hidden);
+            const std::uint64_t g = matrix_bytes(rl.types[0], hidden_, inter_);
+            const std::uint64_t u = matrix_bytes(rl.types[1], hidden_, inter_);
+            const std::uint64_t d = matrix_bytes(rl.types[2], inter_, hidden_);
             if (rl.bytes[0] != g || rl.bytes[1] != u || rl.bytes[2] != d || rl.rec != g + u + d) {
                 invalid(
                     "layer " + std::to_string(l) + "'s record of " + std::to_string(rl.rec) +
-                    " B is not gate, up and down at 5,120 × 2,304 (" + std::to_string(g + u + d) + " B)");
+                    " B is not gate, up and down at " + grouped(hidden_) + " × " + grouped(inter_) + " (" +
+                    std::to_string(g + u + d) + " B)");
             }
             out.clamp = rl.clamp;
             out.up_at = g;
             out.down_at = g + u;
-            out.gate_row = g / inter;
-            out.up_row = u / inter;
-            out.down_row = d / hidden;
+            out.gate_row = g / inter_;
+            out.up_row = u / inter_;
+            out.down_row = d / hidden_;
             layers_.push_back(out);
         }
         const auto mr = static_cast<std::size_t>(max_rows_);
         const auto mp = static_cast<std::size_t>(table_.max_picks());
-        xq_ = Scratch(mr * xq_row_bytes);
-        hq_ = Scratch(mp * hq_row_bytes);
+        xq_ = Scratch(mr * xq_row_bytes_);
+        hq_ = Scratch(mp * hq_row_bytes_);
         xq_ptr_ = Scratch(mp * sizeof(const void*));
         hq_ptr_ = Scratch(mp * sizeof(const void*));
         auto** hp = hq_ptr_.as<const void*>();
         for (std::size_t s = 0; s < mp; ++s) {
-            hp[s] = hq_.as<std::byte>() + s * hq_row_bytes;
+            hp[s] = hq_.as<std::byte>() + s * hq_row_bytes_;
         }
 
         workers_.resize(static_cast<std::size_t>(pool_.size()));
@@ -163,16 +180,16 @@ public:
         }
         const auto t0 = std::chrono::steady_clock::now();
         times_ = {t0, t0, t0, t0};
-        const int n_picks = table_.prepare(layer, static_cast<int>(layers_.size()), x, rows, picks, y, hidden);
+        const int n_picks = table_.prepare(layer, static_cast<int>(layers_.size()), x, rows, picks, y, hidden_);
         const int n_waves = table_.prepare_waves(waves);
         if (n_picks == 0) {
-            std::fill(y.begin(), y.begin() + static_cast<std::ptrdiff_t>(rows) * hidden, 0.0F);
+            std::fill(y.begin(), y.begin() + static_cast<std::ptrdiff_t>(rows) * hidden_, 0.0F);
             return;
         }
         auto** xp = xq_ptr_.as<const void*>();
         const auto* srow = table_.slot_row();
         for (int i = 0; i < n_picks; ++i) {
-            xp[i] = xq_.as<std::byte>() + static_cast<std::size_t>(srow[i]) * xq_row_bytes;
+            xp[i] = xq_.as<std::byte>() + static_cast<std::size_t>(srow[i]) * xq_row_bytes_;
         }
         lm_ = &layers_[static_cast<std::size_t>(layer)];
         x_data_ = x.data();
@@ -200,8 +217,8 @@ public:
 private:
     SweepUnits units() {
         SweepUnits u;
-        u.gate_up_units = gate_up_units;
-        u.down_blocks = down_blocks;
+        u.gate_up_units = inter_ / gate_up_cols;
+        u.down_blocks = hidden_ / down_cols;
         u.prologue = &Iq2XsKernel::quantize_task;
         u.gate_up = &Iq2XsKernel::gate_up_unit;
         u.down = &Iq2XsKernel::down_unit;
@@ -215,9 +232,9 @@ private:
         const int r1 = std::min(m.n_rows_, static_cast<int>(task + 1) * quantize_rows);
         for (int r = static_cast<int>(task) * quantize_rows; r < r1; ++r) {
             quantize_q8k(
-                m.x_data_ + static_cast<std::size_t>(r) * hidden,
-                m.xq_.as<std::byte>() + static_cast<std::size_t>(r) * xq_row_bytes,
-                hidden);
+                m.x_data_ + static_cast<std::size_t>(r) * m.hidden_,
+                m.xq_.as<std::byte>() + static_cast<std::size_t>(r) * m.xq_row_bytes_,
+                m.hidden_);
         }
     }
 
@@ -242,7 +259,7 @@ private:
                 {lm.types[0],
                  gate_w,
                  lm.gate_row,
-                 hidden_blocks,
+                 m.hidden_blocks_,
                  c0,
                  c0 + gate_up_cols,
                  n,
@@ -255,7 +272,7 @@ private:
                 {lm.types[1],
                  up_w,
                  lm.up_row,
-                 hidden_blocks,
+                 m.hidden_blocks_,
                  c0,
                  c0 + gate_up_cols,
                  n,
@@ -276,7 +293,7 @@ private:
                 }
                 quantize_q8k(
                     h,
-                    m.hq_.as<std::byte>() + static_cast<std::size_t>(s0 + i) * hq_row_bytes +
+                    m.hq_.as<std::byte>() + static_cast<std::size_t>(s0 + i) * m.hq_row_bytes_ +
                         static_cast<std::size_t>(b) * q8k_block_bytes,
                     gate_up_cols);
             }
@@ -291,6 +308,7 @@ private:
         const auto* srow = m.table_.slot_row();
         const auto* const* hp = m.hq_ptr_.as<const void*>();
         const int c0 = c * down_cols;
+        const int hidden = m.hidden_;
         if (a == 0) {
             for (int r = 0; r < m.n_rows_; ++r) {
                 std::fill_n(m.y_data_ + static_cast<std::size_t>(r) * hidden + c0, down_cols, 0.0F);
@@ -307,7 +325,7 @@ private:
             {lm.types[2],
              m.table_.record(e) + lm.down_at,
              lm.down_row,
-             inter_blocks,
+             m.inter_blocks_,
              c0,
              c0 + down_cols,
              n,
@@ -325,8 +343,11 @@ private:
 
     // Scratch of one job, sized in the constructor.
     PickTable table_;
-    Scratch xq_;      // max_rows × xq_row_bytes
-    Scratch hq_;      // max_picks × hq_row_bytes
+    int hidden_, inter_;                // K of gate and up, N of down; N of gate and up, K of down
+    int hidden_blocks_, inter_blocks_;  // Q8_K blocks of x and h
+    std::size_t xq_row_bytes_, hq_row_bytes_;
+    Scratch xq_;      // max_rows × xq_row_bytes_
+    Scratch hq_;      // max_picks × hq_row_bytes_
     Scratch xq_ptr_;  // const void*, max_picks: each slot's row of xq
     Scratch hq_ptr_;  // const void*, max_picks
     JobTimes times_;
@@ -353,7 +374,7 @@ namespace {
 
 class Iq2XsForm final : public HostForm {
 public:
-    explicit Iq2XsForm(const HostPack& pack) : pack_(pack) {}
+    Iq2XsForm(const HostPack& pack, const moe::MoeShape& shape) : pack_(pack), dim_(shape.dim), inter_(shape.inter) {}
 
     FormKind kind() const override { return FormKind::iq2_xs; }
     FileRange locate(int layer, int expert) const override {
@@ -366,6 +387,8 @@ public:
     std::unique_ptr<HostKernel> make_kernel(ThreadPool& pool, int max_rows) const override {
         detail::RecordLayout layout;
         layout.experts = pack_.experts();
+        layout.dim = dim_;
+        layout.inter = inter_;
         layout.expert_used_count = static_cast<int>(pack_.expert_used_count());
         const auto clamp = pack_.swiglu_clamp_exp();
         const HostLayout& hl = pack_.layout();
@@ -382,13 +405,16 @@ public:
 
 private:
     const HostPack& pack_;
+    int dim_, inter_;
 };
 
 }  // namespace
 
 namespace detail {
 
-std::unique_ptr<HostForm> make_iq2xs_form(const HostPack& pack) { return std::make_unique<Iq2XsForm>(pack); }
+std::unique_ptr<HostForm> make_iq2xs_form(const HostPack& pack, const moe::MoeShape& shape) {
+    return std::make_unique<Iq2XsForm>(pack, shape);
+}
 
 }  // namespace detail
 

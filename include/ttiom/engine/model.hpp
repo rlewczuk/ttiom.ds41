@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "ttiom/engine/hardware_defaults.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 
 namespace ttiom {
 class ModelDir;
@@ -76,6 +77,9 @@ public:
     virtual std::vector<std::int32_t> end_ids(const Codec&) const = 0;
     // The fake Model's description: its ByteCodec and the fake's logit ids.
     virtual const FakeCodec& fake_codec() const = 0;
+    // The MoE shape from the Model Directory's hyperparameters, checked against constants(); std::invalid_argument
+    // naming a mismatch. Until SEAMS/LAYER-RECIPE: then RecipeShape::moe.
+    virtual moe::MoeShape moe_shape(const ModelDir&) const = 0;
     // The Engram hashing of the Model Directory's Engram File (docs/MODELS.md § 6.12); nullptr for a Model without
     // Engram. Errors name the file and the Model.
     virtual std::unique_ptr<engram::HashPolicy> engram_policy(const ModelDir&) const = 0;

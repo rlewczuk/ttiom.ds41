@@ -15,8 +15,12 @@
 
 #include "host/kernels.hpp"
 #include "ttiom/host/thread_pool.hpp"
+#include "deepseek_shape.hpp"
 
 namespace ttiom::test::host {
+
+// The dims, k and clamp of the fixtures' records, whatever their layers and experts.
+inline constexpr ttiom::moe::MoeShape deepseek_shape = ttiom::test::kDeepSeekShape;
 
 // The CPUs of the process's affinity, in ascending order.
 inline std::vector<int> allowed_cpus() {

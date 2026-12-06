@@ -60,8 +60,8 @@ public:
         }
         return kPickWrites;
     }
-    void enqueue(int layer, const SlotTensors&, const ttnn::Tensor& x_fp8, ttnn::Tensor& out, int set) override {
-        const int R = static_cast<int>(x_fp8.logical_shape()[-2]);
+    void enqueue(int layer, const SlotTensors&, const ttnn::Tensor& x, ttnn::Tensor& out, int set) override {
+        const int R = static_cast<int>(x.logical_shape()[-2]);
         check_set(R, set);
         if (R == max_rows_ && prefill_layer_[static_cast<std::size_t>(set)] != layer) {
             throw std::logic_error("FakeHot: the prefill tables hold another layer's picks: write_picks() first");
@@ -783,7 +783,7 @@ HostRig::HostRig(Setup s) :
     auto p = std::make_unique<RecordingPolicy>(world, std::vector<placement::CardPlacement>{uniform(4)});
     policy = p.get();
     step = ttiom::moe::testing::make(
-        make_backend(world, *this), std::move(p), profile, nullptr, std::move(s.options), budget);
+        make_backend(world, *this), kShape, std::move(p), profile, nullptr, std::move(s.options), budget);
 }
 
 HostRig::~HostRig() {
@@ -1017,7 +1017,7 @@ void drive(Driver& d, const dense::Step& s, std::span<const std::int64_t> pos) {
             .x_host = [&x] { return std::span<const bfloat16>(x); },
             .alternates = alts,
             .alternate_weights = alt_w};
-        const dense::MoeDeviceInput dev{.layer = layer, .x_fp8 = host_tensor(R)};
+        const dense::MoeDeviceInput dev{.layer = layer, .x = host_tensor(R)};
         d.step.route(in);
         if (d.after_route) {
             d.after_route(layer);
@@ -1093,7 +1093,7 @@ void Driver::sweep(std::int64_t start_pos, int rows) {
             .first_row = first_row(c)};
     };
     const auto device = [&](int layer, int c) {
-        return dense::MoeDeviceInput{.layer = layer, .x_fp8 = host_tensor(kChunk), .chunk = c};
+        return dense::MoeDeviceInput{.layer = layer, .x = host_tensor(kChunk), .chunk = c};
     };
     if (world != nullptr) {
         world->add("begin>");
@@ -1146,11 +1146,11 @@ void Driver::open_segments(int R) {
     ttnn::Tensor out = host_tensor(R);
     for (int layer = 0; layer < kLayers; ++layer) {
         if (layer > 0) {
-            step.combine({.layer = layer - 1, .x_fp8 = host_tensor(R)}, out);
+            step.combine({.layer = layer - 1, .x = host_tensor(R)}, out);
         }
-        step.hot({.layer = layer, .x_fp8 = host_tensor(R)});
+        step.hot({.layer = layer, .x = host_tensor(R)});
     }
-    step.combine({.layer = kLayers - 1, .x_fp8 = host_tensor(R)}, out);
+    step.combine({.layer = kLayers - 1, .x = host_tensor(R)}, out);
 }
 
 }  // namespace ttiom::test::moe

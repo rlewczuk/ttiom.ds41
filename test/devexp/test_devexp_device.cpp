@@ -28,6 +28,7 @@
 #include "act_quant.hpp"
 #include "alloc_check.hpp"
 #include "coded.hpp"
+#include "deepseek_shape.hpp"
 #include "device_fixture.hpp"
 #include "devexp_test.hpp"
 #include "emulation.hpp"
@@ -61,10 +62,10 @@ std::vector<float> normal_weights(int rows, int cols, unsigned seed) {
     return w;
 }
 
-// pack_coded's Coded Form pages.
-Base make_coded_base(int matrix) {
-    const int rows = matrix == 2 ? kDim : kInter;
-    const int cols = matrix == 2 ? kInter : kDim;
+// pack_coded's Coded Form pages of gate, up or down (matrix 0, 1, 2) at (dim, inter).
+Base make_coded_base(int matrix, int dim = kDim, int inter = kInter) {
+    const int rows = matrix == 2 ? dim : inter;
+    const int cols = matrix == 2 ? inter : dim;
     std::vector<float> w = normal_weights(rows, cols, static_cast<unsigned>(100 + matrix));
     round_fp4_per32(w);
     std::vector<std::byte> pages = pack_coded(w, rows, cols);
@@ -78,7 +79,7 @@ const Base& coded_base(int matrix) {
         std::vector<std::future<Base>> built;
         built.reserve(3);
         for (int m = 0; m < 3; ++m) {
-            built.push_back(std::async(std::launch::async, make_coded_base, m));
+            built.push_back(std::async(std::launch::async, [m] { return make_coded_base(m); }));
         }
         std::vector<Base> out;
         out.reserve(built.size());
@@ -97,8 +98,9 @@ struct Layer {
 };
 
 // S slots; slot s holds expert order[s] (s when order is empty): expert j's matrices are the bases rotated by
-// rotation(j) tile rows, and its id is id(j); [1, S, N·K / 2048, 272] UINT32 ROW_MAJOR tensors.
-Layer make_layer(int S, int seed, std::vector<int> order = {}) {
+// rotation(j) tile rows, and its id is id(j); [1, S, N·K / 2048, 272] UINT32 ROW_MAJOR tensors. base(m): matrix m's
+// packing (coded_base's by default).
+Layer make_layer(int S, int seed, std::vector<int> order = {}, const Base& (*base)(int) = coded_base) {
     if (order.empty()) {
         for (int s = 0; s < S; ++s) {
             order.push_back(s);
@@ -108,9 +110,9 @@ Layer make_layer(int S, int seed, std::vector<int> order = {}) {
     layer.slots.count = static_cast<std::uint16_t>(S);
     layer.experts.resize(S);
     for (int m = 0; m < 3; ++m) {
-        const Base& b = coded_base(m);
-        const std::uint32_t rows = m == 2 ? kDim : kInter;
-        const std::uint32_t cols = m == 2 ? kInter : kDim;
+        const Base& b = base(m);
+        const auto rows = static_cast<std::uint32_t>(b.weights.rows);
+        const auto cols = static_cast<std::uint32_t>(b.weights.cols);
         const tt::tt_metal::TensorSpec spec(
             ttnn::Shape({1, static_cast<std::uint32_t>(S), rows * cols / 2048, 272}),
             tt::tt_metal::TensorLayout(
@@ -139,6 +141,22 @@ Layer make_layer(int S, int seed, std::vector<int> order = {}) {
     return layer;
 }
 
+// A Qwen-like MoeShape (docs/MODELS.md § 6.11): dims 2,048 / 512, k 8, no clamp, no FP8 rounding of h.
+constexpr ttiom::moe::MoeShape kQwenLike{
+    .layers = 1, .experts = 64, .k = 8, .dim = 2048, .inter = 512, .swiglu_limit = 0.0F, .round_fp8 = false};
+
+// The three packings at kQwenLike's dims, built once.
+const Base& qwen_base(int matrix) {
+    static const std::vector<Base> bases = [] {
+        std::vector<Base> out;
+        for (int m = 0; m < 3; ++m) {
+            out.push_back(make_coded_base(m, kQwenLike.dim, kQwenLike.inter));
+        }
+        return out;
+    }();
+    return bases[static_cast<std::size_t>(matrix)];
+}
+
 // The test model: per layer its slots; layer 4 has none (an all-CPU layer); layer 5 holds layer 2's experts in other
 // slots.
 struct Model {
@@ -156,7 +174,7 @@ Model& model() {
         m->layers.push_back(make_layer(6, 3));
         m->layers.emplace_back();
         m->layers.push_back(make_layer(6, 2, {5, 3, 1, 4, 0, 2}));
-        m->ffn = std::make_unique<HotExpertFfn>(device(), kMaxRows);
+        m->ffn = std::make_unique<HotExpertFfn>(device(), ttiom::test::kDeepSeekShape, kMaxRows);
         std::vector<std::uint16_t> slots;
         for (const Layer& l : m->layers) {
             slots.push_back(l.slots.count);
@@ -197,7 +215,8 @@ std::vector<float> emulated(const Layer& layer, const std::vector<float>& x, std
 
 // got [R, 5120] against the emulation on the used rows; every other row must be 0, and so must every row without
 // picks.
-void check_out(int layer_index, const std::vector<float>& got, const std::vector<float>& want, std::size_t picks) {
+void check_out(
+    int layer_index, const std::vector<float>& got, const std::vector<float>& want, std::size_t picks, int dim = kDim) {
     std::size_t nonzero_elsewhere = 0;
     for (std::size_t i = want.size(); i < got.size(); ++i) {
         nonzero_elsewhere += got[i] != 0.0F;
@@ -210,16 +229,7 @@ void check_out(int layer_index, const std::vector<float>& got, const std::vector
     }
     const Compared c = compare(used, want);
     MESSAGE(
-        "layer ",
-        layer_index,
-        ": ",
-        want.size() / kDim,
-        " rows, ",
-        picks,
-        " picks: PCC ",
-        c.pcc,
-        ", rel L2 ",
-        c.rel_l2);
+        "layer ", layer_index, ": ", want.size() / dim, " rows, ", picks, " picks: PCC ", c.pcc, ", rel L2 ", c.rel_l2);
     CHECK(c.pcc >= 0.9995);
     CHECK(c.rel_l2 <= 0.03);
 }
@@ -524,7 +534,7 @@ TEST_SUITE("device") {
         auto& d = device();
         std::size_t scan_alloc = 0;
         {
-            HotExpertFfn ffn(d, 32);
+            HotExpertFfn ffn(d, ttiom::test::kDeepSeekShape, 32);
             const auto [b, a] = test::dense::allocation_around(
                 d, [&] { ffn.allocate_scan(std::vector<std::uint16_t>{kSlots}); }, "allocate_scan");
             scan_alloc = a.dram - b.dram;
@@ -580,7 +590,7 @@ TEST_SUITE("device") {
             unit = 4096 * banks / probe_bytes;
         }
         MESSAGE("allocate_scan ", scan_alloc, ", tables ", tables, ", unit x", unit);
-        CHECK((scan_alloc - tables) * unit == HotExpertFfn::scan_bytes(kSlots));
+        CHECK((scan_alloc - tables) * unit == HotExpertFfn::scan_bytes(ttiom::test::kDeepSeekShape, kSlots));
     }
 
     TEST_CASE("each extra prefill table set takes prefill_table_bytes") {
@@ -590,18 +600,18 @@ TEST_SUITE("device") {
         auto& d = device();
         const std::size_t banks = d.allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
         const auto taken = [&](int sets) {
-            HotExpertFfn ffn(d, kMaxRows);
+            HotExpertFfn ffn(d, ttiom::test::kDeepSeekShape, kMaxRows);
             const auto [b, a] = test::dense::allocation_around(
                 d, [&] { ffn.allocate_scan(std::vector<std::uint16_t>{kSlots, 3}, sets); }, "allocate_scan");
             return a.dram - b.dram;
         };
         (void)taken(1);  // a first zeros_like in the process compiles its program, whose binary stays in DRAM
         const std::size_t one = taken(1), three = taken(3);
-        HotExpertFfn ffn(d, kMaxRows);
+        HotExpertFfn ffn(d, ttiom::test::kDeepSeekShape, kMaxRows);
         MESSAGE("one set ", one, ", three sets ", three, ", a set ", ffn.prefill_table_bytes(kSlots));
         CHECK((three - one) * banks == 2 * ffn.prefill_table_bytes(kSlots));
         CHECK(ffn.prefill_table_bytes(0) == 0);
-        CHECK(HotExpertFfn(d, 32).prefill_table_bytes(kSlots) == 0);
+        CHECK(HotExpertFfn(d, ttiom::test::kDeepSeekShape, 32).prefill_table_bytes(kSlots) == 0);
     }
 }
 
@@ -612,7 +622,7 @@ TEST_SUITE("device") {
         constexpr int kSets = 3;
         Model& m = model();
         const Layer& layer = m.layers[0];
-        HotExpertFfn ffn(device(), kMaxRows);
+        HotExpertFfn ffn(device(), ttiom::test::kDeepSeekShape, kMaxRows);
         std::vector<std::uint16_t> slots;
         for (const Layer& l : m.layers) {
             slots.push_back(l.slots.count);
@@ -687,11 +697,50 @@ TEST_SUITE("device") {
     }
 }
 
+TEST_SUITE("device") {
+    // A Qwen-like shape (docs/MODELS.md § 6.11): dims 2,048 / 512, k 8, no clamp, h not FP8-rounded, x bf16 as the
+    // recipe gives it. Its own HotExpertFfn over 10 synthetic slots (one layer), released before the device closes.
+    TEST_CASE("a Qwen-like shape at 32 rows and at the chunk shape: 8 picks a row, a row without picks is 0") {
+        const ttiom::moe::MoeShape& qwen = kQwenLike;
+        static std::unique_ptr<HotExpertFfn> ffn;
+        static std::unique_ptr<Layer> layer;
+        ffn = std::make_unique<HotExpertFfn>(device(), qwen, kMaxRows);
+        layer = std::make_unique<Layer>(make_layer(10, 4, {}, qwen_base));
+        test::dense::before_device_close([] {
+            ffn.reset();
+            layer.reset();
+        });
+        ffn->allocate_scan(std::vector<std::uint16_t>{layer->slots.count});
+        for (const int R : {32, kMaxRows}) {
+            CAPTURE(R);
+            // bf16-exact N(0, 1) rows; the last row has no picks.
+            std::mt19937 rng(static_cast<unsigned>(R));
+            std::normal_distribution<float> normal(0.0F, 1.0F);
+            std::vector<float> x(static_cast<std::size_t>(R) * qwen.dim);
+            for (float& v : x) {
+                v = round_bf16(normal(rng));
+            }
+            const std::vector<HotPick> picks = picks_for(*layer, R - 1, qwen.k, R);
+            const std::vector<Pick> emu = emulation_picks(picks, layer->experts);
+            const std::vector<float> want =
+                row_sums(R, emu, pick_outputs(x, emu, qwen.dim, qwen.swiglu_limit, qwen.round_fp8), qwen.dim);
+            ttnn::Tensor out = device_out(R, qwen.dim);
+            ffn->run(0, layer->slots, device_x(x, R, qwen.dim), picks, out);
+            const std::vector<float> got = to_host(out);
+            check_out(0, got, want, picks.size(), qwen.dim);
+            const auto last = got.begin() + static_cast<std::ptrdiff_t>(R - 1) * qwen.dim;
+            CHECK(std::all_of(last, last + qwen.dim, [](float v) { return v == 0.0F; }));
+        }
+        ffn.reset();
+        layer.reset();
+    }
+}
+
 TEST_SUITE("long") {
     TEST_CASE("prefill chunk of DENSE's prefill rows (2,048) with 6 picks each") {
         Model& m = model();
         const int R = dense::Config{}.chunk_tokens;
-        HotExpertFfn ffn(device(), R);
+        HotExpertFfn ffn(device(), ttiom::test::kDeepSeekShape, R);
         std::vector<std::uint16_t> slots;
         slots.reserve(m.layers.size());
         for (const Layer& l : m.layers) {

@@ -16,6 +16,7 @@ target_sources(libttiom
         testing.hpp
         waves.cpp
         waves.hpp
+        ${PROJECT_SOURCE_DIR}/include/ttiom/moe/moe_shape.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/moe/moe_step.hpp
 )
 

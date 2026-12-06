@@ -31,7 +31,6 @@ namespace ttiom {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr std::size_t kDim = 5120;
 constexpr int kMaxPasses = 8;
 constexpr int kSessions = 32;  // docs/architecture.md § 8.2: Session indices 0..31
 // A wave read the Host Cache or the Reader refused: settled as failed, no byte read.
@@ -86,6 +85,8 @@ struct MoeStep::Impl {
     int decode_rows = 0, chunk_tokens = 0;
     int sweep_tokens = 0, w_max = 1;  // a Prefill Sweep's most rows and chunks (docs/architecture.md § 10.7)
     placement::TraceDims dims{};      // the backend's, from prepare()
+    moe::MoeShape shape;              // the Model's: dim sizes x and y
+    std::size_t dim;
 
     // Host buffers, sized in prepare(): the layer's MoE input and Cold sum, its split, and MOE's copies of its picks
     // (DENSE's spans are overwritten by the next layer's router before layer L's trace record is written).
@@ -237,6 +238,7 @@ struct MoeStep::Impl {
 
     Impl(
         std::unique_ptr<moe::Backend> b,
+        const moe::MoeShape& sh,
         std::unique_ptr<placement::Policy> p,
         placement::UsageProfile& prof,
         placement::TraceRecorder* t,
@@ -249,7 +251,17 @@ struct MoeStep::Impl {
         trace(t),
         options(std::move(o)),
         host_budget(hb),
-        heat_scale(hs) {}
+        heat_scale(hs),
+        shape(sh),
+        dim(static_cast<std::size_t>(sh.dim)) {
+        const placement::TraceDims pack = backend->dims();
+        if (pack.layers != shape.layers || pack.experts != shape.experts) {
+            throw std::invalid_argument(
+                "MoeStep: the Coded Pack has " + std::to_string(pack.layers) + " layers / " +
+                std::to_string(pack.experts) + " experts, the MoeShape " + std::to_string(shape.layers) + " / " +
+                std::to_string(shape.experts));
+        }
+    }
     ~Impl() {
         closing.store(true);
         if (cold) {
@@ -297,8 +309,8 @@ struct MoeStep::Impl {
         hot->allocate_scan(placement.slots, w_max);
         const auto c = static_cast<std::size_t>(chunk_tokens);
         const auto n = static_cast<std::size_t>(sweep_tokens);
-        x.resize(n * kDim);
-        y.resize(n * kDim);
+        x.resize(n * dim);
+        y.resize(n * dim);
         hot_picks.reserve(n * dims.picks);
         cold_picks.reserve(n * dims.picks);
         experts.resize(c * dims.picks);
@@ -1346,9 +1358,9 @@ struct MoeStep::Impl {
 
     // in's rows of x_host to fp32, into the job's input from row in.first_row.
     void convert_x(const dense::MoeInput& in) {
-        const std::size_t valid = static_cast<std::size_t>(in.rows) * kDim;
+        const std::size_t valid = static_cast<std::size_t>(in.rows) * dim;
         const std::span<const bfloat16> xh = in.x_host();
-        float* to = x.data() + (static_cast<std::size_t>(in.first_row) * kDim);
+        float* to = x.data() + (static_cast<std::size_t>(in.first_row) * dim);
         for (std::size_t i = 0; i < valid; ++i) {
             to[i] = static_cast<float>(xh[i]);
         }
@@ -1362,7 +1374,7 @@ struct MoeStep::Impl {
             return;
         }
         const perf::Scope cold_scope(bd(), perf::Part::cold);
-        const std::size_t valid = static_cast<std::size_t>(in.rows) * kDim;
+        const std::size_t valid = static_cast<std::size_t>(in.rows) * dim;
         if (convert) {
             convert_x(in);
         }
@@ -1408,7 +1420,7 @@ struct MoeStep::Impl {
     }
 
     void hot_phase(const dense::MoeDeviceInput& in) {
-        const int R = static_cast<int>(in.x_fp8.logical_shape()[-2]);
+        const int R = static_cast<int>(in.x.logical_shape()[-2]);
         if (placement.slots[in.layer] > 0) {
             if (R > decode_rows && (!pending || pending->layer != in.layer)) {
                 // Open's warm-up (docs/architecture.md § 6.3) runs the chunk shape with no route: one pick of weight
@@ -1416,7 +1428,7 @@ struct MoeStep::Impl {
                 const HotPick none{.row = 0, .expert = 0, .slot = 0, .weight = 0.0f};
                 hot->write_picks(in.layer, R, std::span(&none, 1), in.chunk);
             }
-            hot->enqueue(in.layer, the_cache().slots(in.layer), in.x_fp8, work->hot_sum(R, in.chunk), in.chunk);
+            hot->enqueue(in.layer, the_cache().slots(in.layer), in.x, work->hot_sum(R, in.chunk), in.chunk);
         } else if (any_slots) {
             // The Hot sum is shared by all layers: it still holds an earlier layer's sum.
             work->zero_hot(R, in.chunk);
@@ -1534,8 +1546,8 @@ struct MoeStep::Impl {
             const std::span<const float> src = region.zero
                                                    ? std::span<const float>{}
                                                    : std::span<const float>(y).subspan(
-                                                         static_cast<std::size_t>(first + region.first_row) * kDim,
-                                                         static_cast<std::size_t>(region.rows) * kDim);
+                                                         static_cast<std::size_t>(first + region.first_row) * dim,
+                                                         static_cast<std::size_t>(region.rows) * dim);
             work->write_cold(R, region.first_row, region.rows, src);
         }
     }
@@ -1846,6 +1858,7 @@ struct MoeStep::Impl {
 
 MoeStep::MoeStep(
     const ModelDir& model_dir,
+    const moe::MoeShape& shape,
     const host::HostForm& form,
     host::ThreadPool& pool,
     const placement::Config& config,
@@ -1857,7 +1870,8 @@ MoeStep::MoeStep(
     const HostCacheConfig& host_config,
     MoeOptions options) :
     impl_(std::make_unique<Impl>(
-        moe::make_backend(model_dir, form, pool, cache_config, reader, host_config),
+        moe::make_backend(model_dir, shape, form, pool, cache_config, reader, host_config),
+        shape,
         moe::make_policy(config, options),
         profile,
         trace,
@@ -1881,7 +1895,7 @@ void MoeStep::cold(const dense::MoeInput& in) { impl_->cold_phase(in); }
 void MoeStep::cold_sum(const dense::MoeInput& in) { impl_->cold_sum(in); }
 
 void MoeStep::combine(const dense::MoeDeviceInput& in, ttnn::Tensor& out) {
-    impl_->work->combine(static_cast<int>(in.x_fp8.logical_shape()[-2]), in.chunk, out);
+    impl_->work->combine(static_cast<int>(in.x.logical_shape()[-2]), in.chunk, out);
 }
 
 void MoeStep::end(const dense::Step& step) { impl_->end(step); }
@@ -1917,6 +1931,7 @@ namespace moe::detail {
 
 std::unique_ptr<MoeStep> Access::make(
     std::unique_ptr<Backend> backend,
+    const MoeShape& shape,
     std::unique_ptr<placement::Policy> policy,
     placement::UsageProfile& profile,
     placement::TraceRecorder* trace,
@@ -1924,7 +1939,7 @@ std::unique_ptr<MoeStep> Access::make(
     const placement::HostBudget& host_budget,
     double heat_scale) {
     return std::unique_ptr<MoeStep>(new MoeStep(std::make_unique<MoeStep::Impl>(
-        std::move(backend), std::move(policy), profile, trace, std::move(options), host_budget, heat_scale)));
+        std::move(backend), shape, std::move(policy), profile, trace, std::move(options), host_budget, heat_scale)));
 }
 
 void Access::prepare(MoeStep& step, int decode_rows, int chunk_tokens, int sweep_tokens) {

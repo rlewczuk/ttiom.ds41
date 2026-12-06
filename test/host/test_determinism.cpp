@@ -26,7 +26,7 @@ namespace th = ttiom::test::host;
 namespace {
 
 std::vector<float> run_ffn(ThreadPool& pool, int layer, const th::Batch& b, const std::vector<ColdPick>& picks) {
-    ColdExpertFfn ffn(th::SyntheticModel::get().source(), pool, 512);
+    ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, pool, 512);
     std::vector<float> y(static_cast<std::size_t>(b.n_rows) * th::hidden);
     ffn.run(layer, b.x, b.n_rows, picks, y);
     return y;
@@ -188,7 +188,7 @@ TEST_SUITE("determinism") {
         REQUIRE(experts_of(full).all());
         for (const auto& [name, b] : inputs) {
             CAPTURE(name);
-            ColdExpertFfn ffn(th::SyntheticModel::get().source(), pool, 512);
+            ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, pool, 512);
             std::vector<float> want(static_cast<std::size_t>(b.n_rows) * th::hidden);
             ffn.run(1, b.x, b.n_rows, b.picks, want);
             std::vector<float> y(want.size());
@@ -225,7 +225,7 @@ TEST_SUITE("determinism") {
         for (const auto& [name, b] : batches()) {
             CAPTURE(name);
             const auto want = run_ffn(pool, 2, b, b.picks);
-            ColdExpertFfn ffn(th::SyntheticModel::get().source(), pool, 512);
+            ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, pool, 512);
             std::vector<float> y(want.size(), -1.0F);
             ffn.start(2, b.x, b.n_rows, b.picks, y);
             CHECK_THROWS_AS(ffn.start(2, b.x, b.n_rows, b.picks, y), std::logic_error);
@@ -242,8 +242,8 @@ TEST_SUITE("determinism") {
         const auto& [name, b] = all.front();
         CAPTURE(name);
         const auto want = run_ffn(pool, 2, b, b.picks);
-        ColdExpertFfn a(th::SyntheticModel::get().source(), pool, 512);
-        ColdExpertFfn other(th::SyntheticModel::get().source(), pool, 512);
+        ColdExpertFfn a(th::SyntheticModel::get().source(), th::deepseek_shape, pool, 512);
+        ColdExpertFfn other(th::SyntheticModel::get().source(), th::deepseek_shape, pool, 512);
         std::vector<float> y(want.size(), -1.0F);
         std::vector<float> y_other(want.size(), -1.0F);
         other.start(2, b.x, b.n_rows, {}, y_other);  // no picks: no job, all three times equal

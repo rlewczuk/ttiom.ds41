@@ -57,7 +57,6 @@ private:
 // from slot select[g], which must be below `slots` (higher indices read outside the slot range): padding groups
 // repeat a real group's slot. The n' <= slots bound is kept as the grouping rule, not required by the op.
 inline constexpr int kMaxGroupRows = 128;
-inline constexpr int kMaxRowPicks = 6;  // per row in the prefill shape: the tables hold that many
 
 struct PrefillPass {
     int groups = 0;      // n', padding groups included
@@ -73,10 +72,11 @@ struct PrefillPass {
 
     int rows() const { return groups * group_rows; }
 };
-// Checks the picks first, and throws std::invalid_argument for a row with more than kMaxRowPicks picks.
-std::vector<PrefillPass> prefill_passes(int slots, int R, std::span<const HotPick> picks);
-// The most grouped rows prefill_passes() returns over all passes for R rows of at most kMaxRowPicks picks each: the
-// table capacity (n' doubles at most n groups of at most 128 rows: 2 * 128 * (slots + 6R / 128 + 1)).
-std::size_t max_prefill_rows(int slots, int R);
+// Checks the picks first, and throws std::invalid_argument for a row with more than k picks (MoeShape::k: the most
+// picks per row in the prefill shape, which the tables hold).
+std::vector<PrefillPass> prefill_passes(int slots, int R, int k, std::span<const HotPick> picks);
+// The most grouped rows prefill_passes() returns over all passes for R rows of at most k picks each: the table
+// capacity (n' doubles at most n groups of at most 128 rows: 2 * 128 * (slots + kR / 128 + 1)).
+std::size_t max_prefill_rows(int slots, int R, int k);
 
 }  // namespace ttiom::devexp

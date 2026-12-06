@@ -87,9 +87,9 @@ int resolve_stream_slots(std::optional<int> explicit_slots, int lanes, int worke
 LedgerInputs ledger_inputs(
     const DeviceParams&, std::uint64_t cap, CapSource, const ModelDir&, const host::HostForm&, const reader::Reader&);
 
-// Step host_form: host.form's form (host::make_host_form), with the MXFP4 CPU check; DeviceError "host_form…" when it
-// fails.
-std::unique_ptr<host::HostForm> open_host_form(const ModelDir&, host::FormKind);
+// Step host_form: host.form's form (host::make_host_form) at the Model's MoeShape, with the MXFP4 CPU check;
+// DeviceError "host_form…" when it fails.
+std::unique_ptr<host::HostForm> open_host_form(const ModelDir&, host::FormKind, const moe::MoeShape&);
 
 inline constexpr std::uint32_t kSlotFloorPerLayer = 2;  // docs/architecture.md § 8.2.1
 

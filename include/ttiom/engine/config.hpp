@@ -41,6 +41,7 @@ MemoryLimits read_memory_limits();  // getrlimit, /proc/meminfo; std::runtime_er
 
 struct HardwareRow;  // ttiom/engine/hardware_defaults.hpp
 class Model;         // ttiom/engine/model.hpp
+struct ModelConstants;
 
 struct CpuTopology {
     std::vector<std::vector<int>> cores;  // each core's logical CPUs ascending; cores by first CPU
@@ -141,11 +142,14 @@ bool prompt_cache_wanted(const Config&);
 // run at once; the rest keep idle chains (the Prompt Cache's device Tier).
 std::int32_t kv_sets(const Config&);
 
-inline constexpr int kSkipLayers = 40;  // moe.skip.layer_thresholds' layers: the model's Backbone layers
+// moe.skip.layer_thresholds: "" or "L:v,L:v" (L 0..layers − 1, each once; v in [0, 1]), in the written order.
+// ConfigError naming the key otherwise. layers 0 leaves L's upper bound unchecked (--set, before the Model is known).
+std::vector<std::pair<int, double>> parse_layer_thresholds(std::string_view, int layers);
 
-// moe.skip.layer_thresholds: "" or "L:v,L:v" (L 0..39, each once; v in [0, 1]), in the written order. ConfigError
-// naming the key otherwise.
-std::vector<std::pair<int, double>> parse_layer_thresholds(std::string_view);
+// The Model's moe.skip.* bounds (Config::finish): min_keep 1..k, substitute_top k + 1..experts, layer_thresholds' L
+// 0..layers − 1. ConfigError naming the key otherwise.
+void check_skip_bounds(
+    const ModelConstants&, std::int64_t min_keep, std::int64_t substitute_top, std::string_view layer_thresholds);
 
 // The moe.skip.* keys other than candidates that are not at their default while candidates is off: the
 // skip_inactive warning's (docs/engine.md). Empty when candidates is on.

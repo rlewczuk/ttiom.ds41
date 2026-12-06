@@ -196,9 +196,9 @@ public:
         host_write(b.pattern, b.pattern_host, pattern(in.step, in.layer, R, kDim));
     }
     void hot(const MoeDeviceInput& in) override {
-        log_.add("moe.hot", in.layer, rows_of(in.x_fp8));
-        Bufs& b = bufs.at(rows_of(in.x_fp8));
-        ttnn::add(b.hot_acc, in.x_fp8, std::nullopt, std::nullopt, b.hot_acc);
+        log_.add("moe.hot", in.layer, rows_of(in.x));
+        Bufs& b = bufs.at(rows_of(in.x));
+        ttnn::add(b.hot_acc, in.x, std::nullopt, std::nullopt, b.hot_acc);
     }
     void combine(const MoeDeviceInput& in, ttnn::Tensor& out) override {
         log_.add("moe.combine", in.layer, rows_of(out));

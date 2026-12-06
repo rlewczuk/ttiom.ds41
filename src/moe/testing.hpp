@@ -23,6 +23,7 @@ namespace detail {
 struct Access {
     static std::unique_ptr<MoeStep> make(
         std::unique_ptr<Backend>,
+        const MoeShape&,
         std::unique_ptr<placement::Policy>,
         placement::UsageProfile&,
         placement::TraceRecorder*,
@@ -39,9 +40,11 @@ struct Access {
 }  // namespace detail
 
 namespace testing {
-// A MoeStep over a Backend and Policy of the test's; the Host Cache's heat at StrataConfig's default scale.
+// A MoeStep over a Backend and Policy of the test's at the MoeShape (whose layers and experts the Backend's dims() must
+// have); the Host Cache's heat at StrataConfig's default scale.
 inline std::unique_ptr<MoeStep> make(
     std::unique_ptr<Backend> backend,
+    const MoeShape& shape,
     std::unique_ptr<placement::Policy> policy,
     placement::UsageProfile& profile,
     placement::TraceRecorder* trace,
@@ -49,6 +52,7 @@ inline std::unique_ptr<MoeStep> make(
     const placement::HostBudget& host_budget = {}) {
     return detail::Access::make(
         std::move(backend),
+        shape,
         std::move(policy),
         profile,
         trace,

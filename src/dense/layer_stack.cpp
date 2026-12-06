@@ -505,7 +505,7 @@ void Runtime::ffn_post(Shape& s, int layer) {
     Buffers& b = s.buffers;
     {
         ZoneScopedN("ttiom.stage.moe_combine");
-        moe.combine(MoeDeviceInput{.layer = layer, .x_fp8 = b.x_fp8, .chunk = chunk}, b.moe_out);
+        moe.combine(MoeDeviceInput{.layer = layer, .x = b.x_fp8, .chunk = chunk}, b.moe_out);
     }
     s.env.point("routed.out", layer, b.moe_out);
     if (runs(layer)) {
@@ -575,7 +575,7 @@ void Runtime::segment_b(Shape& s, int layer) {
     }
     {
         ZoneScopedN("ttiom.stage.moe_hot");
-        moe.hot(MoeDeviceInput{.layer = layer, .x_fp8 = s.buffers.x_fp8, .chunk = chunk});
+        moe.hot(MoeDeviceInput{.layer = layer, .x = s.buffers.x_fp8, .chunk = chunk});
     }
 }
 

@@ -8,6 +8,7 @@
 
 #include "ttiom/host/host_form.hpp"  // ColdPick
 #include "ttiom/host/thread_pool.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 
 namespace ttiom::host {
 
@@ -24,26 +25,25 @@ struct ExpertSource;  // src/host/expert_weights.hpp, for tests
 // threshold.
 class ColdExpertFfn {
 public:
-    // max_rows: the most rows one run() takes; at most max_rows × expert_used_count
-    // picks. Scratch is allocated here, never in run(). Throws std::runtime_error if
-    // the CPU lacks a required instruction set (AVX2, FMA, F16C, AVX-512
-    // F/BW/DQ/VL/VNNI), and std::invalid_argument for a tensor without data, of another
-    // type or shape, a missing deepseek41.swiglu_clamp_exp, max_rows < 1, max_rows ≥ the
-    // tiled threshold (kernels.hpp tiled_min_rows), or max_rows × expert_used_count over
-    // INT_MAX.
-    ColdExpertFfn(const detail::ExpertSource& source, ThreadPool& pool, int max_rows);
+    // shape: dim and inter (multiples of 256); k and the clamp come from the deepseek41.* keys. max_rows: the most rows
+    // one run() takes; at most max_rows × expert_used_count picks. Scratch is allocated here, never in run(). Throws
+    // std::runtime_error if the CPU lacks a required instruction set (AVX2, FMA, F16C, AVX-512 F/BW/DQ/VL/VNNI), and
+    // std::invalid_argument for dims that are not multiples of 256, a tensor without data, of another type or shape, a
+    // missing deepseek41.swiglu_clamp_exp, max_rows < 1, max_rows ≥ the tiled threshold (kernels.hpp tiled_min_rows),
+    // or max_rows × expert_used_count over INT_MAX.
+    ColdExpertFfn(const detail::ExpertSource& source, const moe::MoeShape& shape, ThreadPool& pool, int max_rows);
     ~ColdExpertFfn();  // waits for a run in flight
     ColdExpertFfn(const ColdExpertFfn&) = delete;
     ColdExpertFfn& operator=(const ColdExpertFfn&) = delete;
 
-    // x: n_rows × 5120 fp32, row-major: the layer's MoE input.
+    // x: n_rows × dim fp32, row-major: the layer's MoE input.
     // picks: this layer's Cold Experts, in any order; each (row, expert) pair at most once, and
     // every pick of a row in the same group.
-    // y: n_rows × 5120 fp32, overwritten; rows without picks are 0.
+    // y: n_rows × dim fp32, overwritten; rows without picks are 0.
     // Throws std::invalid_argument, before writing y, on a layer out of range,
     // n_rows outside [0, max_rows], too many picks, a row or expert out of range, a
     // duplicate (row, expert) pair, a negative group, a row with picks of two groups, or
-    // x or y shorter than n_rows × 5120. Allocates nothing.
+    // x or y shorter than n_rows × dim. Allocates nothing.
     void run(int layer, std::span<const float> x, int n_rows, std::span<const ColdPick> picks, std::span<float> y);
     // run() in two halves, as one pool job: start validates and sorts the picks on the caller (throwing as run()
     // does, before y is written) and returns; wait returns once y is complete (at once without a run of this FFN in

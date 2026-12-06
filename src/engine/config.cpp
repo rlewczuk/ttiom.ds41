@@ -52,6 +52,7 @@ enum class Kind : std::uint8_t {
 };
 
 constexpr std::int64_t int32_max = std::numeric_limits<std::int32_t>::max();
+constexpr std::int64_t int32_min = std::numeric_limits<std::int32_t>::min();
 
 }  // namespace
 
@@ -112,16 +113,16 @@ const std::vector<KeyDef>& engine_keys() {
         {"memory.lock_host_variants", Kind::boolean, true},
         {"memory.cap_mib", Kind::budget, "auto", 1, int32_max, {}, false, mib_bytes_rule},
         {"moe.host_fill", Kind::boolean, true},
-        // The opt-in skip rule (005-SSD-STREAMING/OFFLINE-SKIP); min_keep's bound is k = 6, substitute_top's the
-        // 384 experts.
+        // The opt-in skip rule (005-SSD-STREAMING/OFFLINE-SKIP); the bounds from the Model are checked at finish
+        // (check_skip_bounds).
         {"moe.skip.candidates", Kind::enumeration, "off", 0, 0, {"off", "offline", "cold"}},
         {"moe.skip.threshold", Kind::number, 0.0},
         {"moe.skip.layer_thresholds", Kind::layer_values, ""},
         {"moe.skip.mass_budget", Kind::number, 0.0},
-        {"moe.skip.min_keep", Kind::integer, 2, 1, 6},
+        {"moe.skip.min_keep", Kind::integer, 2, int32_min},
         {"moe.skip.renormalize", Kind::boolean, false},
         {"moe.skip.substitute", Kind::boolean, false},
-        {"moe.skip.substitute_top", Kind::integer, 12, 7, 384},
+        {"moe.skip.substitute_top", Kind::integer, 12, int32_min},
         {"cache.budget_mib", Kind::budget, "auto"},
         {"cache.reserve_mib", Kind::integer, 600},
         {"cache.verify_checksums", Kind::boolean, false},
@@ -336,7 +337,7 @@ std::string check_value(const KeyDef& def, json& raw) {
                 return "must be a string \"L:v,L:v\"";
             }
             try {
-                (void)parse_layer_thresholds(raw.get<std::string>());
+                (void)parse_layer_thresholds(raw.get<std::string>(), 0);  // L's bound: at finish
             } catch (const ConfigError& e) {
                 return std::string(e.what()).substr(e.key().size() + 2);
             }
@@ -447,7 +448,7 @@ std::string check_value(const KeyDef& def, json& raw) {
 ConfigError::ConfigError(std::string key, const std::string& reason) :
     std::runtime_error(key + ": " + reason), key_(std::move(key)) {}
 
-std::vector<std::pair<int, double>> parse_layer_thresholds(std::string_view text) {
+std::vector<std::pair<int, double>> parse_layer_thresholds(std::string_view text, int layers) {
     static constexpr const char* key = "moe.skip.layer_thresholds";
     std::vector<std::pair<int, double>> out;
     if (text.empty()) {
@@ -461,7 +462,12 @@ std::vector<std::pair<int, double>> parse_layer_thresholds(std::string_view text
         const std::size_t colon = item.find(':');
         const auto bad = [&](const std::string& why) {
             return ConfigError(
-                key, std::format("item \"{}\": {} (\"L:v,L:v\", L 0..{}, v 0..1)", item, why, kSkipLayers - 1));
+                key,
+                std::format(
+                    "item \"{}\": {} (\"L:v,L:v\", L {}, v 0..1)",
+                    item,
+                    why,
+                    layers > 0 ? std::format("0..{}", layers - 1) : std::string("≥ 0")));
         };
         if (colon == std::string::npos) {
             throw bad("no ':'");
@@ -486,7 +492,7 @@ std::vector<std::pair<int, double>> parse_layer_thresholds(std::string_view text
         } catch (const std::exception&) {
             throw bad("the value is not a number");
         }
-        if (l < 0 || l >= kSkipLayers) {
+        if (l < 0 || (layers > 0 && l >= layers)) {
             throw bad("the layer is out of range");
         }
         if (!(v >= 0.0 && v <= 1.0)) {
@@ -501,6 +507,17 @@ std::vector<std::pair<int, double>> parse_layer_thresholds(std::string_view text
         }
         at = comma + 1;
     }
+}
+
+void check_skip_bounds(
+    const ModelConstants& m, std::int64_t min_keep, std::int64_t substitute_top, std::string_view layer_thresholds) {
+    if (min_keep < 1 || min_keep > m.k) {
+        throw ConfigError("moe.skip.min_keep", std::format("out of range 1..{}", m.k));
+    }
+    if (substitute_top < m.k + 1 || substitute_top > m.experts) {
+        throw ConfigError("moe.skip.substitute_top", std::format("out of range {}..{}", m.k + 1, m.experts));
+    }
+    (void)parse_layer_thresholds(layer_thresholds, m.layers);
 }
 
 std::vector<std::string> inactive_skip_keys(const Config& c) {
@@ -870,6 +887,11 @@ void Config::finish() {
     }
     apply_hardware_row();
     check_model_keys();
+    check_skip_bounds(
+        model_->constants(),
+        entries_.at("moe.skip.min_keep").value.get<std::int64_t>(),
+        entries_.at("moe.skip.substitute_top").value.get<std::int64_t>(),
+        entries_.at("moe.skip.layer_thresholds").value.get<std::string>());
     if (entries_.at("reproducible").value.get<bool>()) {
         Entry& e = entries_.at("placement.profile.shipped_only");
         e.value = true;
