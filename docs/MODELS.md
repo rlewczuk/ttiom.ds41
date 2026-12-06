@@ -586,23 +586,58 @@ Docs later: `docs/EXPERT-PLACEMENT.md` (Qwen's tiers and defaults), `docs/archit
 - **Directories:** `src/engram/`, `include/ttiom/engram/` (shared); `src/models/<model>/engram/` (policy and row format), `src/models/<model>/dense/` (the device term).
 
 ```cpp
-namespace ttiom::engram {
-class HashPolicy {  // a Model's n-gram hashing; const, thread-safe
+namespace ttiom::engram {  // include/ttiom/engram/policy.hpp
+class RowFormat {  // a Model's stored Engram row; const, thread-safe
+public:
+    virtual ~RowFormat() = default;
+    virtual std::string_view name() const = 0;  // the Engram File's row format name: DeepSeek "e4m3"
+    virtual int values() const = 0;             // bf16 values per row: DeepSeek 256
+    virtual std::size_t bytes() const = 0;      // stored bytes per row: DeepSeek 264
+    // One stored row (bytes()) → values() bf16; spans of other sizes throw std::invalid_argument.
+    virtual void dequantize(std::span<const std::byte> row, std::span<bfloat16> out) const = 0;
+};
+class HashPolicy {  // a Model's n-gram hashing; const, thread-safe, allocates nothing after construction
 public:
     virtual ~HashPolicy() = default;
     virtual int history() const = 0;  // ids a Session keeps: DeepSeek 3, Qwen 2; checked against ModelConstants::restore_ids
-    virtual int columns() const = 0;  // rows per token and Engram layer: DeepSeek 24, Qwen 16
-    // The row indices of `id` at `layer` (0 .. engram layers − 1) after `previous` (oldest first, history() ids).
+    virtual int layers() const = 0;   // Engram layers (tables), in EngramFile::layers()' order: DeepSeek 2, Qwen 1
+    virtual int columns() const = 0;  // row ids per token and Engram layer: DeepSeek 24, Qwen 16
+    virtual std::int32_t vocab() const = 0;  // ids 0 .. vocab − 1 hash: DeepSeek the token map's size
+    // The row ids of `id` at Engram layer `layer` (0 .. layers() − 1) after `previous`: the Session's last ids,
+    // oldest first, at most history() of them (fewer near the sequence start; the policy pads).
     virtual void rows(int layer, std::span<const std::int32_t> previous, std::int32_t id,
-                      std::span<std::uint64_t> out) const = 0;
-    virtual const RowFormat& row_format() const = 0;  // values per row, bytes per row, dequantize to bf16
+                      std::span<std::uint32_t> out) const = 0;
+    virtual const RowFormat& row_format() const = 0;
 };
+// E4M3fn values then one E8M0 scale per 32 → bf16 (value × scale in fp32, RNE; NaN codes and scale give NaN);
+// out.size() a multiple of 32, row.size() = out.size() · 33 / 32. Any Model's E4M3 rows decode through it.
+void dequantize_e4m3(std::span<const std::byte> row, std::span<bfloat16> out);
+// Shared, borrowing the policy: Hasher(policy), SessionHashers(policy), Lookup(file, policy, config),
+// RowReader(file, policy.row_format(), config), EngramStage(file, policy, config); EngramStage(source, width) for a
+// plain RowSource of width values per token and layer.
 }  // namespace ttiom::engram
+
+namespace ttiom::engine {  // include/ttiom/engine/model.hpp, defined in src/models/registry.cpp
+// DeviceBackend::open: policy ? policy->history() : 0 against constants().restore_ids; std::invalid_argument naming
+// the Model and both values. A nullptr policy (no Engram) builds no EngramStage.
+void check_engram_policy(const Model&, const engram::HashPolicy*);
+}
+
+namespace ttiom::models::deepseek::engram {  // src/models/deepseek/engram/
+struct HashTables;  // both tables' primes, offsets, multipliers, the token map, the pad id; from the Engram File or ISTA
+class HashPolicy final : public ttiom::engram::HashPolicy {
+public:
+    // Version 1 with 264-B rows, else std::runtime_error naming the file, its version and deepseek.
+    static std::unique_ptr<HashPolicy> open(const EngramFile&);
+    const HashTables& tables() const;
+};
+class RowFormat final : public ttiom::engram::RowFormat {};  // "e4m3", 256 values in 264 B
+}
 ```
 
 Settled:
 
-1. **Shared vs per-Model:** as above. `kTables`, `kColumns`, `kRowValues`, the 264-B row and the multipliers' array size become `HashPolicy`/`RowFormat` values; the Engram File's version gives the row format (§ 6.4).
+1. **Shared vs per-Model:** as above. The shared machinery holds no Model constant: the tables, columns, row values and bytes are `HashPolicy::layers()`, `columns()`, `RowFormat::values()`, `bytes()` (DeepSeek 2, 24, 256, 264), the staging width `columns() · values()` (DeepSeek 6,144), and the n-gram multipliers are DeepSeek's `HashTables`'. The `Hasher` keeps a Session's last `history()` raw ids and calls `rows` per token and layer; DeepSeek's `rows` maps them through its token map. The Engram File's `ttiom-engram.version_major` (`EngramFile::version()`) gives the row format and hash family (§ 6.4); each Model's policy names the versions it reads (DeepSeek: 1).
 2. **Qwen's hashing:** raw token ids (no token map); heads 0–7 bigram, 8–15 trigram: `(t0·m0 ⊕ t1·m1 [⊕ t2·m2]) mod prime_h + offset_h` with the checkpoint's multipliers, primes and offsets. Before the sequence start the context is 248044; an EOS (248044) among a token's predecessors replaces it and every older one by 248044, and a token's own EOS does not cut its context. The references disagreed on that last point (`research/deepseek-qwen-overlap.md` § 3); HF's `Qwen4MoeTextNGramEmbedding._shift_right_ignore_eos` decides, and agrees with tt-llama.cpp and Strata. The Engram runs before layer index 1's attention read (HF: `layer_idx + 1 in ple_layer_ids`, `ple_layer_ids` [2] being 1-based).
 3. **Qwen's device term and its state:** a stage of Qwen's recipe: key and value projections, a gate per stream (signed square root, sigmoid), then `res += gated + silu(conv(zc_norm(gated)))`, the conv depthwise over 8,192 channels with kernel 4 and dilation 3 over the last 9 positions. That 9 × 8,192 history is per-Session state in Qwen's `SessionState` and its Restore Point (§ 6.6); the 2-id hash history is the Session's hasher, re-seeded by `restore`'s `tail`.
 4. **DeepSeek** keeps its hashing, row format and device add (the `wkv` gate with FP8 rounding), moved into its directories; its Engram File stays version 1.

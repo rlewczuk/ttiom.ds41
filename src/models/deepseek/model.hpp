@@ -31,6 +31,7 @@ public:
     std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir) const override;
     std::vector<std::int32_t> end_ids(const engine::Codec& codec) const override;
     const engine::FakeCodec& fake_codec() const override { return fake_; }
+    std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir) const override;
     const KvSources& kv_sources() const { return kv_sources_; }  // for its kv_policy and its recipe's check
 
 private:

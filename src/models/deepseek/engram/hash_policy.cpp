@@ -8,10 +8,14 @@
 #include <string>
 #include <vector>
 
-#include "ttiom/engram/lookup.hpp"
+#include "models/deepseek/engram/hash_policy.hpp"
+
+#include <string_view>
+#include <utility>
+
 #include "ttiom/loader/io.hpp"
 
-namespace ttiom::engram {
+namespace ttiom::models::deepseek::engram {
 
 namespace {
 
@@ -50,7 +54,7 @@ void check(const HashTables& h, const std::filesystem::path& path) {
 
 HashTables HashTables::from(const EngramFile& file) {
     HashTables h;
-    for (int t = 0; t < kTables; ++t) {
+    for (int t = 0; t < kLayers; ++t) {
         auto& table = h.tables[t];
         table.layer = file.layers()[t];
         table.rows = file.rows(table.layer);
@@ -68,8 +72,8 @@ HashTables HashTables::from(const gguf::Reader& reader) {
     const auto& path = reader.path();
     const auto layer_ids = reader.get_array<std::int32_t>("deepseek41.engram.layer_ids");
     const auto num_embeddings = reader.get_array<std::int32_t>("deepseek41.engram.num_embeddings");
-    if (layer_ids.size() != kTables || num_embeddings.size() != kTables) {
-        fail(path, "deepseek41.engram.layer_ids and num_embeddings must hold " + std::to_string(kTables) + " values");
+    if (layer_ids.size() != kLayers || num_embeddings.size() != kLayers) {
+        fail(path, "deepseek41.engram.layer_ids and num_embeddings must hold " + std::to_string(kLayers) + " values");
     }
     const io::DirectReader io(path, false);
     // The tensor `name` of `type` and ne, read whole.
@@ -89,13 +93,13 @@ HashTables HashTables::from(const gguf::Reader& reader) {
     const std::uint64_t vocab = map_info != nullptr && map_info->ne.size() == 1 ? map_info->ne[0] : 0;
     const auto token_map = tensor.operator()<std::int32_t>("engram_token_map.weight", gguf::Type::I32, {vocab});
     // (2, N) in numpy order: layer index major.
-    const auto primes = tensor.operator()<std::int64_t>("engram_primes.weight", gguf::Type::I64, {kColumns, kTables});
-    const auto offsets = tensor.operator()<std::int64_t>("engram_offsets.weight", gguf::Type::I64, {kColumns, kTables});
+    const auto primes = tensor.operator()<std::int64_t>("engram_primes.weight", gguf::Type::I64, {kColumns, kLayers});
+    const auto offsets = tensor.operator()<std::int64_t>("engram_offsets.weight", gguf::Type::I64, {kColumns, kLayers});
     const auto multipliers =
-        tensor.operator()<std::int64_t>("engram_multipliers.weight", gguf::Type::I64, {4, kTables});
+        tensor.operator()<std::int64_t>("engram_multipliers.weight", gguf::Type::I64, {kMultipliers, kLayers});
 
     HashTables h;
-    for (int t = 0; t < kTables; ++t) {
+    for (int t = 0; t < kLayers; ++t) {
         auto& table = h.tables[t];
         table.layer = layer_ids[t];
         if (num_embeddings[t] < 1) {
@@ -105,7 +109,7 @@ HashTables HashTables::from(const gguf::Reader& reader) {
         const auto at = std::ptrdiff_t{t} * kColumns;
         std::copy_n(primes.begin() + at, kColumns, table.primes.begin());
         std::copy_n(offsets.begin() + at, kColumns, table.offsets.begin());
-        std::copy_n(multipliers.begin() + (std::ptrdiff_t{t} * 4), 4, table.multipliers.begin());
+        std::copy_n(multipliers.begin() + (std::ptrdiff_t{t} * kMultipliers), kMultipliers, table.multipliers.begin());
     }
     h.token_map = token_map;
     const auto pad_token = reader.get<std::uint32_t>("deepseek41.engram_pad_token_id");
@@ -117,4 +121,49 @@ HashTables HashTables::from(const gguf::Reader& reader) {
     return h;
 }
 
-}  // namespace ttiom::engram
+HashPolicy::HashPolicy(HashTables tables) : tables_(std::move(tables)) {}
+
+std::unique_ptr<HashPolicy> HashPolicy::open(const EngramFile& file) {
+    const auto version = file.version();
+    if (version != 1) {
+        fail(file.path(), "Engram File version " + std::to_string(version) + "; deepseek reads version 1");
+    }
+    const auto row_bytes = file.metadata().get<std::uint32_t>("ttiom-engram.row_bytes");
+    if (row_bytes != kRowBytes) {
+        fail(
+            file.path(),
+            "Engram File version " + std::to_string(version) + " has rows of " + std::to_string(row_bytes) +
+                " B; deepseek reads rows of " + std::to_string(kRowBytes) + " B");
+    }
+    return std::make_unique<HashPolicy>(HashTables::from(file));
+}
+
+void HashPolicy::rows(
+    int layer, std::span<const std::int32_t> previous, std::int32_t id, std::span<std::uint32_t> out) const {
+    constexpr int kNgram = kHistory + 1;  // the token and its lookbacks
+    constexpr int kHeads = kColumns / kHistory;
+    const auto& map = tables_.token_map;
+    const auto pad = static_cast<std::uint64_t>(tables_.pad_id);
+    // grams[j]: the compressed id j tokens back; past the sequence start it and every longer one take the pad id
+    // (engram.py 175-178).
+    std::uint64_t grams[kNgram];
+    const auto known = static_cast<int>(previous.size());
+    grams[0] = static_cast<std::uint64_t>(map[static_cast<std::size_t>(id)]);
+    for (int j = 1; j < kNgram; ++j) {
+        grams[j] = j <= known ? static_cast<std::uint64_t>(map[static_cast<std::size_t>(previous[known - j])]) : pad;
+    }
+    const auto& t = tables_.tables[static_cast<std::size_t>(layer)];
+    std::uint32_t* o = out.data();
+    // Unsigned wraparound equals engram.py's int64 products: its multipliers keep them below 2^63.
+    std::uint64_t h = grams[0] * static_cast<std::uint64_t>(t.multipliers[0]);
+    for (int j = 1; j < kNgram; ++j) {
+        h ^= grams[j] * static_cast<std::uint64_t>(t.multipliers[j]);
+        for (int head = 0; head < kHeads; ++head) {
+            const int c = (j - 1) * kHeads + head;
+            *o++ = static_cast<std::uint32_t>(
+                h % static_cast<std::uint64_t>(t.primes[c]) + static_cast<std::uint64_t>(t.offsets[c]));
+        }
+    }
+}
+
+}  // namespace ttiom::models::deepseek::engram

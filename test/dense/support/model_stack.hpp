@@ -32,6 +32,7 @@ struct ModelStack {
         bool zero_engram = false);
 
     std::unique_ptr<ZeroMoeHook> moe;
+    std::unique_ptr<ttiom::engram::HashPolicy> engram_policy;  // before engram, which borrows it
     std::optional<ttiom::engram::EngramStage> engram;
     ZeroEngramHook zero_engram;
     std::unique_ptr<ttiom::dense::LayerStack> stack;

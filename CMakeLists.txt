@@ -108,9 +108,9 @@ add_library(libttiom STATIC
         src/dense/stages/head.cpp
         include/ttiom/engram/engram.hpp
         include/ttiom/engram/lookup.hpp
+        include/ttiom/engram/policy.hpp
         include/ttiom/perf/breakdown.hpp
         src/engram/dequant.cpp
-        src/engram/hash_tables.cpp
         src/engram/hasher.cpp
         src/engram/lookup.cpp
         src/engram/row_reader.cpp

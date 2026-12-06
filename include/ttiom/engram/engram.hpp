@@ -20,7 +20,7 @@ class RowSource {  // dequantized Engram rows of one step
 public:
     virtual ~RowSource() = default;
     virtual void begin(const ttiom::dense::Step&) = 0;  // a new step: start producing both layers' rows
-    // [step.tokens.size(), 6144], token order, valid until the next begin
+    // [step.tokens.size(), the stage's width], token order, valid until the next begin
     virtual std::span<const bfloat16> wait(int layer) = 0;
 };
 
@@ -33,9 +33,12 @@ struct Access;  // src/engram/testing.hpp
 // per (row, stream), streams += gate · value.
 class EngramStage final : public ttiom::dense::EngramHook {
 public:
-    explicit EngramStage(RowSource&);  // not owned; outlives the stage
-    // Over its own Lookup of the file (borrowed: it must outlive the stage); ENGINE's constructor.
-    EngramStage(const EngramFile&, const Config&);
+    // `width`: the values per token and layer of the source's rows (the staging width). The source is not owned
+    // and outlives the stage.
+    EngramStage(RowSource&, int width);
+    // Over its own Lookup of the file and policy (borrowed: both must outlive the stage), at the width
+    // columns() · row_format().values(); ENGINE's constructor.
+    EngramStage(const EngramFile&, const HashPolicy&, const Config&);
     ~EngramStage() override;
     EngramStage(const EngramStage&) = delete;
     EngramStage& operator=(const EngramStage&) = delete;

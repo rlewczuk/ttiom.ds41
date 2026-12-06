@@ -2,8 +2,9 @@
 
 // engram_model (PATH spec § engram_model): the whole Engram path on the Model Directory's Engram File. Lookup's rows
 // bit-exact with golden engram.rows; then one 40-layer stack at Config{} whose Engram hook is
-// EngramStage(model_dir.engram(), Config{}): ADD's Device add bounds at blocks 1 and 14 under PerLayer, and DENSE's
-// chained KL and top-1 bounds under Forced with RefMoeHook. Expected values: the golden sets and REF's reports.
+// EngramStage(model_dir.engram(), DeepSeek's policy, Config{}): ADD's Device add bounds at blocks 1 and 14 under
+// PerLayer, and DENSE's chained KL and top-1 bounds under Forced with RefMoeHook. Expected values: the golden sets and
+// REF's reports.
 
 #include <doctest/doctest.h>
 
@@ -26,6 +27,7 @@
 #include "dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"
+#include "models/deepseek/engram/hash_policy.hpp"
 #include "padding_hooks.hpp"
 #include "ref_hooks.hpp"
 #include "selection.hpp"
@@ -42,8 +44,11 @@ using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
 using ttiom::test::engram::StampMoeHook;
+namespace ds = ttiom::models::deepseek::engram;
 
 namespace {
+
+constexpr int kTokenValues = ds::kColumns * ds::kRowValues;  // 6144 per token and layer
 
 // $TTIOM_MODEL_DIR, opened once, or exit 77 (ctest's skip) while it holds no manifest.json.
 const ttiom::ModelDir& model_dir() {
@@ -63,7 +68,8 @@ struct Rig {
     Rig() :
         s2(dense::Golden::open("s2")),
         c1(dense::Golden::open("c1")),
-        stage(model_dir().engram(), engram::Config{}),
+        policy(ds::HashPolicy::open(model_dir().engram())),
+        stage(model_dir().engram(), *policy, engram::Config{}),
         stack(ttiom::dense::testing::open(
             dense::device(), model_dir(), ttiom::dense::Config{}, stamp, &stage, ttiom::dense::testing::OpenOptions{})),
         blocks{
@@ -85,6 +91,7 @@ struct Rig {
     dense::PaddingEngramHook spare_engram{log, ref_engram};  // never in the stack: Blocks needs one
     dense::Golden s2, c1;
     std::vector<int> layers = dense::stack_layers();
+    std::unique_ptr<ds::HashPolicy> policy;  // before stage, which borrows it
     engram::EngramStage stage;
     std::unique_ptr<ttiom::dense::LayerStack> stack;
     dense::Blocks blocks;
@@ -127,7 +134,8 @@ TEST_SUITE("engram_model") {
     // sequence: Prefill chunks of 2,048, then one Decode step per decode position (both reader pools).
     TEST_CASE("ENGRAM model: rows") {
         const dense::Timed t("ENGRAM model: rows");
-        engram::Lookup lookup(model_dir().engram(), engram::Config{});
+        const auto policy = ds::HashPolicy::open(model_dir().engram());
+        engram::Lookup lookup(model_dir().engram(), *policy, engram::Config{});
         std::vector<std::string> sets;
         for (const auto& entry : std::filesystem::directory_iterator(dense::refdata_dir() / "model" / "real")) {
             if (entry.is_directory() && std::filesystem::exists(entry.path() / "manifest.json")) {
@@ -179,8 +187,8 @@ TEST_SUITE("engram_model") {
                         }
                         if (++mismatches <= 10) {
                             std::clog << "ENGRAM model rows: " << name << " L" << layer << " position "
-                                      << step.start_pos + static_cast<std::int64_t>(i / engram::kTokenValues)
-                                      << " column " << i % engram::kTokenValues << ": got " << std::hex
+                                      << step.start_pos + static_cast<std::int64_t>(i / kTokenValues) << " column "
+                                      << i % kTokenValues << ": got " << std::hex
                                       << std::bit_cast<std::uint16_t>(got[i]) << ", golden " << golden_bits(want[i])
                                       << std::dec << "\n";
                         }

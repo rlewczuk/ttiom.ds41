@@ -147,6 +147,10 @@ TEST_SUITE("host") {
         CHECK(metadata.data_offset() == engram()["data_offset"].get<std::uint64_t>());
     }
 
+    TEST_CASE("engram: version is ttiom-engram.version_major, 1 on the synthetic file") {
+        CHECK(open_synthetic().version() == 1);
+    }
+
     TEST_CASE("engram: row_offset of the first and last rows follows docs/formats.md and holds the oracle's row") {
         const EngramFile file = open_synthetic();
         const auto bytes = read_file(file.path());

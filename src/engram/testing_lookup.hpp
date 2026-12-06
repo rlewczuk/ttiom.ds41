@@ -17,15 +17,16 @@ namespace ttiom::engram {
 
 namespace detail {
 struct LookupAccess {
-    static std::array<std::chrono::steady_clock::time_point, kTables> issued(const Lookup&);
+    static std::array<std::chrono::steady_clock::time_point, RowReader::kSlots> issued(const Lookup&);
     static std::vector<cpu_set_t> reader_masks(const Lookup&);
     static Path last_path(const Lookup&);
 };
 }  // namespace detail
 
 namespace testing {
-// The steady_clock time the last begin queued the reads of layer index 0 (layer 1) and 1 (layer 14).
-inline std::array<std::chrono::steady_clock::time_point, kTables> issued(const Lookup& l) {
+// The steady_clock time the last begin queued the reads of each Engram layer index (reader slot); DeepSeek: index 0
+// layer 1, index 1 layer 14.
+inline std::array<std::chrono::steady_clock::time_point, RowReader::kSlots> issued(const Lookup& l) {
     return detail::LookupAccess::issued(l);
 }
 // sched_getaffinity of each reader thread after pinning: the decode readers, then the batch readers.

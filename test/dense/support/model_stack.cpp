@@ -11,6 +11,7 @@
 
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
+#include "ttiom/engine/model.hpp"
 
 namespace ttiom::test::dense {
 
@@ -41,13 +42,18 @@ std::string machine_state() {
 
 namespace {
 
-// The real Engram stage, opened into `engram`, or the zero hook.
+// The real Engram stage over DeepSeek's policy, opened into `engram` (the policy into `policy`), or the zero hook.
 ttiom::dense::EngramHook* engram_hook(
-    const ttiom::ModelDir& dir, bool zero, std::optional<ttiom::engram::EngramStage>& engram, ZeroEngramHook& zeros) {
+    const ttiom::ModelDir& dir,
+    bool zero,
+    std::unique_ptr<ttiom::engram::HashPolicy>& policy,
+    std::optional<ttiom::engram::EngramStage>& engram,
+    ZeroEngramHook& zeros) {
     if (zero) {
         return &zeros;
     }
-    return &engram.emplace(dir.engram(), ttiom::engram::Config{});
+    policy = ttiom::engine::model_by_id("deepseek").engram_policy(dir);
+    return &engram.emplace(dir.engram(), *policy, ttiom::engram::Config{});
 }
 
 }  // namespace
@@ -55,6 +61,7 @@ ttiom::dense::EngramHook* engram_hook(
 ModelStack::ModelStack(
     const ttiom::ModelDir& dir, std::unique_ptr<ZeroMoeHook> moe_, const ttiom::dense::Config& config, bool zero) :
     moe(std::move(moe_)),
-    stack(ttiom::dense::LayerStack::open(device(), dir, config, *moe, engram_hook(dir, zero, engram, zero_engram))) {}
+    stack(ttiom::dense::LayerStack::open(
+        device(), dir, config, *moe, engram_hook(dir, zero, engram_policy, engram, zero_engram))) {}
 
 }  // namespace ttiom::test::dense

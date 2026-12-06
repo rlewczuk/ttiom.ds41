@@ -755,6 +755,7 @@ The records hold exactly ISTA's expert bytes, 149,060,321,280 B (`research/consu
 
 - The model keys have the values and types of ISTA shard 1's `deepseek41.engram.layer_ids`, `deepseek41.engram.num_embeddings` and `deepseek41.engram_*` keys, and of the checkpoint's `inference/config.json`. CONVERT compares them one to one.
 - `row_bytes`, `rows_per_block` and `block_bytes` restate the row layout below. A v1 reader checks them and rejects other values.
+- `version_major` fixes the row format and the hash family. Version 1 is DeepSeek's policy and format: 2 tables of 24 columns (3 n-gram sizes × 8 heads), 4 multipliers per table, the token map and its compressed pad id, and `e4m3` rows of 256 values in 264 B. The engine reads the version through `EngramFile::version()`, and a Model's `engram::HashPolicy` names the versions it reads (DeepSeek's `HashPolicy::open`: version 1 with 264-B rows, else an error naming the file, its version and `deepseek`; `docs/MODELS.md` § 6.12).
 - `pad_token_id` is the raw id, as in ISTA's `deepseek41.engram_pad_token_id` and `config.json`'s `engram_pad_id`. The hash pads with its compressed id, `token_map[pad_token_id]` (`inference/engram.py` L147), and LOADER's `EngramFile::pad_id()` returns that compressed id.
 
 **Decision:** store the raw pad id. *Why:* the key then has the same value and meaning as ISTA's and the config's, and the compressed id follows from the token map in the same file. *Rejected:* storing the compressed id, which would give the key a meaning that differs from ISTA's key of the same name.

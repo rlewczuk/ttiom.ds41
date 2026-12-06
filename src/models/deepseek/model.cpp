@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "dense/kv_io.hpp"
+#include "models/deepseek/engram/hash_policy.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/tokenizer.hpp"
 
@@ -101,6 +102,10 @@ std::vector<std::int32_t> Model::end_ids(const engine::Codec& codec) const {
         throw std::runtime_error("deepseek: the codec has no end token " + std::string(end_of_sentence));
     }
     return {*id};
+}
+
+std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& dir) const {
+    return engram::HashPolicy::open(dir.engram());
 }
 
 const Model& model() {

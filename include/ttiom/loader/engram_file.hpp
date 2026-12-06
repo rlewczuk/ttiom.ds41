@@ -36,6 +36,8 @@ public:
 
     const gguf::Reader& metadata() const { return metadata_; }
     const std::filesystem::path& path() const { return metadata_.path(); }
+    // ttiom-engram.version_major: the row format and hash family (a Model's HashPolicy names the versions it reads).
+    std::uint32_t version() const { return version_; }
     std::span<const int> layers() const { return layer_ids_; }  // {1, 14}
     std::uint64_t rows(int layer) const;
     std::uint64_t row_offset(int layer, std::uint64_t row) const;  // absolute file offset
@@ -68,6 +70,7 @@ private:
     std::array<Table, n_tables> tables_{};
     std::vector<std::int32_t> token_map_;
     std::int64_t pad_id_ = 0;
+    std::uint32_t version_ = 0;
 };
 
 }  // namespace ttiom

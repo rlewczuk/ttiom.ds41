@@ -12,13 +12,14 @@
 #include <tt-metalium/bfloat16.hpp>
 
 #include "ttiom/engram/engram.hpp"
+#include "models/deepseek/engram/hash_policy.hpp"
 #include "ttiom/engram/lookup.hpp"
 
 namespace ttiom::test::engram {
 
 // Real reads, zero rows (PATH plan Decision 1): begin and wait go to the inner source, wait checks that it gave
-// rows × 6144 values and returns as many zeros. The synthetic Engram File's rows hold NaN codes, which on the shared
-// stack would reach KV caches that reset() does not clear.
+// rows × DeepSeek's columns · values and returns as many zeros. The synthetic Engram File's rows hold NaN codes, which
+// on the shared stack would reach KV caches that reset() does not clear.
 class ReadsOnlySource : public ttiom::engram::RowSource {
 public:
     explicit ReadsOnlySource(ttiom::engram::RowSource& inner) : inner_(inner) {}
@@ -29,7 +30,8 @@ public:
     }
     std::span<const bfloat16> wait(int layer) override {
         const std::span<const bfloat16> got = inner_.wait(layer);
-        const std::size_t n = rows_ * ttiom::engram::kTokenValues;
+        const std::size_t n =
+            rows_ * ttiom::models::deepseek::engram::kColumns * ttiom::models::deepseek::engram::kRowValues;
         if (got.size() != n) {
             throw std::logic_error(
                 "ReadsOnlySource: layer " + std::to_string(layer) + " gave " + std::to_string(got.size()) +

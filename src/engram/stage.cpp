@@ -40,8 +40,6 @@ namespace ttiom::engram {
 
 namespace {
 
-constexpr std::uint32_t kRowWidth = 6144;  // (max_ngram_size − 1) · n_heads · head_dim: 24 rows of 256
-constexpr std::size_t kRowBytes = std::size_t{kRowWidth} * sizeof(bfloat16);
 constexpr std::uint32_t kStreams = 4;  // hc_mult
 constexpr std::uint32_t kDim = 5120;
 constexpr std::uint32_t kKvWidth = (kStreams + 1) * kDim;
@@ -81,19 +79,26 @@ const Shape& State::shape(int R) const {
 
 }  // namespace detail
 
-EngramStage::EngramStage(RowSource& source) : source_(source), state_(std::make_unique<detail::State>()) {}
+EngramStage::EngramStage(RowSource& source, int width) : source_(source), state_(std::make_unique<detail::State>()) {
+    if (width < 1) {
+        throw std::invalid_argument("EngramStage: a row width of " + std::to_string(width));
+    }
+    state_->width = static_cast<std::uint32_t>(width);
+}
 
 namespace {
-std::unique_ptr<detail::LookupSource> lookup_source(const EngramFile& file, const Config& config) {
-    return std::make_unique<detail::LookupSource>(file, config);
+std::unique_ptr<detail::LookupSource> lookup_source(
+    const EngramFile& file, const HashPolicy& policy, const Config& config) {
+    return std::make_unique<detail::LookupSource>(file, policy, config);
 }
 }  // namespace
 
-EngramStage::EngramStage(const EngramFile& file, const Config& config) :
-    owned_(lookup_source(file, config)),
+EngramStage::EngramStage(const EngramFile& file, const HashPolicy& policy, const Config& config) :
+    owned_(lookup_source(file, policy, config)),
     source_(*owned_),
     lookup_(&static_cast<detail::LookupSource&>(*owned_).lookup()),
     state_(std::make_unique<detail::State>()) {
+    state_->width = static_cast<std::uint32_t>(policy.columns() * policy.row_format().values());
     state_->breakdown = config.breakdown;
 }
 
@@ -157,8 +162,7 @@ void EngramStage::prepare(const ttiom::dense::Context& ctx) {
         for (const auto& [L, w] : st.layers) {
             s->staging.emplace(
                 L,
-                zeros(
-                    ctx.device, ttnn::Shape({1, 1, r, kRowWidth}), ttnn::DataType::BFLOAT16, ttnn::Layout::ROW_MAJOR));
+                zeros(ctx.device, ttnn::Shape({1, 1, r, st.width}), ttnn::DataType::BFLOAT16, ttnn::Layout::ROW_MAJOR));
             s->staged_rows.emplace(L, 0);
         }
         const detail::Weights& w0 = st.layers.begin()->second;
@@ -189,7 +193,9 @@ void EngramStage::prepare(const ttiom::dense::Context& ctx) {
     }
     st.kv32 = zeros(ctx.device, ttnn::Shape({1, 1, 32, kKvWidth}), ttnn::DataType::FLOAT32, ttnn::Layout::TILE);
     st.P = zeros(ctx.device, ttnn::Shape({1, 3 * kStreams, 32, kDim}), ttnn::DataType::FLOAT32, ttnn::Layout::TILE);
-    st.zeros.assign(static_cast<std::size_t>(std::max(ctx.decode_rows, ctx.chunk_tokens)) * kRowBytes, std::byte{0});
+    st.zeros.assign(
+        static_cast<std::size_t>(std::max(ctx.decode_rows, ctx.chunk_tokens)) * st.width * sizeof(bfloat16),
+        std::byte{0});
     if (lookup_ != nullptr) {
         lookup_->reserve(static_cast<std::size_t>(ctx.sweep_tokens));  // a sweep's begin hashes all its rows
     }
@@ -206,6 +212,7 @@ void EngramStage::upload(const ttiom::dense::Step& step, int layer) {
 
 void EngramStage::upload_rows(const ttiom::dense::Step& step, int layer, int first_row, int rows) {
     detail::State& st = *state_;
+    const std::size_t row_bytes = std::size_t{st.width} * sizeof(bfloat16);
     const int n = static_cast<int>(step.tokens.size());
     detail::Shape& s = st.shape(ttiom::dense::step_shape(n, st.chunk_tokens));  // the R add gets
     if (first_row < 0 || rows < 0 || first_row + rows > n || rows > s.R) {
@@ -218,27 +225,27 @@ void EngramStage::upload_rows(const ttiom::dense::Step& step, int layer, int fir
         const perf::Scope wait(st.breakdown, perf::Part::engram);
         return source_.wait(layer);
     }();
-    if (src.size() != static_cast<std::size_t>(n) * kRowWidth) {
+    if (src.size() != static_cast<std::size_t>(n) * st.width) {
         throw std::invalid_argument(
             "EngramStage::upload: layer " + std::to_string(layer) + " rows hold " + std::to_string(src.size()) +
-            " values, not " + std::to_string(n) + " × 6144");
+            " values, not " + std::to_string(n) + " × " + std::to_string(st.width));
     }
     // The writes copy their bytes into CQ0's issue queue; the stack's blocking staging readback after segment A_L
     // comes before the next begin in any case, so `src` outlives them.
     auto& queue = st.device->mesh_command_queue(0);
     const auto* bytes =
-        reinterpret_cast<const std::byte*>(src.data()) + (static_cast<std::size_t>(first_row) * kRowBytes);
+        reinterpret_cast<const std::byte*>(src.data()) + (static_cast<std::size_t>(first_row) * row_bytes);
     int& staged = s.staged_rows.at(layer);
     const perf::Scope write(st.breakdown, perf::Part::sync);
     const std::vector<ttiom::dense::E0Region> regions = ttiom::dense::e0_regions(staged, rows);
     perf::count_writes(st.breakdown, perf::Write::e, regions.size());
     for (const ttiom::dense::E0Region& r : regions) {
-        const std::byte* from = r.zero ? st.zeros.data() : bytes + (static_cast<std::size_t>(r.first_row) * kRowBytes);
+        const std::byte* from = r.zero ? st.zeros.data() : bytes + (static_cast<std::size_t>(r.first_row) * row_bytes);
         ttnn::copy_to_device(
             queue,
             from,
             staging,
-            tt::tt_metal::BufferRegion(r.first_row * kRowBytes, static_cast<std::size_t>(r.rows) * kRowBytes));
+            tt::tt_metal::BufferRegion(r.first_row * row_bytes, static_cast<std::size_t>(r.rows) * row_bytes));
     }
     staged = rows;
 }

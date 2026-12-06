@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <span>
 #include <string>
@@ -13,22 +14,20 @@
 
 namespace ttiom::engram {
 
-namespace {
-constexpr int kNgram = 4;  // max n-gram size: the token and 3 lookbacks
-constexpr int kHeads = kColumns / (kNgram - 1);
-}  // namespace
-
-Hasher::Hasher(const HashTables& tables) : tables_(tables) {}
+Hasher::Hasher(const HashPolicy& policy) :
+    policy_(&policy),
+    token_ids_(static_cast<std::size_t>(policy.layers()) * static_cast<std::size_t>(policy.columns())),
+    recent_(static_cast<std::size_t>(policy.history())) {}
 
 std::vector<std::uint32_t> Hasher::hash(const dense::Step& step) {
-    std::vector<std::uint32_t> ids(step.tokens.size() * kTables * kColumns);
+    std::vector<std::uint32_t> ids(step.tokens.size() * token_ids_);
     hash(step, ids);
     return ids;
 }
 
 void Hasher::hash(const dense::Step& step, std::span<std::uint32_t> ids) {
-    if (ids.size() != step.tokens.size() * kTables * kColumns) {
-        throw std::invalid_argument("Hasher::hash: ids must hold tokens × 2 × 24 values");
+    if (ids.size() != step.tokens.size() * token_ids_) {
+        throw std::invalid_argument("Hasher::hash: ids must hold tokens × layers × columns values");
     }
     check(step.start_pos, step.tokens);
     run(step.start_pos, step.tokens, ids);
@@ -40,79 +39,70 @@ void Hasher::check(std::int64_t start_pos, std::span<const std::int32_t> tokens)
             "Hasher::hash: start_pos " + std::to_string(start_pos) + ", but the sequence is at " +
             std::to_string(next_pos_));
     }
-    const auto& map = tables_.token_map;
+    const std::int32_t vocab = policy_->vocab();
     for (const std::int32_t token : tokens) {
-        if (token < 0 || static_cast<std::size_t>(token) >= map.size()) {
+        if (token < 0 || token >= vocab) {
             throw std::out_of_range(
-                "Hasher::hash: token " + std::to_string(token) + " outside the token map's " +
-                std::to_string(map.size()));
+                "Hasher::hash: token " + std::to_string(token) + " outside the vocabulary's " + std::to_string(vocab));
         }
     }
 }
 
 void Hasher::reset() {
-    tail_ = {kDead, kDead, kDead};
+    filled_ = 0;
     next_pos_ = 0;
 }
 
 void Hasher::seed(std::int64_t R, std::span<const std::int32_t> tail) {
-    if (R < 0 || static_cast<std::int64_t>(tail.size()) != std::min<std::int64_t>(3, R)) {
+    const auto history = static_cast<std::int64_t>(recent_.size());
+    if (R < 0 || static_cast<std::int64_t>(tail.size()) != std::min<std::int64_t>(history, R)) {
         throw std::invalid_argument(
-            "Hasher::seed: R " + std::to_string(R) + " with " + std::to_string(tail.size()) +
-            " tail ids, not min(3, R)");
+            "Hasher::seed: R " + std::to_string(R) + " with " + std::to_string(tail.size()) + " tail ids, not min(" +
+            std::to_string(history) + ", R)");
     }
     check(0, tail);  // the ids only
-    std::array<std::int64_t, 3> seeded{kDead, kDead, kDead};
-    for (std::size_t i = 0; i < tail.size(); ++i) {  // newest first
-        seeded[i] = tables_.token_map[static_cast<std::size_t>(tail[tail.size() - 1 - i])];
-    }
-    tail_ = seeded;
+    std::copy(tail.begin(), tail.end(), recent_.begin());
+    filled_ = tail.size();
     next_pos_ = R;
 }
 
 void Hasher::run(std::int64_t start_pos, std::span<const std::int32_t> tokens, std::span<std::uint32_t> ids) {
     if (start_pos == 0) {
-        tail_ = {kDead, kDead, kDead};
+        filled_ = 0;
     }
-    const auto& map = tables_.token_map;
-    const auto pad = static_cast<std::uint64_t>(tables_.pad_id);
+    const int layers = policy_->layers();
+    const auto columns = static_cast<std::size_t>(policy_->columns());
+    const std::size_t history = recent_.size();
     std::uint32_t* out = ids.data();
     for (const std::int32_t token : tokens) {
-        const std::int64_t current = map[static_cast<std::size_t>(token)];
-        // Once a lookback passes the sequence start, it and every longer one take the pad id (engram.py 175-178).
-        std::uint64_t grams[kNgram];
-        bool blocked = false;
-        for (int j = 0; j < kNgram; ++j) {
-            const std::int64_t id = j == 0 ? current : tail_[j - 1];
-            blocked = blocked || id == kDead;
-            grams[j] = blocked ? pad : static_cast<std::uint64_t>(id);
+        const std::span<const std::int32_t> previous(recent_.data(), filled_);
+        for (int layer = 0; layer < layers; ++layer) {
+            policy_->rows(layer, previous, token, std::span(out, columns));
+            out += columns;
         }
-        for (const auto& t : tables_.tables) {
-            // Unsigned wraparound equals engram.py's int64 products: its multipliers keep them below 2^63.
-            std::uint64_t h = grams[0] * static_cast<std::uint64_t>(t.multipliers[0]);
-            for (int j = 1; j < kNgram; ++j) {
-                h ^= grams[j] * static_cast<std::uint64_t>(t.multipliers[j]);
-                for (int head = 0; head < kHeads; ++head) {
-                    const int c = (j - 1) * kHeads + head;
-                    *out++ = static_cast<std::uint32_t>(
-                        h % static_cast<std::uint64_t>(t.primes[c]) + static_cast<std::uint64_t>(t.offsets[c]));
-                }
-            }
+        if (history == 0) {
+            continue;
         }
-        tail_ = {current, tail_[0], tail_[1]};
+        if (filled_ < history) {
+            recent_[filled_++] = token;
+        } else {
+            std::memmove(recent_.data(), recent_.data() + 1, (history - 1) * sizeof(std::int32_t));
+            recent_[history - 1] = token;
+        }
     }
     next_pos_ = start_pos + static_cast<std::int64_t>(tokens.size());
 }
 
-SessionHashers::SessionHashers(const HashTables& tables) {
+SessionHashers::SessionHashers(const HashPolicy& policy) :
+    token_ids_(static_cast<std::size_t>(policy.layers()) * static_cast<std::size_t>(policy.columns())) {
     hashers_.reserve(kSessions);
     for (int s = 0; s < kSessions; ++s) {
-        hashers_.emplace_back(tables);
+        hashers_.emplace_back(policy);
     }
 }
 
 std::vector<std::uint32_t> SessionHashers::hash(const dense::Step& step) {
-    std::vector<std::uint32_t> ids(step.tokens.size() * kTables * kColumns);
+    std::vector<std::uint32_t> ids(step.tokens.size() * token_ids_);
     hash(step, ids);
     return ids;
 }
@@ -123,8 +113,8 @@ void SessionHashers::hash(const dense::Step& step, std::span<std::uint32_t> ids)
         return;
     }
     const std::size_t n = step.tokens.size();
-    if (ids.size() != n * kTables * kColumns) {
-        throw std::invalid_argument("SessionHashers::hash: ids must hold tokens × 2 × 24 values");
+    if (ids.size() != n * token_ids_) {
+        throw std::invalid_argument("SessionHashers::hash: ids must hold tokens × layers × columns values");
     }
     if (step.sessions.size() != n || step.positions.size() != n || step.modes.size() != n) {
         throw std::invalid_argument(
@@ -178,7 +168,7 @@ void SessionHashers::hash(const dense::Step& step, std::span<std::uint32_t> ids)
         hashers_[run.session].run(
             step.positions[run.first],
             step.tokens.subspan(run.first, run.rows),
-            ids.subspan(run.first * kTables * kColumns, run.rows * kTables * kColumns));
+            ids.subspan(run.first * token_ids_, run.rows * token_ids_));
     }
 }
 

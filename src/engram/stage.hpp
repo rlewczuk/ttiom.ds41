@@ -21,7 +21,7 @@ namespace ttiom::engram::detail {
 // One step shape's buffers (R = decode_rows or chunk_tokens), allocated in prepare.
 struct Shape {
     int R = 0;
-    std::map<int, ttnn::Tensor> staging;  // by layer: [1,1,R,6144] bf16 ROW_MAJOR, zero-filled; valid rows of the step
+    std::map<int, ttnn::Tensor> staging;  // by layer: [1,1,R,width] bf16 ROW_MAJOR, zero-filled; valid rows of the step
     std::map<int, int> staged_rows;       // by layer: the rows the last upload wrote, so rows turned padding are zeroed
     // wkv's output, key (4 × 5120) ‖ value (5120), bf16 TILE: at R = 32 one [1,1,32,25600], whose two halves are
     // page views (wkv_out); at R > 32 a page view cannot cut columns over several tile rows, so two [1,1,R,12800]
@@ -40,6 +40,7 @@ struct Weights {
 };
 
 struct State {
+    std::uint32_t width = 0;  // the staging's values per token: the source's row width
     ttnn::MeshDevice* device = nullptr;
     int chunk_tokens = 0;
     float eps = 0;

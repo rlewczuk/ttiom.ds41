@@ -3,16 +3,19 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
+#include <string>
 
-#include "ttiom/engram/lookup.hpp"
+#include "ttiom/engram/policy.hpp"
 
 namespace ttiom::engram {
 
 namespace {
 
-constexpr int kBlock = 32;  // values per E8M0 scale
+constexpr std::size_t kBlock = 32;  // values per E8M0 scale
 
 // Every E4M3fn code: 1 sign, 4 exponent (bias 7), 3 mantissa bits; S.1111.111 is NaN, there is no infinity.
 const std::array<float, 256>& e4m3_table() {
@@ -54,12 +57,18 @@ bfloat16 bf16_rne(float v) {
 
 }  // namespace
 
-void dequantize_row(std::span<const std::byte, engram_row_bytes> row, std::span<bfloat16, kRowValues> out) {
+void dequantize_e4m3(std::span<const std::byte> row, std::span<bfloat16> out) {
+    const std::size_t n = out.size();
+    if (n % kBlock != 0 || row.size() != n + n / kBlock) {
+        throw std::invalid_argument(
+            "dequantize_e4m3: " + std::to_string(row.size()) + " B into " + std::to_string(n) +
+            " values, not a multiple of 32 values with one scale per 32");
+    }
     const auto& values = e4m3_table();
     const auto& scales = e8m0_table();
-    for (int b = 0; b < kRowValues / kBlock; ++b) {
-        const float scale = scales[std::to_integer<unsigned>(row[kRowValues + b])];
-        for (int i = b * kBlock; i < (b + 1) * kBlock; ++i) {
+    for (std::size_t b = 0; b < n / kBlock; ++b) {
+        const float scale = scales[std::to_integer<unsigned>(row[n + b])];
+        for (std::size_t i = b * kBlock; i < (b + 1) * kBlock; ++i) {
             out[i] = bf16_rne(values[std::to_integer<unsigned>(row[i])] * scale);
         }
     }

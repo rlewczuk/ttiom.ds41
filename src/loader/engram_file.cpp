@@ -142,6 +142,7 @@ EngramFile EngramFile::open(const std::filesystem::path& path) {
 
     io::DirectReader reader(path);
     EngramFile file(std::move(metadata), std::move(reader));
+    file.version_ = file.metadata_.get<std::uint32_t>(key("version_major"));
     const auto tensors = file.metadata_.tensors();
     for (std::size_t i = 0; i < n_tables; ++i) {
         file.layer_ids_[i] = layer_ids[i];

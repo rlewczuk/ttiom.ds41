@@ -77,20 +77,24 @@ struct Pool {
 
 struct RowReader::State {
     const EngramFile& file;
+    const RowFormat& format;
+    const std::size_t row_bytes;  // format.bytes()
+    const std::size_t values;     // format.values()
     int fd = -1;
     Pool pools[2];  // Path::Decode, Path::Batch
     std::array<Job, kSlots> jobs;
 
-    State(const EngramFile& f) : file(f) {}
+    State(const EngramFile& f, const RowFormat& r) :
+        file(f), format(r), row_bytes(r.bytes()), values(static_cast<std::size_t>(r.values())) {}
 
-    void run(const Task& task) noexcept;
+    // `row`: the running thread's buffer of row_bytes.
+    void run(const Task& task, std::span<std::byte> row) noexcept;
     void worker(Pool& pool, std::size_t index, const cpu_set_t* pin) noexcept;
     void stop_all() noexcept;
 };
 
-void RowReader::State::run(const Task& task) noexcept {
+void RowReader::State::run(const Task& task, std::span<std::byte> row) noexcept {
     Job& job = *task.job;
-    std::array<std::byte, engram_row_bytes> row{};
     try {
         // Start every row's read before the first pread, so a task's uncached rows come from the SSD at once rather
         // than one after another: a cold Decode step's 6 serial reads per reader cost 6 SSD latencies, and while
@@ -99,7 +103,10 @@ void RowReader::State::run(const Task& task) noexcept {
             if (i == task.begin || (job.pairs[i] >> 32) != (job.pairs[i - 1] >> 32)) {
                 const auto id = static_cast<std::uint32_t>(job.pairs[i] >> 32);
                 ::posix_fadvise(
-                    fd, static_cast<off_t>(file.row_offset(job.layer, id)), engram_row_bytes, POSIX_FADV_WILLNEED);
+                    fd,
+                    static_cast<off_t>(file.row_offset(job.layer, id)),
+                    static_cast<off_t>(row_bytes),
+                    POSIX_FADV_WILLNEED);
             }
         }
         for (std::size_t i = task.begin; i < task.end;) {
@@ -127,15 +134,15 @@ void RowReader::State::run(const Task& task) noexcept {
             if (auto* raw = std::get_if<std::span<std::byte>>(&job.sink)) {
                 for (; i < task.end && (job.pairs[i] >> 32) == id; ++i) {
                     const std::size_t slot = job.pairs[i] & 0xFFFFFFFFu;
-                    std::copy(row.begin(), row.end(), raw->subspan(slot * engram_row_bytes).begin());
+                    std::copy(row.begin(), row.end(), raw->subspan(slot * row_bytes).begin());
                 }
             } else {
                 auto& rows = std::get<std::span<bfloat16>>(job.sink);
-                const auto first = rows.subspan(first_slot * kRowValues).first<kRowValues>();
-                dequantize_row(row, first);
+                const auto first = rows.subspan(first_slot * values, values);
+                format.dequantize(row, first);
                 for (++i; i < task.end && (job.pairs[i] >> 32) == id; ++i) {
                     const std::size_t slot = job.pairs[i] & 0xFFFFFFFFu;
-                    std::copy(first.begin(), first.end(), rows.subspan(slot * kRowValues).begin());
+                    std::copy(first.begin(), first.end(), rows.subspan(slot * values).begin());
                 }
             }
         }
@@ -168,6 +175,7 @@ void RowReader::State::worker(Pool& pool, std::size_t index, const cpu_set_t* pi
         ++pool.started;
     }
     pool.cv.notify_all();
+    std::vector<std::byte> row(row_bytes);  // this thread's row buffer: no allocation per task
     for (;;) {
         Task task{};
         {
@@ -180,7 +188,7 @@ void RowReader::State::worker(Pool& pool, std::size_t index, const cpu_set_t* pi
             pool.head = (pool.head + 1) % pool.ring.size();
             --pool.count;
         }
-        run(task);
+        run(task, row);
     }
 }
 
@@ -202,7 +210,8 @@ void RowReader::State::stop_all() noexcept {
     }
 }
 
-RowReader::RowReader(const EngramFile& file, const Config& config) : state_(std::make_unique<State>(file)) {
+RowReader::RowReader(const EngramFile& file, const RowFormat& format, const Config& config) :
+    state_(std::make_unique<State>(file, format)) {
     if (config.decode_readers < 1 || config.batch_readers < 1) {
         throw std::invalid_argument("RowReader: decode_readers and batch_readers must be at least 1");
     }
@@ -210,9 +219,6 @@ RowReader::RowReader(const EngramFile& file, const Config& config) : state_(std:
     const cpu_set_t* pin_ptr = config.cpus.empty() ? nullptr : &pin;
 
     State& s = *state_;
-    for (Job& job : s.jobs) {
-        job.pairs.reserve(std::size_t{kChunkRows} * kColumns);  // no allocation in a step of up to kChunkRows rows
-    }
     s.fd = ::open(file.path().c_str(), O_RDONLY | O_CLOEXEC);
     if (s.fd < 0) {
         throw std::system_error(errno, std::generic_category(), "RowReader: open " + file.path().string());
@@ -249,8 +255,7 @@ std::size_t RowReader::issue(int slot, int layer, std::span<const std::uint32_t>
     if (slot < 0 || slot >= kSlots) {
         throw std::out_of_range("RowReader::issue: slot " + std::to_string(slot));
     }
-    const std::size_t per_id =
-        std::holds_alternative<std::span<std::byte>>(sink) ? engram_row_bytes : std::size_t{kRowValues};
+    const std::size_t per_id = std::holds_alternative<std::span<std::byte>>(sink) ? state_->row_bytes : state_->values;
     const std::size_t sink_size = std::visit([](auto s) { return s.size(); }, sink);
     if (sink_size != ids.size() * per_id) {
         throw std::invalid_argument("RowReader::issue: the sink does not hold one row per id");
@@ -339,6 +344,16 @@ std::int64_t RowReader::finished_ns(int slot) const {
 }
 
 std::int64_t RowReader::issued_ns(int slot) const { return state_->jobs.at(static_cast<std::size_t>(slot)).issued_ns; }
+
+void RowReader::reserve(std::size_t ids) {
+    for (Job& job : state_->jobs) {
+        const std::lock_guard lock(job.m);
+        if (job.issued) {
+            throw std::logic_error("RowReader::reserve: a job is in flight");
+        }
+        job.pairs.reserve(ids);
+    }
+}
 
 std::size_t RowReader::read(int layer, std::span<const std::uint32_t> ids, Path path, std::span<std::byte> out) {
     issue(0, layer, ids, path, out);

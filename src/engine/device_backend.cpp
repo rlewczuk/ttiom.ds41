@@ -366,7 +366,9 @@ public:
         check_session(session);
         reset_host(session);
         stack_->reset(session);
-        engram_->reset(session);  // at sessions = 1 what start_pos 0 does anyway
+        if (engram_) {
+            engram_->reset(session);  // at sessions = 1 what start_pos 0 does anyway
+        }
         reach_->reset(session);
         written_[static_cast<std::size_t>(session)] = false;
     }
@@ -619,7 +621,9 @@ public:
         }
         const dense::KvRingSel from =
             point.empty() && reach_->ring(s, R) == KvRing::chunk ? dense::KvRingSel::chunk : dense::KvRingSel::own;
-        engram_->seed(s, R, tail);
+        if (engram_) {
+            engram_->seed(s, R, tail);
+        }
         reset_host(s);
         stack_->restore(s, R, point, from);
         reach_->restored(s, R, !point.empty());
@@ -698,7 +702,13 @@ private:
                 p_.host_cache,
                 p_.moe);
         });
-        at_step("engram", [&] { engram_ = std::make_unique<engram::EngramStage>(dir_->engram(), p_.engram); });
+        at_step("engram", [&] {
+            engram_policy_ = p_.model->engram_policy(*dir_);
+            check_engram_policy(*p_.model, engram_policy_.get());
+            if (engram_policy_) {
+                engram_ = std::make_unique<engram::EngramStage>(dir_->engram(), *engram_policy_, p_.engram);
+            }
+        });
         at_step("device", [&] {
             device_ = dense::open_device(p_.device);
             dram_after_open_ = dram_bytes(*device_);
@@ -1063,6 +1073,7 @@ private:
     std::optional<reader::Replicas> replicas_;  // the reader's copies, for its diag
     std::unique_ptr<reader::Reader> reader_;    // the Expert Cache's Promotions read through it; closed after moe_
     std::unique_ptr<MoeStep> moe_;
+    std::unique_ptr<engram::HashPolicy> engram_policy_;  // before engram_, which borrows it
     std::unique_ptr<engram::EngramStage> engram_;
     std::shared_ptr<ttnn::MeshDevice> device_;
     std::unique_ptr<dense::LayerStack> stack_;

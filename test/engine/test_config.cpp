@@ -27,6 +27,7 @@
 #include "ttiom/engine/hardware_defaults.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/model.hpp"
+#include "ttiom/engram/policy.hpp"
 #include "support/strict.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engine/device_backend.hpp"
@@ -331,6 +332,7 @@ public:
     std::unique_ptr<ttiom::engine::Codec> open_codec(const ttiom::ModelDir&) const override { never(); }
     std::vector<std::int32_t> end_ids(const ttiom::engine::Codec&) const override { never(); }
     const ttiom::engine::FakeCodec& fake_codec() const override { never(); }
+    std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ttiom::ModelDir&) const override { never(); }
 
 private:
     [[noreturn]] static void never() { throw std::logic_error("OtherModel: never opened"); }

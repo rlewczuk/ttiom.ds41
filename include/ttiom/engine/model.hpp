@@ -17,6 +17,10 @@ namespace ttiom {
 class ModelDir;
 }
 
+namespace ttiom::engram {
+class HashPolicy;
+}
+
 namespace ttiom::engine {
 
 class Codec;
@@ -52,7 +56,14 @@ public:
     virtual std::vector<std::int32_t> end_ids(const Codec&) const = 0;
     // The fake Model's description: its ByteCodec and the fake's logit ids.
     virtual const FakeCodec& fake_codec() const = 0;
+    // The Engram hashing of the Model Directory's Engram File (docs/MODELS.md § 6.12); nullptr for a Model without
+    // Engram. Errors name the file and the Model.
+    virtual std::unique_ptr<engram::HashPolicy> engram_policy(const ModelDir&) const = 0;
 };
+
+// The policy's history (0 for none) against the description's Engram history (ModelConstants::restore_ids):
+// std::invalid_argument naming the Model and both values when they differ.
+void check_engram_policy(const Model&, const engram::HashPolicy*);
 
 // The Model of a manifest name, or of an id; std::invalid_argument naming it and the known ones.
 const Model& model_for_manifest(std::string_view name);

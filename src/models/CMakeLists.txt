@@ -7,5 +7,9 @@ target_sources(libttiom
         registry.cpp
         deepseek/model.cpp
         deepseek/model.hpp
+        deepseek/engram/hash_policy.cpp
+        deepseek/engram/hash_policy.hpp
+        deepseek/engram/row_format.cpp
+        deepseek/engram/row_format.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/model.hpp
 )
