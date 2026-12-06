@@ -70,6 +70,18 @@ struct FakeRecord {
 };
 
 class KvReach;  // src/engine/kv_reach.hpp
+class Model;
+
+// The ids of the fake's logit rows: the Model's fake description (Model::fake_codec) on its ByteCodec.
+struct FakeLogitLayout {
+    std::int32_t vocab;                    // ByteCodec's: bytes at 3 + b, every other id a special
+    std::int32_t end;                      // the primary end id, ±30 by eos_after
+    std::vector<std::int32_t> held_ids;    // always −30
+    std::vector<std::int32_t> markup_ids;  // at markup_logit when it is set
+};
+
+// The Model's layout; std::invalid_argument for a held or markup id outside its vocabulary.
+FakeLogitLayout fake_logit_layout(const Model&);
 
 // The device-free model of the engine's host tests (002-ENGINE/ENGINE/SEAM spec § FakeBackend), configured by
 // the fake.* keys, with one sequence per KV set (kv_sets(Config)). Each prefill chunk and each window is one step,
@@ -123,13 +135,13 @@ public:
     FakeRecord record() const;  // a copy, from any thread
     void release_hang();        // ends a fake.hang_at_step block, and every later one; from any thread
 
-    static constexpr std::int32_t vocab = ByteCodec::vocab;
     // The row at position p fed token x, after g samples since the last reset: byte ids 3..258
-    // (h >> 40) · 2^-24 · 16 − 8, h = splitmix64 chained over (salt, p, x, id); ids 0 and 2 −30, ids 259..265
-    // special_logit; id 1 +30 when eos_after >= 0 and g >= eos_after, else −30; `tie` rounds every value to an
-    // integer but special_logit. When markup_logit is set, the bytes '<', '/', '"' and ｜DSML｜ (id 265) are at
-    // it instead (rounded under `tie`). row.size() == vocab.
+    // (h >> 40) · 2^-24 · 16 − 8, h = splitmix64 chained over (salt, p, x, id); every special special_logit, but the
+    // held ids −30 and the end id +30 when eos_after >= 0 and g >= eos_after, else −30; `tie` rounds every value to
+    // an integer but special_logit. When markup_logit is set, the markup ids are at it instead (rounded under `tie`).
+    // std::invalid_argument unless row.size() == layout.vocab and the layout's ids are inside it.
     static void logits(
+        const FakeLogitLayout& layout,
         std::uint64_t salt,
         std::int64_t eos_after,
         bool tie,
@@ -145,8 +157,8 @@ private:
         std::int64_t position = 0;
         std::uint64_t generated = 0;  // samples since reset
         bool has_row = false;
-        std::vector<float> last_row = std::vector<float>(vocab);
-        bool prompt_open = false;  // fed a chunk or prompt part since the last end_prompt or reset
+        std::vector<float> last_row;  // layout_.vocab values
+        bool prompt_open = false;     // fed a chunk or prompt part since the last end_prompt or reset
         std::int64_t prompt_start = 0;
         std::size_t prompt_chunks = 0;
         std::uint64_t prompt_step = 0;
@@ -171,6 +183,8 @@ private:
 
     Notices& notices_;
     ByteCodec codec_;
+    std::vector<std::int32_t> end_ids_;  // the Model's on codec_: ModelInfo::end_ids
+    FakeLogitLayout layout_;
     std::string model_;  // fake.model's served name: ModelInfo::model
     std::uint64_t salt_;
     std::int64_t eos_after_;

@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "ttiom/tokenizer.hpp"
@@ -42,15 +43,23 @@ public:
     // The byte offset of plain `text` from which appending text can change its encoding (Tokenizer::join_start of
     // the codec's pre-tokenizer). std::invalid_argument on invalid UTF-8.
     virtual std::size_t join_start(std::string_view text) const = 0;
+    virtual std::int32_t vocab() const = 0;  // ids 0 .. vocab − 1
 };
 
-// FakeBackend's codec: ids 0, 1, 2 are <｜begin▁of▁sentence｜>, <｜end▁of▁sentence｜>, <｜▁pad▁｜> (the real
-// model's), id 3 + b is byte b, ids 259-265 are <｜User｜>, <｜Assistant｜>, <｜System｜>, <｜latest_reminder｜>,
-// <think>, </think>, ｜DSML｜ (the chat template's); these ten are its special tokens. It stands in for DeepSeek's
-// tokenizer, so join_start is JoyAI's.
+// The fake Model's description (Model::fake_codec, docs/MODELS.md § 6.1): its ByteCodec's special tokens and the
+// ids of the fake's logit rows. Byte b is id 3 + b, so the specials are exactly ids 0-2 and 259 .. vocab − 1.
+struct FakeCodec {
+    std::vector<std::pair<std::string, std::int32_t>> specials;  // text, id
+    std::vector<std::int32_t> held_ids;                          // always −30
+    std::vector<std::int32_t> markup_ids;                        // at fake.markup_logit when it is set
+};
+
+// FakeBackend's codec: id 3 + b is byte b, the description's specials the other ids. join_start is JoyAI's.
 class ByteCodec final : public Codec {
 public:
-    static constexpr std::int32_t vocab = 266;
+    // std::invalid_argument unless the specials' ids are exactly 0-2 and 259 .. vocab − 1 and their texts are
+    // unique, non-empty and none a prefix of another (encode takes the first that matches).
+    explicit ByteCodec(const FakeCodec& fake);
     std::vector<std::int32_t> encode(std::string_view text) const override;
     std::vector<std::int32_t> encode_plain(std::string_view text) const override;
     std::optional<std::int32_t> special(std::string_view text) const override;
@@ -58,6 +67,11 @@ public:
     std::string token_bytes(std::int32_t id) const override;
     std::unique_ptr<PieceDecoder> decoder() const override;
     std::size_t join_start(std::string_view text) const override;
+    std::int32_t vocab() const override { return vocab_; }
+
+private:
+    std::vector<std::pair<std::string, std::int32_t>> specials_;
+    std::int32_t vocab_;
 };
 
 class TokenizerCodec final : public Codec {
@@ -71,6 +85,7 @@ public:
     std::string token_bytes(std::int32_t id) const override;                    // Tokenizer::token_bytes
     std::unique_ptr<PieceDecoder> decoder() const override;
     std::size_t join_start(std::string_view text) const override;  // Tokenizer::join_start
+    std::int32_t vocab() const override;                           // Tokenizer::vocab_size
 
 private:
     Tokenizer tokenizer_;

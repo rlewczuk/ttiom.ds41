@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -65,14 +67,24 @@ bool valid_after(detail::Pending p, const std::string& bytes) {
 
 }  // namespace
 
-Vocabulary::Vocabulary(std::vector<Token> tokens, std::int32_t eos) {
+Vocabulary::Vocabulary(std::vector<Token> tokens, std::vector<std::int32_t> end_ids) {
     auto v = std::make_shared<VocabularyImpl>();
     v->tokens = std::move(tokens);
-    v->eos = eos;
+    v->end_ids = std::move(end_ids);
     v->words = (v->tokens.size() + 63) / 64;
     const auto n = static_cast<std::int32_t>(v->tokens.size());
-    if (eos < 0 || eos >= n || !v->tokens[eos].special) {
-        throw std::invalid_argument("grammar vocabulary: eos " + std::to_string(eos) + " is no special id");
+    if (v->end_ids.empty()) {
+        throw std::invalid_argument("grammar vocabulary: no end id");
+    }
+    for (std::size_t i = 0; i < v->end_ids.size(); ++i) {
+        const std::int32_t id = v->end_ids[i];
+        if (id < 0 || id >= n || !v->tokens[id].special) {
+            throw std::invalid_argument("grammar vocabulary: end id " + std::to_string(id) + " is no special id");
+        }
+        if (std::find(v->end_ids.begin(), v->end_ids.begin() + static_cast<std::ptrdiff_t>(i), id) !=
+            v->end_ids.begin() + static_cast<std::ptrdiff_t>(i)) {
+            throw std::invalid_argument("grammar vocabulary: end id " + std::to_string(id) + " given twice");
+        }
     }
     std::vector<std::int32_t> order;
     for (std::int32_t id = 0; id < n; ++id) {
@@ -109,6 +121,6 @@ Vocabulary::Vocabulary(std::vector<Token> tokens, std::int32_t eos) {
 
 std::size_t Vocabulary::size() const { return impl_->tokens.size(); }
 std::size_t Vocabulary::words() const { return impl_->words; }
-std::int32_t Vocabulary::eos() const { return impl_->eos; }
+std::span<const std::int32_t> Vocabulary::end_ids() const { return impl_->end_ids; }
 
 }  // namespace ttiom::grammar

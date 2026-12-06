@@ -117,7 +117,7 @@ grammar::Vocabulary make_vocabulary(const Codec& codec, const ModelInfo& info) {
     for (std::int32_t id = 0; id < info.vocab; ++id) {
         tokens.push_back({.bytes = codec.token_bytes(id), .special = codec.is_special(id)});
     }
-    return {std::move(tokens), info.eos};
+    return {std::move(tokens), info.end_ids};
 }
 
 }  // namespace ttiom::engine::detail

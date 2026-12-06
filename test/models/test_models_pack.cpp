@@ -7,7 +7,9 @@
 
 #include <array>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <utility>
@@ -17,7 +19,9 @@
 #include "dense/layer_table.hpp"
 #include "dense/model_args.hpp"
 #include "models/deepseek/model.hpp"
+#include "ttiom/engine/codec.hpp"
 #include "ttiom/loader/model_dir.hpp"
+#include "ttiom/tokenizer.hpp"
 
 namespace {
 
@@ -46,6 +50,16 @@ TEST_SUITE("pack") {
         CHECK(m.kv_sources().sources == sources);
         CHECK(m.kv_sources().ring_layers == table.num_layers());
         CHECK(m.kv_sources().ring_positions == ttiom::dense::kv_io::kRingPositions);
+    }
+
+    TEST_CASE("DeepSeek's open_codec on the Model Directory: 129,280 ids, end ids [1], the tokenizer's EOS") {
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir());
+        const ttiom::models::deepseek::Model& m = ttiom::models::deepseek::model();
+        const std::unique_ptr<ttiom::engine::Codec> codec = m.open_codec(dir);
+        CHECK(codec->vocab() == 129'280);
+        CHECK(m.end_ids(*codec) == std::vector<std::int32_t>{1});
+        const ttiom::Tokenizer tok(dir.ista().metadata());
+        CHECK(m.end_ids(*codec) == std::vector<std::int32_t>{tok.eos()});
     }
 
     TEST_CASE("build/ttiom --print-config on the Model Directory: exit 0, hardware.model deepseek") {

@@ -39,7 +39,7 @@ Score requests are teacher-forced; the rows follow Strata's `--score`.
 
 - Positions `a .. a+T−1` with `T = min(16, N−1−a)`. Each window feeds `tokens[a .. a+T−1]` through the decode path with logits for all T rows, as one part of a 32-row step (possibly shared with other requests' rows), then one swap tick for the step. N tokens give N−1 positions, scored in order; the last token is never fed.
 - Position `p` scores `target = tokens[p+1]`. Logits come to the host in fp32, and the log-softmax runs in double over the full vocabulary (natural log).
-- `top`: the 64 largest logits, by logit descending, ties by lower id. `argmax` is `top[0]`. `logp_eos` is for the tokenizer's EOS (id 1).
+- `top`: the 64 largest logits, by logit descending, ties by lower id. `argmax` is `top[0]`. `logp_eos` is for the Model's primary end token (`ModelInfo::end_ids.front()`; DeepSeek's EOS, id 1).
 - Values are written at full double precision.
 
 ## Generation
@@ -50,7 +50,7 @@ Score requests are teacher-forced; the rows follow Strata's `--score`.
 - With `generate.grammar`, the logits are masked first: the tokens the grammar does not allow are removed before temperature, `top_k` and `top_p` (`docs/ENGINE-JSONL.md` § Grammars).
   - The grammar Vocabulary (`ttiom_grammar`, from the Codec's `token_bytes` and `is_special` of every id) is built once at startup, before `ready` (in `startup_ms`).
   - A grammar is compiled on the stdin reader, after the prompt checks, for a line read from `ready` on; one read before the hand-off (`Engine::start_input()` before `run()`) is compiled at its admission, in `Generate::start`. There is no grammar cache.
-  - Per token, on the Step Thread: the Request's `grammar::Matcher` gives the mask, the engine sets EOS's bit iff the Matcher is accepting or nothing else is allowed, `Backend::sample` draws within the mask (`SampleRow::allowed`), and the Matcher accepts the id. A masked id from the backend is the failure path (`fatal` `backend_error`, exit 4).
+  - Per token, on the Step Thread: the Request's `grammar::Matcher` gives the mask, the engine clears every end token's bit (`ModelInfo::end_ids`) and sets them all iff the Matcher is accepting or nothing else is allowed, `Backend::sample` draws within the mask (`SampleRow::allowed`), and the Matcher accepts the id. A masked id from the backend is the failure path (`fatal` `backend_error`, exit 4).
 - With `presence_penalty` or `frequency_penalty` nonzero, `Generate` keeps the Request's count map on the Step Thread (its own sampled ids ascending by id, end tokens kept by `ignore_eos` included; never the prompt, nothing in the Session or Prompt Cache: `docs/adr/007-qwen4-35b.md`, "Penalties count the request's generated tokens") and passes it in `SampleRow::penalties`; the backend lowers those ids' logits after the mask and samples the row on the host (`dense::sample_logits`), its logits read back even when greedy. Reproducible Mode keeps the penalties.
 - Reproducible Mode (`reproducible=true`) forces greedy sampling with seed 0 (`sampling_overridden` when a request asked otherwise) and `placement.profile.shipped_only=true` (source `reproducible`). MOE and CACHE apply the rest: the `static` policy, a blocking initial load and Host Cache fill, all three tiers frozen after them, fixed-order reductions.
 
@@ -194,7 +194,7 @@ The `fake.*` keys, only with `--fake-backend` (`FakeBackend`, `src/engine/fake_b
 | Key | Type, default | Effect |
 |---|---|---|
 | `fake.salt` | int, 0 | seeds the byte logits, a hash of (salt, position, previous token) and, with `fake.kv_logits`, the prefix |
-| `fake.eos_after` | int ≥ −1, 16 | the EOS logit is +30 once this many tokens were generated (−1 = never) |
+| `fake.eos_after` | int ≥ −1, 16 | the primary end token's logit is +30 once this many tokens were generated (−1 = never) |
 | `fake.step_ms` | int ≥ 0, 0 | each step sleeps this long |
 | `fake.hang_at_step` | int ≥ −1, −1 (off) | that step blocks forever (the watchdog's test) |
 | `fake.join_at_step` | int ≥ −1, −1 (off) | that step makes `fake.join_marks` fake Host Cache fill joins land, one every `fake.join_every_ms`, each a step progress mark (`Notices::step_progress`) |
@@ -205,12 +205,12 @@ The `fake.*` keys, only with `--fake-backend` (`FakeBackend`, `src/engine/fake_b
 | `fake.warn_at_step` | int ≥ −1, −1 (off) | that step reports `promotion_failed` |
 | `fake.tie_logits` | bool, false | rounds the logits to integers, to make ties |
 | `fake.kv_logits` | bool, false | the byte logits' salt also mixes the row's prefix digest (`FakeBackend`'s KV I/O, `docs/architecture.md` § 8.2.10), so tokens depend on the whole prefix and a wrong restore changes them |
-| `fake.special_logit` | number in −30..30, −30 | the logit of ids 259–265 (`</think>`, `｜DSML｜`, …); BOS and pad stay at −30, and EOS follows `fake.eos_after` alone, so a grammar decides where EOS is allowed and `fake.eos_after` how much the fake model wants it there |
+| `fake.special_logit` | number in −30..30, −30 | the logit of the fake Model's special tokens (DeepSeek's: ids 259–265, `</think>`, `｜DSML｜`, …); its held ids (BOS and pad) stay at −30, and the primary end token follows `fake.eos_after` alone, so a grammar decides where it is allowed and `fake.eos_after` how much the fake model wants it there |
 | `fake.cache_read_ms` | int ≥ 0, 0 | the delay before each Prompt Cache SSD read of `--fake-backend`'s read interface (one thread, FIFO) |
-| `fake.markup_logit` | number in −30..30, off (null) | when set, the logit of the bytes `<`, `/` and `"` and of `｜DSML｜` (id 265), which leaves `fake.special_logit` with ids 259–264, so DSML and JSON markup can open and close at a chosen rate; `fake.tie_logits` rounds it |
+| `fake.markup_logit` | number in −30..30, off (null) | when set, the logit of the fake Model's markup ids (DeepSeek's: the bytes `<`, `/` and `"` and `｜DSML｜`, id 265), which leaves `fake.special_logit` with the other specials, so DSML and JSON markup can open and close at a chosen rate; `fake.tie_logits` rounds it |
 | `fake.model` | a Model id (`deepseek`), `deepseek` | the Model of `--fake-backend` (`docs/MODELS.md` § 6.1): its key owners, ranges and hardware rows, and `ready.model` (its served name); another value is a config error |
 
-`FakeBackend` has a 266-id vocabulary matching `ByteCodec`, whose ten special tokens have the real model's texts: BOS, EOS, pad and the seven other texts the chat template writes into a prompt (no task or image tokens):
+`FakeBackend`'s vocabulary is its `ByteCodec`'s, built from the fake Model's description (`Model::fake_codec`, `docs/MODELS.md` § 6.1): byte b is id 3 + b, the specials are ids 0–2 and 259 onward, and the description names the held and markup ids. DeepSeek's has 266 ids, whose ten special tokens have the real model's texts: BOS, EOS (its one end token), pad and the seven other texts the chat template writes into a prompt (no task or image tokens):
 
 | Ids | Texts |
 |:--|:--|
@@ -218,7 +218,7 @@ The `fake.*` keys, only with `--fake-backend` (`FakeBackend`, `src/engine/fake_b
 | 3 + b | byte b (invalid UTF-8 decodes to U+FFFD) |
 | 259–265 | `<｜User｜>`, `<｜Assistant｜>`, `<｜System｜>`, `<｜latest_reminder｜>`, `<think>`, `</think>`, `｜DSML｜` |
 
-BOS and pad sit at −30, and ids 259–265 at `fake.special_logit` (−30 by default, when the only special token it generates is EOS), except `｜DSML｜`, which is at `fake.markup_logit` when that is set (and so are the bytes `<`, `/` and `"`).
+DeepSeek's held ids are BOS and pad, at −30, and ids 259–265 sit at `fake.special_logit` (−30 by default, when the only special token it generates is EOS), except `｜DSML｜`, which is at `fake.markup_logit` when that is set (and so are the bytes `<`, `/` and `"`).
 
 ## Startup, Usage Profile saves, shutdown
 

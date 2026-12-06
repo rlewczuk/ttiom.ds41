@@ -21,8 +21,10 @@
 #include <string_view>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "engine/score.hpp"
 #include "support/engine_harness.hpp"
+#include "support/forwarding.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engine/fake_backend.hpp"
@@ -40,7 +42,7 @@ using Lines = std::vector<json>;
 
 namespace {
 
-constexpr std::size_t vocab = ttiom::engine::FakeBackend::vocab;
+const std::size_t vocab = static_cast<std::size_t>(ttiom::test::engine::deepseek_layout().vocab);
 
 json score(const std::string& id, const json& tokens) { return {{"type", "score"}, {"id", id}, {"tokens", tokens}}; }
 
@@ -348,6 +350,25 @@ TEST_SUITE("score") {
         const Ids tokens = sequence(40);
         const Lines out = serve(h, {score("s", tokens)});
         CHECK(check_values(out, tokens, sets));
+    }
+
+    TEST_CASE("values: with end ids {1, 0} logp_eos is the primary's, id 1's") {
+        // eos_after 0: id 1 at +30 and id 0 at −30 in every row, so the two ends' log-probabilities differ.
+        const std::vector<std::string> sets = {"fake.eos_after=0"};
+        const Ids tokens = sequence(20);
+        EngineHarness h(sets);
+        ttiom::test::engine::Forwarding backend(h);
+        backend.info_end_ids = {{1, 0}};
+        const Lines out = serve(h, {score("s", tokens)}, &backend);
+        const auto rows = reference_rows(sets, tokens);
+        const Lines events = of(out, "score", "s");
+        REQUIRE(events.size() == rows.size());
+        for (std::size_t p = 0; p < rows.size(); ++p) {
+            CAPTURE(p);
+            const ScoreRow primary = score_row(rows[p], tokens[p + 1], 1);
+            CHECK(events[p].at("logp_eos").get<double>() == primary.logp_eos);
+            CHECK(primary.logp_eos > score_row(rows[p], tokens[p + 1], 0).logp_eos + 1.0);
+        }
     }
 
     TEST_CASE("bad requests: each gets its response and the next score request completes") {

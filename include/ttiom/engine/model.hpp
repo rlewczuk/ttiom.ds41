@@ -6,13 +6,21 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ttiom/engine/hardware_defaults.hpp"
 
+namespace ttiom {
+class ModelDir;
+}
+
 namespace ttiom::engine {
+
+class Codec;
+struct FakeCodec;
 
 struct ModelLimits {                      // a shared key's range under this Model
     std::int64_t max_context;             // context_length's maximum
@@ -37,6 +45,13 @@ public:
     virtual const ModelLimits& limits() const = 0;
     virtual const ModelConstants& constants() const = 0;
     virtual const std::vector<HardwareRow>& hardware_rows() const = 0;
+    // The device's codec, from the Model Directory's files.
+    virtual std::unique_ptr<Codec> open_codec(const ModelDir&) const = 0;
+    // The end tokens (ModelInfo::end_ids, the primary first): its end texts through Codec::special, so the device's
+    // and the fake's codec give the set from the same texts. std::runtime_error naming a text the codec lacks.
+    virtual std::vector<std::int32_t> end_ids(const Codec&) const = 0;
+    // The fake Model's description: its ByteCodec and the fake's logit ids.
+    virtual const FakeCodec& fake_codec() const = 0;
 };
 
 // The Model of a manifest name, or of an id; std::invalid_argument naming it and the known ones.

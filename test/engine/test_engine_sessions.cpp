@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "support/engine_harness.hpp"
 #include "support/forwarding.hpp"
 #include "ttiom/engine/backend.hpp"
@@ -48,7 +49,7 @@ using Row = std::vector<float>;
 
 namespace {
 
-constexpr std::size_t vocab = ttiom::engine::FakeBackend::vocab;
+const std::size_t vocab = static_cast<std::size_t>(ttiom::test::engine::deepseek_layout().vocab);
 
 struct Quiet final : ttiom::engine::Notices {
     void warning(std::string_view, std::string_view) override {}
@@ -70,7 +71,7 @@ struct Fake {
 
 Row expected_row(std::int64_t p, std::int32_t x, std::uint64_t g) {
     Row row(vocab);
-    FakeBackend::logits(0, -1, false, p, x, g, row);
+    FakeBackend::logits(ttiom::test::engine::deepseek_layout(), 0, -1, false, p, x, g, row);
     return row;
 }
 

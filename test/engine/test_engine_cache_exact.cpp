@@ -127,7 +127,7 @@ TEST_CASE("cache_exact") {
     const std::unique_ptr<ttiom::engine::Backend> backend = ttiom::engine::make_device_backend(config, engine);
     std::cout << "cache_exact: open " << seconds_since(t_open) << " s\n";
     const ttiom::engine::Codec& codec = backend->codec();
-    Ids A{backend->info().bos};
+    Ids A{*codec.special("<｜begin▁of▁sentence｜>")};
     const Ids body = codec.encode_plain(ttiom::test::engine::passage_text(TTIOM_SOURCE_DIR));
     A.insert(A.end(), body.begin(), body.end());
     const Ids fixed(body.begin() + 100, body.begin() + 116);  // 16 fixed ids: the B suffix and the probe

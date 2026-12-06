@@ -656,7 +656,7 @@ private:
             profile_ = std::make_unique<placement::UsageProfile>(placement::UsageProfile::load(p_.profile));
         });
         open_memory();
-        at_step("tokenizer", [&] { codec_ = std::make_unique<TokenizerCodec>(Tokenizer(dir_->ista().metadata())); });
+        at_step("tokenizer", [&] { codec_ = p_.model->open_codec(*dir_); });
         at_step("thread pool", [&] { pool_ = make_cold_pool(p_.pool); });
         at_step("trace", [&] { trace_ = placement::open_trace(p_.placement, moe::pack_dims(dir_->coded_pack())); });
         const auto warn = [this](std::string_view code, std::string_view message) { notices_.warning(code, message); };
@@ -745,10 +745,9 @@ private:
         sample_counts_.resize(rows_ ? kStepRows : 1);
         last_row_.fill(-1);
         at_step("info", [&] {
-            const Tokenizer& t = codec_->tokenizer();
-            if (t.vocab_size() != static_cast<std::size_t>(kLogitColumns)) {
+            if (codec_->vocab() != kLogitColumns) {
                 throw DeviceError(
-                    "the tokenizer has " + std::to_string(t.vocab_size()) + " tokens, the model " +
+                    "the tokenizer has " + std::to_string(codec_->vocab()) + " tokens, the model " +
                     std::to_string(kLogitColumns) + " logit columns");
             }
             std::uint32_t total = 0;
@@ -757,8 +756,7 @@ private:
             }
             info_ = ModelInfo{
                 .vocab = kLogitColumns,
-                .bos = t.bos(),
-                .eos = t.eos(),
+                .end_ids = p_.model->end_ids(*codec_),
                 .max_context = p_.dense.context_length,
                 .kv_mib = kv_mib,
                 .cache_slots = total,
@@ -1058,7 +1056,7 @@ private:
     PromptCacheHost prompt_cache_host_;              // bytes 0: the Prompt Cache is off
     std::vector<PromptCacheDir> prompt_cache_dirs_;  // the usable prompt_cache.ssd.dirs, the reader's cache_dirs
     std::atomic<bool> closing_{false};               // set first in close(): a late host_cache_loaded is dropped
-    std::unique_ptr<TokenizerCodec> codec_;
+    std::unique_ptr<Codec> codec_;
     std::unique_ptr<host::ThreadPool> pool_;
     std::unique_ptr<placement::UsageProfile> profile_;
     std::unique_ptr<placement::TraceRecorder> trace_;

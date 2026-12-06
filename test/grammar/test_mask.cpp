@@ -33,7 +33,7 @@ void check_texts(const std::string& grammar, const std::vector<Text>& texts) {
     for (const bool byte_vocab : {true, false}) {
         CAPTURE(byte_vocab);
         const std::vector<Token> tokens = byte_vocab ? tg::byte_tokens() : tg::hand_tokens();
-        const Vocabulary v(tokens, byte_vocab ? tg::byte_eos : tg::hand_eos);
+        const Vocabulary v(tokens, {byte_vocab ? tg::byte_eos : tg::hand_eos});
         const Grammar g = compile(grammar, v);
         for (std::size_t t = 0; t < texts.size(); ++t) {
             CAPTURE(t);

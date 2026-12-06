@@ -478,7 +478,7 @@ TEST_SUITE("output_grammar_json") {
         for (int i = 0; i < depth; ++i) {
             REQUIRE(m.accept_bytes(R"({"c": )"));
         }
-        const ttiom::grammar::Vocabulary v(ttiom::test::grammar::byte_tokens(), ttiom::test::grammar::byte_eos);
+        const ttiom::grammar::Vocabulary v(ttiom::test::grammar::byte_tokens(), {ttiom::test::grammar::byte_eos});
         std::vector<std::uint64_t> bits(v.words());
         m.mask(bits);
         const double s = cpu.seconds();

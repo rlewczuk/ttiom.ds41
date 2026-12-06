@@ -38,12 +38,13 @@ struct Token {
 
 class Vocabulary {
 public:
-    // id = index; eos is the EOS id, a special. std::invalid_argument for two specials with the same text, a
-    // special with empty text, or an eos that is no special id.
-    Vocabulary(std::vector<Token> tokens, std::int32_t eos);
+    // id = index; end_ids are the end tokens (the primary first), each a special. std::invalid_argument for two
+    // specials with the same text, a special with empty text, or an empty end_ids, one with an id twice, outside the
+    // vocabulary or no special.
+    Vocabulary(std::vector<Token> tokens, std::vector<std::int32_t> end_ids);
     std::size_t size() const;
-    std::size_t words() const;  // ⌈size / 64⌉, the length of a mask
-    std::int32_t eos() const;
+    std::size_t words() const;                      // ⌈size / 64⌉, the length of a mask
+    std::span<const std::int32_t> end_ids() const;  // in the order given
 
 private:
     friend class Matcher;
@@ -81,14 +82,14 @@ public:
     explicit Matcher(const Grammar& grammar);
 
     // Bit id % 64 of word id / 64 is set iff accept(id) would return true now; bits past size() are 0.
-    // std::invalid_argument unless bits.size() is the vocabulary's words(). EOS is never set (see accepting()).
+    // std::invalid_argument unless bits.size() is the vocabulary's words(). No end id is ever set (see accepting()).
     void mask(std::span<std::uint64_t> bits) const;
     // std::out_of_range outside the vocabulary.
     bool accept(std::int32_t id);
     // The same item-wise, for text without token ids: bytes, or the special token whose text is `text`.
     bool accept_bytes(std::string_view bytes);
     bool accept_special(std::string_view text);
-    // The items so far are a complete root: EOS is allowed here.
+    // The items so far are a complete root: the end tokens are allowed here.
     bool accepting() const;
     // A step of this Matcher hit the parse-stack cap (docs/ENGINE-JSONL.md § Grammars, Masked sampling): its sets
     // are then a deterministic subset, the masks a non-empty subset of the exact ones. Sticky; copied with the

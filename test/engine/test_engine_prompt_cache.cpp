@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "../tokenizer/tiny_gguf.hpp"
 #include "engine/prompt_cache.hpp"
 #include "engine/scheduler.hpp"
@@ -357,7 +358,7 @@ std::unique_ptr<EngineHarness> cancel_in_first_chunk(const Ids& prompt, std::vec
 
 TEST_SUITE("prompt_cache") {
     TEST_CASE("boundary_positions: parts by bytes, a token across two strings after the boundary, tokens as b") {
-        const ttiom::engine::ByteCodec bytes;
+        const ttiom::engine::ByteCodec bytes{ttiom::test::engine::deepseek_fake()};
         using ttiom::engine::detail::boundary_positions;
         using ttiom::protocol::Parts;
         using ttiom::protocol::Special;
@@ -370,7 +371,7 @@ TEST_SUITE("prompt_cache") {
 
         // A codec whose id 1000 stands for "cd": it spans the strings "xc" and "dy", so it falls after their boundary.
         struct Pair final : ttiom::engine::Codec {
-            ttiom::engine::ByteCodec b;
+            ttiom::engine::ByteCodec b{ttiom::test::engine::deepseek_fake()};
             std::vector<std::int32_t> encode(std::string_view t) const override { return b.encode(t); }
             std::vector<std::int32_t> encode_plain(std::string_view t) const override { return b.encode_plain(t); }
             std::optional<std::int32_t> special(std::string_view t) const override { return b.special(t); }
@@ -378,6 +379,7 @@ TEST_SUITE("prompt_cache") {
             std::string token_bytes(std::int32_t id) const override { return id == 1000 ? "cd" : b.token_bytes(id); }
             std::unique_ptr<ttiom::engine::PieceDecoder> decoder() const override { return b.decoder(); }
             std::size_t join_start(std::string_view t) const override { return b.join_start(t); }
+            std::int32_t vocab() const override { return 1001; }
         } pair;
         const Parts split{{std::string("xc"), std::string("dy")}};
         CHECK(boundary_positions(split, Ids{3 + 'x', 1000, 3 + 'y'}, pair) == std::vector<std::int64_t>{0, 1, 3});

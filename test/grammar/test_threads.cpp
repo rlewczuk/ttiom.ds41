@@ -22,7 +22,7 @@ namespace tg = ttiom::test::grammar;
 
 TEST_CASE("threads: compile and match on 4 threads, all masks agree") {
     const auto tokens = tg::hand_tokens();
-    const Vocabulary v(tokens, tg::hand_eos);
+    const Vocabulary v(tokens, {tg::hand_eos});
     const Grammar shared = compile(tg::json_grammar, v);
     const std::vector<std::int32_t> ids =
         tg::encode(tokens, {{"{\"a\": [1, 2.5e-3, true], \"b\": {\"c\": \"x\\n中\"}}"}});

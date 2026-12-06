@@ -93,7 +93,7 @@ public:
             const std::int32_t target = q.tokens[static_cast<std::size_t>(pos) + 1];
             const auto values = std::span<const float>(logits_).subspan(row * vocab, vocab);
             const auto t0 = timed ? Clock::now() : Clock::time_point{};
-            const ScoreRow row_result = score_row(values, target, r_.info.eos);
+            const ScoreRow row_result = score_row(values, target, r_.info.end_ids.front());
             if (timed) {
                 rows_ms += ms_between(t0, Clock::now());
             }

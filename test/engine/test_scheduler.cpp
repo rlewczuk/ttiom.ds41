@@ -492,19 +492,11 @@ TEST_SUITE("sessions") {
         using ttiom::engine::sweep_rows;
         CHECK(
             sweep_rows(ModelInfo{
-                .vocab = 1,
-                .bos = 0,
-                .eos = 0,
-                .max_context = 1,
-                .kv_mib = 0,
-                .cache_slots = 0,
-                .sessions = 1,
-                .chunk_tokens = 8192}) == 8192);
+                .vocab = 1, .max_context = 1, .kv_mib = 0, .cache_slots = 0, .sessions = 1, .chunk_tokens = 8192}) ==
+            8192);
         CHECK(
             sweep_rows(ModelInfo{
                 .vocab = 1,
-                .bos = 0,
-                .eos = 0,
                 .max_context = 1,
                 .kv_mib = 0,
                 .cache_slots = 0,

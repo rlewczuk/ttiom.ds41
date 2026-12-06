@@ -32,6 +32,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "support/engine_harness.hpp"
 #include "support/thread_masks.hpp"
 #include "subprocess.hpp"
@@ -505,7 +506,7 @@ public:
     using Backend::reset;
     using Backend::sample;
     using Backend::window;
-    ttiom::engine::ModelInfo info() const override { return {259, 0, 1, 1024, 0, 0, 1, 2048}; }
+    ttiom::engine::ModelInfo info() const override { return {259, {1}, 1024, 0, 0, 1, 2048}; }
     const ttiom::engine::Codec& codec() const override { return codec_; }
     void load_initial_experts(bool) override { act(); }
     void reset(std::int32_t) override { act(); }
@@ -531,7 +532,7 @@ private:
             throw std::runtime_error("sleepy");
         }
     }
-    ttiom::engine::ByteCodec codec_;
+    ttiom::engine::ByteCodec codec_{ttiom::test::engine::deepseek_fake()};
 };
 
 const std::vector<std::int32_t> one_token{3};

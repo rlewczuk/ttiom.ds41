@@ -3,7 +3,6 @@
 #include "ttiom/engine/fake_backend.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -46,8 +45,22 @@ constexpr std::size_t max_part = 16;    // decode and score parts
 constexpr std::size_t max_prompt = 32;  // a short prompt's part
 constexpr std::size_t max_rows = 32;    // a window's rows
 
-// The ids fake.markup_logit sets: the bytes '<', '/', '"' (byte b is id 3 + b) and ｜DSML｜.
-constexpr std::array<std::size_t, 4> markup_ids{3 + '<', 3 + '/', 3 + '"', 265};
+void check_layout(const FakeLogitLayout& l) {
+    const auto check = [&](std::int32_t id, const char* what) {
+        if (id < 0 || id >= l.vocab) {
+            throw std::invalid_argument(
+                std::string("FakeLogitLayout: ") + what + " id " + std::to_string(id) + " is outside the vocabulary " +
+                std::to_string(l.vocab));
+        }
+    };
+    check(l.end, "end");
+    for (const std::int32_t id : l.held_ids) {
+        check(id, "held");
+    }
+    for (const std::int32_t id : l.markup_ids) {
+        check(id, "markup");
+    }
+}
 
 std::optional<float> read_markup_logit(const Config& config) {
     const auto& v = config.value("fake.markup_logit");
@@ -100,6 +113,9 @@ std::size_t read_sweep_tokens(const Config& config, std::size_t chunk) {
 
 FakeBackend::FakeBackend(const Config& config, Notices& notices) :
     notices_(notices),
+    codec_(config.model().fake_codec()),
+    end_ids_(config.model().end_ids(codec_)),
+    layout_(fake_logit_layout(config.model())),
     model_(config.model().served_name()),
     salt_(static_cast<std::uint64_t>(config.get_int("fake.salt"))),
     eos_after_(config.get_int("fake.eos_after")),
@@ -136,6 +152,9 @@ FakeBackend::FakeBackend(const Config& config, Notices& notices) :
         .sync_segments = config.get_bool("perf.sync_segments"),
         .layer_events = config.get_bool("perf.layer_events")}),
     picks_(static_cast<std::size_t>(sessions_)) {
+    for (Sequence& s : seqs_) {
+        s.last_row.resize(static_cast<std::size_t>(layout_.vocab));
+    }
     reach_ =
         std::make_unique<KvReach>(sessions_, 128 + std::max<std::int64_t>(32, static_cast<std::int64_t>(chunk_)), 0);
 }
@@ -151,7 +170,20 @@ FakeBackend::~FakeBackend() {
     }
 }
 
+FakeLogitLayout fake_logit_layout(const Model& model) {
+    const FakeCodec& fake = model.fake_codec();
+    const ByteCodec codec(fake);
+    FakeLogitLayout l{
+        .vocab = codec.vocab(),
+        .end = model.end_ids(codec).front(),
+        .held_ids = fake.held_ids,
+        .markup_ids = fake.markup_ids};
+    check_layout(l);
+    return l;
+}
+
 void FakeBackend::logits(
+    const FakeLogitLayout& layout,
     std::uint64_t salt,
     std::int64_t eos_after,
     bool tie,
@@ -161,10 +193,12 @@ void FakeBackend::logits(
     std::span<float> row,
     float special_logit,
     std::optional<float> markup_logit) {
-    if (row.size() != static_cast<std::size_t>(vocab)) {
+    if (row.size() != static_cast<std::size_t>(layout.vocab)) {
         throw std::invalid_argument(
-            "FakeBackend::logits: the row has " + std::to_string(row.size()) + " values, not " + std::to_string(vocab));
+            "FakeBackend::logits: the row has " + std::to_string(row.size()) + " values, not " +
+            std::to_string(layout.vocab));
     }
+    check_layout(layout);
     const std::uint64_t base =
         splitmix64(splitmix64(splitmix64(salt) ^ static_cast<std::uint64_t>(p)) ^ static_cast<std::uint64_t>(x));
     constexpr std::int32_t first_byte = 3;
@@ -175,22 +209,24 @@ void FakeBackend::logits(
         const float v = static_cast<float>(static_cast<double>(h >> 40) * 0x1p-24 * 16 - 8);
         row[static_cast<std::size_t>(id)] = tie ? std::round(v) : v;
     }
-    row[0] = -30.0f;
-    row[1] = eos_after >= 0 && g >= static_cast<std::uint64_t>(eos_after) ? 30.0f : -30.0f;
-    row[2] = -30.0f;
-    std::fill(row.begin() + end_byte, row.end(), special_logit);  // the chat template's special tokens
+    std::fill(row.begin(), row.begin() + first_byte, special_logit);
+    std::fill(row.begin() + end_byte, row.end(), special_logit);
+    for (const std::int32_t id : layout.held_ids) {
+        row[static_cast<std::size_t>(id)] = -30.0f;
+    }
+    row[static_cast<std::size_t>(layout.end)] =
+        eos_after >= 0 && g >= static_cast<std::uint64_t>(eos_after) ? 30.0f : -30.0f;
     if (markup_logit) {
-        for (const std::size_t id : markup_ids) {
-            row[id] = tie ? std::round(*markup_logit) : *markup_logit;
+        for (const std::int32_t id : layout.markup_ids) {
+            row[static_cast<std::size_t>(id)] = tie ? std::round(*markup_logit) : *markup_logit;
         }
     }
 }
 
 ModelInfo FakeBackend::info() const {
     return {
-        .vocab = vocab,
-        .bos = 0,
-        .eos = 1,
+        .vocab = codec_.vocab(),
+        .end_ids = end_ids_,
         .max_context = max_context_,
         .kv_mib = 0,
         .cache_slots = 0,
@@ -327,7 +363,7 @@ std::uint64_t FakeBackend::begin_step() {
 
 void FakeBackend::row(const Sequence& s, std::int64_t p, std::int32_t x, std::span<float> out) const {
     const std::uint64_t salt = kv_logits_ ? salt_ ^ s.digests[static_cast<std::size_t>(p)] : salt_;
-    logits(salt, eos_after_, tie_, p, x, s.generated, out, special_logit_, markup_logit_);
+    logits(layout_, salt, eos_after_, tie_, p, x, s.generated, out, special_logit_, markup_logit_);
 }
 
 void FakeBackend::extend(Sequence& s, std::span<const std::int32_t> ids) const {
@@ -416,7 +452,7 @@ void FakeBackend::window(std::span<const Part> parts) {
     if (parts.empty()) {
         throw std::invalid_argument("FakeBackend::window: no parts");
     }
-    const auto v = static_cast<std::size_t>(vocab);
+    const auto v = static_cast<std::size_t>(layout_.vocab);
     std::size_t rows = 0;
     bool ticks = false;
     std::vector<bool> seen(static_cast<std::size_t>(sessions_));

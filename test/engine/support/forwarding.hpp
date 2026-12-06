@@ -20,6 +20,7 @@
 
 #include "engine_harness.hpp"
 #include "ttiom/engine/backend.hpp"
+#include "byte_codec.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/fake_backend.hpp"
 
@@ -55,6 +56,7 @@ public:
     std::string token_bytes(std::int32_t id) const override { return bytes_.token_bytes(id); }
     std::unique_ptr<ttiom::engine::PieceDecoder> decoder() const override { return bytes_.decoder(); }
     std::size_t join_start(std::string_view text) const override { return bytes_.join_start(text); }
+    std::int32_t vocab() const override { return bytes_.vocab(); }
 
     // True once an encode is blocked on the marker; false after the timeout.
     bool wait_entered(std::chrono::duration<double> timeout = std::chrono::seconds(5)) const {
@@ -75,7 +77,7 @@ public:
     }
 
 private:
-    ttiom::engine::ByteCodec bytes_;
+    ttiom::engine::ByteCodec bytes_{ttiom::test::engine::deepseek_fake()};
     mutable std::vector<std::thread::id> threads_;
     mutable std::mutex mutex_;
     mutable std::condition_variable cv_;
@@ -99,6 +101,7 @@ public:
     std::optional<std::int64_t> info_max_context;
     std::optional<std::int64_t> info_layer_skip_tail;
     std::optional<std::uint64_t> info_prompt_cache_host_bytes;
+    std::optional<std::vector<std::int32_t>> info_end_ids;
     std::vector<std::size_t> full_froms;    // every prefill call's full_from, in call order
     std::vector<std::size_t> prefill_rows;  // and its ids
 
@@ -108,6 +111,7 @@ public:
         i.max_context = info_max_context.value_or(i.max_context);
         i.layer_skip_tail = info_layer_skip_tail.value_or(i.layer_skip_tail);
         i.prompt_cache_host_bytes = info_prompt_cache_host_bytes.value_or(i.prompt_cache_host_bytes);
+        i.end_ids = info_end_ids.value_or(i.end_ids);
         return i;
     }
     const ttiom::engine::Codec& codec() const override {

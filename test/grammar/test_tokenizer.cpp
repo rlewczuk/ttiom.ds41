@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -49,7 +50,7 @@ Real load() {
         tokens.push_back({tok.token_bytes(id), tok.is_added(id)});
     }
     const auto start = Clock::now();
-    Vocabulary vocab(tokens, tok.eos());
+    Vocabulary vocab(tokens, {tok.eos()});
     const double build_ms = ms_since(start);
     return Real{std::move(tok), std::move(tokens), build_ms, std::move(vocab)};
 }
@@ -106,7 +107,7 @@ TEST_SUITE("tokenizer") {
         const Real& r = real();
         CHECK(r.vocab.size() == 129'280);
         CHECK(r.vocab.words() == 2'020);
-        CHECK(r.vocab.eos() == 1);
+        CHECK(std::ranges::equal(r.vocab.end_ids(), std::vector<std::int32_t>{1}));
         std::size_t special = 0;
         for (const Token& t : r.tokens) {
             special += t.special ? 1 : 0;

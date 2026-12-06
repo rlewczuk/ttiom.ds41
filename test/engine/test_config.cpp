@@ -9,10 +9,12 @@
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
@@ -23,6 +25,7 @@
 #include <vector>
 
 #include "ttiom/engine/hardware_defaults.hpp"
+#include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/model.hpp"
 #include "support/strict.hpp"
 #include "ttiom/engine/config.hpp"
@@ -324,8 +327,13 @@ public:
     const ttiom::engine::ModelLimits& limits() const override { return limits_; }
     const ttiom::engine::ModelConstants& constants() const override { return constants_; }
     const std::vector<HardwareRow>& hardware_rows() const override { return rows_; }
+    // Never opened: these tests only finish a Config.
+    std::unique_ptr<ttiom::engine::Codec> open_codec(const ttiom::ModelDir&) const override { never(); }
+    std::vector<std::int32_t> end_ids(const ttiom::engine::Codec&) const override { never(); }
+    const ttiom::engine::FakeCodec& fake_codec() const override { never(); }
 
 private:
+    [[noreturn]] static void never() { throw std::logic_error("OtherModel: never opened"); }
     ttiom::engine::ModelLimits limits_{
         .max_context = 4096, .chunk_granule = 64, .chunk_granule_above = 512, .host_forms = {"mxfp4"}};
     ttiom::engine::ModelConstants constants_{.layers = 2, .experts = 8, .k = 2, .restore_ids = 0};

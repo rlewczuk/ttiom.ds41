@@ -18,8 +18,8 @@ using ttiom::grammar::Token;
 
 inline constexpr std::string_view eos_text = "<｜end▁of▁sentence｜>";
 
-// The ByteCodec-shaped vocabulary, written from include/ttiom/engine/codec.hpp's layout comment: ids 0-2 and
-// 259-265 special, 3 + b the byte b; EOS 1.
+// The ByteCodec-shaped vocabulary of DeepSeek's fake description (docs/engine.md's table): ids 0-2 and 259-265
+// special, 3 + b the byte b; EOS 1.
 inline std::vector<Token> byte_tokens() {
     std::vector<Token> t;
     for (const char* s : {"<｜begin▁of▁sentence｜>", "<｜end▁of▁sentence｜>", "<｜▁pad▁｜>"}) {

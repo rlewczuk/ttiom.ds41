@@ -297,7 +297,7 @@ std::vector<Out> run(const Keys& keys, const std::vector<Req>& reqs) {
 // ---- The per-output checks ----
 
 const tg::Vocabulary& vocabulary() {
-    static const tg::Vocabulary v(ttiom::test::grammar::byte_tokens(), eos_id);
+    static const tg::Vocabulary v(ttiom::test::grammar::byte_tokens(), {eos_id});
     return v;
 }
 

@@ -31,7 +31,7 @@ struct TrieEdge {
 
 struct VocabularyImpl {
     std::vector<Token> tokens;
-    std::int32_t eos = 0;
+    std::vector<std::int32_t> end_ids;  // the primary first
     std::size_t words = 0;
     std::unordered_map<std::string, std::int32_t> specials;  // text → id
     std::vector<TrieNode> nodes;

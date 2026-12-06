@@ -159,7 +159,7 @@ TEST_CASE("device_sets") {
             [&](const ttiom::engine::Codec& codec, const ttiom::engine::ModelInfo& info, PipeBuf& pipe, LineSink& out) {
                 const Ids body = codec.encode_plain(ttiom::test::engine::passage_text(TTIOM_SOURCE_DIR));
                 REQUIRE(body.size() >= 1000);
-                A = {info.bos};
+                A = {*codec.special("<｜begin▁of▁sentence｜>")};
                 A.insert(A.end(), body.begin(), body.begin() + 511);
                 const Ids B(body.begin() + 600, body.begin() + 664);
                 const Ids more(body.begin() + 800, body.begin() + 1000);

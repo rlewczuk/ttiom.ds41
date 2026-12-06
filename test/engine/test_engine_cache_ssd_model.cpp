@@ -135,7 +135,8 @@ Run run_engine(
     const auto t_open = Clock::now();
     const std::unique_ptr<ttiom::engine::Backend> backend = ttiom::engine::make_device_backend(config, engine);
     std::cout << name << ": open " << seconds_since(t_open) << " s\n";
-    std::thread driver([&] { drive(pipe, out_sink, backend->codec(), backend->info().bos); });
+    std::thread driver(
+        [&] { drive(pipe, out_sink, backend->codec(), *backend->codec().special("<｜begin▁of▁sentence｜>")); });
     const int code = engine.run(*backend, backend->codec());
     driver.join();
     REQUIRE(code == 0);

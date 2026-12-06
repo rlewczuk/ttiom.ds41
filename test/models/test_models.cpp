@@ -4,12 +4,14 @@
 
 #include <doctest/doctest.h>
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "models/deepseek/model.hpp"
+#include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/model.hpp"
 
 namespace {
@@ -101,5 +103,39 @@ TEST_CASE("DeepSeek: the four hardware rows") {
             };
         check_form(r.forms[0], "mxfp4", w.mx_chunk, w.mx_sweep, w.mx_skip);
         check_form(r.forms[1], "iq2_xs", w.iq_chunk, w.iq_sweep, w.iq_skip);
+    }
+}
+
+TEST_CASE("DeepSeek: the fake's description and the end ids on its ByteCodec") {
+    const deepseek::Model& m = deepseek::model();
+    using Specials = std::vector<std::pair<std::string, std::int32_t>>;
+    CHECK(
+        m.fake_codec().specials == Specials{
+                                       {"<｜begin▁of▁sentence｜>", 0},
+                                       {"<｜end▁of▁sentence｜>", 1},
+                                       {"<｜▁pad▁｜>", 2},
+                                       {"<｜User｜>", 259},
+                                       {"<｜Assistant｜>", 260},
+                                       {"<｜System｜>", 261},
+                                       {"<｜latest_reminder｜>", 262},
+                                       {"<think>", 263},
+                                       {"</think>", 264},
+                                       {"｜DSML｜", 265}});
+    CHECK(m.fake_codec().held_ids == std::vector<std::int32_t>{0, 2});
+    CHECK(m.fake_codec().markup_ids == std::vector<std::int32_t>{63, 50, 37, 265});  // '<', '/', '"' at 3 + b
+    const ttiom::engine::ByteCodec codec(m.fake_codec());
+    CHECK(codec.vocab() == 266);
+    CHECK(m.end_ids(codec) == std::vector<std::int32_t>{1});
+}
+
+TEST_CASE("DeepSeek: a codec without its end text is a runtime_error naming it") {
+    ttiom::engine::FakeCodec fake = deepseek::model().fake_codec();
+    fake.specials[1].first = "<eos>";
+    const ttiom::engine::ByteCodec codec(fake);
+    try {
+        (void)deepseek::model().end_ids(codec);
+        FAIL("no throw");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find("<｜end▁of▁sentence｜>") != std::string::npos);
     }
 }

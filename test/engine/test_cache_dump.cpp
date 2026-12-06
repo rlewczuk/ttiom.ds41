@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "engine/cache_dump.hpp"
 #include "support/patch.hpp"
 #include "temp_dir.hpp"
@@ -51,7 +52,7 @@ using Ids = std::vector<std::int32_t>;
 
 namespace {
 
-const ByteCodec byte_codec;
+const ByteCodec byte_codec{ttiom::test::engine::deepseek_fake()};
 const system_clock::time_point fixed = sys_days{2026y / 11 / 28} + 16h + 59min + 49s + 123ms;
 constexpr std::string_view stamp = "20261128T165949.123Z";
 
@@ -148,6 +149,7 @@ public:
         return byte_codec.decoder();
     }
     std::size_t join_start(std::string_view t) const override { return byte_codec.join_start(t); }
+    std::int32_t vocab() const override { return byte_codec.vocab(); }
     void wait_entered() const {
         std::unique_lock lock(mutex_);
         cv_.wait(lock, [this] { return entered_; });

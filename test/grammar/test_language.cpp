@@ -24,7 +24,7 @@ using tg::Piece;
 namespace {
 
 const Vocabulary& hand() {
-    static const Vocabulary v(tg::hand_tokens(), tg::hand_eos);
+    static const Vocabulary v(tg::hand_tokens(), {tg::hand_eos});
     return v;
 }
 

@@ -22,6 +22,7 @@
 
 #include <filesystem>
 
+#include "support/byte_codec.hpp"
 #include "support/engine_harness.hpp"
 #include "support/patch.hpp"
 #include "temp_dir.hpp"
@@ -56,7 +57,7 @@ Ids ids_of(std::string_view text) {
 
 // ByteCodec's decode of ids [begin, end), clamped to the ids.
 std::string decode(const Ids& ids, std::size_t begin, std::size_t end) {
-    static const ttiom::engine::ByteCodec codec;
+    static const ttiom::engine::ByteCodec codec{ttiom::test::engine::deepseek_fake()};
     const auto d = codec.decoder();
     std::string out;
     for (std::size_t k = begin; k < std::min(end, ids.size()); ++k) {

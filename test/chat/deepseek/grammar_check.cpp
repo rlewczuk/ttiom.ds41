@@ -16,7 +16,7 @@ namespace ttiom::test::chat {
 namespace {
 
 const ttiom::grammar::Vocabulary& vocabulary() {
-    static const ttiom::grammar::Vocabulary v(ttiom::test::grammar::byte_tokens(), ttiom::test::grammar::byte_eos);
+    static const ttiom::grammar::Vocabulary v(ttiom::test::grammar::byte_tokens(), {ttiom::test::grammar::byte_eos});
     return v;
 }
 

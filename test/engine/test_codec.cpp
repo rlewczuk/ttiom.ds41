@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "../tokenizer/tiny_gguf.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/tokenizer.hpp"
@@ -69,7 +70,7 @@ Ids tiny_byte_ids(std::string_view s) {
 
 TEST_SUITE("seam") {
     TEST_CASE("ByteCodec encode: special texts, then bytes at 3 + b") {
-        const ByteCodec codec;
+        const ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         CHECK(codec.encode("a<｜end▁of▁sentence｜>b") == Ids{100, 1, 101});
         CHECK(codec.encode("<｜begin▁of▁sentence｜>") == Ids{0});
         CHECK(codec.encode("<｜▁pad▁｜>x<｜▁pad▁｜>") == Ids{2, 3 + 'x', 2});
@@ -81,8 +82,8 @@ TEST_SUITE("seam") {
     }
 
     TEST_CASE("ByteCodec: the ten special texts, vocabulary 266") {
-        const ByteCodec codec;
-        CHECK(ByteCodec::vocab == 266);
+        const ByteCodec codec{ttiom::test::engine::deepseek_fake()};
+        CHECK(codec.vocab() == 266);
         const std::vector<std::pair<std::string, std::int32_t>> table = {
             {"<｜begin▁of▁sentence｜>", 0},
             {"<｜end▁of▁sentence｜>", 1},
@@ -105,11 +106,11 @@ TEST_SUITE("seam") {
         CHECK_FALSE(codec.special("<｜Foo｜>").has_value());
         CHECK_FALSE(codec.special("a").has_value());
         CHECK_FALSE(codec.special("").has_value());
-        for (std::int32_t id = 0; id < ByteCodec::vocab; ++id) {
+        for (std::int32_t id = 0; id < codec.vocab(); ++id) {
             CAPTURE(id);
             CHECK(codec.is_special(id) == (id <= 2 || id >= 259));
         }
-        CHECK_THROWS_AS((void)codec.is_special(ByteCodec::vocab), std::out_of_range);
+        CHECK_THROWS_AS((void)codec.is_special(codec.vocab()), std::out_of_range);
         CHECK_THROWS_AS((void)codec.is_special(-1), std::out_of_range);
 
         CHECK(codec.encode_plain("<｜User｜>").size() == 12);
@@ -121,7 +122,7 @@ TEST_SUITE("seam") {
     }
 
     TEST_CASE("ByteCodec token_bytes: byte b at 3 + b, the specials' texts") {
-        const ByteCodec codec;
+        const ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         for (int b = 0; b < 256; ++b) {
             CAPTURE(b);
             CHECK(codec.token_bytes(3 + b) == std::string(1, static_cast<char>(b)));
@@ -145,7 +146,7 @@ TEST_SUITE("seam") {
     }
 
     TEST_CASE("ByteCodec decode: complete characters piece by piece") {
-        const ByteCodec codec;
+        const ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         const std::string text = "aé€😀";
         const auto got = pieces(codec, byte_ids(text));
         // a | C3 A9 | E2 82 AC | F0 9F 98 80, then flush.
@@ -159,7 +160,7 @@ TEST_SUITE("seam") {
     }
 
     TEST_CASE("ByteCodec decode: special ids render as their text") {
-        const ByteCodec codec;
+        const ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         CHECK(
             pieces(codec, {0, 1, 2}) == Pieces{"<｜begin▁of▁sentence｜>", "<｜end▁of▁sentence｜>", "<｜▁pad▁｜>", ""});
         // After an incomplete character, as the Tokenizer::Decoder: U+FFFD, then the text.
@@ -167,7 +168,7 @@ TEST_SUITE("seam") {
     }
 
     TEST_CASE("ByteCodec decode: invalid UTF-8 as Tokenizer::Decoder") {
-        const ByteCodec codec;
+        const ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         CHECK(pieces(codec, byte_ids("\x80")) == Pieces{fffd, ""});
         CHECK(pieces(codec, byte_ids("\xE2\x82\x61")) == Pieces{"", "", fffd + "a", ""});
         CHECK(pieces(codec, byte_ids("\xF0\x9F")) == Pieces{"", "", fffd});
@@ -189,11 +190,38 @@ TEST_SUITE("seam") {
     }
 
     TEST_CASE("ByteCodec decode: an id outside the vocabulary throws std::out_of_range") {
-        const ByteCodec codec;
+        const ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         const auto d = codec.decoder();
-        CHECK_THROWS_AS((void)d->push(ByteCodec::vocab), std::out_of_range);
+        CHECK_THROWS_AS((void)d->push(codec.vocab()), std::out_of_range);
         CHECK_THROWS_AS((void)d->push(-1), std::out_of_range);
         CHECK(d->push(3 + 'a') == "a");
+    }
+
+    TEST_CASE("ByteCodec: another description sets its specials and vocabulary") {
+        const ttiom::engine::FakeCodec fake{.specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 259}}};
+        const ByteCodec codec(fake);
+        CHECK(codec.vocab() == 260);
+        CHECK(codec.encode("x<d><a>") == Ids{3 + 'x', 259, 0});
+        CHECK(codec.token_bytes(259) == "<d>");
+        CHECK_THROWS_AS((void)codec.is_special(260), std::out_of_range);
+    }
+
+    TEST_CASE("ByteCodec: invalid_argument for a gap, a duplicate id or text, and a text prefixing another") {
+        using Specials = std::vector<std::pair<std::string, std::int32_t>>;
+        const auto refused = [](Specials specials) {
+            CAPTURE(specials.size());
+            CHECK_THROWS_AS(
+                ByteCodec(ttiom::engine::FakeCodec{.specials = std::move(specials)}), std::invalid_argument);
+        };
+        CHECK_NOTHROW(
+            ByteCodec(ttiom::engine::FakeCodec{.specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 259}}}));
+        refused({{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 260}});   // a gap at 259
+        refused({{"<a>", 0}, {"<b>", 1}, {"<d>", 259}});               // a gap at 2
+        refused({{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 100}});   // a byte's id
+        refused({{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 2}});     // id 2 twice
+        refused({{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<a>", 259}});   // text <a> twice
+        refused({{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<a>>", 259}});  // <a> prefixes <a>>
+        refused({{"<a>", 0}, {"", 1}, {"<c>", 2}});                    // an empty text
     }
 
     TEST_CASE("TokenizerCodec on the tiny vocabulary follows Tokenizer and Tokenizer::Decoder") {
@@ -201,6 +229,7 @@ TEST_SUITE("seam") {
         const ttiom::Tokenizer reference = ttiom::test::tokenizer::tiny_vocab().tokenizer();
         const TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer());
         CHECK(codec.tokenizer().vocab_size() == reference.vocab_size());
+        CHECK(static_cast<std::size_t>(codec.vocab()) == reference.vocab_size());
 
         CHECK(codec.encode("<think>ab") == reference.encode("<think>ab"));
         CHECK(codec.encode("<think>ab") == Ids{tiny::think, tiny::ab});

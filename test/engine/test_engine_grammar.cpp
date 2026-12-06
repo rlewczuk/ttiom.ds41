@@ -8,6 +8,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "support/engine_harness.hpp"
 #include "support/forwarding.hpp"
 #include "support/grammar.hpp"
@@ -238,11 +240,67 @@ TEST_SUITE("grammar") {
         CHECK(final_of(out, "a").at("finish_reason") == "stop");
     }
 
+    TEST_CASE("end-token rule over {1, 0}: both bits set in an accepting state, both forced, neither otherwise") {
+        // Samples `script` in order and records each row's mask.
+        class Scripted final : public Forwarding {
+        public:
+            explicit Scripted(EngineHarness& h) : Forwarding(h) { info_end_ids = {{1, 0}}; }
+            using Forwarding::sample;
+            std::vector<std::int32_t> script;
+            std::vector<std::vector<std::uint64_t>> masks;
+            void sample(std::span<const ttiom::engine::SampleRow> rows, std::span<std::int32_t> out) override {
+                Forwarding::sample(rows, out);
+                REQUIRE(rows.size() == 1);
+                masks.emplace_back(rows[0].allowed.begin(), rows[0].allowed.end());
+                out[0] = script.at(masks.size() - 1);
+            }
+        };
+        const auto allowed = [](const std::vector<std::uint64_t>& m, std::int32_t id) {
+            const auto i = static_cast<std::size_t>(id);
+            return (m.at(i / 64) >> (i % 64) & 1U) != 0;
+        };
+        const auto count = [](const std::vector<std::uint64_t>& m) {
+            std::size_t n = 0;
+            for (const std::uint64_t w : m) {
+                n += static_cast<std::size_t>(std::popcount(w));
+            }
+            return n;
+        };
+        for (const std::int32_t end : {0, 1}) {
+            CAPTURE(end);
+            EngineHarness h({"fake.eos_after=-1"});
+            Scripted backend(h);
+            backend.script = {byte('a'), byte('b'), end};
+            start_ready(h, &backend);
+            send_all(h, {gen("g", {{"text", "hi"}, {"grammar", "root ::= \"a\" | \"ab\""}})});
+            h.close();
+            CHECK(h.join() == 0);
+            const Lines out = h.out().lines();
+            CHECK(token_ids(out, "g") == std::vector<std::int32_t>{byte('a'), byte('b'), end});
+            CHECK(final_of(out, "g").at("finish_reason") == "stop");
+            REQUIRE(backend.masks.size() == 3);
+            const auto& start = backend.masks[0];  // only `a`
+            CHECK(allowed(start, byte('a')));
+            CHECK_FALSE(allowed(start, 0));
+            CHECK_FALSE(allowed(start, 1));
+            CHECK(count(start) == 1);
+            const auto& after_a = backend.masks[1];  // accepting, `b` still allowed
+            CHECK(allowed(after_a, byte('b')));
+            CHECK(allowed(after_a, 0));
+            CHECK(allowed(after_a, 1));
+            CHECK(count(after_a) == 3);
+            const auto& after_ab = backend.masks[2];  // nothing else: both forced
+            CHECK(allowed(after_ab, 0));
+            CHECK(allowed(after_ab, 1));
+            CHECK(count(after_ab) == 2);
+        }
+    }
+
     TEST_CASE("the output follows the grammar: alternatives, a repetition, a class and </think>") {
         const std::string grammar = "root ::= ( \"x\" | \"y\" [a-z] ) ( <\"</think>\"> | \"-\" ) [0-9]+";
         const ttiom::grammar::Vocabulary vocabulary = ttiom::test::engine::byte_vocabulary();
         const ttiom::grammar::Grammar compiled = ttiom::grammar::compile(grammar, vocabulary);
-        const ttiom::engine::ByteCodec codec;
+        const ttiom::engine::ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         // Also with penalties: they lower logits before the mask's draw, never lift a masked id into it.
         for (const bool penalized : {false, true}) {
             CAPTURE(penalized);
@@ -329,7 +387,7 @@ TEST_SUITE("grammar") {
         CHECK(ids.back() == eos);
         const ttiom::grammar::Grammar compiled = ttiom::grammar::compile(deep, ttiom::test::engine::byte_vocabulary());
         ttiom::grammar::Matcher m(compiled);
-        const ttiom::engine::ByteCodec codec;
+        const ttiom::engine::ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         for (std::size_t i = 0; i + 1 < ids.size(); ++i) {
             CAPTURE(i);
             REQUIRE(m.accept_bytes(codec.token_bytes(ids[i])));

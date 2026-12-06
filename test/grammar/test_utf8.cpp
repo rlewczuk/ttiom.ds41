@@ -20,7 +20,7 @@ namespace tg = ttiom::test::grammar;
 namespace {
 
 const Vocabulary& bytes() {
-    static const Vocabulary v(tg::byte_tokens(), tg::byte_eos);
+    static const Vocabulary v(tg::byte_tokens(), {tg::byte_eos});
     return v;
 }
 
@@ -126,7 +126,7 @@ TEST_CASE("utf8: no special is accepted or in the mask while a character is pend
 
 TEST_CASE("utf8: on the hand vocabulary, a token ending in half a character where the class can complete it") {
     const auto tokens = tg::hand_tokens();
-    const Vocabulary hand(tokens, tg::hand_eos);
+    const Vocabulary hand(tokens, {tg::hand_eos});
     const std::int32_t half = tg::id_of(tokens, "a\xE4\xB8");
     for (const std::string text : {"root ::= \"a\" [中]", "root ::= \"a\" [一-丿]", "root ::= \"a\" .*"}) {
         CAPTURE(text);

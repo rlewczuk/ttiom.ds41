@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "support/engine_harness.hpp"
 #include "support/forwarding.hpp"
 #include "ttiom/engine/backend.hpp"
@@ -627,7 +628,7 @@ TEST_SUITE("cache_restore") {
         const Ids probe = prompt_of(16, 8);
         std::vector<std::vector<float>> logits;
         for (std::int32_t s = 0; s < 2; ++s) {
-            logits.emplace_back(probe.size() * static_cast<std::size_t>(FakeBackend::vocab));
+            logits.emplace_back(probe.size() * static_cast<std::size_t>(ttiom::test::engine::deepseek_layout().vocab));
             const ttiom::engine::Part part{
                 .session = s, .kind = ttiom::engine::PartKind::score, .ids = probe, .logits = logits.back()};
             b.window(std::span(&part, 1));

@@ -394,8 +394,8 @@ private:
         if (it == v_.specials.end()) {
             fail(start, "<\"" + text + "\"> is no special token of the vocabulary");
         }
-        if (it->second == v_.eos) {
-            fail(start, "<\"" + text + "\"> names EOS");
+        if (std::find(v_.end_ids.begin(), v_.end_ids.end(), it->second) != v_.end_ids.end()) {
+            fail(start, "<\"" + text + "\"> names an end token");
         }
         return static_cast<std::uint32_t>(it->second);
     }

@@ -22,7 +22,7 @@ namespace tg = ttiom::test::grammar;
 namespace {
 
 const Vocabulary& hand() {
-    static const Vocabulary v(tg::hand_tokens(), tg::hand_eos);
+    static const Vocabulary v(tg::hand_tokens(), {tg::hand_eos});
     return v;
 }
 
@@ -137,14 +137,31 @@ TEST_CASE("compile: refusal 5, a rule with no finite text at its name, an empty 
     });
 }
 
-TEST_CASE("compile: refusal 6, a special text not in the vocabulary, or EOS's") {
+TEST_CASE("compile: refusal 6, a special text not in the vocabulary, or an end token's") {
     check_cases({
         {"unknown", "root ::= <\"<nope>\">", "<"},
-        {"EOS", "root ::= <\"<｜end▁of▁sentence｜>\">", "<"},
+        {"end token", "root ::= <\"<｜end▁of▁sentence｜>\">", "<"},
         {"a plain token's bytes", "root ::= <\"Done\">", "<"},
         {"unused rule", "root ::= \"a\"\nx ::= <\"</thinK>\">", "<\""},
     });
     CHECK(refusal("root ::= <\"<｜User｜>\"> <\"\\uFF5CDSML\\uFF5C\">") == std::string::npos);  // escapes apply
+}
+
+TEST_CASE("compile: refusal 6 for every end token of a set, with its message") {
+    const Vocabulary v(tg::byte_tokens(), {1, 0});  // ends <｜end▁of▁sentence｜> (primary) and <｜begin▁of▁sentence｜>
+    for (const char* text : {"<｜end▁of▁sentence｜>", "<｜begin▁of▁sentence｜>"}) {
+        CAPTURE(text);
+        const std::string g = std::string("root ::= \"a\" <\"") + text + "\">";
+        try {
+            compile(g, v);
+            FAIL("compiled");
+        } catch (const GrammarError& e) {
+            CHECK(e.offset() == 13);
+            CHECK(
+                std::string(e.what()).find(std::string("<\"") + text + "\"> names an end token") != std::string::npos);
+        }
+    }
+    CHECK_NOTHROW(compile("root ::= \"a\" <\"<｜▁pad▁｜>\">", v));  // id 2, a special but no end
 }
 
 TEST_CASE("compile: refusal 7, the limits") {

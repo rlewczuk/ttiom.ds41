@@ -43,7 +43,7 @@ std::string doubling_chain(int n) {
 
 TEST_CASE("ambiguity: text or opener, then only the opener after ｜DSML｜") {
     const auto tokens = tg::hand_tokens();
-    const Vocabulary v(tokens, tg::hand_eos);
+    const Vocabulary v(tokens, {tg::hand_eos});
     const auto id = [&](const char* bytes) { return tg::id_of(tokens, bytes); };
     const std::int32_t dsml = tg::id_of(tokens, "｜DSML｜", true);
     Matcher m(compile(tg::dsml_grammar, v));
@@ -85,7 +85,7 @@ TEST_CASE("ambiguity: a chain of 40 two-way nullable items expands without blowi
     }
     grammar += " \"x\"\nw ::= \" \"? | \"\\t\"?\n";
     const auto tokens = tg::byte_tokens();
-    const Vocabulary v(tokens, tg::byte_eos);
+    const Vocabulary v(tokens, {tg::byte_eos});
     Matcher m(compile(grammar, v));
     for (const char c : std::string(" \t \tx")) {
         const auto bits = tg::mask_of(m, v);
@@ -98,7 +98,7 @@ TEST_CASE("ambiguity: a chain of 40 two-way nullable items expands without blowi
 
 TEST_CASE("parse-stack cap: an initial set over 4096 stacks is refused at compile, quickly") {
     const auto tokens = tg::byte_tokens();
-    const Vocabulary v(tokens, tg::byte_eos);
+    const Vocabulary v(tokens, {tg::byte_eos});
     for (const int n : {13, 30, 60}) {
         CAPTURE(n);
         const ttiom::test::CpuTimer cpu;
@@ -117,7 +117,7 @@ TEST_CASE("parse-stack cap: an initial set over 4096 stacks is refused at compil
 TEST_CASE("parse-stack cap: a set growing with the output is pruned, the mask stays exact for the kept set") {
     // 3 * 2^k stacks after k '(' : pruned from level 11 (6144) on, not at level 10 (3072).
     const auto tokens = tg::byte_tokens();
-    const Vocabulary v(tokens, tg::byte_eos);
+    const Vocabulary v(tokens, {tg::byte_eos});
     Matcher m(compile("root ::= e\ne ::= \"(\" e \")\" \"x\" | \"(\" e \")\" \"y\" | \"z\"\n", v));
     const std::int32_t open = tg::id_of(tokens, "(");
     for (int level = 1; level <= 40; ++level) {

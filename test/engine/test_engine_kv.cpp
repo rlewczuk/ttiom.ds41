@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "engine/kv_reach.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
@@ -156,7 +157,7 @@ std::unique_ptr<FakeBackend> make_fake(const std::vector<std::string>& sets) {
     return std::make_unique<FakeBackend>(c, notices());
 }
 
-constexpr std::size_t kVocab = FakeBackend::vocab;
+const std::size_t kVocab = static_cast<std::size_t>(ttiom::test::engine::deepseek_layout().vocab);
 using Ids = std::vector<std::int32_t>;
 using Row = std::vector<float>;
 
@@ -461,7 +462,7 @@ TEST_SUITE("kv") {
             CHECK(same_bits(ra, rb) == !on);
             if (!on) {  // off: today's (p, x, g) logits
                 Row expected(kVocab);
-                FakeBackend::logits(0, -1, false, 201, 8, 0, expected);
+                FakeBackend::logits(ttiom::test::engine::deepseek_layout(), 0, -1, false, 201, 8, 0, expected);
                 CHECK(same_bits(std::span(ra).subspan(kVocab), expected));
             }
         }

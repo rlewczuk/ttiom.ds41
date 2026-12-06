@@ -23,6 +23,7 @@
 #include <string_view>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "engine/render_check.hpp"
 #include "support/engine_harness.hpp"
 #include "support/forwarding.hpp"
@@ -70,7 +71,7 @@ Ids slice(const Ids& ids, std::int64_t begin, std::int64_t end) {
 
 // ByteCodec's decode of ids [begin, end), clamped to the ids.
 std::string decode(const Ids& ids, std::int64_t begin, std::int64_t end) {
-    static const ttiom::engine::ByteCodec codec;
+    static const ttiom::engine::ByteCodec codec{ttiom::test::engine::deepseek_fake()};
     const auto d = codec.decoder();
     std::string out;
     for (std::int64_t k = std::max<std::int64_t>(0, begin); k < std::min<std::int64_t>(end, std::ssize(ids)); ++k) {
@@ -406,7 +407,7 @@ TEST_SUITE("render_check") {
 
     TEST_CASE("Compare: a parts prompt whose tokens do not map to its items: new.part and new.char_offset are null") {
         // boundary_positions gives no boundaries for such a prompt (a tokenizer that normalizes): the starts are empty.
-        const ttiom::engine::ByteCodec codec;
+        const ttiom::engine::ByteCodec codec{ttiom::test::engine::deepseek_fake()};
         const Ids head = ids_of("hello world"), render = ids_of("hello there");
         const auto f = ttiom::engine::detail::compare_render(head, 0, render, {});
         CHECK(f.D == 6);

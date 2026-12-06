@@ -2,7 +2,6 @@
 
 #include "ttiom/engine/codec.hpp"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -20,56 +19,18 @@ namespace ttiom::engine {
 
 namespace {
 
-struct SpecialText {
-    std::string_view text;
-    std::int32_t id;
-};
-
-// ByteCodec's special tokens: the real model's BOS, EOS and pad texts (tokenizer.json), then the texts the chat
-// template writes. None is a prefix of another, so encode may take the first that matches.
-constexpr std::array<SpecialText, 10> specials = {{
-    {"<｜begin▁of▁sentence｜>", 0},
-    {"<｜end▁of▁sentence｜>", 1},
-    {"<｜▁pad▁｜>", 2},
-    {"<｜User｜>", 259},
-    {"<｜Assistant｜>", 260},
-    {"<｜System｜>", 261},
-    {"<｜latest_reminder｜>", 262},
-    {"<think>", 263},
-    {"</think>", 264},
-    {"｜DSML｜", 265},
-}};
 constexpr std::int32_t byte_offset = 3;
 constexpr std::int32_t first_template_id = byte_offset + 256;
-static_assert(first_template_id + 7 == ByteCodec::vocab);
-
-void check_byte_id(std::int32_t id) {
-    if (id < 0 || id >= ByteCodec::vocab) {
-        throw std::out_of_range("ByteCodec: token ID " + std::to_string(id) + " is outside the vocabulary");
-    }
-}
 
 bool is_byte_id(std::int32_t id) { return id >= byte_offset && id < first_template_id; }
-
-std::string_view special_text(std::int32_t id) {
-    for (const auto& s : specials) {
-        if (s.id == id) {
-            return s.text;
-        }
-    }
-    throw std::logic_error("ByteCodec: no special text for id " + std::to_string(id));
-}
 
 // The same steps as Tokenizer::Decoder: append the token's bytes, emit what is final.
 class BytePieceDecoder final : public PieceDecoder {
 public:
+    explicit BytePieceDecoder(ByteCodec codec) : codec_(std::move(codec)) {}  // a copy: ten short texts
+
     std::string push(std::int32_t id) override {
-        check_byte_id(id);
-        if (is_byte_id(id)) {
-            pending_ += static_cast<char>(id - byte_offset);
-        } else {
-            pending_ += special_text(id);
-        }
+        pending_ += codec_.token_bytes(id);
         std::string out;
         pending_.erase(0, tokenizer_detail::append_lossy_utf8(pending_, out, false));
         return out;
@@ -83,6 +44,7 @@ public:
     }
 
 private:
+    ByteCodec codec_;
     std::string pending_;
 };
 
@@ -98,15 +60,45 @@ private:
 
 }  // namespace
 
+ByteCodec::ByteCodec(const FakeCodec& fake) : specials_(fake.specials) {
+    const auto fail = [](const std::string& why) { throw std::invalid_argument("ByteCodec: " + why); };
+    // With every id in range and none twice, the count fixes the set: exactly 0-2 and 259 .. vocab − 1.
+    if (specials_.size() < byte_offset) {
+        fail("fewer than the three specials 0-2");
+    }
+    vocab_ = first_template_id + static_cast<std::int32_t>(specials_.size()) - byte_offset;
+    std::vector<bool> seen(static_cast<std::size_t>(vocab_), false);
+    for (const auto& [text, id] : specials_) {
+        if (id < 0 || id >= vocab_ || is_byte_id(id)) {
+            fail("special id " + std::to_string(id) + " is not one of 0-2 and 259 .. vocab - 1");
+        }
+        if (seen[static_cast<std::size_t>(id)]) {
+            fail("special id " + std::to_string(id) + " given twice");
+        }
+        seen[static_cast<std::size_t>(id)] = true;
+        if (text.empty()) {
+            fail("special " + std::to_string(id) + " has empty text");
+        }
+        for (const auto& [other, other_id] : specials_) {
+            if (other_id != id && other == text) {
+                fail("specials " + std::to_string(id) + " and " + std::to_string(other_id) + " have the same text");
+            }
+            if (other_id != id && other.starts_with(text)) {
+                fail("special text of " + std::to_string(id) + " is a prefix of " + std::to_string(other_id) + "'s");
+            }
+        }
+    }
+}
+
 std::vector<std::int32_t> ByteCodec::encode(std::string_view text) const {
     tokenizer_detail::check_utf8(text, "ByteCodec::encode");
     std::vector<std::int32_t> ids;
     for (std::size_t i = 0; i < text.size();) {
         bool special = false;
-        for (const auto& s : specials) {
-            if (text.substr(i).starts_with(s.text)) {
-                ids.push_back(s.id);
-                i += s.text.size();
+        for (const auto& [s, id] : specials_) {
+            if (text.substr(i).starts_with(s)) {
+                ids.push_back(id);
+                i += s.size();
                 special = true;
                 break;
             }
@@ -130,25 +122,34 @@ std::vector<std::int32_t> ByteCodec::encode_plain(std::string_view text) const {
 }
 
 std::optional<std::int32_t> ByteCodec::special(std::string_view text) const {
-    for (const auto& s : specials) {
-        if (s.text == text) {
-            return s.id;
+    for (const auto& [s, id] : specials_) {
+        if (s == text) {
+            return id;
         }
     }
     return std::nullopt;
 }
 
 bool ByteCodec::is_special(std::int32_t id) const {
-    check_byte_id(id);
+    if (id < 0 || id >= vocab_) {
+        throw std::out_of_range("ByteCodec: token ID " + std::to_string(id) + " is outside the vocabulary");
+    }
     return !is_byte_id(id);
 }
 
 std::string ByteCodec::token_bytes(std::int32_t id) const {
-    check_byte_id(id);
-    return is_byte_id(id) ? std::string(1, static_cast<char>(id - byte_offset)) : std::string(special_text(id));
+    if (!is_special(id)) {
+        return std::string(1, static_cast<char>(id - byte_offset));
+    }
+    for (const auto& [s, special_id] : specials_) {
+        if (special_id == id) {
+            return s;
+        }
+    }
+    throw std::logic_error("ByteCodec: no special text for id " + std::to_string(id));  // the constructor's checks
 }
 
-std::unique_ptr<PieceDecoder> ByteCodec::decoder() const { return std::make_unique<BytePieceDecoder>(); }
+std::unique_ptr<PieceDecoder> ByteCodec::decoder() const { return std::make_unique<BytePieceDecoder>(*this); }
 
 std::size_t ByteCodec::join_start(std::string_view text) const { return tokenizer_detail::joyai_join_start(text); }
 
@@ -174,5 +175,7 @@ std::unique_ptr<PieceDecoder> TokenizerCodec::decoder() const {
 }
 
 std::size_t TokenizerCodec::join_start(std::string_view text) const { return tokenizer_.join_start(text); }
+
+std::int32_t TokenizerCodec::vocab() const { return static_cast<std::int32_t>(tokenizer_.vocab_size()); }
 
 }  // namespace ttiom::engine

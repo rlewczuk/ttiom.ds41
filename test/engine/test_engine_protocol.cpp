@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "support/engine_harness.hpp"
 #include "engine/prompt_check.hpp"
 #include "support/forwarding.hpp"
@@ -576,11 +577,10 @@ TEST_SUITE("protocol") {
     }
 
     TEST_CASE("check_prompt: ids, codes, messages and tokenize_ms") {
-        const ttiom::engine::ByteCodec bytes;
+        const ttiom::engine::ByteCodec bytes{ttiom::test::engine::deepseek_fake()};
         const ttiom::engine::ModelInfo info{
-            .vocab = ttiom::engine::FakeBackend::vocab,
-            .bos = 0,
-            .eos = 1,
+            .vocab = ttiom::test::engine::deepseek_layout().vocab,
+            .end_ids = {1},
             .max_context = 1 << 20,
             .kv_mib = 0,
             .cache_slots = 0};
@@ -634,11 +634,10 @@ TEST_SUITE("protocol") {
         using ttiom::protocol::ErrorCode;
         using ttiom::protocol::Part;
         using ttiom::protocol::Special;
-        const ttiom::engine::ByteCodec bytes;
+        const ttiom::engine::ByteCodec bytes{ttiom::test::engine::deepseek_fake()};
         const ttiom::engine::ModelInfo info{
-            .vocab = ttiom::engine::FakeBackend::vocab,
-            .bos = 0,
-            .eos = 1,
+            .vocab = ttiom::test::engine::deepseek_layout().vocab,
+            .end_ids = {1},
             .max_context = 1 << 20,
             .kv_mib = 0,
             .cache_slots = 0};

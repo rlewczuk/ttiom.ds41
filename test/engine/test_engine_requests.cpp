@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/byte_codec.hpp"
 #include "dense/sampling.hpp"
 #include "engine/events.hpp"
 #include "support/engine_harness.hpp"
@@ -48,7 +49,7 @@ using Lines = std::vector<json>;
 
 namespace {
 
-constexpr std::size_t vocab = ttiom::engine::FakeBackend::vocab;
+const std::size_t vocab = static_cast<std::size_t>(ttiom::test::engine::deepseek_layout().vocab);
 const Sampling greedy{.temperature = 0.0f};
 
 json gen(const std::string& id, const json& fields = json::object()) {
@@ -84,7 +85,7 @@ std::string token_text(const Lines& out, const std::string& id) {
 }
 
 std::string decode(const Ids& ids) {
-    const auto d = ttiom::engine::ByteCodec().decoder();
+    const auto d = ttiom::engine::ByteCodec(ttiom::test::engine::deepseek_fake()).decoder();
     std::string text;
     for (const std::int32_t id : ids) {
         text += d->push(id);
@@ -107,7 +108,7 @@ Ids expected_ids(const Ids& prompt, std::size_t n, const Sampling& s, std::int64
     std::int32_t x = prompt.back();
     std::vector<float> row(vocab);
     for (std::size_t k = 0; k < n; ++k) {
-        FakeBackend::logits(0, eos_after, false, p, x, k, row);
+        FakeBackend::logits(ttiom::test::engine::deepseek_layout(), 0, eos_after, false, p, x, k, row);
         std::int32_t id = 0;
         if (s.temperature == 0) {
             id = static_cast<std::int32_t>(std::max_element(row.begin(), row.end()) - row.begin());
@@ -133,7 +134,7 @@ Ids penalized_ids(
     std::vector<float> row(vocab);
     std::map<std::int32_t, std::int32_t> seen;
     for (std::size_t k = 0; k < n; ++k) {
-        FakeBackend::logits(0, eos_after, false, p, x, k, row);
+        FakeBackend::logits(ttiom::test::engine::deepseek_layout(), 0, eos_after, false, p, x, k, row);
         std::vector<ttiom::dense::TokenCount> counts;
         for (const auto& [id, c] : seen) {
             counts.push_back({id, c});
@@ -985,6 +986,71 @@ TEST_SUITE("requests") {
             }
             const Lines out = serve(h, {gen("a", f)});
             CHECK(token_ids(out, "a").size() == 4);
+            CHECK(of(out, "final", "a")[0].at("finish_reason") == "length");
+        }
+    }
+
+    TEST_CASE("ending: with end ids {1, 0} either stops with stop unless ignore_eos, which runs past both") {
+        // The fake's row with id 0 sampled at step `zero_at` (id 0 is never the fake's own pick: it is held at −30).
+        class TwoEnds final : public Forwarding {
+        public:
+            TwoEnds(EngineHarness& h, std::uint64_t zero_at) : Forwarding(h), zero_at_(zero_at) {
+                info_end_ids = {{1, 0}};
+            }
+            using Forwarding::sample;
+            void sample(std::span<const ttiom::engine::SampleRow> rows, std::span<std::int32_t> out) override {
+                Forwarding::sample(rows, out);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    if (rows[i].step == zero_at_) {
+                        out[i] = 0;
+                    }
+                }
+            }
+
+        private:
+            std::uint64_t zero_at_;
+        };
+        const Ids prompt = bytes("ends");
+        {  // id 0 at step 2
+            EngineHarness h({"fake.eos_after=-1"});
+            TwoEnds backend(h, 2);
+            h.send(gen("a", {{"tokens", prompt}, {"temperature", 0}, {"max_tokens", 10}}).dump() + "\n");
+            h.close();
+            h.start(&backend);
+            CHECK(h.join() == 0);
+            const Lines out = h.out().lines();
+            const Ids ids = token_ids(out, "a");
+            REQUIRE(ids.size() == 3);
+            CHECK(ids.back() == 0);
+            CHECK(of(out, "final", "a")[0].at("finish_reason") == "stop");
+        }
+        {  // id 1 (the fake's eos_after) at step 4; id 0 never
+            EngineHarness h({"fake.eos_after=4"});
+            TwoEnds backend(h, 99);
+            h.send(gen("a", {{"tokens", prompt}, {"temperature", 0}, {"max_tokens", 10}}).dump() + "\n");
+            h.close();
+            h.start(&backend);
+            CHECK(h.join() == 0);
+            const Lines out = h.out().lines();
+            const Ids ids = token_ids(out, "a");
+            REQUIRE(ids.size() == 5);
+            CHECK(ids.back() == 1);
+            CHECK(of(out, "final", "a")[0].at("finish_reason") == "stop");
+        }
+        {  // ignore_eos: id 0 at step 1, id 1 from step 2 on, to max_tokens
+            EngineHarness h({"fake.eos_after=2"});
+            TwoEnds backend(h, 1);
+            h.send(
+                gen("a", {{"tokens", prompt}, {"temperature", 0}, {"max_tokens", 6}, {"ignore_eos", true}}).dump() +
+                "\n");
+            h.close();
+            h.start(&backend);
+            CHECK(h.join() == 0);
+            const Lines out = h.out().lines();
+            const Ids ids = token_ids(out, "a");
+            REQUIRE(ids.size() == 6);
+            CHECK(ids[1] == 0);
+            CHECK(Ids(ids.begin() + 2, ids.end()) == Ids{1, 1, 1, 1});
             CHECK(of(out, "final", "a")[0].at("finish_reason") == "length");
         }
     }

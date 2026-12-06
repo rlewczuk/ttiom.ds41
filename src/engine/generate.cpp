@@ -184,16 +184,20 @@ public:
         if (!matcher_) {
             return want;
         }
-        // The EOS rule (§ Grammars): the engine owns EOS's bit, set in an accepting state or when nothing else is
-        // allowed (forced).
+        // The end-token rule (§ Grammars): the engine owns the end tokens' bits, all set in an accepting state or
+        // when nothing else is allowed (forced).
         const auto t0 = Clock::now();
         matcher_->mask(bits_);
-        const auto eos = static_cast<std::size_t>(r_.info.eos);
-        const std::uint64_t eos_bit = std::uint64_t{1} << (eos % 64);
-        bits_[eos / 64] &= ~eos_bit;
+        for (const std::int32_t end : r_.info.end_ids) {
+            const auto e = static_cast<std::size_t>(end);
+            bits_[e / 64] &= ~(std::uint64_t{1} << (e % 64));
+        }
         const bool other = std::any_of(bits_.begin(), bits_.end(), [](std::uint64_t w) { return w != 0; });
         if (!other || matcher_->accepting()) {
-            bits_[eos / 64] |= eos_bit;
+            for (const std::int32_t end : r_.info.end_ids) {
+                const auto e = static_cast<std::size_t>(end);
+                bits_[e / 64] |= std::uint64_t{1} << (e % 64);
+            }
         }
         r_.timings.mask_ms += ms_between(t0, Clock::now());
         return SampleWant{.sampling = want.sampling, .step = want.step, .allowed = bits_, .penalties = want.penalties};
@@ -216,13 +220,13 @@ public:
         ++r_.completion_tokens;
         r_.completion_ids.push_back(id);
 
-        // The trim at stop strings (docs/ENGINE-JSONL.md § Stop strings and held text): EOS wins, after the held
-        // text; at a match the decoder's held bytes are dropped; at length the held text and bytes come out.
+        // The trim at stop strings (docs/ENGINE-JSONL.md § Stop strings and held text): an end token wins, after the
+        // held text; at a match the decoder's held bytes are dropped; at length the held text and bytes come out.
         protocol::StopMatcher& stop = *stop_;  // NOLINT(bugprone-unchecked-optional-access): start() emplaced it
         std::optional<protocol::FinishReason> reason;
         std::optional<std::string> stop_text;
         std::string text;
-        if (id == r_.info.eos && !q.ignore_eos) {
+        if (is_end(id) && !q.ignore_eos) {
             reason = protocol::FinishReason::stop;
             text = stop.release() + piece + decoder_->flush();
         } else {
@@ -248,6 +252,10 @@ public:
     }
 
 private:
+    bool is_end(std::int32_t id) const {
+        return std::find(r_.info.end_ids.begin(), r_.info.end_ids.end(), id) != r_.info.end_ids.end();
+    }
+
     // A penalized request's count map (docs/adr/007-qwen4-35b.md "Penalties count the request's generated tokens"):
     // every sampled id, end tokens included, never the prompt.
     void count(std::int32_t id) {
@@ -272,7 +280,7 @@ private:
             throw std::logic_error(
                 "generate " + r_.request.id + ": the backend sampled masked id " + std::to_string(id));
         }
-        if (id != r_.info.eos && !matcher.accept(id)) {
+        if (!is_end(id) && !matcher.accept(id)) {
             throw std::logic_error(
                 "generate " + r_.request.id + ": the grammar does not accept sampled id " + std::to_string(id));
         }
@@ -314,7 +322,7 @@ private:
     std::int32_t previous_ = 0;
     Clock::time_point decode_start_, last_event_;
     std::optional<grammar::Matcher> matcher_;  // with a grammar
-    std::vector<std::uint64_t> bits_;          // its mask, then the EOS rule
+    std::vector<std::uint64_t> bits_;          // its mask, then the end-token rule
     bool pruned_warned_ = false;
 };
 

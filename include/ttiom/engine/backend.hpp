@@ -37,8 +37,9 @@ struct PromptCacheDir {          // a usable prompt_cache.ssd.dirs entry (SSD-RE
 };
 
 struct ModelInfo {
-    std::int32_t vocab, bos, eos;
-    std::int64_t max_context;  // per session
+    std::int32_t vocab;
+    std::vector<std::int32_t> end_ids;  // the end tokens, the primary first; non-empty (Model::end_ids)
+    std::int64_t max_context;           // per session
     double kv_mib;
     std::uint32_t cache_slots;
     std::int32_t sessions = 1;         // Requests run at once: the `sessions` key

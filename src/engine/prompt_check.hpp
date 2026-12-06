@@ -50,7 +50,7 @@ struct GrammarCheck {
 // what is not a GrammarError.
 GrammarCheck check_grammar(std::string_view text, const grammar::Vocabulary&);
 
-// The Vocabulary of ids 0 .. info.vocab − 1 (token_bytes, is_special) with info.eos.
+// The Vocabulary of ids 0 .. info.vocab − 1 (token_bytes, is_special) with info.end_ids.
 grammar::Vocabulary make_vocabulary(const Codec&, const ModelInfo&);
 
 }  // namespace ttiom::engine::detail

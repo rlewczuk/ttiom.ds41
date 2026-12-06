@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "byte_codec.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/grammar/grammar.hpp"
 
@@ -19,13 +20,13 @@
 namespace ttiom::test::engine {
 
 inline ttiom::grammar::Vocabulary byte_vocabulary() {
-    const ttiom::engine::ByteCodec codec;
+    const ttiom::engine::ByteCodec codec{ttiom::test::engine::deepseek_fake()};
     std::vector<ttiom::grammar::Token> tokens;
-    tokens.reserve(ttiom::engine::ByteCodec::vocab);
-    for (std::int32_t id = 0; id < ttiom::engine::ByteCodec::vocab; ++id) {
+    tokens.reserve(static_cast<std::size_t>(codec.vocab()));
+    for (std::int32_t id = 0; id < codec.vocab(); ++id) {
         tokens.push_back({.bytes = codec.token_bytes(id), .special = codec.is_special(id)});
     }
-    return {std::move(tokens), 1};
+    return {std::move(tokens), {1}};
 }
 
 // The unsupported_grammar message for a grammar GRAMMAR refuses (plan decision 2); "" when it compiles.
