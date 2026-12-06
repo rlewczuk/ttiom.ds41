@@ -130,6 +130,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Qwen
+
+https://huggingface.co/Qwen/Qwen4-35B-A3B
+
+Qwen4-35B-A3B's tokenizer and chat-encoder code ships with the checkpoint and
+has no git commit, so the file is named by its sha256.
+
+- `encoding_qwen4.py` (sha256
+  `65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7`) →
+  `python/src/ttiom/qwen4/encoding_qwen4.py`: unchanged, with a header added.
+  `ttiom.qwen4.encoder()` checks the bytes after the header against that
+  sha256 before importing it.
+
+The checkpoint is licensed under the Apache License 2.0 (its `LICENSE`). This
+repository's `LICENSE` contains the applicable Apache 2.0 text.
+
+### Open-SWE-Traces
+
+https://huggingface.co/datasets/nvidia/Open-SWE-Traces
+
+- The Qwen Teacher's long coding-session sample is built from
+  `data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet`
+  at revision `4fa4c2ae9afc6b397bc50391d43450c79993c138` by
+  `ttiom-quality long-sample`. Only its recipe and manifest
+  (`data/teacher/qwen4-long.json`) are committed; the sample's text and ids
+  are not.
+
+The dataset is licensed under CC-BY-4.0 (NVIDIA Corporation).
+
 ## TileKernels
 
 https://github.com/deepseek-ai/TileKernels

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The Teacher's texts and their ids file, set.ids.json: Strata's format (tools/quant_quality.py cmd_ids) plus the
-sha256 of the tokenizer.json that made it."""
+"""The Teacher's texts and their ids files (DeepSeek's set.ids.json, Qwen's qwen4.ids.json): Strata's format
+(tools/quant_quality.py cmd_ids) plus the sha256 of the tokenizer file that made it."""
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from tokenizers import Tokenizer
@@ -14,19 +15,25 @@ TEXTS_DIR = Path(__file__).resolve().parents[4] / "data" / "teacher"
 SEG_TOKENS = 1000
 
 
-def make_ids(tokenizer: Path, set_dir: Path = TEXTS_DIR, seg_tokens: int = SEG_TOKENS) -> dict:
-    """The first seg_tokens ids of each text, without BOS; added tokens in the text (agent's <think>) are matched.
-    A text with fewer ids raises ValueError."""
-    raw = tokenizer.read_bytes()  # an OSError when missing; tokenizers raises a bare Exception
-    tok = Tokenizer.from_str(raw.decode())
+def make_ids(
+    encode: Callable[[str], list[int]], tokenizer_sha: str, set_dir: Path = TEXTS_DIR, seg_tokens: int = SEG_TOKENS
+) -> dict:
+    """The first seg_tokens ids of each text by `encode` (no BOS; the special texts in it matched); `tokenizer_sha`
+    names the tokenizer file. A text with fewer ids raises ValueError."""
     segments = []
     for name in SEGMENTS:
-        ids = tok.encode((set_dir / f"{name}.txt").read_text(encoding="utf-8"), add_special_tokens=False).ids
+        ids = encode((set_dir / f"{name}.txt").read_text(encoding="utf-8"))
         if len(ids) < seg_tokens:
             raise ValueError(f"{name}: only {len(ids)} tokens (< {seg_tokens})")
         segments.append({"name": name, "ids": ids[:seg_tokens]})
-    sha = hashlib.sha256(raw).hexdigest()
-    return {"version": "v1", "seg_tokens": seg_tokens, "tokenizer": sha, "segments": segments}
+    return {"version": "v1", "seg_tokens": seg_tokens, "tokenizer": tokenizer_sha, "segments": segments}
+
+
+def deepseek_encode(tokenizer: Path) -> tuple[Callable[[str], list[int]], str]:
+    """DeepSeek's tokenizer.json as make_ids' encode (added tokens such as agent's <think> matched) and its sha256."""
+    raw = tokenizer.read_bytes()  # an OSError when missing; tokenizers raises a bare Exception
+    tok = Tokenizer.from_str(raw.decode())
+    return (lambda text: tok.encode(text, add_special_tokens=False).ids), hashlib.sha256(raw).hexdigest()
 
 
 def write_ids(path: Path, data: dict) -> None:

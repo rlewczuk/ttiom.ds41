@@ -3,6 +3,7 @@
 
 import base64
 import hashlib
+import importlib
 import json
 from pathlib import Path
 
@@ -24,6 +25,7 @@ def write_checkpoint(
     oracle: str | None = None,
     regex: str | None = None,
     added: dict[int, tuple[str, bool]] | None = None,
+    reserved: int = RESERVED,
 ) -> tuple[dict[str, str], int]:
     """Writes tiktoken.model, tokenizer_config.json and tokenization_qwen4.py into `directory`; returns their
     sha256 pins and the vocabulary size, for the tests to patch PINS and VOCAB_SIZE with. `added`: id -> (text,
@@ -40,7 +42,23 @@ def write_checkpoint(
         "pretokenize_regex": PAT_STR if regex is None else regex,
     }
     (directory / "tokenizer_config.json").write_text(json.dumps(config))
-    (directory / "tokenization_qwen4.py").write_text(oracle_source() if oracle is None else oracle)
+    (directory / "tokenization_qwen4.py").write_text(oracle_source(reserved=reserved) if oracle is None else oracle)
     names = ("tiktoken.model", "tokenizer_config.json", "tokenization_qwen4.py")
     pins = {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in names}
-    return pins, n + RESERVED
+    return pins, n + reserved
+
+
+# The chat protocol's control texts, as specials of chat_tokenizer's checkpoint, in this order after its base tokens.
+CHAT_SPECIALS = ("<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>")
+
+
+def chat_tokenizer(directory: Path, monkeypatch):
+    r"""ttiom.qwen4.tokenizer() on synthetic files with CHAT_SPECIALS and a "\n\n" base token (BASE + [b"\n\n"]),
+    so the shipped encoder renders with it; PINS and VOCAB_SIZE are patched through `monkeypatch`."""
+    module = importlib.import_module("ttiom.qwen4.tokenizer")  # ttiom.qwen4.tokenizer is the function
+    base = [*BASE, b"\n\n"]
+    added = {len(base) + i: (text, True) for i, text in enumerate(CHAT_SPECIALS)}
+    pins, size = write_checkpoint(directory, base=base, added=added, reserved=len(CHAT_SPECIALS))
+    monkeypatch.setattr(module, "PINS", {**module.PINS, **pins})
+    monkeypatch.setattr(module, "VOCAB_SIZE", size)
+    return module.tokenizer(directory)

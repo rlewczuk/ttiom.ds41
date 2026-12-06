@@ -1,0 +1,102 @@
+{
+ "recipe": {
+  "dataset": "nvidia/Open-SWE-Traces",
+  "license": "CC-BY-4.0",
+  "revision": "4fa4c2ae9afc6b397bc50391d43450c79993c138",
+  "path": "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet",
+  "size": 193890071,
+  "sha256": "c8415d9b041ae1f712dadea4ad02b2be20eda1aa85a68a0c0ada7fa71cb510b9",
+  "url": "https://huggingface.co/datasets/nvidia/Open-SWE-Traces/resolve/4fa4c2ae9afc6b397bc50391d43450c79993c138/data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet",
+  "filters": {
+   "resolved": 1,
+   "licenses": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause"
+   ]
+  },
+  "seed": "ttiom-qwen4-long-1",
+  "target": 262144,
+  "effort": "xhigh"
+ },
+ "result": {
+  "repository": "getmoto/moto",
+  "trajectory_ids": [
+   "f016875d-8a3e-468a-b43c-83b0f72d4293",
+   "0388c6ae-e3fa-42f0-94e4-fd5732734673",
+   "763ff5f2-a8d0-45ea-abfe-8f64a83e4b1f",
+   "2dd5f87b-41de-4a83-84f5-1938aee2879b",
+   "4fe4fb07-d660-460d-96fa-e733dc914540",
+   "bd3ed99e-8dd8-4112-85d9-e2fb943609e2",
+   "d6ce3fc8-40bb-4e0c-ada2-384f09f2ec64",
+   "b7b716a8-c912-4f82-a057-79e630c00dd0",
+   "8f04a6b4-bc06-4630-aad5-9c044107ad4b",
+   "0ba44faa-1c25-44cb-98a0-b088435b2a71"
+  ],
+  "messages": 577,
+  "tokens": 263604,
+  "shares": {
+   "whole": {
+    "categories": {
+     "system": 0.027697,
+     "user": 0.03149,
+     "tool_result": 0.534996,
+     "reasoning": 0.248524,
+     "content": 0.012932,
+     "tool_call": 0.13235,
+     "frame": 0.01201
+    },
+    "tags": {
+     "asst/content": 0.012932,
+     "asst/role": 0.005311,
+     "asst/think": 0.248524,
+     "sys/content": 0.008023,
+     "sys/role": 3.8e-05,
+     "sys/sep": 4e-06,
+     "tc/body": 0.129084,
+     "tc/close": 0.001089,
+     "tc/open": 0.002178,
+     "tool/content": 0.534996,
+     "tool/role": 0.00651,
+     "tools/ex": 0.000114,
+     "tools/prose": 0.000144,
+     "tools/prose2": 6.8e-05,
+     "tools/schema": 0.019268,
+     "tools/sep": 3.8e-05,
+     "user/content": 0.03149,
+     "user/role": 0.00019
+    }
+   },
+   "last_2048": {
+    "categories": {
+     "system": 0.0,
+     "user": 0.0,
+     "tool_result": 0.0,
+     "reasoning": 0.950684,
+     "content": 0.012695,
+     "tool_call": 0.035645,
+     "frame": 0.000977
+    },
+    "tags": {
+     "asst/content": 0.012695,
+     "asst/role": 0.000977,
+     "asst/think": 0.950684,
+     "tc/body": 0.03418,
+     "tc/close": 0.000488,
+     "tc/open": 0.000977
+    }
+   }
+  },
+  "sha256": {
+   "long.txt": "e4fed3f1063c8f97e747a9de3ce07643aad89c9161962aeae301c1cb7682c935",
+   "ids_u32le": "9061dec0b23d7d70c3aeb87040431fed7481cecf7868a14f414db01ee09e89a2"
+  },
+  "pins": {
+   "tiktoken.model": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+   "tokenizer_config.json": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15",
+   "encoding_qwen4.py": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7",
+   "tokenization_qwen4.py": "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18"
+  }
+ }
+}
