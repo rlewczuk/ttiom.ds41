@@ -41,7 +41,10 @@ public:
     std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir) const override;
     std::vector<std::int32_t> end_ids(const engine::Codec& codec) const override;
     const engine::FakeCodec& fake_codec() const override { return fake_; }
-    moe::MoeShape moe_shape(const ModelDir& dir) const override;
+    std::unique_ptr<dense::LayerRecipe> open_recipe(const ModelDir& dir, const dense::Config& config) const override;
+    // The MoeShape of the Model Directory's Device Pack (moe_shape_of), for the Host Form tools and tests that open
+    // no recipe.
+    moe::MoeShape moe_shape(const ModelDir& dir) const;
     std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir) const override;
     std::unique_ptr<engine::KvPolicy> kv_policy(const engine::Config& config) const override;
     std::unique_ptr<engine::KvReachRule> reach_rule(

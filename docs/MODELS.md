@@ -184,10 +184,8 @@ public:
     // ByteCodec give the set from the same texts; std::runtime_error naming a missing text.
     virtual std::vector<std::int32_t> end_ids(const Codec&) const = 0;
     virtual const FakeCodec& fake_codec() const = 0;  // the fake Model's description (Settled 6)
-    // MOE-SHAPE: the MoeShape from the Model Directory (§ 6.11), checked against constants(); DeviceBackend::open calls
-    // it once in step host_form. Until SEAMS/LAYER-RECIPE: then RecipeShape::moe.
-    virtual moe::MoeShape moe_shape(const ModelDir&) const = 0;
-    // LAYER-RECIPE: parses the hyperparameters (no device; RecipeShape, MoeShape); LayerStack::open loads it later.
+    // LAYER-RECIPE: parses the hyperparameters and checks them against constants() and the Config (no device;
+    // RecipeShape, its MoeShape); DeviceBackend::open calls it in step recipe, LayerStack::open loads it later.
     virtual std::unique_ptr<dense::LayerRecipe> open_recipe(const ModelDir&, const dense::Config&) const = 0;
     virtual std::unique_ptr<engram::HashPolicy> engram_policy(const ModelDir&) const = 0;  // ENGRAM-POLICY
     // KV-POLICY (§ 6.6): the Prompt Cache's layout on the device for this configuration (qwen4.kv_format); the reach
@@ -206,7 +204,12 @@ struct KvSources {
     std::vector<std::pair<int, int>> sources;  // (layer, ratio) in layer order: (2, 2), (8, 2), (14, 2), (20, 1)
     int ring_layers, ring_positions;           // the window ring: 40 × kv_io::kRingPositions (127)
 };
-class Model final : public engine::Model { /* … */ public: const KvSources& kv_sources() const; };
+class Model final : public engine::Model {
+    /* … */
+public:
+    const KvSources& kv_sources() const;
+    moe::MoeShape moe_shape(const ModelDir&) const;  // moe_shape_of the pack's ModelArgs: Host Form tools and tests
+};
 const Model& model();
 }  // namespace ttiom::models::deepseek
 ```
@@ -230,9 +233,9 @@ Docs later: `docs/ENGINE-JSONL.md` (`ready.model`), `docs/engine.md` (`fake.mode
 
 Settled:
 
-1. **One `DeviceBackend` over per-Model parts, not a Backend per Model.** By the deletion test: of `device_backend.cpp`'s 1,078 lines, the startup order, the reader and Host Form, the Usage Profile, `MoeStep`, the ledger, the Prompt Cache's KV I/O plumbing, counters and perf are the same for both Models; deleting a per-Model Backend would make that complexity reappear in both. What differs is a handful of factory calls, which `engine::Model` answers. Startup becomes: config (with the Model) → `ModelDir::open(dir, model.files())` → `model.open_codec` → `model.open_recipe` (parses the hyperparameters) → Host Form → reader → Usage Profile → memory ledger (`model.ledger()`, the recipe's `MoeShape`) → device → `LayerStack::open(device, dir, config, recipe, moe, engram)` → traces → `ready`.
+1. **One `DeviceBackend` over per-Model parts, not a Backend per Model.** By the deletion test: of `device_backend.cpp`'s 1,078 lines, the startup order, the reader and Host Form, the Usage Profile, `MoeStep`, the ledger, the Prompt Cache's KV I/O plumbing, counters and perf are the same for both Models; deleting a per-Model Backend would make that complexity reappear in both. What differs is a handful of factory calls, which `engine::Model` answers. Startup: config (with the Model) → `ModelDir::open(dir, model.files())` → step `recipe`, `model.open_recipe` (parses the hyperparameters and checks them against the description: layers, experts, k, KV sources; `prefill.layer_skip`'s layout) → Host Form (the recipe's `MoeShape`) → reader → Usage Profile → memory ledger (`model.ledger()`) → `model.open_codec` → MoE → Engram → device → `LayerStack::open(device, dir, config, recipe, moe, engram)` (weights, KV, shapes, hooks, traces) → `kv_io` (`model.kv_policy`, `model.reach_rule`) → `ready`.
 2. **`ModelInfo` without DeepSeek fields.** No `bos` (nothing read it; Qwen has none; a test that needs DeepSeek's BOS takes `codec().special("<｜begin▁of▁sentence｜>")`); `end_ids` (§ 6.7) in place of `eos`, from `Model::end_ids` on the backend's own codec; `model` (the served name, added by `SEAMS/MODEL-IDENTITY`) and `restore_ids` (`ModelConstants::restore_ids`, 0 without Engram) are added. `layer_skip_tail` stays: it is a capability ("the backend may skip later layers of a chunk ending T before its target", 0 = never), read by the shared scheduler's `full_from` rule and set by `FakeBackend` too; DeepSeek's recipe sets it from `prefill.layer_skip`, Qwen's is always 0. Rejected: moving the rule into DeepSeek's code, a per-Model scheduler hook for one integer.
-3. **Constants from the Model.** `device_backend.cpp`'s former `kLayers` and `kLogitColumns` are the description's layers and the Device Pack's parsed `ModelArgs::vocab_size` (`SEAMS/LAYER-RECIPE` switches the width to `RecipeShape::vocab`, § 6.3); `perf::Breakdown` takes a runtime layer count (§ 6.13); `dense/trace.hpp`'s segment count is 2 · layers + 1 from the Runtime's parsed hyperparameters; `LayerStack::open`'s refusal of anything but 40 layers of 5,120 and its `kMaxContext` 131,072 become the recipe's checks of its parsed hyperparameters, and `context_length`'s check against `ModelLimits::max_context`, its one owner. The fixed values (layers, experts, k, the restore ids) are owned by the Model's description (`ModelConstants`, § 6.1), so the readers that open no pack (`Config::finish`, `FakeBackend`, `kv_policy(config)`) have them; each recipe checks its parsed `ModelArgs` and its Engram `HashPolicy::history()` against them at open, a mismatch being an open error naming the value. Limits are in `ModelLimits`; the MoE dims beyond the fixed values in `MoeShape` (which `RecipeShape` holds).
+3. **Constants from the Model.** `device_backend.cpp`'s former `kLayers` and `kLogitColumns` are the description's layers and the recipe's `RecipeShape::vocab` (§ 6.3); `perf::Breakdown` takes a runtime layer count (§ 6.13); `dense/trace.hpp`'s segment count is 2 · layers + 1 from the Runtime's parsed hyperparameters; `LayerStack::open`'s refusal of anything but 40 layers of 5,120 and its `kMaxContext` 131,072 become the recipe's checks of its parsed hyperparameters, and `context_length`'s check against `ModelLimits::max_context`, its one owner. The fixed values (layers, experts, k, the restore ids) are owned by the Model's description (`ModelConstants`, § 6.1), so the readers that open no pack (`Config::finish`, `FakeBackend`, `kv_policy(config)`) have them; each recipe checks its parsed `ModelArgs` and its Engram `HashPolicy::history()` against them at open, a mismatch being an open error naming the value. Limits are in `ModelLimits`; the MoE dims beyond the fixed values in `MoeShape` (which `RecipeShape` holds).
 4. **Memory ledger constants per Model.** The ledger's five measured constants are `LedgerModel`'s fields (`engram_allowance`, `fixed_buffers`, `prefill_per_row`, `sweep_per_row`, `session_token_bytes`), from `Model::ledger()` into `LedgerInputs::model`; DeepSeek's keep their values (and derivations, in `src/models/deepseek/model.cpp`), Qwen's are measured by `QWEN-RUNS/PLACEMENT` (until then, estimates from `docs/architecture.md` § 11.2). The ledger's arithmetic stays shared.
 5. **`kv_identity(manifest, roles, host_form)`** hashes the manifest entries whose role is among `Model::kv_files(host_form)`'s manifest roles, then `host.form=<host_form>`: DeepSeek's `device-pack`, `coded-pack`, `engram` and (IQ2_XS) `host-pack`, byte for byte as before; Qwen's device pack, the run's Coded Pack and engram.
 
@@ -245,38 +248,53 @@ Docs later: `docs/engine.md` (startup), `docs/architecture.md` § 10.8 (ledger c
 - **Directories:** `src/dense/`, `include/ttiom/dense/` (shared); `src/models/deepseek/dense/` (today's `stages/`, `hc.*`, `layer_table.*`, `kv_*`, `ring_copy.*`, `step_tables.*`, `model_args.*`, the `dram_sharded` name table, the Engram add of `src/engram/stage.cpp`); `src/models/qwen4/dense/`.
 
 ```cpp
-namespace ttiom::dense {
-struct RecipeShape {          // what the shared Runtime sizes by, parsed once from the Device Pack
+namespace ttiom::dense {  // include/ttiom/dense/layer_recipe.hpp
+struct RecipeShape {          // what the shared Runtime and DeviceBackend size by, parsed once from the Device Pack
     moe::MoeShape moe;        // layers (= Backbone layers, 40 / 40), experts (= the staging's router columns,
                               // 384 / 256), k, dim (the MoE x width, 5,120 / 2,048), inter; § 6.11
-    int stream_width;         // the residual buffer: 4 · 5,120 / 4 · 2,048
     int vocab;                // logits: 129,280 / 248,320
-    std::int64_t skip_tail;   // ModelInfo::layer_skip_tail; 0: no layer skip
+    std::int64_t skip_tail;   // ModelInfo::layer_skip_tail under prefill.layer_skip; 0: no layer skip
+    int skip_source;          // the layer after whose segment A a skipping chunk stops; −1: none
 };
-struct SegmentHooks {         // device phases a recipe calls inside its segments
-    void moe_combine(int layer, ttnn::Tensor& out);  // MoeHook::combine of `layer` into out (fp32 [R, dim])
-    void moe_hot(int layer);                          // MoeHook::hot of `layer` on the recipe's x
-    const ttnn::Tensor& engram_rows(int layer);       // EngramHook's staged rows [R, row values] bf16
+struct ShapeEnv {             // one per shape, the Runtime's; no Model field
+    ttnn::MeshDevice& device; int R; const Config& config;
+    int rows = 0; std::uint64_t step = 0; PointSink* points = nullptr; perf::Breakdown* breakdown = nullptr;
+    int chunk = 0, chunks = 1;                        // a Prefill Sweep's bound chunk
+    void point(std::string_view name, int layer, ttnn::Tensor&, const PointMap* = nullptr) const;
+};
+class SegmentHooks {          // device phases a program calls inside its segments; the Runtime's, per shape
+public:
+    void moe_combine(int layer, ttnn::Tensor& out);   // MoeHook::combine of `layer` into out (fp32 [R, dim])
+    void moe_hot(int layer);                          // MoeHook::hot of `layer` on the program's moe_x()
+    void engram_add(int layer, ttnn::Tensor& streams);  // until ENGRAM-STAGE: EngramHook::add; then engram_rows
 };
 class LayerProgram {          // one shape's stages; device phases only enqueue (no host I/O, no allocation)
 public:
     virtual ~LayerProgram() = default;
-    virtual void tables(const Step&, int chunk) = 0;             // host phase: the Model's per-step device tables (P)
-    virtual void segment_a(int layer, SegmentHooks&) = 0;        // layer−1's FFN tail, Engram add, layer up to staging
-    virtual void segment_b(int layer, SegmentHooks&) = 0;        // Shared Expert, then hooks.moe_hot(layer)
-    virtual void segment_h(SegmentHooks&) = 0;                   // the last layer's FFN tail, final mix, head
-    virtual RouterStage& router() = 0;                           // host pick from the L1 readback
+    virtual void tables(std::span<const Step> chunks) = 0;  // host P: 1 chunk step, a sweep's chunk steps, or 1 of
+                                                            // 0 rows (capture); kept for their non-blocking writes
+    virtual std::size_t write_tables(int chunk) = 0;        // chunk c's changed tables; the writes (perf::Write::p)
+    virtual int head_row() const = 0;                       // the last chunk's head row (R if none)
+    virtual void segment_a(int layer, SegmentHooks&) = 0;   // layer−1's FFN tail, Engram add, layer up to staging
+    virtual void segment_b(int layer, SegmentHooks&) = 0;   // Shared Expert, then hooks.moe_hot(layer)
+    virtual void segment_h(SegmentHooks&) = 0;              // the last layer's FFN tail, final mix, head
+    virtual RouterStage& router(int layer) = 0;             // host pick from the L1 readback
     virtual HeadStage& head() = 0;
-    virtual const ttnn::Tensor& moe_x() const = 0;               // the MoE input [R, dim] bf16 (MoeDeviceInput::x)
+    virtual const ttnn::Tensor& moe_x() const = 0;          // the MoE input [R, dim] bf16 (MoeDeviceInput::x)
+    virtual ttnn::Tensor& e0() = 0;                         // [R, dim] bf16 ROW_MAJOR: the embedding gather's rows
+    virtual ttnn::Tensor& staging() = 0;                    // [R, dim/2 + experts] fp32 ROW_MAJOR: x ‖ scores
+    virtual void add_chunk_sets(int extra) = 0;             // a Prefill Sweep's tensor sets (architecture § 4.4)
+    virtual int chunk_sets() const = 0;
+    virtual void bind_chunk(int c) = 0;
 };
-class LayerRecipe {           // one per LayerStack: a Model's layers
+class LayerRecipe {           // one per LayerStack, which owns it: a Model's layers
 public:
     virtual ~LayerRecipe() = default;
-    virtual RecipeShape shape() const = 0;
-    virtual std::vector<int> engram_layers() const = 0;             // EngramHook::upload before these layers' segment A
-    virtual void load(const Context&) = 0;                          // dense weights and the Model's buffers, once
-    virtual std::unique_ptr<LayerProgram> program(StageEnv&) = 0;   // per shape
-    virtual SessionState& state() = 0;                              // § 6.5
+    virtual const RecipeShape& shape() const = 0;
+    virtual std::vector<int> engram_layers() const = 0;     // EngramHook::upload before these layers' segment A
+    virtual void load(const Context&, MemoryReport&) = 0;   // dense weights, then the Model's KV; their report entries
+    virtual std::unique_ptr<LayerProgram> program(ShapeEnv&) = 0;  // per shape, after load
+    // SESSION-STATE adds: virtual SessionState& state() = 0;  (§ 6.5)
 };
 }  // namespace ttiom::dense
 ```
@@ -286,7 +304,7 @@ Settled:
 1. **Recipe over a shared Runtime, not a stack per Model.** Both Models have the same segment skeleton per layer: segment A_L (the previous layer's MoE combine and FFN tail, the Engram add at its layers, the mixer, the router), the L1 readback and host routing, segment B_L (Shared Expert and Hot Experts), and H. So the Runtime keeps the run and sweep loops, the hook phases' order, the traces and the readbacks, and calls the recipe for what a segment enqueues. `LayerStack::run` and `sweep` contain no per-Model branch (R1); `segment_a` etc. are virtual calls on the Model's program. Weighed for readability (the user's condition in the review): what the skeleton shares is ≈ 310 lines of `layer_stack.cpp` (`run`, `run_segment`, `route_rows`, `sweep`, 595–905 today) that carry the trace rules of `docs/architecture.md` § 6, the hook-phase order of § 1.5, the sweep's layer-major order and the perf marks, which must stay the same for both Models and are the hardest code in the stack to reason about; what a Model writes is ≈ 70 lines of segment bodies plus its stages. Two copies of the first would drift on exactly the rules that make traces correct, while the interface it costs is four calls and three getters. Rejected: a `LayerStack` per Model, which copies that loop code; `if (linear_layer(L))` branches in the shared loops (`research/engine-coupling.md` § 8).
 2. **`StageSet`'s slots** (`ffn_add`, `ffn_hc_post`, `hc_attn`, `attention`, `hc_ffn`, `router`, `shared_expert`, `head`) are DeepSeek's recipe, not the shared interface; they move into `src/models/deepseek/dense/`. Qwen's stages: `gr_read` (attention and FFN), `gdn` (30 layers), `qsa` (10 layers), `gr_write`, `router`, `shared_expert`, `engram_add`, `final_mix`, `head`. The identity twins (`StageChoice`) and the per-layer `runs`/`carry` choices serve DeepSeek's tests and layer skip: they move with DeepSeek's recipe, and Qwen's recipe gets such a mechanism only when its own tests need one.
 3. **Hooks with dims as parameters.** `MoeInput::picks`/`weights` are rows × k, `x_host` rows × `dim`; `MoeDeviceInput::x_fp8` becomes `x` (`[1, 1, R, dim]` bf16: DeepSeek's after FP8 rounding, Qwen's the GR read output). `EngramHook` keeps its host phases (`begin`, `upload`) and loses its device phase `add`: the hook stages rows, and the Engram's device term is the recipe's stage (`SegmentHooks::engram_rows`), because it is Model math with per-Session state that belongs in the Model's Restore Point (§ 6.12).
-4. **Router score function per Model over shared `route_rows`.** `RouterStage` is per Model (DeepSeek: `sqrt(softplus(x·W))` into the staging `x ‖ 384` scores; Qwen: fp32 softmax into `x ‖ 256` probabilities). `route_rows(scores, bias, k, route_scale)` stays shared: Qwen passes no bias, k 8 and scale 1, and top-k by probability equals top-k by logit with ties to the lower id, as HF's router (`research/deepseek-qwen-overlap.md` § 4). `kRouterScores` becomes `RecipeShape::moe.experts`.
+4. **Router score function per Model over shared `route_rows`.** `RouterStage` is per Model (DeepSeek: `sqrt(softplus(x·W))` into the staging `x ‖ 384` scores; Qwen: fp32 softmax into `x ‖ 256` probabilities). `route_rows(scores, bias, k, route_scale)` stays shared: Qwen passes no bias, k 8 and scale 1, and top-k by probability equals top-k by logit with ties to the lower id, as HF's router (`research/deepseek-qwen-overlap.md` § 4). The staging's score columns are `RecipeShape::moe.experts`.
 5. **Shared Expert** is a recipe stage in segment B (DeepSeek's clamped SwiGLU; Qwen's SwiGLU × sigmoid(`shared_expert_gate` · x), a scalar per row). The combine order of `docs/architecture.md` § 3.4 (Cold ascending id, Hot slot order, routed = Hot + Cold, then Shared + routed) is shared.
 6. **Chunk Step, Score Window, Prefill Sweep generalized.** A Chunk Step is MoE's (any Model). A Score Window is ≤ 16 rows of one Session in the 32-row shape: Qwen's GDN runs it as one part of `OP-GDN-STEP` (§ 11.1 of `docs/architecture.md`). A Prefill Sweep runs each layer's chunks in order, so a chunk reads layer L's Recurrent State, conv state and KV as left by the chunk before, as DeepSeek's compressor state; DeepSeek's chunk-ring copy-in and copy-out at `sessions` > 1 become `SessionState::begin_call` / `end_call` (§ 6.5), which Qwen's state leaves empty.
 7. **Step tables:** the shared `StepTables` write mechanism (P, only changed tables) stays; their contents are per Model through `LayerProgram::tables` (DeepSeek's window slots and visibilities; Qwen's part table for `OP-GDN-STEP`, QSA valid lengths and positions, index-key tail slots, Engram conv history slots).
@@ -296,6 +314,8 @@ Settled:
    - Stages are not shared between Models, even where they look alike (router, Shared Expert, head, the hyper-connection read): Qwen's are written for Qwen on the shared ops, repeating a few lines of DeepSeek's setup where needed, rather than parametrizing DeepSeek's stages with flags or optional parts.
    - A helper moves into shared code only when both Models call it unchanged and it removes more than it hides; the reviewer's question is "is either Model's code harder to read because of the sharing?".
    - `SEAMS/LAYER-RECIPE` checks the split against this: if moving DeepSeek onto the recipe makes its layer harder to follow than today's `layer_stack.cpp`, the plan reports it and narrows the interface rather than adding abstractions.
+
+10. **The interface as built (`SEAMS/LAYER-RECIPE`).** `RecipeShape` holds only what shared code reads (no stream width). The program's argument is the shared `ShapeEnv` (a Model's own env, DeepSeek's `StageEnv`, refers to it), and `router(layer)` is per layer (DeepSeek's real or identity router). `engram_layers()` lets the Runtime call `EngramHook::upload`. The Runtime needs from a program, beyond the segments, the E0 and staging tensors, the chunk sets, the tables in the three forms run, sweep and capture use, and the head row of the last call. `load` fills the `MemoryReport` entries it allocates (`weights`, the KV entries); the Runtime builds `Context` before it and keeps the allocation order of open (weights, KV, shapes, sweep store, KV I/O warm-up, hooks, capture). `LayerStack::open(device, dir, config, recipe, moe, engram)` owns the recipe and destroys traces, then shapes, then the recipe; the five-argument `open` takes the recipe of the Model the manifest names (`model_for_manifest(manifest.model).open_recipe`). The checks split: the Runtime's (`chunk_tokens` a multiple of 32, `context_length` ≥ 1, `sessions`, the sweep rules, `alternates` up to experts − k) and the recipe's, at `open_recipe` before any device work (DeepSeek's: layers, experts, k and KV sources against the description, dim 5,120, the 256-row chunk rule, `context_length` up to `max_context`, `prefill.layer_skip`'s layout). Until `SESSION-STATE`, the Runtime's ring copies, KV I/O, `reset` and `restore` reach DeepSeek's layer table and KV state through one bridge (`models::deepseek::kv_bridge`).
 
 Docs later: `docs/architecture.md` §§ 1.5, 3 (DeepSeek's recipe), 11 (Qwen's), `docs/REFDATA.md` (points per Model).
 

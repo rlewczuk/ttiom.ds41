@@ -195,7 +195,7 @@ void Indexer::run(int layer, const ttnn::Tensor& qr_fp8, const ttnn::Tensor& cos
     }
     rope(q_heads_, cos, sin, trans_, q_rope_);
     ops::round_fp4_e2m1(q_heads_, q_heads_, ops::Fp4Scale::E8M0_per32);
-    if (env_.points != nullptr) {
+    if (env_.shape.points != nullptr) {
         ttnn::Tensor flat = probe_copy(q_heads_);
         env_.point("indexer.q", layer, flat);
     }
@@ -232,8 +232,8 @@ void Indexer::run(int layer, const ttnn::Tensor& qr_fp8, const ttnn::Tensor& cos
     std::uint32_t probe_width = 0;
     std::int64_t last = 0;
     std::vector<ttnn::Tensor> probe_parts;
-    if (env_.points != nullptr) {
-        last = (env_.tables.start_pos() + env_.rows) / ratio;
+    if (env_.shape.points != nullptr) {
+        last = (env_.tables.start_pos() + env_.shape.rows) / ratio;
         probe_width = std::clamp<std::uint32_t>(static_cast<std::uint32_t>((last + 31) / 32 * 32), 32, T);
     }
     ttnn::Tensor& out = picks(layer);

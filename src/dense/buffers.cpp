@@ -31,7 +31,7 @@ ttnn::Tensor zeros(ttnn::MeshDevice& device, int R, int width, ttnn::DataType dt
 
 }  // namespace
 
-Buffers::Buffers(ttnn::MeshDevice& device, int R, int W, KvState& state) :
+Buffers::Buffers(ttnn::MeshDevice& device, int R, int W, int experts, KvState& state) :
     kv(state),
     embed_rows(zeros(device, R, W, ttnn::DataType::BFLOAT16, ttnn::Layout::ROW_MAJOR)),
     streams(zeros(device, R, kStreams * W, ttnn::DataType::FLOAT32, ttnn::Layout::TILE)),
@@ -40,10 +40,10 @@ Buffers::Buffers(ttnn::MeshDevice& device, int R, int W, KvState& state) :
     attn_out(zeros(device, R, W, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE)),
     x(zeros(device, R, W, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE)),
     x_fp8(zeros(device, R, W, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE)),
-    staging(zeros(device, R, staging_width(W), ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR)),
+    staging(zeros(device, R, staging_width(W, experts), ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR)),
     staging_x(hc::page_view(
         staging,
-        ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(2 * staging_width(W))}),
+        ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(2 * staging_width(W, experts))}),
         0,
         ttnn::Layout::ROW_MAJOR,
         ttnn::DataType::BFLOAT16)),

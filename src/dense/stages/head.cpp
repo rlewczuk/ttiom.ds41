@@ -118,7 +118,7 @@ public:
             // Over all R rows, on HC's scratch and attn_in (idle in segment H), then the norm of the last valid row
             // into row 0 by head_row; rows 1-31 stay zero from the allocation. No program sees the valid rows.
             hc::pre(b.streams, hc_.pre_mix, hc_.hc_pre_out);
-            if (env_.points != nullptr) {
+            if (env_.shape.points != nullptr) {
                 // Eager probes only, so the slice may compile per count; an override of final.x misses the head.
                 ttnn::copy(last_row_padded(hc_.hc_pre_out), head_in_);
                 top_point("final.x", head_in_);
@@ -167,13 +167,13 @@ public:
 
     void sample(std::span<const RowSample> entries, const SampleReads& reads, std::span<std::int32_t> out) override {
         if (reads.rows_argmax) {
-            const perf::Scope dispatch(env_.breakdown, perf::Part::dispatch);
+            const perf::Scope dispatch(env_.shape.breakdown, perf::Part::dispatch);
             rows_argmax();
         }
         if (reads.ids_from != SampleReads::From::none) {
             const bool rows = reads.ids_from == SampleReads::From::argmax_rows;
-            perf::count_readback(env_.breakdown);
-            const perf::Scope read(env_.breakdown, perf::Part::sync);
+            perf::count_readback(env_.shape.breakdown);
+            const perf::Scope read(env_.shape.breakdown, perf::Part::sync);
             ttnn::copy_to_host(
                 env_.device.mesh_command_queue(0),
                 rows ? argmax_rows_ : argmax_out_,
@@ -184,7 +184,7 @@ public:
         std::span<const float> logits;
         if (reads.logit_count > 0) {
             const int first = reads.logit_first - reads.device_offset;  // device rows of logits_rm
-            if (read_step_ != env_.step || first < read_first_ ||
+            if (read_step_ != env_.shape.step || first < read_first_ ||
                 first + reads.logit_count > read_first_ + read_rows_) {
                 read_rows(first, reads.logit_count);
             }
@@ -192,7 +192,7 @@ public:
                 static_cast<std::size_t>(first - read_first_) * vocab_,
                 static_cast<std::size_t>(reads.logit_count) * vocab_);
         }
-        const perf::Scope host(env_.breakdown, perf::Part::sampling);
+        const perf::Scope host(env_.shape.breakdown, perf::Part::sampling);
         sample_rows(
             entries,
             std::span<const std::uint32_t>(ids_).first(static_cast<std::size_t>(reads.id_count)),
@@ -213,9 +213,9 @@ private:
     // The argmax of every row of logits_rm, ties to the lower id (the multicore reader's reduction).
     void rows_argmax() { ttnn::argmax(logits_rm_, -1, true, std::nullopt, std::nullopt, argmax_rows_); }
 
-    // Row env_.rows - 1 of t into row 0 of 32, the other rows zero.
+    // Row env_.shape.rows - 1 of t into row 0 of 32, the other rows zero.
     ttnn::Tensor last_row_padded(const ttnn::Tensor& t) const {
-        const auto last = static_cast<std::uint32_t>(env_.rows - 1);
+        const auto last = static_cast<std::uint32_t>(env_.shape.rows - 1);
         const std::uint32_t w = t.logical_shape()[-1];
         const ttsl::SmallVector<std::uint32_t> begins{0, 0, last, 0}, ends{1, 1, last + 1, w}, step{1, 1, 1, 1};
         const ttsl::SmallVector<std::array<std::uint32_t, 2>> pad{{0, 0}, {0, 0}, {0, kHeadRows - 1}, {0, 0}};
@@ -257,8 +257,8 @@ private:
 
     // Rows [first, first + n) of logits_rm into host_ from its start, remembered for this step.
     void read_rows(int first, int n) {
-        perf::count_readback(env_.breakdown);
-        const perf::Scope read(env_.breakdown, perf::Part::sync);
+        perf::count_readback(env_.shape.breakdown);
+        const perf::Scope read(env_.shape.breakdown, perf::Part::sync);
         const std::size_t row_bytes = vocab_ * sizeof(float);
         ttnn::copy_to_host(
             env_.device.mesh_command_queue(0),
@@ -266,15 +266,16 @@ private:
             reinterpret_cast<std::byte*>(host_.data()),
             tt::tt_metal::BufferRegion(
                 static_cast<std::size_t>(first) * row_bytes, static_cast<std::size_t>(n) * row_bytes));
-        read_step_ = env_.step;
+        read_step_ = env_.shape.step;
         read_first_ = first;
         read_rows_ = n;
     }
 
     // The top points carry the step's rows at R = 32, one row in a chunk, or `rows`.
     void top_point(const char* name, ttnn::Tensor& t, std::optional<int> rows = std::nullopt) const {
-        if (env_.points != nullptr) {
-            env_.points->at_point(name, kTopLayer, t, rows.value_or(env_.R == kHeadRows ? env_.rows : 1), nullptr);
+        if (env_.shape.points != nullptr) {
+            env_.shape.points->at_point(
+                name, kTopLayer, t, rows.value_or(env_.R == kHeadRows ? env_.shape.rows : 1), nullptr);
         }
     }
 

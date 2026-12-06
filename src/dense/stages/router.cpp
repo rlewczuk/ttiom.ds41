@@ -54,7 +54,8 @@ public:
         }
         // The gate's N is padded (ds): the matmul writes [R, padded] and the scores are its first 384 columns; at
         // R = 32 its first 12 pages, a view (the padding sits at the end of N).
-        const std::uint32_t padded = matmul_ ? matmul_->plan().chunk_tiles * 32 : kRouterScores;
+        const auto experts = static_cast<std::uint32_t>(env.args.n_routed_experts);
+        const std::uint32_t padded = matmul_ ? matmul_->plan().chunk_tiles * 32 : experts;
         const auto fp32_tile = [&](std::uint32_t width) {
             return ttnn::zeros(
                 ttnn::Shape({1, 1, R, width}),
@@ -64,7 +65,7 @@ public:
                 tt::tt_metal::MemoryConfig{});
         };
         padded_ = fp32_tile(padded);
-        scores_ = R == 32 ? hc::page_view(padded_, ttnn::Shape({1, 1, R, kRouterScores})) : fp32_tile(kRouterScores);
+        scores_ = R == 32 ? hc::page_view(padded_, ttnn::Shape({1, 1, R, experts})) : fp32_tile(experts);
     }
 
     void run(int layer) override {
@@ -81,7 +82,7 @@ public:
                 ttnn::slice(
                     padded_,
                     ttsl::SmallVector<std::uint32_t>{0, 0, 0, 0},
-                    ttsl::SmallVector<std::uint32_t>{1, 1, R, kRouterScores},
+                    ttsl::SmallVector<std::uint32_t>{1, 1, R, static_cast<std::uint32_t>(env_.args.n_routed_experts)},
                     ttsl::SmallVector<std::uint32_t>{1, 1, 1, 1}),
                 scores_);
         }
@@ -90,7 +91,8 @@ public:
         env_.point("router.scores", layer, scores_);
 
         const auto W = static_cast<std::uint32_t>(env_.args.dim);
-        const auto staging_w = static_cast<std::uint32_t>(staging_width(static_cast<int>(W)));
+        const auto staging_w =
+            static_cast<std::uint32_t>(staging_width(static_cast<int>(W), env_.args.n_routed_experts));
         ttnn::experimental::slice_write(ttnn::untilize(b.x), b.staging_x, {0, 0, 0, 0}, {1, 1, R, W}, {1, 1, 1, 1});
         ttnn::experimental::slice_write(
             ttnn::untilize(scores_), b.staging, {0, 0, 0, W / 2}, {1, 1, R, staging_w}, {1, 1, 1, 1});
@@ -127,13 +129,6 @@ private:
 
 }  // namespace
 
-std::unique_ptr<RouterStage> make_router(StageEnv& env) {
-    if (env.args.n_routed_experts != kRouterScores) {
-        throw std::invalid_argument(
-            "router: n_routed_experts " + std::to_string(env.args.n_routed_experts) + ", the staging holds " +
-            std::to_string(kRouterScores) + " scores");
-    }
-    return std::make_unique<Router>(env);
-}
+std::unique_ptr<RouterStage> make_router(StageEnv& env) { return std::make_unique<Router>(env); }
 
 }  // namespace ttiom::dense

@@ -337,7 +337,10 @@ public:
     std::unique_ptr<ttiom::engine::Codec> open_codec(const ttiom::ModelDir&) const override { never(); }
     std::vector<std::int32_t> end_ids(const ttiom::engine::Codec&) const override { never(); }
     const ttiom::engine::FakeCodec& fake_codec() const override { never(); }
-    ttiom::moe::MoeShape moe_shape(const ttiom::ModelDir&) const override { never(); }
+    std::unique_ptr<ttiom::dense::LayerRecipe> open_recipe(
+        const ttiom::ModelDir&, const ttiom::dense::Config&) const override {
+        never();
+    }
     std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ttiom::ModelDir&) const override { never(); }
     std::unique_ptr<ttiom::engine::KvPolicy> kv_policy(const Config&) const override { never(); }
     std::unique_ptr<ttiom::engine::KvReachRule> reach_rule(const Config&, std::int32_t, std::int64_t) const override {

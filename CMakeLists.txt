@@ -37,6 +37,7 @@ add_library(libttiom STATIC
         src/dense/dram_sharded.cpp
         src/dense/dram_sharded.hpp
         include/ttiom/dense/device.hpp
+        include/ttiom/dense/layer_recipe.hpp
         include/ttiom/dense/layer_stack.hpp
         include/ttiom/dense/memory_report.hpp
         src/dense/eager_mode.cpp
@@ -72,6 +73,7 @@ add_library(libttiom STATIC
         src/dense/memory_report.cpp
         src/dense/memory_report.hpp
         src/dense/points.hpp
+        src/dense/runtime.hpp
         src/dense/testing.hpp
         src/dense/trace.cpp
         src/dense/trace.hpp

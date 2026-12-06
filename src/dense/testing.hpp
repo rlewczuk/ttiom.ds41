@@ -22,7 +22,8 @@
 #include "dense/weights.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 
-// The LayerStack's internals for DENSE's tests and test-only modes; defined in layer_stack.cpp.
+// The LayerStack's internals for DENSE's tests and test-only modes; defined in layer_stack.cpp and, over DeepSeek's
+// recipe (open, check_open and the accessors of its recipe and programs), src/models/deepseek/dense/testing.cpp.
 namespace ttiom::dense::testing {
 
 struct OpenOptions {

@@ -22,6 +22,7 @@
 #include "dense/sampling.hpp"
 #include "dense/step_tables.hpp"
 #include "dense/weights.hpp"
+#include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 
 namespace ttiom::dense {
@@ -50,53 +51,15 @@ struct StageEnv {
     // Tensors both shapes' stages read (e.g. the RoPE tables), built by the first factory that needs them; owned
     // by the LayerStack, which outlives every stage.
     std::map<std::string, ttnn::Tensor, std::less<>>& shared;
-    int rows = 0;                          // the current step's valid rows
-    std::uint64_t step = 0;                // Runtime::run's count of this shape's steps; traced replays skip Stage::run
-    PointSink* points = nullptr;           // null in normal runs
-    perf::Breakdown* breakdown = nullptr;  // Config::breakdown
+    const ShapeEnv& shape;  // the Runtime's per-step fields: rows, step, points, breakdown
 
     // The per-row op forms of several Sessions (docs/architecture.md § 8.2.3), fixed at open: the 32-row shape at
     // sessions > 1, where StepTables allocates the range tables. Every other call is v1's.
     bool per_row() const { return R == 32 && layers.sessions() > 1; }
 
     void point(std::string_view name, int layer, ttnn::Tensor& t, const PointMap* map = nullptr) const {
-        if (points != nullptr) {
-            points->at_point(name, layer, t, rows, map);
-        }
+        shape.point(name, layer, t, map);
     }
-};
-
-// Device work on CQ0 only: no host read or write and no allocation. At R = 32, the same ops on the same buffers
-// at every call. Each factory allocates the stage's own scratch.
-class Stage {
-public:
-    virtual ~Stage() = default;
-    virtual void run(int layer) = 0;
-};
-
-class RouterStage : public Stage {
-public:
-    // Host: from staging_rows (rows × (dim/2 + 384) fp32, the readback), picks and weights, rows × k each, and
-    // rows × A alternates with their weights (route_rows; empty spans: none).
-    virtual void pick(
-        int layer,
-        std::span<const float> staging_rows,
-        int rows,
-        std::span<std::int32_t> picks,
-        std::span<float> weights,
-        std::span<std::int32_t> alternates,
-        std::span<float> alternate_weights) = 0;
-};
-
-class HeadStage : public Stage {
-public:
-    // Host, after segment H finished: rows × vocab for Logits::All, vocab for Last, none for None.
-    virtual std::span<const float> logits(const Step&) = 0;
-    // Host, after segment H finished: out[i] for entries[i] by `reads` (plan_sample_reads of the same entries), with
-    // the rows argmax enqueued eagerly first when reads asks for it.
-    virtual void sample(std::span<const RowSample> entries, const SampleReads& reads, std::span<std::int32_t> out) = 0;
-    // Once at open, after the captures: compiles the eager ops sample may enqueue, so no step compiles one.
-    virtual void warm() {}
 };
 
 // In ARCH § 3.2's order; ffn_add and ffn_hc_post of layer L run in segment A_{L+1} (H for layer 39).

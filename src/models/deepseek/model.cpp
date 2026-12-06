@@ -13,6 +13,7 @@
 
 #include "dense/kv_io.hpp"
 #include "dense/model_args.hpp"
+#include "models/deepseek/dense/recipe.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
 #include "models/deepseek/kv_policy.hpp"
 #include "models/deepseek/kv_reach.hpp"
@@ -160,6 +161,14 @@ moe::MoeShape Model::moe_shape(const ModelDir& dir) const {
     return moe_shape_of(
         dense::ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
         constants_);
+}
+
+std::unique_ptr<dense::LayerRecipe> Model::open_recipe(const ModelDir& dir, const dense::Config& config) const {
+    return std::make_unique<Recipe>(
+        dense::ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
+        config,
+        *this,
+        dense::testing::OpenOptions{});
 }
 
 std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& dir) const {

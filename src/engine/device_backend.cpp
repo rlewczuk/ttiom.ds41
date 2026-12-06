@@ -27,15 +27,13 @@
 #include <tt-metalium/mesh_device.hpp>
 
 #include "dense/cpu_mask.hpp"
-#include "dense/kv_io.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
 #include "engine/cache_reads.hpp"
 #include "engine/events.hpp"
 #include "ttiom/engine/kv_policy.hpp"
 #include "memory_ledger.hpp"
 #include "moe/adapters.hpp"
 #include "ttiom/cache/expert_cache.hpp"
+#include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
@@ -640,15 +638,13 @@ private:
     // Spec § Startup, steps 2-9 (PROCESS pinned this thread, step 1); docs/engine.md § Startup gives the order.
     void open(const Config& config) {
         dir_ = at_step("model_dir", [&] { return ModelDir::open(p_.model_dir, p_.model->files()); });
-        if (p_.dense.layer_skip) {  // before the device opens: a layout that does not qualify refuses the key
-            layer_skip_tail_ = at_step("layer_skip", [&] {
-                return dense::skip_layout(dense::ModelArgs::parse(dir_->device_pack().metadata().get<std::string>(
-                                              "ttiom-pack.config.inference")))
-                    .tail;
-            });
-        }
-        // Until SEAMS/LAYER-RECIPE: then RecipeShape::moe from open_recipe.
-        moe_shape_ = at_host_form([&] { return p_.model->moe_shape(*dir_); });
+        // Before the device opens: a Device Pack unlike the Model's description, or a layout that does not qualify
+        // for prefill.layer_skip, refuses.
+        recipe_ = at_step("recipe", [&] { return p_.model->open_recipe(*dir_, p_.dense); });
+        const dense::RecipeShape& shape = recipe_->shape();
+        layer_skip_tail_ = shape.skip_tail;
+        logit_columns_ = shape.vocab;  // the head's width is the Device Pack's
+        moe_shape_ = shape.moe;
         form_ = open_host_form(*dir_, p_.host_form, moe_shape_);
         at_step("reader", [&] { open_reader(); });
         at_step("usage profile", [&] {
@@ -715,17 +711,11 @@ private:
         const std::string stack_step = rows_ ? "layer_stack (sessions=" + std::to_string(p_.dense.sessions) +
                                                    ", context_length=" + std::to_string(p_.dense.context_length) + ")"
                                              : std::string("layer_stack");
-        at_step(stack_step, [&] { stack_ = dense::LayerStack::open(*device_, *dir_, p_.dense, *moe_, engram_.get()); });
+        at_step(stack_step, [&] {
+            stack_ = dense::LayerStack::open(*device_, *dir_, p_.dense, std::move(recipe_), *moe_, engram_.get());
+        });
         at_step("kv_io", [&] {
             kv_policy_ = p_.model->kv_policy(config);
-            // The pack's KV sizes against the Model's policy, until LAYER-RECIPE's recipe check: the device reads and
-            // writes the pack's layers, the Prompt Cache sizes its payloads by the policy.
-            const dense::ModelArgs args =
-                dense::ModelArgs::parse(dir_->device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
-            logit_columns_ = args.vocab_size;  // the head's width is the Device Pack's
-            const dense::LayerTable table =
-                dense::LayerTable::build(args, p_.dense.context_length, p_.dense.chunk_tokens, p_.dense.sessions);
-            check_kv_sizes(table);
             reach_ = p_.model->reach_rule(config, p_.dense.sessions, layer_skip_tail_);
         });
         const double kv_mib = static_cast<double>(stack_->memory().kv_all()) / static_cast<double>(1 << 20);
@@ -985,27 +975,6 @@ private:
         }
     }
 
-    // DeviceError naming the size whose pack and Model values differ.
-    void check_kv_sizes(const dense::LayerTable& table) const {
-        namespace kv_io = dense::kv_io;
-        const auto check = [](const std::string& what, std::size_t pack, std::size_t model) {
-            if (pack != model) {
-                throw DeviceError(
-                    "kv_io: " + what + " is " + std::to_string(pack) + " B in the pack, " + std::to_string(model) +
-                    " B in the Model's description");
-            }
-        };
-        for (const std::int64_t end : {1, 2, 512}) {
-            check(
-                "rows_bytes(0, " + std::to_string(end) + ")",
-                kv_io::rows_bytes(table, 0, end),
-                kv_policy_->rows_bytes(0, end));
-        }
-        for (const std::int64_t R : {4096, 4095}) {
-            check("point_bytes(" + std::to_string(R) + ")", kv_io::point_bytes(table, R), kv_policy_->point_bytes(R));
-        }
-    }
-
     void check_rows(
         const char* call, std::int64_t first, std::int64_t end, std::int64_t limit, std::size_t bytes) const {
         const std::int64_t align = kv_policy_->row_align();
@@ -1086,7 +1055,8 @@ private:
     Notices& notices_;
     perf::Breakdown breakdown_;  // the stages' timers; before them, so it outlives them
     std::optional<ModelDir> dir_;
-    moe::MoeShape moe_shape_{};                      // the Model's, at step host_form
+    std::unique_ptr<dense::LayerRecipe> recipe_;     // from step recipe until step layer_stack takes it
+    moe::MoeShape moe_shape_{};                      // the recipe's, at step recipe
     std::unique_ptr<host::HostForm> form_;           // refers into dir_
     MemoryLedger ledger_;                            // MoeStep's Host Cache takes its classes from ledger_.host
     PromptCacheHost prompt_cache_host_;              // bytes 0: the Prompt Cache is off
@@ -1107,7 +1077,7 @@ private:
     bool loads_started_ = false;
     std::atomic<bool> loads_reported_{false};  // set on CACHE's thread
     ModelInfo info_{};
-    std::int32_t logit_columns_ = 0;  // the Device Pack's ModelArgs::vocab_size, set at open (kv_io)
+    std::int32_t logit_columns_ = 0;  // the recipe's vocab, set at open (recipe)
     std::int64_t layer_skip_tail_ = 0;
     // sessions > 1 (picked once at open): the per-row fields of a step, allocated at open (no allocation in a step).
     bool rows_ = false;

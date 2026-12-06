@@ -134,6 +134,8 @@ struct RowSample {  // one row of the last step to sample
 // Which ring a KV ring read takes: Session s's own, or the chunk ring (at sessions 1 the same ring).
 enum class KvRingSel : std::uint8_t { own, chunk };
 
+class LayerRecipe;  // ttiom/dense/layer_recipe.hpp
+
 namespace detail {
 struct Runtime;
 struct Access;  // src/dense/testing.hpp
@@ -141,6 +143,11 @@ struct Access;  // src/dense/testing.hpp
 
 class LayerStack {
 public:
+    // Loads the recipe (a Model's open_recipe), then shapes, hooks and traces (docs/architecture.md § 4.3). Owns the
+    // recipe; its traces go first at close, its recipe last.
+    static std::unique_ptr<LayerStack> open(
+        ttnn::MeshDevice&, const ttiom::ModelDir&, const Config&, std::unique_ptr<LayerRecipe>, MoeHook&, EngramHook*);
+    // The recipe of the Model that the Model Directory's manifest names.
     static std::unique_ptr<LayerStack> open(
         ttnn::MeshDevice&, const ttiom::ModelDir&, const Config&, MoeHook&, EngramHook*);
     ~LayerStack();  // clears the device's program cache: no other LayerStack or trace may be alive on the device

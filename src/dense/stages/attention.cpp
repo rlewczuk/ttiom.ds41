@@ -176,7 +176,7 @@ public:
             }
             attn::rope(q_heads_, cos, sin, trans_, heads_rope_);
             q_rm = ttnn::untilize(q_heads_);
-            if (env_.points != nullptr) {
+            if (env_.shape.points != nullptr) {
                 ttnn::Tensor flat = probe_copy(q_rm);
                 env_.point("attn.q", L, flat);
             }
@@ -212,7 +212,7 @@ public:
             o_rm.deallocate();
             attn::rope(o, cos, sin, trans_inv_, heads_rope_);
         }
-        if (env_.points != nullptr) {
+        if (env_.shape.points != nullptr) {
             ttnn::Tensor flat = probe_copy(o);
             env_.point("attn.o", L, flat);
         }

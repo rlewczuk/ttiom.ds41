@@ -5,6 +5,11 @@
 target_sources(libttiom
     PRIVATE
         registry.cpp
+        deepseek/dense/program.cpp
+        deepseek/dense/program.hpp
+        deepseek/dense/recipe.cpp
+        deepseek/dense/recipe.hpp
+        deepseek/dense/testing.cpp
         deepseek/fake_kv.cpp
         deepseek/kv_policy.cpp
         deepseek/kv_policy.hpp
