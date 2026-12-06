@@ -2,8 +2,8 @@
 """The golden sets' plans (docs/REFDATA.md § Qwen golden data) and their resolution against a checkpoint's
 config.json, before any model loads: the ids, the calls, each file's points and first rows, the size estimate.
 
-`Resolved.files()` is the one list of the set's tensor files: the estimate sums it and the capture writes it, so the
-estimate is the bytes written.
+`Resolved.files()` and `Resolved.state_files()` are the one list of the set's tensor files: the estimate sums them
+and the capture writes them, so the estimate is the bytes written.
 """
 
 import dataclasses
@@ -15,7 +15,7 @@ from pathlib import Path
 import torch
 
 from ttiom_qwen4_teacher import REPO
-from ttiom_qwen4_teacher.golden.sites import POINTS, TIERS
+from ttiom_qwen4_teacher.golden.sites import ALL_QSA, POINTS, STATE, TIERS
 
 from ttiom import paths  # isort: skip  (python/src: the package puts it on sys.path)
 from ttiom.quality import manifest as _manifest  # isort: skip
@@ -102,6 +102,7 @@ def _l1() -> tuple[list[int], list[dict]]:
 
 
 TINY_EOS_AT = 14
+TINY_ALL_FROM = 40
 
 
 def _tiny() -> tuple[list[int], list[dict]]:
@@ -113,7 +114,7 @@ def _tiny() -> tuple[list[int], list[dict]]:
 _CORE_KV_TOP = (Rule(("core",)), Rule(("kv",), "qsa"), Rule(("top",)))
 
 PLANS: dict[str, Plan] = {
-    "s1": Plan("s1", _s1, (64, 96), 8, _CORE_KV_TOP, 15 * 10**8, 63),
+    "s1": Plan("s1", _s1, (64, 96), 8, (*_CORE_KV_TOP, Rule(("all",), (0, 1, 2, 3, 7, 38, 39))), 15 * 10**8, 63),
     "l1": Plan(
         "l1",
         _l1,
@@ -125,11 +126,15 @@ PLANS: dict[str, Plan] = {
             Rule(("core",), "gdn", 2496),
             Rule(("ids",)),
             Rule(("embed", "final.x", "logits", "argmax"), from_pos=2496),
+            Rule(ALL_QSA, "qsa", 2048),  # the QSA and indexer points of `all`, no GR: within the budget
         ),
         25 * 10**8,
         None,
     ),
-    "tiny": Plan("tiny", _tiny, (16, 48), 3, _CORE_KV_TOP, 2 * 2**20, TINY_EOS_AT),
+    # `all` from 40: 11 rows, all sparse, so the set and its ceiling report stay within the committed 2 MiB
+    "tiny": Plan(
+        "tiny", _tiny, (16, 48), 3, (*_CORE_KV_TOP, Rule(("all",), (1, 2, 3), TINY_ALL_FROM)), 2 * 2**20, TINY_EOS_AT
+    ),
 }
 
 
@@ -145,6 +150,16 @@ class File:
     start_pos: int
     end: int
     select: dict[str, int]
+
+
+@dataclasses.dataclass(frozen=True)
+class StateFile:
+    """One state file: relpath, the position R (the cache after the call ending at R) and the layer's points."""
+
+    relpath: str
+    R: int
+    layer: int
+    points: tuple[str, ...]
 
 
 @dataclasses.dataclass
@@ -214,12 +229,31 @@ class Resolved:
                     out.append(File(f"decode/{k:02d}/{stem}.safetensors", "decode", k, key, s, s + 1, sel))
         return out
 
+    @property
+    def state_at(self) -> list[int]:
+        """The positions R with a state dump: every call end, and the end of decode."""
+        return [*self.plan.ends, self.n + self.plan.n_decode]
+
+    def state_points(self, layer: int) -> tuple[str, ...]:
+        where = {self.kinds[layer]} | ({"engram"} if layer == self.engram else set())
+        return tuple(p for p, sp in STATE.items() if sp.where in where)
+
+    def state_files(self) -> list[StateFile]:
+        return [
+            StateFile(f"state/{R:05d}/L{layer:02d}.safetensors", R, layer, self.state_points(layer))
+            for R in self.state_at
+            for layer in range(len(self.kinds))
+        ]
+
     def estimate_bytes(self) -> int:
         total = 0
         for f in self.files():
             for p, first in f.select.items():
                 point = POINTS[p]
-                total += (f.end - first) * math.prod(point.shape(self.config)) * point.dtype.itemsize
+                total += (f.end - first) * math.prod(point.dims(self.config, f.end)) * point.dtype.itemsize
+        for f in self.state_files():
+            for p in f.points:
+                total += math.prod(STATE[p].shape(self.config, f.R)) * STATE[p].dtype.itemsize
         return total
 
 

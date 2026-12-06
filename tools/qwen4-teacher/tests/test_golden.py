@@ -22,6 +22,38 @@ ENGRAM = {
     "engram.out",
 }  # fmt: skip
 TOP = {"ids", "embed", "final.x", "logits", "argmax"}
+GR = {f"{h}.gr.{p}" for h in ("attn", "ffn") for p in ("norm", "down", "up", "inject")}
+GDN = {"gdn.qkv", "gdn.z", "gdn.a", "gdn.b", "gdn.q", "gdn.k", "gdn.v", "gdn.g", "gdn.beta", "gdn.core", "gdn.normed"}
+QSA = {"qsa.q_normed", "qsa.k_normed", "qsa.q", "qsa.gate", "qsa.attn", "qsa.gated"}
+INDEXER = {"indexer.qk", "indexer.q_normed", "indexer.scores", "indexer.topk"}
+FUNCTIONS = ("torch_chunk_gated_delta_rule", "torch_recurrent_gated_delta_rule", "select_compression_indices")
+
+
+def all_shapes(t, end):
+    """The `all` points' per-row shapes in the tiny dims (the tests' own copy), in a file ending at `end`."""
+    s, kd, vd = t["hc_count"] * t["hidden_size"], t["linear_key_head_dim"], t["linear_value_head_dim"]
+    hk, hv, heads = t["linear_num_key_heads"], t["linear_num_value_heads"], (t["num_attention_heads"], t["head_dim"])
+    ratio, ih = t["indexer_compress_ratio"], t["indexer_head_dim"]
+    gr = {"norm": (s,), "down": (t["hc_lowrank"],), "up": (s,), "inject": (t["hc_count"],)}
+    return {f"{h}.gr.{p}": v for h in ("attn", "ffn") for p, v in gr.items()} | {
+        "gdn.qkv": (2 * hk * kd + hv * vd,), "gdn.z": (hv * vd,), "gdn.a": (hv,), "gdn.b": (hv,),
+        "gdn.q": (hk, kd), "gdn.k": (hk, kd), "gdn.v": (hv, vd), "gdn.g": (hv,), "gdn.beta": (hv,),
+        "gdn.core": (hv, vd), "gdn.normed": (hv * vd,),
+        "qsa.q_normed": heads, "qsa.k_normed": (t["num_key_value_heads"], t["head_dim"]), "qsa.q": heads,
+        "qsa.gate": (heads[0] * heads[1],), "qsa.attn": heads, "qsa.gated": (heads[0] * heads[1],),
+        "indexer.qk": ((t["indexer_n_heads"] + t["indexer_kv_heads"]) * ih,),
+        "indexer.q_normed": (t["indexer_n_heads"], ih), "indexer.scores": (-(-end // ratio),),
+        "indexer.topk": (t["indexer_budget"] + ratio - 1,),
+    }  # fmt: skip
+
+
+def _originals():
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from transformers.models.qwen4_moe import modeling_qwen4_moe as M
+
+    from ttiom_qwen4_teacher import qsa
+
+    return [getattr(M, n) for n in FUNCTIONS] + [ALL_ATTENTION_FUNCTIONS[qsa.NAME]]
 
 
 def _logits(teacher, ids):
@@ -73,11 +105,103 @@ def test_one_element_of_a_tuple_output_is_replaced(teacher, make_ids):
 
 
 @pytest.mark.parametrize(
-    "layer, name", [(3, "qsa.k"), (None, "logits"), (None, "ids"), (0, "engram.out"), (0, "embed"), (None, "out")]
-)
+    "layer, name",
+    [
+        (3, "qsa.k"), (None, "logits"), (None, "ids"), (0, "engram.out"), (0, "embed"), (None, "out"),
+        (3, "gdn.q"), (3, "gdn.qkv"), (2, "qsa.q"), (2, "indexer.topk"), (2, "qsa.gate"),
+    ],
+)  # fmt: skip
 def test_attach_refuses_what_is_not_a_hook_here(teacher, layer, name):
     with pytest.raises(ValueError):
         sites.attach(teacher, layer, name, lambda v: None)
+
+
+def test_attach_gives_every_all_point_its_per_row_shape(teacher, make_ids, text):
+    teacher.configure()
+    seen: dict = {}
+    names = [(2, n) for n in sorted(GR | GDN)] + [(3, n) for n in sorted(GR | QSA | INDEXER)]
+    handles = []
+    try:
+        for layer, name in names:
+            handles.append(sites.attach(teacher, layer, name, lambda v, k=(layer, name): seen.__setitem__(k, v.shape)))
+        _logits(teacher, make_ids(8))
+    finally:
+        for h in handles:
+            h.remove()
+    shapes = all_shapes(text, 8)
+    for layer, name in names:
+        shape, want = seen[(layer, name)], shapes[name]
+        # [1, T = 8, ..]: one row per position; qsa.gate is [1, T, heads, head_dim] (the per-row shape flattens it)
+        assert shape[:2] == (1, 8) and shape[2:].numel() == torch.Size(want).numel(), (layer, name, shape)
+        assert tuple(shape[2:]) == want or name == "qsa.gate", (layer, name, shape)
+
+
+def test_function_wrappers_replace_and_pass_through_and_remove_restores(teacher, make_ids):
+    teacher.configure()
+    before = _originals()
+    ids = make_ids(24, seed=3)
+    plain = _logits(teacher, ids)
+    handles = [sites.attach(teacher, 3, "indexer.topk", lambda v: v), sites.attach(teacher, 2, "gdn.core", lambda v: v)]
+    try:
+        assert torch.equal(_logits(teacher, ids), plain)
+    finally:
+        for h in handles:
+            h.remove()
+    assert all(a is b for a, b in zip(_originals(), before, strict=True))
+    ys = []
+    watch = sites.attach(teacher, 3, "attn.y", lambda v: ys.append(v.clone()))
+    try:
+        _logits(teacher, ids)
+        force = sites.attach(teacher, 3, "indexer.topk", lambda v: torch.where(v >= 0, 0, v))
+        try:
+            _logits(teacher, ids)
+        finally:
+            force.remove()
+    finally:
+        watch.remove()
+    assert not torch.equal(ys[0], ys[1])
+    assert all(a is b for a, b in zip(_originals(), before, strict=True))
+    boom = sites.attach(teacher, 2, "gdn.q", lambda v: (_ for _ in ()).throw(RuntimeError("boom")))
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            _logits(teacher, ids)
+    finally:
+        boom.remove()
+    assert all(a is b for a, b in zip(_originals(), before, strict=True))
+    assert torch.equal(_logits(teacher, ids), plain)
+
+
+def test_a_function_site_handle_kept_across_a_raising_forward_still_works(teacher, make_ids):
+    # regression: the owner's forward raised, its leave hook did not run, and the next forward applied layer 2's
+    # fns to layer 0's (unattached) call
+    teacher.configure()
+    ids = make_ids(24, seed=3)
+    plain = _logits(teacher, ids)
+    calls = []
+
+    def fn(v):
+        calls.append(v.shape)
+        if len(calls) == 1:
+            raise RuntimeError("once")
+
+    handle = sites.attach(teacher, 2, "gdn.q", fn)
+    try:
+        with pytest.raises(RuntimeError, match="once"):
+            _logits(teacher, ids)
+        assert torch.equal(_logits(teacher, ids), plain)
+    finally:
+        handle.remove()
+    assert [c[1] for c in calls] == [16, 16, 8]  # the raising call, then the second forward's two calls
+
+
+def test_a_point_with_a_view_only_observes(teacher, make_ids):
+    teacher.configure()
+    handle = sites.attach(teacher, 3, "qsa.gate", lambda v: v)
+    try:
+        with pytest.raises(ValueError, match="view"):
+            _logits(teacher, make_ids(8))
+    finally:
+        handle.remove()
 
 
 # plans
@@ -89,12 +213,18 @@ def cfg(tiny):
     return plans.text_config(tiny / "config.json")
 
 
-def test_tiny_selects_core_at_every_layer_kv_at_qsa_engram_at_layer_1(cfg):
+def _tiny_all(layer):
+    """The `all` points the tiny plan holds at `layer`."""
+    return {0: set(), 1: GR | GDN, 2: GR | GDN, 3: GR | QSA | INDEXER}[layer]
+
+
+def test_tiny_selects_core_at_every_layer_kv_at_qsa_engram_at_layer_1_all_at_1_to_3(cfg):
     r = plans.resolve(plans.PLANS["tiny"], cfg)
-    for phase, first in (("prefill", 0), ("decode", 48)):
+    for phase, first, first_all in (("prefill", 0, plans.TINY_ALL_FROM), ("decode", 48, 48)):
         for layer in range(4):
             want = CORE | (ENGRAM if layer == 1 else set()) | ({"qsa.k", "qsa.v"} if layer == 3 else set())
-            assert r.select(phase, layer) == dict.fromkeys(sorted(want, key=list(sites.POINTS).index), first)
+            want = dict.fromkeys(want, first) | dict.fromkeys(_tiny_all(layer), first_all)
+            assert r.select(phase, layer) == {p: want[p] for p in sites.POINTS if p in want}
         assert r.select(phase, "top").keys() == TOP
     assert r.logits_rows == (0, 51)
     assert [f.relpath for f in r.files()][:5] == [f"prefill/L0{i}.safetensors" for i in range(4)] + [
@@ -107,6 +237,21 @@ def test_tiny_ids_hold_the_eos_at_14_only(cfg):
     r = plans.resolve(plans.PLANS["tiny"], cfg)
     assert len(r.ids) == 48 and r.ids[14] == 300 and max(r.ids[:14] + r.ids[15:]) < 290
     assert r.calls == [(0, 16), (16, 48)]
+
+
+def test_tiny_dumps_state_at_every_call_end_and_after_decode(cfg):
+    r = plans.resolve(plans.PLANS["tiny"], cfg)
+    assert r.state_at == [16, 48, 51]
+    files = r.state_files()
+    assert [f.relpath for f in files[:4]] == [f"state/00016/L0{i}.safetensors" for i in range(4)]
+    assert len(files) == 12 and files[-1].relpath == "state/00051/L03.safetensors"
+    gdn = ("gdn.conv", "gdn.state")
+    assert [f.points for f in files[:4]] == [
+        gdn,
+        (*gdn, "engram.conv", "engram.history"),
+        gdn,
+        ("indexer.keys", "indexer.tail"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -139,7 +284,11 @@ def test_overlapping_rules_take_the_earliest_row(cfg):
         "decode/00/top.safetensors": 1,
     }
     per_row_top = 8 + 64 * 4 * 2 + 320 * 4 + 8
-    assert r.estimate_bytes() == (38 + 1) * 256 * 4 + (8 + 1) * per_row_top
+    # per R: 3 GDN layers' state [4, 8, 8] and conv [64, 4]; the Engram's conv [256, 9] and history [2] (I64); the
+    # QSA layer's tail [4, 16 + 2 · 4] and R // 4 keys of 16
+    state = sum(3 * (256 + 256) * 4 + 256 * 9 * 4 + 2 * 8 + 4 * 24 * 4 + R // 4 * 16 * 4 for R in (16, 48, 49))
+    assert r.state_at == [16, 48, 49]
+    assert r.estimate_bytes() == (38 + 1) * 256 * 4 + (8 + 1) * per_row_top + state
 
 
 def _real_config():
@@ -153,7 +302,9 @@ def test_s1_resolves_against_the_real_config():
     r = plans.resolve(plans.PLANS["s1"], _real_config())
     assert len(r.ids) == 96 and r.ids[63] == 248044
     assert r.estimate_bytes() <= r.plan.budget
-    assert len(r.select("prefill", 3)) == len(CORE) + 2 and r.select("prefill", 1).keys() == CORE | ENGRAM
+    assert r.select("prefill", 3).keys() == CORE | {"qsa.k", "qsa.v"} | GR | QSA | INDEXER
+    assert r.select("prefill", 1).keys() == CORE | ENGRAM | GR | GDN
+    assert r.select("prefill", 4).keys() == CORE and r.state_at == [64, 96, 104]
 
 
 def test_l1_resolves_against_the_real_config():
@@ -167,7 +318,8 @@ def test_l1_resolves_against_the_real_config():
     r = plans.resolve(plans.PLANS["l1"], config)
     assert len(r.ids) == 2560 and r.estimate_bytes() <= r.plan.budget
     assert r.logits_rows == (2496, 2568)
-    assert r.select("prefill", 3) == {**dict.fromkeys(CORE, 2048), "qsa.k": 0, "qsa.v": 0}
+    assert r.select("prefill", 3) == {**dict.fromkeys(CORE | QSA | INDEXER, 2048), "qsa.k": 0, "qsa.v": 0}
+    assert r.state_at == [2048, 2496, 2560, 2568]
     assert r.select("prefill", 0) == dict.fromkeys(CORE, 2496)
     assert r.select("prefill", "top") == {"ids": 0, **dict.fromkeys(TOP - {"ids"}, 2496)}
 
@@ -322,13 +474,17 @@ def captured(tiny, tmp_path_factory):
     return root
 
 
-def _files(set_dir):
+def _files(set_dir, state=False):
+    """{relpath: (tensors, metadata)} of the row files (prefill/, decode/), or with `state` of the state files."""
     from safetensors import safe_open
 
     out = {}
     for path in sorted(set_dir.rglob("*.safetensors")):
+        rel = path.relative_to(set_dir).as_posix()
+        if rel.startswith("state/") != state:
+            continue
         with safe_open(path, "pt") as f:
-            out[path.relative_to(set_dir).as_posix()] = ({k: f.get_tensor(k) for k in f.keys()}, f.metadata())
+            out[rel] = ({k: f.get_tensor(k) for k in f.keys()}, f.metadata())
     return out
 
 
@@ -337,6 +493,14 @@ FILES = [
     for d in ("prefill", "decode/00", "decode/01", "decode/02")
     for s in ("L00", "L01", "L02", "L03", "top")
 ]
+STATE_FILES = [f"state/{R:05d}/L{layer:02d}.safetensors" for R in (16, 48, 51) for layer in range(4)]
+GDN_STATE = {"gdn.state", "gdn.conv"}
+STATE_POINTS = {
+    0: GDN_STATE,
+    1: GDN_STATE | {"engram.conv", "engram.history"},
+    2: GDN_STATE,
+    3: {"indexer.keys", "indexer.tail"},
+}
 
 
 def test_layout(captured):
@@ -344,14 +508,15 @@ def test_layout(captured):
 
     set_dir = captured / "model" / "tiny"
     assert sorted(_files(set_dir)) == sorted(FILES)
-    assert sorted(p.name for p in set_dir.iterdir()) == ["decode", "ids.json", "manifest.json", "prefill"]
+    assert sorted(_files(set_dir, state=True)) == STATE_FILES
+    assert sorted(p.name for p in set_dir.iterdir()) == ["decode", "ids.json", "manifest.json", "prefill", "state"]
     manifest = json.loads((set_dir / "manifest.json").read_text())
     assert manifest.keys() >= {
         "set", "prompt", "calls", "plan", "select", "points", "logits_rows", "budget", "estimate_bytes", "bytes",
         "ceiling", "wall_seconds", "peak_gpu_bytes", "peak_host_bytes", "checkpoint", "precision", "qsa", "versions",
         "load", "argv",
     }  # fmt: skip
-    assert not manifest.keys() & {"state_at", "absent", "derived", "cache_layout"}
+    assert manifest["state_at"] == [16, 48, 51]
     assert (manifest["set"], manifest["ceiling"], manifest["precision"], manifest["qsa"]) == (
         "model/tiny", "bf16", "fp32", "sparse",
     )  # fmt: skip
@@ -367,13 +532,20 @@ def test_layout(captured):
         }  # fmt: skip
         start = 0 if phase == "prefill" else 48 + int(step)
         assert meta["start_pos"] == meta["first_pos"] == str(start) and meta["commit"]
+    for rel, (tensors, meta) in _files(set_dir, state=True).items():
+        R, layer = int(rel.split("/")[1]), int(rel[-14:-12])
+        assert tensors.keys() == STATE_POINTS[layer], rel
+        assert meta.pop("commit") and meta == {
+            "fixture": "model/tiny", "prompt": "tiny", "phase": "state", "step": "", "layer": str(layer),
+            "position": str(R), "source": "teacher", "precision": "fp32",
+        }  # fmt: skip
     for p in [set_dir, *set_dir.rglob("*")]:
         assert p.stat().st_mode & 0o777 == (0o555 if p.is_dir() else 0o444), p
     sums = (captured / "SHA256SUMS").read_text().splitlines()
     assert sorted(line.split("  ")[1] for line in sums) == sorted(
-        f"model/tiny/{f}" for f in [*FILES, "ids.json", "manifest.json"]
+        f"model/tiny/{f}" for f in [*FILES, *STATE_FILES, "ids.json", "manifest.json"]
     )
-    assert refdata.verify(captured) == len(FILES) + 2
+    assert refdata.verify(captured) == len(FILES) + len(STATE_FILES) + 2
 
 
 def test_verify_passes_and_fails_after_a_flipped_byte(captured, tmp_path, capsys):
@@ -412,17 +584,22 @@ def test_points(captured, text, cfg):
     r = plans.resolve(plans.PLANS["tiny"], cfg)
     for rel, (tensors, meta) in _files(set_dir).items():
         key = meta["layer"] if meta["layer"] == "top" else int(meta["layer"])
+        end = 48 if meta["phase"] == "prefill" else 49 + int(meta["step"])
+        alls = {} if key == "top" else {p: v for p, v in all_shapes(text, end).items() if p in _tiny_all(key)}
         want = (
             top
             if key == "top"
-            else shapes | (engram if key == 1 else {}) | ({"qsa.k": kv, "qsa.v": kv} if key == 3 else {})
+            else shapes | (engram if key == 1 else {}) | ({"qsa.k": kv, "qsa.v": kv} if key == 3 else {}) | alls
         )
         assert tensors.keys() == want.keys(), rel
-        rows = 48 if meta["phase"] == "prefill" else 1
         for name, t in tensors.items():
+            rows = (48 - (plans.TINY_ALL_FROM if name in alls else 0)) if meta["phase"] == "prefill" else 1
             assert tuple(t.shape) == (rows, *want[name]), (rel, name)
-            assert t.dtype == (torch.int64 if name in ints else torch.float32), (rel, name)
+            dtype = torch.int32 if name == "indexer.topk" else torch.int64 if name in ints else torch.float32
+            assert t.dtype == dtype, (rel, name)
             assert t.is_floating_point() is False or torch.isfinite(t).all(), (rel, name)
+        if "indexer.topk" in tensors:
+            assert (tensors["indexer.topk"] >= -1).all()
         for name in ("attn.post", "ffn.post"):
             if name in tensors:
                 assert ((tensors[name] > 0) & (tensors[name] < 2)).all()
@@ -434,7 +611,8 @@ def test_points(captured, text, cfg):
 
 def test_the_estimate_is_the_bytes_written(captured, cfg):
     set_dir = captured / "model" / "tiny"
-    written = sum(t.numel() * t.element_size() for ts, _ in _files(set_dir).values() for t in ts.values())
+    files = [*_files(set_dir).values(), *_files(set_dir, state=True).values()]
+    written = sum(t.numel() * t.element_size() for ts, _ in files for t in ts.values())
     manifest = json.loads((set_dir / "manifest.json").read_text())
     assert plans.resolve(plans.PLANS["tiny"], cfg).estimate_bytes() == written == manifest["estimate_bytes"]
     assert manifest["bytes"] == written <= manifest["budget"]
@@ -443,7 +621,9 @@ def test_the_estimate_is_the_bytes_written(captured, cfg):
 def _series(files, stem, name):
     """The point's rows over the prefill and decode files, in position order, and the files' first positions."""
     parts = [
-        (int(m["first_pos"]), t[name]) for rel, (t, m) in sorted(files.items()) if rel.endswith(f"{stem}.safetensors")
+        (int(m.get(f"first_pos.{name}", m["first_pos"])), t[name])
+        for rel, (t, m) in sorted(files.items())
+        if rel.endswith(f"{stem}.safetensors")
     ]
     parts.sort(key=lambda x: x[0])
     return parts
@@ -461,7 +641,7 @@ def test_consistency(captured):
         if rel.startswith("prefill"):
             for name in tensors:
                 parts = _series(files, stem, name)
-                at = 0
+                at = plans.TINY_ALL_FROM if name in sites.POINTS and sites.POINTS[name].tier == "all" else 0
                 for first, t in parts:
                     assert first == at, (stem, name)
                     at += t.size(0)
@@ -476,6 +656,166 @@ def test_consistency(captured):
     assert ids["prompt"] == plans.PLANS["tiny"].prompt()[0]
     fed = torch.cat([t for _, t in _series(files, "top", "ids")])
     assert fed[48:].tolist() == ids["decode"][:3]
+
+
+def test_absent_derived_and_cache_layout(captured):
+    manifest = json.loads((captured / "model" / "tiny" / "manifest.json").read_text())
+    assert manifest["absent"].keys() == {"routed.each", "indexer.q"}
+    assert manifest["derived"].keys() == {"router.probs", "indexer.blocks", "attn.gr.in"}
+    assert all(isinstance(v, str) and v for v in [*manifest["absent"].values(), *manifest["derived"].values()])
+    layout = manifest["cache_layout"]
+    assert layout.keys() == set(sites.STATE) | {"kv", "from_R"}
+    for name, entry in layout.items():
+        if name != "from_R":
+            assert entry.keys() >= {"layers", "get", "set", "shape", "dtype"}, name
+    assert layout["indexer.keys"]["shape"] == ["R // 4", 16] and layout["engram.history"]["dtype"] == "I64"
+    assert layout["engram.conv"]["layers"] == [1] and layout["gdn.state"]["layers"] == [0, 1, 2]
+    assert layout["kv"]["layers"] == layout["indexer.tail"]["layers"] == [3] and layout["from_R"]
+
+
+# the test's own reading of HF's cache: (layer, point) -> tensor, B dropped; the manifest's `get` must name it
+GETTERS = {
+    "gdn.state": ("get_recurrent_state(l, 0)", lambda c, i, R: c.get_recurrent_state(i, 0)[0]),
+    "gdn.conv": ("get_conv_state(l, 0)", lambda c, i, R: c.get_conv_state(i, 0)[0]),
+    "engram.conv": ("get_conv_state(l, 1)", lambda c, i, R: c.get_conv_state(i, 1)[0]),
+    "engram.history": ("get_conv_state(l, 2)", lambda c, i, R: c.get_conv_state(i, 2)[0]),
+    "indexer.keys": (
+        'layers[l].compressed_states["indexer"][:, : R // ratio]',
+        lambda c, i, R: c.layers[i].compressed_states["indexer"][0, : R // 4],
+    ),
+    "indexer.tail": ('get_compression_tail(l, "indexer")', lambda c, i, R: c.get_compression_tail(i, "indexer")[0]),
+}
+
+
+def _kv_rows(files, name, R):
+    """qsa.k or qsa.v at layer 3, rows [0, R), from the set's prefill and decode files."""
+    rows = torch.cat([t for _, t in _series(files, "L03", name)])
+    return rows[:R]
+
+
+def test_state_files_and_kv_rows_equal_a_fresh_run_of_the_cache(captured, teacher, cfg):
+    from ttiom_qwen4_teacher.golden import capture
+
+    set_dir = captured / "model" / "tiny"
+    manifest = json.loads((set_dir / "manifest.json").read_text())
+    assert {k: v[0] for k, v in GETTERS.items()} == {k: manifest["cache_layout"][k]["get"] for k in GETTERS}
+    files, state = _files(set_dir), _files(set_dir, state=True)
+    decode = json.loads((set_dir / "ids.json").read_text())["decode"]
+    teacher.configure()
+    resolved = plans.resolve(plans.PLANS["tiny"], cfg)
+    checked = []
+    for _, _, _, end, _, cache in capture.run_calls(teacher, resolved, decode=decode):
+        if end not in manifest["state_at"]:
+            continue
+        layer3 = cache.layers[3]
+        assert torch.equal(_kv_rows(files, "qsa.k", end), layer3.keys[0, :, :end].transpose(0, 1))
+        assert torch.equal(_kv_rows(files, "qsa.v", end), layer3.values[0, :, :end].transpose(0, 1))
+        for layer in range(4):
+            tensors = state[f"state/{end:05d}/L{layer:02d}.safetensors"][0]
+            for name, t in tensors.items():
+                assert torch.equal(t, GETTERS[name][1](cache, layer, end)), (end, layer, name)
+        checked.append(end)
+    assert checked == [16, 48, 51]
+
+
+def test_a_cache_restored_at_16_reproduces_the_rest_of_the_set_bitwise(captured, teacher, cfg):
+    from ttiom_qwen4_teacher import golden
+    from ttiom_qwen4_teacher.golden import capture
+
+    set_dir = captured / "model" / "tiny"
+    files, state = _files(set_dir), _files(set_dir, state=True)
+    decode = json.loads((set_dir / "ids.json").read_text())["decode"]
+    teacher.configure()
+    resolved = plans.resolve(plans.PLANS["tiny"], cfg)
+    cache = golden.restore(set_dir, 16, teacher.model)
+    assert cache.get_seq_length() == 16
+    rec = capture.Recorder(teacher, resolved, start=16)
+    got: dict = {}
+    ends = []
+    try:
+        for phase, step, start, end, hidden, c in capture.run_calls(teacher, resolved, decode=decode, cache=cache):
+            assert rec.call == (phase, step, start, end)
+            capture._after_call(teacher, rec, hidden, c)
+            for key, points in rec.buffers.items():
+                for name, parts in points.items():
+                    got.setdefault((key, name), []).extend(parts)
+            rec.buffers.clear()
+            if end in (48, 51):
+                for f, tensors in capture.state_tensors(c, resolved, end):
+                    for name, t in tensors.items():
+                        assert torch.equal(t, state[f.relpath][0][name]), (f.relpath, name)
+            ends.append(end)
+    finally:
+        rec.remove()
+    assert ends == [48, 49, 50, 51]
+    for (key, name), parts in got.items():
+        stem = "top" if key == "top" else f"L{key:02d}"
+        # per file (indexer.scores' width is its file's): the rows from 16
+        want = [t[max(0, 16 - first) :] for first, t in _series(files, stem, name)]
+        assert len(parts) == len(want) and all(map(torch.equal, parts, want)), (stem, name)
+    held = {(f.layer, p) for f in resolved.files() for p, first in f.select.items() if first < 51}
+    assert got.keys() == held
+
+
+def test_sparse_rows_select_budget_over_4_blocks(captured, text):
+    files = _files(captured / "model" / "tiny")
+    parts = _series(files, "L03", "indexer.topk")
+    budget, ratio = text["indexer_budget"], text["indexer_compress_ratio"]
+    seen = 0
+    for first, t in parts:
+        for i, row in enumerate(t):
+            p = first + i
+            if p < 19:
+                continue
+            picked = row[:budget]
+            blocks = set((picked[picked >= 0] // ratio).tolist())
+            assert len(blocks) == budget // ratio < (p + 1) // ratio, (p, row)
+            seen += 1
+    assert seen == 51 - plans.TINY_ALL_FROM >= 4
+
+
+def test_indexer_scores_of_an_earlier_call_are_padded_to_the_files_width(teacher, cfg, tmp_path):
+    tiny = plans.PLANS["tiny"]
+    plan = dataclasses.replace(tiny, rules=(plans.Rule(("indexer.scores",), (3,)), plans.Rule(("top",))))
+    files = _files(_capture(teacher, plans.resolve(plan, cfg), tmp_path))
+    scores = files["prefill/L03.safetensors"][0]["indexer.scores"]
+    assert scores.shape == (48, 12) and torch.isfinite(scores).all()
+    assert not scores[:16, 4:].any() and scores[:16, :4].any() and scores[16:, 4:].any()
+    assert files["decode/02/L03.safetensors"][0]["indexer.scores"].shape == (1, 13)
+
+
+def _registered():
+    from ttiom_qwen4_teacher import qsa
+
+    qsa.register()  # what Teacher.configure does first; idempotent
+    return _originals()
+
+
+ORIGINALS = _registered()  # at collection, before any capture
+
+
+def test_a_golden_run_and_a_failed_capture_leave_the_functions_and_the_forward_as_before(
+    captured, teacher, cfg, make_ids, tmp_path, monkeypatch
+):
+    from ttiom import refdata
+
+    teacher.configure()
+    ids = make_ids(24, seed=5)
+    assert all(a is b for a, b in zip(_originals(), ORIGINALS, strict=True))
+    plain = torch.cat([h for _, h in teacher.forward(ids, 16)])
+    _capture(teacher, plans.resolve(plans.PLANS["tiny"], cfg), tmp_path / "ok")
+    assert all(a is b for a, b in zip(_originals(), ORIGINALS, strict=True))
+    assert torch.equal(torch.cat([h for _, h in teacher.forward(ids, 16)]), plain)
+
+    def boom(*a, **k):
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(refdata.SetWriter, "add", boom)
+    with pytest.raises(RuntimeError, match="injected"):
+        _capture(teacher, plans.resolve(plans.PLANS["tiny"], cfg), tmp_path / "failed")
+    monkeypatch.undo()
+    assert all(a is b for a, b in zip(_originals(), ORIGINALS, strict=True))
+    assert torch.equal(torch.cat([h for _, h in teacher.forward(ids, 16)]), plain)
 
 
 def _sums(root):
@@ -507,10 +847,10 @@ def test_reruns_skip_or_replace_and_a_failed_force_keeps_the_old_set(teacher, ti
     monkeypatch.setattr(cli, "_load", lambda checkpoint: teacher)
     monkeypatch.setattr(capture, "capture_set", failing)
     assert cli.main([*argv, "--force"]) == 1
-    assert _sums(root) == before and refdata.verify(root) == len(FILES) + 2
+    assert _sums(root) == before and refdata.verify(root) == len(FILES) + len(STATE_FILES) + 2
     assert (root / "model" / "tiny" / "manifest.json").stat().st_ino == old
     assert not (root / "model" / "tiny.tmp").exists()
     monkeypatch.setattr(capture, "capture_set", real)
     assert cli.main([*argv, "--force"]) == 0
-    assert refdata.verify(root) == len(FILES) + 2
+    assert refdata.verify(root) == len(FILES) + len(STATE_FILES) + 2
     assert (root / "model" / "tiny" / "manifest.json").stat().st_ino != old  # the new set's own file

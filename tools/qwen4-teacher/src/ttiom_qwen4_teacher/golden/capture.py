@@ -6,7 +6,8 @@ data).
 The recorder learns each call from a pre-hook on the text model (its input ids, so `ids` holds what the model was
 fed); the hooks of `sites.attach` fill its buffers; after the call, `capture_set` adds the points no hook gives: `kv`
 from the cache, `logits` and `argmax` from the head, run on ≤ HEAD_ROWS slices from each call's start (as
-`Teacher.segment_rows`), so a row's logits do not depend on which rows the plan keeps.
+`Teacher.segment_rows`), so a row's logits do not depend on which rows the plan keeps. After each call that ends at a
+position of `state_at`, it writes the state files (`state_tensors`), read from the cache the call leaves.
 """
 
 import sys
@@ -15,7 +16,7 @@ from collections.abc import Iterator, Sequence
 import torch
 
 from ttiom_qwen4_teacher.golden import sites
-from ttiom_qwen4_teacher.golden.plans import File, Resolved
+from ttiom_qwen4_teacher.golden.plans import File, Resolved, StateFile
 from ttiom_qwen4_teacher.teacher import HEAD_ROWS, TOOL, usage, versions
 
 from ttiom.ref import dump  # isort: skip  (python/src: the package puts it on sys.path)
@@ -35,14 +36,24 @@ def _last_id(teacher, start: int, hidden: torch.Tensor) -> int:
 
 
 def run_calls(
-    teacher, resolved: Resolved, decode: Sequence[int] | None = None
+    teacher, resolved: Resolved, decode: Sequence[int] | None = None, cache=None
 ) -> Iterator[tuple[str, int | None, int, int, torch.Tensor, object]]:
     """The set's calls, (phase, step, start, end, hidden, cache) each: the prefill calls, then n_decode 1-position
-    calls, each fed the greedy id (decode None) or decode[k]."""
-    hidden = start = cache = None
-    for start, end, hidden, cache in teacher.calls(resolved.ids, resolved.plan.ends):
-        yield "prefill", None, start, end, hidden, cache
-    for k in range(resolved.plan.n_decode):
+    calls, each fed the greedy id (decode None) or decode[k]. A given `cache` (one restored at a state R, a call
+    end or a decode position) is continued: the calls ending at or before R are skipped."""
+    n = resolved.n
+    at = 0 if cache is None else int(cache.get_seq_length())
+    if at and at not in resolved.state_at[:-1] and not n <= at < n + resolved.plan.n_decode:
+        raise ValueError(f"a cache at {at}: need a call end of {resolved.plan.ends} or a decode position")
+    hidden = start = None
+    ends = [e - at for e in resolved.plan.ends if e > at]
+    if ends:
+        for start, end, hidden, used in teacher.calls(resolved.ids[at:], ends, cache=cache):
+            cache = used
+            yield "prefill", None, start, end, hidden, cache
+    for k in range(max(0, at - n), resolved.plan.n_decode):
+        if decode is None and hidden is None:
+            raise ValueError("decode ids are needed to continue a cache past the prefill")
         fed = _last_id(teacher, start, hidden) if decode is None else int(decode[k])
         ((start, end, hidden, cache),) = teacher.calls([fed], [1], cache=cache)
         yield "decode", k, start, end, hidden, cache
@@ -52,8 +63,9 @@ class Recorder:
     """Hooks every (layer, point) some file of `resolved` holds and keeps, per call, the rows the file holds
     (B dropped, one row per position, on the host as copies). `take()` hands out the buffered tensors of a file."""
 
-    def __init__(self, teacher, resolved: Resolved):
+    def __init__(self, teacher, resolved: Resolved, start: int = 0):
         self.resolved, self.config = resolved, resolved.config
+        self.first = start  # the first call's start (a restored cache's R)
         self.call: tuple[str, int | None, int, int] | None = None
         self.fed: torch.Tensor | None = None
         self.buffers: dict[int | str, dict[str, list[torch.Tensor]]] = {}
@@ -63,7 +75,7 @@ class Recorder:
         try:
             wanted = {(f.layer, p) for f in resolved.files() for p in f.select}
             for key, name in sorted(wanted, key=str):
-                if sites.POINTS[name].site[0] in ("out", "in"):
+                if sites.POINTS[name].site[0] in ("out", "in", "fn"):
                     layer = None if key == "top" else key
                     self.handles.append(sites.attach(teacher, layer, name, self._hook(key, name)))
         except BaseException:
@@ -77,7 +89,7 @@ class Recorder:
 
     def _start(self, module, args, kwargs):
         ids = kwargs["input_ids"]
-        start = self.call[3] if self.call else 0
+        start = self.call[3] if self.call else self.first
         end = start + ids.size(1)
         n = self.resolved.n
         self.call = ("prefill", None, start, end) if end <= n else ("decode", start - n, start, end)
@@ -89,13 +101,19 @@ class Recorder:
         return sel if phase == "prefill" else {p: f + step for p, f in sel.items()}
 
     def put(self, key: int | str, name: str, value: torch.Tensor):
-        """value [≥ end - start rows' worth] reshaped to [end - start, *shape]; the rows from first_pos kept."""
+        """value [≥ end - start rows' worth] reshaped to [end - start, *shape]; the rows from first_pos kept. A
+        point whose row width grows with the position (`indexer.scores`) is right-padded with 0 to its file's."""
         first = self.selected(key).get(name)
-        _, _, start, end = self.call
+        phase, _, start, end = self.call
         if first is None or first >= end:
             return
         point = sites.POINTS[name]
-        v = value.detach().reshape(end - start, *point.shape(self.config))[max(0, first - start) :]
+        shape = point.dims(self.config, self.resolved.n if phase == "prefill" else end)
+        v = value.detach()
+        if point.by_end:
+            v = v.reshape(end - start, -1)
+            v = torch.nn.functional.pad(v, (0, shape[-1] - v.size(-1)))
+        v = v.reshape(end - start, *shape)[max(0, first - start) :]
         v = v.to("cpu", copy=True)
         if v.dtype != point.dtype:
             raise AssertionError(f"{name} at {key}: {v.dtype}, the point is {point.dtype}")
@@ -163,6 +181,60 @@ def _put_rows(rec: Recorder, name: str, value: torch.Tensor):
     rec.buffers.setdefault("top", {}).setdefault(name, []).append(v)
 
 
+def state_tensors(cache, resolved: Resolved, R: int) -> list[tuple[StateFile, dict[str, torch.Tensor]]]:
+    """The state files at R, read from `cache` (the cache after the call ending at R): B dropped, host copies."""
+    ratio = resolved.config["indexer_compress_ratio"]
+    out = []
+    for f in resolved.state_files():
+        if f.R != R:
+            continue
+        tensors = {}
+        for name in f.points:
+            sp = sites.STATE[name]
+            shape = sp.shape(resolved.config, R)
+            v = sp.read(cache, f.layer, R, ratio)[0]
+            if tuple(v.shape) != shape or v.dtype != sp.dtype:
+                raise AssertionError(f"{f.relpath}: {name} {tuple(v.shape)} {v.dtype}, need {shape} {sp.dtype}")
+            tensors[name] = v.to("cpu", copy=True).contiguous()
+        out.append((f, tensors))
+    return out
+
+
+class _SymbolicR:
+    """R in a `cache_layout` shape: `R // k` reads "R // k"."""
+
+    def __floordiv__(self, k: int) -> str:
+        return f"R // {k}"
+
+
+DTYPES = {torch.float32: "F32", torch.int32: "I32", torch.int64: "I64"}
+
+
+def cache_layout(resolved: Resolved) -> dict:
+    """The manifest's `cache_layout`: per state point its layers, HF's getter and setter calls, shape and dtype;
+    `kv`, the K/V rows restored from the set's `qsa.k` / `qsa.v`; and `from_R`, the counters `restore` sets from R."""
+    cfg = resolved.config
+    out: dict = {}
+    for name, sp in sites.STATE.items():
+        layers = [i for i in range(len(resolved.kinds)) if name in resolved.state_points(i)]
+        shape = list(sp.shape(cfg, _SymbolicR()))
+        out[name] = {"layers": layers, "get": sp.get, "set": sp.set, "shape": shape, "dtype": DTYPES[sp.dtype]}
+    qsa_layers = [i for i, k in enumerate(resolved.kinds) if k == "qsa"]
+    out["kv"] = {
+        "layers": qsa_layers,
+        "from": "the rows [0, R) of the points qsa.k and qsa.v (prefill and decode files, by first_pos)",
+        "get": "layers[l].keys, layers[l].values",
+        "set": "update(k, v, l), k and v [1, kv_heads, R, head_dim]",
+        "shape": [cfg["num_key_value_heads"], "R", cfg["head_dim"]],
+        "dtype": "F32",
+    }
+    out["from_R"] = {
+        "cumulative_length_linear": "every GDN layer's counter = R (update_conv_state adds w; get_seq_length() "
+        "reads layer 0's, and HF's positions and masks come from it); set after the setters",
+    }
+    return out
+
+
 def _metadata(resolved: Resolved, f: File, commit: str) -> dict[str, str]:
     first = min(f.select.values())
     meta = {
@@ -177,6 +249,19 @@ def _metadata(resolved: Resolved, f: File, commit: str) -> dict[str, str]:
         "commit": commit,
     }
     return meta | {f"first_pos.{p}": str(x) for p, x in f.select.items() if x > first}
+
+
+def _state_metadata(resolved: Resolved, f: StateFile, commit: str) -> dict[str, str]:
+    return {
+        "fixture": f"model/{resolved.plan.name}",
+        "prompt": resolved.plan.name,
+        "phase": "state",
+        "step": "",
+        "layer": str(f.layer),
+        "position": str(f.R),
+        "precision": "fp32",
+        "commit": commit,
+    }
 
 
 def _stem(key) -> str:
@@ -195,6 +280,7 @@ def capture_set(teacher, resolved: Resolved, writer, *, ceiling: str) -> dict:
         torch.cuda.synchronize(teacher.device)
         torch.cuda.reset_peak_memory_stats(teacher.device)
     rec = Recorder(teacher, resolved)
+    state_at = set(resolved.state_at)
     argmaxes: dict[int, int] = {}
     written = 0
     try:
@@ -205,6 +291,10 @@ def capture_set(teacher, resolved: Resolved, writer, *, ceiling: str) -> dict:
                 if phase == "decode" and int(rec.fed[0]) != argmaxes[start - 1]:
                     raise AssertionError(f"decode step {step} was fed {int(rec.fed[0])}, argmax {argmaxes[start - 1]}")
                 argmaxes |= _after_call(teacher, rec, hidden, cache)
+                if end in state_at:
+                    for f, tensors in state_tensors(cache, resolved, end):
+                        writer.add(f.relpath, tensors, _state_metadata(resolved, f, commit))
+                        written += sum(t.numel() * t.element_size() for t in tensors.values())
                 if end < n:
                     continue
                 for f in files:
@@ -232,6 +322,10 @@ def capture_set(teacher, resolved: Resolved, writer, *, ceiling: str) -> dict:
         "select": select,
         "points": sorted({p for f in files for p in f.select}, key=list(sites.POINTS).index),
         "logits_rows": list(resolved.logits_rows),
+        "state_at": resolved.state_at,
+        "absent": sites.ABSENT,
+        "derived": sites.DERIVED,
+        "cache_layout": cache_layout(resolved),
         "budget": plan.budget,
         "estimate_bytes": resolved.estimate_bytes(),
         "bytes": written,

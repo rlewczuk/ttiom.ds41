@@ -165,7 +165,7 @@ flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600
 
 ### Qwen golden data
 
-`$TTIOM_DATA_DIR/refdata-qwen4/` holds the fp32 Teacher's values per layer and per op for small prompts, taken through forward hooks and pre-hooks on HF's modules (`ttiom_qwen4_teacher.golden`): QWEN-STACK's stage and layer tests compare the device against them. Like `refdata/`, it is written once and read-only, and once the RTX 5090 is gone it cannot be rewritten.
+`$TTIOM_DATA_DIR/refdata-qwen4/` holds the fp32 Teacher's values per layer and per op for small prompts, taken through forward hooks and pre-hooks on HF's modules and wrappers of the module-level functions HF's layers call (`ttiom_qwen4_teacher.golden`), plus HF's cache state at every call end: QWEN-STACK's stage and layer tests compare the device against them. Like `refdata/`, it is written once and read-only, and once the RTX 5090 is gone it cannot be rewritten.
 
 ```sh
 systemd-run --user --scope --quiet --slice=ttiom-jobs.slice -p MemoryMax=150G -- \
@@ -182,17 +182,18 @@ scripts/qwen4-teacher golden verify [--root DIR]               # SHA256SUMS and 
 refdata-qwen4/
   SHA256SUMS            every file but itself
   model/<set>/          manifest.json, ids.json, prefill/L{ll}.safetensors, prefill/top.safetensors,
-                        decode/{kk}/L{ll}.safetensors, decode/{kk}/top.safetensors
+                        decode/{kk}/L{ll}.safetensors, decode/{kk}/top.safetensors,
+                        state/{RRRRR}/L{ll}.safetensors (one per layer and R of state_at, R in 5 digits)
 ```
 
-- Files follow § Model sets › Layout: B dropped, one row per position from `first_pos` (`first_pos.<point>` where a point starts later), `ids.json` `{"prompt", "decode"}` with `n_decode` + 1 greedy ids (lowest id on ties). Metadata: `fixture` (`model/<set>`), `prompt`, `phase`, `step` (empty in the prefill), `start_pos`, `first_pos`, `layer` (`0`… or `top`), `precision` = `fp32`, `commit`, `source` = `teacher`. Tensors are fp32 in HF's layout (heads and dims as HF's modules hold them); `router.picks`, `engram.ids`, `ids` and `argmax` are I64.
-- `manifest.json`: `set`; `prompt` (`name`, `n_tokens`, `n_decode`, `sources`: the ids files with their sha256 and slices); `calls` (the prefill calls); `plan` (the rules); `select` (`{"prefill" | "decode": {"L00" … | "top": {point: first_pos}}}`, `decode` being step 0's; step k holds the same points from n + k); `points`; `logits_rows` (half-open, absolute positions); `budget`, `estimate_bytes` (from the points' shapes, equal to the tensor bytes written), `bytes`; `ceiling`; the run: `wall_seconds`, `peak_gpu_bytes`, `peak_host_bytes`, `load`, `argv`, and the Teacher's `tool`, `checkpoint`, `precision`, `qsa`, `versions` (with `ttiom_commit`).
+- Files follow § Model sets › Layout: B dropped, one row per position from `first_pos` (`first_pos.<point>` where a point starts later), `ids.json` `{"prompt", "decode"}` with `n_decode` + 1 greedy ids (lowest id on ties). Metadata: `fixture` (`model/<set>`), `prompt`, `phase`, `step` (empty in the prefill), `start_pos`, `first_pos`, `layer` (`0`… or `top`), `precision` = `fp32`, `commit`, `source` = `teacher`. Tensors are fp32 in HF's layout (heads and dims as HF's modules hold them); `router.picks`, `engram.ids`, `ids` and `argmax` are I64, `indexer.topk` I32. State files: § State below.
+- `manifest.json`: `set`; `prompt` (`name`, `n_tokens`, `n_decode`, `sources`: the ids files with their sha256 and slices); `calls` (the prefill calls); `plan` (the rules); `select` (`{"prefill" | "decode": {"L00" … | "top": {point: first_pos}}}`, `decode` being step 0's; step k holds the same points from n + k); `points`; `logits_rows` (half-open, absolute positions); `state_at` (ascending R); `absent` and `derived` (`{point: reason}`, below the points table); `cache_layout` (§ State); `budget`, `estimate_bytes` (from the points' and state points' shapes, equal to the tensor bytes written), `bytes`; `ceiling`; the run: `wall_seconds`, `peak_gpu_bytes`, `peak_host_bytes`, `load`, `argv`, and the Teacher's `tool`, `checkpoint`, `precision`, `qsa`, `versions` (with `ttiom_commit`).
 
 | Set | Prompt ids | Calls | Decode | Points | Budget |
 |---|---|---|---|---|---|
-| `s1` | 96: `qwen4.ids.json` `agent`[:63], 248044 (HF's eos, the Engram's cut, at 63), `code`[:32] | [0, 64), [64, 96) | 8 | `core` at every layer, `kv` at the QSA layers, top every row | 1.5 GB (estimate 0.75 GB) |
-| `l1` | 2,560: `long.ids.json` `long`[:2560] | [0, 2048), [2048, 2496), [2496, 2560) | 8 | `kv` at the QSA layers every row; `core` at the QSA layers from 2,048, at the GDN layers from 2,496; `ids` every row; `embed`, `final.x`, `logits`, `argmax` from 2,496 | 2.5 GB (estimate 1.28 GB) |
-| `tiny` | 48 ids of the tiny test checkpoint, `torch.randint(0, 290, seed 0)` with its eos 300 at 14 | [0, 16), [16, 48) | 3 | as `s1` | 2 MiB |
+| `s1` | 96: `qwen4.ids.json` `agent`[:63], 248044 (HF's eos, the Engram's cut, at 63), `code`[:32] | [0, 64), [64, 96) | 8 | `core` at every layer, `kv` at the QSA layers, top every row; `all` at layers 0, 1, 2, 3, 7, 38, 39 every row | 1.5 GB (estimate 1.12 GB) |
+| `l1` | 2,560: `long.ids.json` `long`[:2560] | [0, 2048), [2048, 2496), [2496, 2560) | 8 | `kv` at the QSA layers every row; `core` at the QSA layers from 2,048, at the GDN layers from 2,496; `ids` every row; `embed`, `final.x`, `logits`, `argmax` from 2,496; the QSA and indexer points of `all` at the QSA layers from 2,048 (no GR: with it, 2.77 GB) | 2.5 GB (estimate 2.08 GB) |
+| `tiny` | 48 ids of the tiny test checkpoint, `torch.randint(0, 290, seed 0)` with its eos 300 at 14 | [0, 16), [16, 48) | 3 | `core`, `kv`, top as `s1`; `all` at layers 1, 2, 3 from 40 (11 rows, all sparse, so the set and its ceiling report fit the committed 2 MiB) | 2 MiB |
 
 The decode steps are 1-position calls on the same cache, each fed the previous argmax (HF runs GDN's recurrent rule there, as the device's decode). Points (T rows; per-row shapes in the real dims; `in`/`out` and the other stream points are hc_count × hidden = 8,192 wide):
 
@@ -201,9 +202,30 @@ The decode steps are 1-position calls on the same cache, each fed the previous a
 | `core` | `in`, `out` [T, 8192] (decoder layer input, before the Engram at layer 1, and output); `attn.x` [T, 2048], `attn.post` [T, 4] (`attn_hyper_connection` outputs 0 and 2); `attn.y` [T, 2048] (mixer output); `mid` [T, 8192] (`mlp_hyper_connection` input); `ffn.x`, `ffn.post` (`mlp_hyper_connection` outputs 0 and 2); `router.logits` [T, 256], `router.weights` [T, 8], `router.picks` [T, 8] (`mlp.gate` outputs 0, 1, 2); `shared.out` [T, 2048] (`shared_expert`); `shared.gate` [T, 1] (`shared_expert_gate`, before sigmoid); `routed.out` [T, 2048] (`mlp.experts`); `ffn.y` [T, 2048] (`mlp` output) |
 | `core`, Engram layer 1 | `engram.ids` [T, 16] (`ngram_embedding` input); `engram.rows` [T, 2048] (`ple_embedding` output); `engram.key`, `engram.query` [T, 8192] (`norm_key`, `norm_query` outputs); `engram.value` [T, 2048] (`value_proj`); `engram.gated` [T, 8192] (`norm_conv` input); `engram.conv_in` [T, 8192] (`norm_conv` output); `engram.out` [T, 8192] (`ple` output) |
 | `kv` | `qsa.k`, `qsa.v` [T, 2, 256]: the QSA layer's cache after each call, rows [start, end), after norm and RoPE (as cached) |
+| `all`: GR, h in `attn`, `ffn` | `h.gr.norm` [T, 8192] (`hc_norm`); `h.gr.down` [T, 256] (`input_mix_weight_down`, before `/ hc_count` and SiLU); `h.gr.up` [T, 8192] (`input_mix_weight_up`, before sigmoid); `h.gr.inject` [T, 4] (`block_inject_weight`, before `/ hc_count` and sigmoid); every layer |
+| `all`: GDN | `gdn.qkv` [T, 8192], `gdn.z` [T, 4096], `gdn.a`, `gdn.b` [T, 32] (in-projections); `gdn.q`, `gdn.k` [T, 16, 128], `gdn.v` [T, 32, 128], `gdn.g`, `gdn.beta` [T, 32] (the inputs of `torch_chunk_gated_delta_rule` in the prefill, `torch_recurrent_gated_delta_rule` in decode: after conv and SiLU, before the kernel's L2 norm); `gdn.core` [T, 32, 128] (the rule's output 0); `gdn.normed` [T, 4096] (`out_proj` input) |
+| `all`: QSA | `qsa.q_normed` [T, 16, 256], `qsa.k_normed` [T, 2, 256] (`q_norm`, `k_norm` outputs, before RoPE); `qsa.q` [T, 16, 256] (the attention function's query, after RoPE); `qsa.gate` [T, 4096] (`q_proj` output, each head's second half of 2 × 256, as HF's chunk); `qsa.attn` [T, 16, 256] (the attention function's output); `qsa.gated` [T, 4096] (`o_proj` input) |
+| `all`: indexer | `indexer.qk` [T, 640] (`index_qk_proj`); `indexer.q_normed` [T, 4, 128] (`q_layernorm`); `indexer.scores` [T, ⌈end / 4⌉] (`select_compression_indices`' `scores`, unmasked; `end` is the file's end, rows of an earlier call right-padded with 0: a reader masks blocks b ≥ (p + 1) // 4 for row p); `indexer.topk` [T, 2051] I32 (its result: positions of the top ≤ 512 blocks in HF's order, then the unfinished block's positions; −1 for none) |
 | top | `ids` [T] (what the model was fed); `embed` [T, 2048] (`embed_tokens`); `final.x` [T, 2048] (`hyper_connection_mixer` output, the head's input); `logits` [T, 248320] (`lm_head` on ≤ 1,024-row slices from each call's start, as the Teacher's rows); `argmax` [T] (the lowest id among the maxima) |
 
+- `absent`: `routed.each` (HF's grouped expert kernel has no per-expert site), `indexer.q` (the indexer's q after RoPE, computed inline). `derived` (readers compute them): `router.probs` (fp32 softmax of `router.logits`), `indexer.blocks` (`indexer.topk`'s first 2,048 entries ≥ 0, divided by 4), `attn.gr.in` (the attention GR's input: `in` + `engram.out` at layer 1, `in` elsewhere).
+- The function sites are wrappers installed only while a point of them is attached (`sites.attach`), the original put back by the last handle; a forward pre-hook on the owner (`linear_attn`, `self_attn.indexer`, `self_attn`) tells the wrapper its layer. `Teacher.configure()` re-registers the QSA attention function, so attach after configuring.
+- Every set dumps the state at each call end and after decode: `state_at` = the calls' ends and n + n_decode (`s1` 64, 96, 104; `l1` 2,048, 2,496, 2,560, 2,568; `tiny` 16, 48, 51), about 70 MB per R in the real dims.
 - Tests: `tools/qwen4-teacher/tests/test_golden.py` (the tiny set through `golden model` on the CPU; `s1`/`l1` resolved against the real `config.json` and ids files, skipped without them).
+
+#### State
+
+`state/{RRRRR}/L{ll}.safetensors` holds HF's cache after the call that ends at R (after decode: after the last step), in HF's layout without B and in its cached dtype. Metadata: `fixture`, `prompt`, `phase` = `state`, `step` = "", `layer`, `position` = R, `precision`, `commit`, `source`; no `start_pos` or `first_pos`.
+
+| Layers | Points (shape; HF getter) |
+|---|---|
+| GDN (30) | `gdn.state` [32, 128, 128] (`get_recurrent_state(l, 0)`); `gdn.conv` [8192, 4] (`get_conv_state(l, 0)`, the conv state of qkv's channels, HF's stored width w = 4) |
+| Engram layer 1 (also GDN) | `engram.conv` [8192, 9] (`get_conv_state(1, 1)`: (kernel − 1) × dilation 3 positions); `engram.history` [2] I64 (`get_conv_state(1, 2)`: the last 2 ids) |
+| QSA (10) | `indexer.keys` [⌊R/4⌋, 128] (`layers[l].compressed_states["indexer"]`, the complete groups' pooled keys; HF may keep a partial group's pool and padding past them, which the next call overwrites before reading); `indexer.tail` [4, 256] (`get_compression_tail(l, "indexer")`: the unfinished group's raw keys with HF's cos/sin columns, 128 + 2 × 64) |
+
+- QSA K and V at R are the `kv` rows [0, R) of the prefill and decode files; they are not stored again.
+- `cache_layout` in the manifest holds per state point `layers`, `get`, `set` (the setter call), `shape` (`"R // 4"` for `indexer.keys`) and `dtype`; `kv` (rows [0, R) of `qsa.k` / `qsa.v`, set through `update`); `from_R` (each attribute set from R, with its rule).
+- `ttiom_qwen4_teacher.golden.restore(set_dir, R, model)` → `DynamicCache(config=model.config)`, filled through HF's setters (each state point's `set`, run by its `write` in `golden.sites.STATE`; the `kv` and GDN layers from the manifest's `cache_layout`), whose first-update branch stores the given tensor: per GDN layer `update_conv_state(gdn.conv[None], l, state_idx=0, conv_kernel_size=w)` then `update_recurrent_state(gdn.state[None], l, state_idx=0)`; at layer 1 also `update_conv_state` of `engram.conv` (state 1, w 9) and `engram.history` (state 2, w 2); per QSA layer `update(k, v, l)` with the `kv` rows as [1, 2, R, 256], then `update_compressed_states(indexer.keys[None], l, None, R, group_size=4, name="indexer", tail=indexer.tail[None])`. Last, every GDN layer's `cumulative_length_linear` is set to R: `update_conv_state` adds w, and `get_seq_length()` reads layer 0's counter, from which HF's positions and masks come. A cache rebuilt from `state/{R}` and the `kv` rows reproduces the next calls bitwise (a default test, from R = 16 of `tiny`).
 
 ## Kernel sets
 
