@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 import torch
 
-from ttiom_golden import sets, store, stream
+from ttiom_golden import REPO, sets, store, stream
 
 from ttiom.ref.traces import TraceWriter  # isort: skip  (python/src: ttiom_golden puts it on sys.path)
 
@@ -267,7 +267,7 @@ def run(
     with TraceWriter(trace_tmp, layers, writer=WRITER) as writer:
         for d, (picks, weights) in zip(docs, routes, strict=True):
             writer.document(d.session, picks, weights, d.decode)
-    digest = store._sha256(trace_tmp)
+    digest = store.sha256(trace_tmp)
     wall_s = since_start()
     tokens = sum(len(d.ids) for d in docs)
     sidecar = {
@@ -320,7 +320,7 @@ def _sidecars(staging: Path) -> dict[str, dict]:
             raise FinishError(f"{staging / n}.json: not JSON ({e})") from e
         if sidecar.get("layers") != LAYERS:
             raise FinishError(f"{n}.json: layers {sidecar.get('layers')}, not {LAYERS}: a fast run is never finished")
-        if sidecar.get("trace_sha256") != store._sha256(staging / f"{n}.trace"):
+        if sidecar.get("trace_sha256") != store.sha256(staging / f"{n}.trace"):
             raise FinishError(f"{n}.trace: its sha256 differs from {n}.json's trace_sha256")
         sidecars[n] = sidecar
     for key in _SHARED_PROVENANCE:
@@ -361,16 +361,22 @@ def _on_filesystem_of(staging: Path, path: Path):
         raise FinishError(f"{staging} is not on the filesystem of {existing}: the rename would copy")
 
 
+def _write_readme(root: Path):
+    store.write_readme((REPO / "docs" / "REFDATA.md").read_text(), root=root)
+
+
 def finish(staging: Path | str, rel: str, *, root: Path | None = None) -> dict:
-    """Check the staged run STAGING (Spec § Finish), write its manifest.json, and adopt it as the write-once set
-    refdata/<rel> (store.adopt). Every check comes before anything moves; FinishError names the cause. A rerun after
-    an interrupted adopt (STAGING gone, store.interrupted_adopt) completes it. Returns the manifest."""
+    """Check the staged run STAGING (Spec § Finish), write its manifest.json and refdata/README.md, and adopt it as
+    the write-once set refdata/<rel> (store.adopt). Every check comes before anything moves; FinishError names the
+    cause. A rerun after an interrupted adopt (STAGING gone, store.interrupted_adopt) completes it. Returns the
+    manifest."""
     staging, root = Path(staging), Path(root) if root is not None else store.root_dir()
     parts = PurePosixPath(rel).parts
     if not parts or PurePosixPath(rel).is_absolute() or ".." in parts:
         raise FinishError(f"--set {rel!r} must be a relative path under refdata/, without ..")
     final = root / rel
     if not staging.exists() and store.interrupted_adopt(rel, root=root):
+        _write_readme(root)
         store.adopt(staging, rel, root=root)  # resumes the interrupted adopt
         return json.loads((final / store.MANIFEST).read_text())
     if final.exists():
@@ -384,5 +390,6 @@ def finish(staging: Path | str, rel: str, *, root: Path | None = None) -> dict:
     tmp = staging / f"{store.MANIFEST}.tmp"
     tmp.write_text(json.dumps(manifest, indent=2) + "\n")
     os.replace(tmp, staging / store.MANIFEST)
+    _write_readme(root)
     store.adopt(staging, rel, root=root)
     return manifest

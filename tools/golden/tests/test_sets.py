@@ -53,7 +53,7 @@ def root(tmp_path, monkeypatch):
 
 def _prompts_json(names, flagged=()):
     entries = {n: {"ids": [0, 1], "source_files": {}, "n_tokens": 2, "logits_only": n in flagged} for n in names}
-    store.write_file(prompts.REL, prompts.dumps(entries), force=True)
+    store.write_file(prompts.REL, prompts.dumps(entries), root=store.root_dir(), force=True)
 
 
 def test_plans_give_the_teacher_rows_logits_only_in_prompts_json_order(root):
@@ -337,9 +337,9 @@ def test_the_model_command_refuses_a_set_over_its_budget_before_it_builds_a_mode
 def test_the_model_command_builds_a_set_without_a_budget_however_large(root, monkeypatch, real_args):
     # cs1: all points at 3,800 ids with call records, ~61·10^9 bytes estimated; it has no budget
     _prompts_json([*EPIC, *TEACHER], TEACHER)
-    entries = json.loads(store.read_file(prompts.REL))
+    entries = json.loads(store.read_file(prompts.REL, root=store.root_dir()))
     entries["cs1"] |= {"ids": list(range(3800)), "n_tokens": 3800}
-    store.write_file(prompts.REL, prompts.dumps(entries), force=True)
+    store.write_file(prompts.REL, prompts.dumps(entries), root=store.root_dir(), force=True)
     _no_build(monkeypatch)
 
     assert sets.estimate_bytes(sets.PLAN["cs1"], real_args, 3800) > 60 * 10**9

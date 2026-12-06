@@ -500,7 +500,7 @@ def test_finish_refuses_a_staging_inside_refdata(staging):
 def test_finish_without_staging_refuses_a_writable_refdata_directory_that_holds_sets(staging, rel):
     from ttiom_golden import store
 
-    store.write_set(f"{rel}/c1", {}, {"set": f"{rel}/c1"})
+    store.write_set(f"{rel}/c1", {}, {"set": f"{rel}/c1"}, root=store.root_dir(), source="golden")
     refdata = _refdata(staging)
     modes, sums = _modes(refdata / rel), (refdata / "SHA256SUMS").read_bytes()
 
@@ -508,7 +508,7 @@ def test_finish_without_staging_refuses_a_writable_refdata_directory_that_holds_
         trace.finish(staging.with_name("typo"), rel)
     assert _modes(refdata / rel) == modes and (refdata / rel).stat().st_mode & 0o200
     assert (refdata / "SHA256SUMS").read_bytes() == sums
-    store.write_set(f"{rel}/c2", {}, {"set": f"{rel}/c2"})
+    store.write_set(f"{rel}/c2", {}, {"set": f"{rel}/c2"}, root=store.root_dir(), source="golden")
 
 
 @pytest.mark.parametrize("manifest", [None, {"set": "traces/other"}])
@@ -540,7 +540,7 @@ def test_finish_adopts_a_complete_staging_as_a_read_only_set(staging):
     assert json.loads((final / "manifest.json").read_text()) == manifest
     assert _modes(final) == {(True, 0o555), (False, 0o444)}
     assert not staging.exists()
-    assert store.verify() == len(before) + 2  # the set's files, its manifest and README.md
+    assert store.verify(store.root_dir()) == len(before) + 2  # the set's files, its manifest and README.md
     assert manifest["set"] == REL and manifest["layers"] == 40 and manifest["index"] == "index.json"
     assert manifest["provenance"] == PROVENANCE | {"utc_first": "2026-11-04", "utc_last": "2026-11-05"}
     assert manifest["adaptations"] == ["a", "b", "managed"]
@@ -558,23 +558,26 @@ def test_finish_adopts_a_complete_staging_as_a_read_only_set(staging):
 def test_an_interrupted_finish_completes_on_a_rerun(staging, monkeypatch):
     from ttiom_golden import store
 
-    before, write_sums, calls = _tree(staging), store._write_sums, []
+    from ttiom import refdata  # isort: skip  (python/src: ttiom_golden puts it on sys.path)
 
-    def interrupted(root, entries):
-        calls.append(1)
-        if len(calls) == 1:
-            raise OSError("interrupted")
+    before, write_sums, calls = _tree(staging), refdata._write_sums, []
+
+    def interrupted(root, entries):  # the adopt's write, after the rename (the README's comes first)
+        if any(k.startswith(f"{REL}/") for k in entries):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("interrupted")
         write_sums(root, entries)
 
-    monkeypatch.setattr(store, "_write_sums", interrupted)
+    monkeypatch.setattr(refdata, "_write_sums", interrupted)
     with pytest.raises(OSError, match="interrupted"):
         trace.finish(staging, REL)
     with pytest.raises(store.IntegrityError):
-        store.verify()
+        store.verify(store.root_dir())
 
     trace.finish(staging, REL)
     final = _refdata(staging) / REL
-    assert store.verify() == len(before) + 2 and _modes(final) == {(True, 0o555), (False, 0o444)}
+    assert store.verify(store.root_dir()) == len(before) + 2 and _modes(final) == {(True, 0o555), (False, 0o444)}
     assert {k: v for k, v in _tree(final).items() if k != "manifest.json"} == before
 
 

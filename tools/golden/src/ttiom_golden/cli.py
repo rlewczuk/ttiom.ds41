@@ -65,7 +65,9 @@ def _kernels(args) -> int:
             print(f"{rel}: exists, skipped (--force replaces it)")
             continue
         files, manifest = kernels.capture(K, set_name)
-        store.write_set(rel, files, manifest | {"provenance": provenance}, force=args.force)
+        store.write_set(
+            rel, files, manifest | {"provenance": provenance}, root=store.root_dir(), source="golden", force=args.force
+        )
         print(f"{rel}: written, {len(files)} cases")
     store.write_readme((REPO / "docs" / "REFDATA.md").read_text())
     return 0
@@ -126,7 +128,7 @@ def _small(args) -> int:
             print(f"{rel}: exists, skipped (--force replaces it)")
             continue
         plan = dataclasses.replace(sets.SMALL_PLAN, calls=tuple(range(config.n_layers)))
-        writer = store.SetWriter(rel, force=args.force)
+        writer = store.SetWriter(rel, root=store.root_dir(), source="golden", force=args.force)
         try:
             checkpoint = testing.write_checkpoint(writer.dir / "checkpoint", config, seed=0)
             tok = tokenizer.load() if config.engram_layer_ids else None
@@ -233,7 +235,7 @@ def _model(args) -> int:
         prompt = plan.prompt or name
 
         def attempt(ids, plan=plan, rel=rel, prompt=prompt):
-            writer = store.SetWriter(rel, force=args.force)
+            writer = store.SetWriter(rel, root=store.root_dir(), source="golden", force=args.force)
             try:
                 return writer, sets.capture_into(
                     writer, mp, driver, ids, plan, fixture=rel, prompt=prompt, commit=commit
@@ -375,7 +377,7 @@ def _trace(args) -> int:
 
 def _verify(args) -> int:
     try:
-        n = store.verify()
+        n = store.verify(store.root_dir())
     except store.IntegrityError as e:
         print(f"verify: FAIL {e}", file=sys.stderr)
         return 1
@@ -406,7 +408,7 @@ def _reports(args) -> int:
         return 1
     rel = f"reports/ref-{commit}"
     try:
-        writer = store.SetWriter(rel, force=args.force)
+        writer = store.SetWriter(rel, root=store.root_dir(), source="golden", force=args.force)
     except FileExistsError as e:
         print(f"ttiom-golden: {e}", file=sys.stderr)
         return 1

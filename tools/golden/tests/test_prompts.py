@@ -241,7 +241,7 @@ def test_the_command_writes_every_prompt_read_only_and_load_reads_it(root, capsy
     assert all(loaded[n] == ref_prompts.ids(n) for n in ("s1", "s2", "m1", "l1"))
     assert prompts.logits_only() == TEACHER
     assert (root / "README.md").read_text() == (REPO / "docs" / "REFDATA.md").read_text()
-    store.verify()
+    store.verify(store.root_dir())
 
 
 @needs_deepgemm
@@ -255,7 +255,7 @@ def test_a_rerun_refuses_without_force_and_rewrites_the_same_bytes_with_it(root,
     assert "model/prompts.json: exists; --force replaces it" in capsys.readouterr().out
     assert cli.main(["prompts", "--force"]) == 0
     assert path.read_bytes() == first
-    store.verify()
+    store.verify(store.root_dir())
 
 
 def test_the_command_refuses_uncommitted_changes_in_tools_golden(root, monkeypatch, capsys):
@@ -267,7 +267,11 @@ def test_the_command_refuses_uncommitted_changes_in_tools_golden(root, monkeypat
 
 
 def test_load_refuses_a_changed_file(root):
-    store.write_file(prompts.REL, b'{"s1": {"ids": [0, 1], "source_files": {}, "n_tokens": 2, "logits_only": false}}')
+    store.write_file(
+        prompts.REL,
+        b'{"s1": {"ids": [0, 1], "source_files": {}, "n_tokens": 2, "logits_only": false}}',
+        root=store.root_dir(),
+    )
     path = root / prompts.REL
     os.chmod(path, 0o644)
     path.write_bytes(path.read_bytes().replace(b"[0, 1]", b"[0, 2]"))

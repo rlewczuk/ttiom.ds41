@@ -48,7 +48,7 @@ def _bytes(path: Path) -> tuple[bytes, str]:
 
 def _checkpoint_files(*rels: str) -> dict[str, str]:
     root = paths.checkpoint_dir()
-    return {f"{_CK}/{rel}": store._sha256(root / rel) for rel in rels}
+    return {f"{_CK}/{rel}": store.sha256(root / rel) for rel in rels}
 
 
 def _pinned_file(checkout: Path, commit: str, rel: str, sha256: str) -> tuple[str, dict[str, str]]:
@@ -120,11 +120,11 @@ def dumps(entries: dict[str, dict]) -> bytes:
 
 def write(*, force: bool = False):
     """Build every prompt and write refdata/model/prompts.json; FileExistsError if it exists, unless force."""
-    store.write_file(REL, dumps(build_all()), force=force)
+    store.write_file(REL, dumps(build_all()), root=store.root_dir(), force=force)
 
 
 def _read() -> dict[str, dict]:
-    return json.loads(store.read_file(REL))
+    return json.loads(store.read_file(REL, root=store.root_dir()))
 
 
 def load() -> dict[str, list[int]]:

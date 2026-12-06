@@ -224,7 +224,7 @@ def small_ids(i: int, vocab_size: int) -> list[int]:
 
 
 def prompts_sha256() -> str:
-    return hashlib.sha256(store.read_file(prompts.REL)).hexdigest()
+    return hashlib.sha256(store.read_file(prompts.REL, root=store.root_dir())).hexdigest()
 
 
 @dataclasses.dataclass

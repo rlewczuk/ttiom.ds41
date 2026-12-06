@@ -50,7 +50,7 @@ def _calls(run, ids: torch.Tensor) -> list[torch.Tensor]:
 
 
 def _capture(mp, model, args, out: Path, name: str, plan):
-    writer = store.SetWriter(name, root=out)
+    writer = store.SetWriter(name, root=out, source="golden")
     fixed = {"fixture": f"test/{name}", "prompt": name, "rounding": "official", "commit": "c0ffee"}
     shim = sys.modules["kernel"].__name__ != "kernel"  # REF's shim is ttiom.ref.kernels
     cap = capture.Capture(model, args, select=plan.select, sink=writer.add, fixed=fixed, allow_shim=shim)
@@ -183,7 +183,7 @@ def sets_cpu(out: Path):
     driver = stream.whole_driver(mp, ckpt, CONFIG, tok, "cpu")
     plans = {"calls": sets.Plan(frozenset({"out"}), 2, calls=(0, 3)), "teacher": sets.LOGITS_ONLY}
     for name, plan in plans.items():
-        writer = store.SetWriter(name, root=out)
+        writer = store.SetWriter(name, root=out, source="golden")
         sets.capture_into(writer, mp, driver, ids, plan, fixture=name, prompt=name, commit="c0ffee", allow_shim=True)
         writer.finish({})
         gc.collect()
@@ -202,7 +202,7 @@ def real(out: Path, name: str, n_decode: str, allocator: str):
     plan = dataclasses.replace(sets.PLAN[name], n_decode=int(n_decode))
     config = json.loads((checkpoint / "inference" / "config.json").read_text())
     driver = stream.streamed_driver(mp, checkpoint, config, tokenizer.load())
-    writer = store.SetWriter(name, root=out)
+    writer = store.SetWriter(name, root=out, source="golden")
     got = sets.capture_into(writer, mp, driver, ids, plan, fixture=name, prompt=name, commit=store.commit())
     writer.finish({"peak_gpu_bytes": got.peak_gpu_bytes})
 
