@@ -4,7 +4,8 @@
 // independent of R, its index and the other rows, the decode spread, the merge cores and the pool depth, the
 // prefill load printed; the fp64 reference, its compact threaded form and the list builder
 // (qsa_attention_reference.hpp) against hand values. device: ttiom::ops::qsa_attention through its header (and
-// detail:: for P) against qsa_reference on q as uploaded and K/V as read back. long: the accuracy grid (q × K/V dtype
+// detail:: for P) against qsa_reference on q as uploaded and K/V as read back, with R = 128's per-core fold (u > 0)
+// bitwise R = 32's cross-core combine. long: the accuracy grid (q × K/V dtype
 // pairs, piece boundaries from P), peaked softmax, layouts (Session regions at S = 131,072, U = 4), the prefill shape
 // (R = 2,048), the bits rule, fixed order (repeats, cache hit, trace replay on new inputs, L1), no allocation, every
 // invalid call, and P's decode-1 timing.
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <random>
 #include <set>
@@ -66,56 +68,147 @@ std::string thrown(const std::function<void()>& fn) {
     return "";
 }
 
-// Every core's units, by (row, head) in the order the cores run them; checks each core's run order (ascending
-// slots) on the way.
-std::vector<std::vector<QsaUnit>> units_by_row_head(const QsaPartition& p, const Ids& n) {
-    std::vector<std::vector<QsaUnit>> by(std::size_t{p.rows} * 2);
+// The combine of a (row, KV head) with m pieces as a term over the piece ids, from m and F alone: "p<j>" a piece,
+// "f(a,b)" one fold. Node (level, index) folds its existing children in ascending order; one child is that child.
+std::string tree_term(std::uint32_t m, std::uint32_t fan_in, std::uint32_t level, std::uint32_t index) {
+    if (level == 0) {
+        return "p" + std::to_string(index);
+    }
+    std::uint64_t span = 1;  // pieces under one child
+    for (std::uint32_t l = 1; l < level; ++l) {
+        span *= fan_in;
+    }
+    std::string acc;
+    for (std::uint32_t c = index * fan_in; c < (index + 1) * fan_in && c * span < m; ++c) {
+        const std::string child = tree_term(m, fan_in, level - 1, c);
+        acc = acc.empty() ? child : "f(" + acc + "," + child + ")";
+    }
+    return acc;
+}
+
+std::string root_term(std::uint32_t m, std::uint32_t fan_in) {
+    return m == 0 ? "0" : tree_term(m, fan_in, qsa_tree_depth(m, fan_in), 0);
+}
+
+// Runs every core's task list (qsa_core_tasks) on symbolic records, a core advancing while its next task's inputs
+// are there (a remote input once its core published that many records, a fresh pool write once the slot's last
+// record was taken): the out terms per (row, head), each piece's runs, and the deepest stack level used. FAILs when
+// no core can advance (a deadlock) or a task reads a record never written.
+struct Run {
+    std::vector<std::string> out;                      // [2r + g]
+    std::map<std::array<std::uint32_t, 3>, int> runs;  // (r, g, piece) → count
+    std::uint32_t stack_levels = 0;
+    bool done = false;
+};
+
+Run run_tasks(const QsaPartition& p, const Ids& n) {
+    Run run;
+    run.out.assign(std::size_t{p.rows} * 2, "");
+    std::vector<std::vector<QsaTask>> tasks;
     for (std::uint32_t c = 0; c < p.cores; ++c) {
-        std::int64_t last = -1;
-        for (const QsaUnit& u : qsa_core_units(p, c, n)) {
-            const std::int64_t s = (std::int64_t{u.row} * p.slots_per_row) + (2 * u.piece) + u.head;
-            CHECK(s > last);
-            CHECK(p.slot_core(static_cast<std::uint32_t>(s)) == c);
-            last = s;
-            by[(std::size_t{u.row} * 2) + u.head].push_back(u);
+        tasks.push_back(qsa_core_tasks(p, c, n));
+    }
+    using Key = std::pair<bool, std::uint32_t>;
+    std::vector<std::map<Key, std::string>> rec(p.cores);
+    std::vector<std::uint32_t> at(p.cores, 0), published(p.cores, 0);
+    std::vector<std::vector<std::uint32_t>> freed(p.cores, Ids(p.pool_depth, 0)), need(freed);
+    const auto key = [](const QsaRecord& r) { return Key{r.stack, r.index}; };
+    const auto read = [&](std::uint32_t c, const QsaRecord& r) -> std::string {
+        const auto it = rec[c].find(key(r));
+        if (it == rec[c].end()) {
+            FAIL_CHECK("a task reads a record never written");
+            return "?";
+        }
+        return it->second;
+    };
+    const auto ready = [&](std::uint32_t c, const QsaTask& t) {
+        if (t.fresh && freed[c][t.dst.index] < need[c][t.dst.index]) {
+            return false;
+        }
+        for (const QsaInput& in : t.inputs) {
+            if (in.publication != 0 && published[in.core] < in.publication) {
+                return false;
+            }
+        }
+        return true;
+    };
+    for (bool progress = true; progress;) {
+        progress = false;
+        for (std::uint32_t c = 0; c < p.cores; ++c) {
+            while (at[c] < tasks[c].size() && ready(c, tasks[c][at[c]])) {
+                const QsaTask& t = tasks[c][at[c]++];
+                progress = true;
+                const auto note = [&](const QsaRecord& r) {
+                    if (r.stack) {
+                        run.stack_levels = std::max(run.stack_levels, r.index + 1);
+                    }
+                };
+                switch (t.kind) {
+                    case QsaTask::Kind::piece:
+                        ++run.runs[{t.row, t.head, t.piece}];
+                        rec[c][key(t.dst)] = "p" + std::to_string(t.piece);
+                        note(t.dst);
+                        break;
+                    case QsaTask::Kind::copy:
+                        rec[c][key(t.dst)] = read(c, t.src);
+                        note(t.dst);
+                        break;
+                    case QsaTask::Kind::node: {
+                        std::string acc;
+                        for (const QsaInput& in : t.inputs) {
+                            const std::string term = read(in.core, in.record);
+                            acc = acc.empty() ? term : "f(" + acc + "," + term + ")";
+                            if (in.publication != 0) {
+                                ++freed[in.core][in.record.index];
+                            }
+                        }
+                        if (t.finish) {
+                            run.out[(std::size_t{t.row} * 2) + t.head] = acc;
+                        } else {
+                            rec[c][key(t.dst)] = acc;
+                            note(t.dst);
+                        }
+                        break;
+                    }
+                    case QsaTask::Kind::publish:
+                        ++published[c];
+                        need[c][p.pool_slot(t.slot)] += t.real ? 1 : 0;
+                        break;
+                    case QsaTask::Kind::zero: run.out[(std::size_t{t.row} * 2) + t.head] = "0"; break;
+                }
+            }
         }
     }
-    return by;
+    run.done = true;
+    for (std::uint32_t c = 0; c < p.cores; ++c) {
+        run.done = run.done && at[c] == tasks[c].size();
+    }
+    return run;
 }
 
-// Every valid unit exactly once, nothing past ⌈n / P⌉, each (row, head)'s pieces those of qsa_row_pieces.
-void check_every_unit_once(const QsaPartition& p, const Ids& n, const std::vector<std::vector<QsaUnit>>& by) {
+// Every (row, head)'s out is root_term(⌈n / P⌉, F), every piece ran once, the stack within u levels.
+void check_run(const QsaPartition& p, const Ids& n) {
+    const Run run = run_tasks(p, n);
+    REQUIRE(run.done);  // else a deadlock
+    CHECK(run.stack_levels <= p.unit_level);
     for (std::uint32_t r = 0; r < p.rows; ++r) {
-        const std::vector<QsaPiece> want = qsa_row_pieces(n[r], p.piece_entries);
+        const std::uint32_t m = ceil_div(n[r], p.piece_entries);
         for (std::uint32_t g = 0; g < 2; ++g) {
-            std::vector<QsaUnit> got = by[(std::size_t{r} * 2) + g];
-            std::sort(got.begin(), got.end(), [](const QsaUnit& a, const QsaUnit& b) { return a.piece < b.piece; });
-            bool ok = got.size() == want.size();
-            for (std::size_t j = 0; ok && j < got.size(); ++j) {
-                ok = got[j].row == r && got[j].head == g && got[j].piece == j && got[j].entries == want[j];
-            }
-            if (!ok) {
-                CAPTURE(r);
-                CAPTURE(g);
-                CAPTURE(n[r]);
-                FAIL_CHECK("a (row, KV head)'s units are not its pieces, each once");
+            CAPTURE(r);
+            CAPTURE(g);
+            CAPTURE(n[r]);
+            CHECK(run.out[(std::size_t{r} * 2) + g] == root_term(m, p.fan_in));
+            for (std::uint32_t j = 0; j < m; ++j) {
+                const auto it = run.runs.find({r, g, j});
+                CHECK((it != run.runs.end() && it->second == 1));
             }
         }
     }
-}
-
-// Row r's plan: its units per head in merge order (ascending piece), with their entries.
-std::vector<QsaUnit> row_plan(const std::vector<std::vector<QsaUnit>>& by, std::uint32_t r) {
-    std::vector<QsaUnit> plan;
-    for (std::uint32_t g = 0; g < 2; ++g) {
-        std::vector<QsaUnit> units = by[(std::size_t{r} * 2) + g];
-        std::sort(units.begin(), units.end(), [](const QsaUnit& a, const QsaUnit& b) { return a.piece < b.piece; });
-        for (QsaUnit u : units) {
-            u.row = 0;  // compared across row indices
-            plan.push_back(u);
-        }
+    std::size_t pieces = 0;
+    for (std::uint32_t r = 0; r < p.rows; ++r) {
+        pieces += 2 * std::size_t{ceil_div(n[r], p.piece_entries)};
     }
-    return plan;
+    CHECK(run.runs.size() == pieces);
 }
 
 // Valid entries per row of qsa_list's output.
@@ -151,150 +244,165 @@ TEST_SUITE("host") {
         CHECK(thrown([] { qsa_row_pieces(5, 0); }).find("P = 0") != std::string::npos);
     }
 
-    TEST_CASE("partition: every unit once, a row's plan the same for any R, row index and neighbours") {
+    TEST_CASE("qsa_tree_depth: the least D with F^D >= m") {
+        CHECK(qsa_tree_depth(0, 4) == 0);
+        CHECK(qsa_tree_depth(1, 4) == 0);
+        CHECK(qsa_tree_depth(2, 4) == 1);
+        CHECK(qsa_tree_depth(4, 4) == 1);
+        CHECK(qsa_tree_depth(5, 4) == 2);
+        CHECK(qsa_tree_depth(17, 4) == 3);
+        CHECK(qsa_tree_depth(65, 4) == 4);
+        CHECK(qsa_tree_depth(33, 2) == 6);
+        CHECK(thrown([] { qsa_tree_depth(3, 1); }).find("F = 1") != std::string::npos);
+        // The term's shape: 5 pieces at F = 2 is f(f(f(p0,p1),f(p2,p3)),p4).
+        CHECK(root_term(5, 2) == "f(f(f(p0,p1),f(p2,p3)),p4)");
+        CHECK(root_term(1, 4) == "p0");
+        CHECK(root_term(6, 4) == "f(f(f(f(p0,p1),p2),p3),f(p4,p5))");
+    }
+
+    TEST_CASE("partition: every row's combine is the tree of its n alone, for any R, row, neighbours and deal") {
         std::mt19937 rng(7);
         std::uniform_int_distribution<std::uint32_t> any_n(0, kFullRow);
-        for (const std::uint32_t p : {32U, 64U}) {
-            for (const std::uint32_t n_row : {kFullRow, 33U}) {
-                std::vector<QsaUnit> first_plan;
-                for (const std::uint32_t rows : {32U, 64U, 2048U}) {
-                    const QsaPartition part = qsa_partition(rows, kListLen, p, kGridX, kGridY);
-                    CHECK(part.slots_per_row == 2 * ceil_div(kListLen, p));
-                    CHECK(part.cores == 110);
-                    for (const std::uint32_t r : {0U, 17U, rows - 1}) {
-                        for (const int mix : {0, 1, 2}) {
-                            CAPTURE(p);
-                            CAPTURE(n_row);
-                            CAPTURE(rows);
-                            CAPTURE(r);
-                            CAPTURE(mix);
-                            Ids n(rows);
-                            for (std::uint32_t& x : n) {
-                                x = mix == 0 ? 0 : mix == 1 ? kFullRow : any_n(rng);
-                            }
-                            n[r] = n_row;
-                            const auto by = units_by_row_head(part, n);
-                            check_every_unit_once(part, n, by);
-                            const std::vector<QsaUnit> plan = row_plan(by, r);
-                            CHECK(plan.size() == 2 * std::size_t{ceil_div(n_row, p)});
-                            if (first_plan.empty()) {
-                                first_plan = plan;
-                            }
-                            CHECK(plan == first_plan);
-                        }
+        for (const auto [p, f] :
+             {std::pair{32U, 4U}, {64U, 2U}, {128U, 4U}, {64U, 3U}, {kQsaPieceEntries, kQsaCombineFanIn}}) {
+            for (const std::uint32_t rows : {32U, 64U, 2048U}) {
+                const QsaPartition part = qsa_partition(rows, kListLen, p, f, kGridX, kGridY);
+                CHECK(part.cores == 110);
+                CHECK(part.pieces_per_row == ceil_div(kListLen, p));
+                CHECK(part.unit_level == (rows == 2048 ? qsa_tree_depth(part.pieces_per_row, f) : 0));
+                for (const int mix : rows == 2048 ? std::vector<int>{2} : std::vector<int>{0, 1, 2}) {
+                    CAPTURE(p);
+                    CAPTURE(f);
+                    CAPTURE(rows);
+                    CAPTURE(mix);
+                    Ids n(rows);
+                    for (std::uint32_t& x : n) {
+                        x = mix == 0 ? 0 : mix == 1 ? kFullRow : any_n(rng);
+                    }
+                    n[0] = kFullRow;
+                    n[17] = 33;
+                    n[rows - 1] = p + 1;
+                    check_run(part, n);
+                }
+            }
+        }
+        // Many slots per row and core (2U = 1,250 on 110 cores, Q = 13): the pool wraps within a row.
+        const QsaPartition wide = qsa_partition(32, 20000, 32, 4, kGridX, kGridY);
+        CHECK(wide.pool_depth == 13);
+        Ids n(32, 20000);
+        n[3] = 0;
+        n[4] = 19999;
+        n[5] = 7777;
+        check_run(wide, n);
+    }
+
+    TEST_CASE("partition: a lone decode row's units on distinct cores, its combine nodes spread") {
+        for (const std::uint32_t p : {64U, 128U}) {
+            const QsaPartition part = qsa_partition(32, kListLen, p, 4, kGridX, kGridY);
+            Ids n(32, 0);
+            n[0] = kFullRow;
+            std::set<std::uint32_t> unit_cores;
+            std::map<std::uint32_t, int> nodes;
+            for (std::uint32_t c = 0; c < part.cores; ++c) {
+                for (const QsaTask& t : qsa_core_tasks(part, c, n)) {
+                    if (t.kind == QsaTask::Kind::piece) {
+                        CHECK(unit_cores.insert(c).second);
+                    }
+                    if (t.kind == QsaTask::Kind::node) {
+                        ++nodes[c];
+                    }
+                }
+            }
+            CAPTURE(p);
+            CHECK(unit_cores.size() == 2 * std::size_t{ceil_div(kFullRow, p)});
+            // P = 128: 17 pieces, nodes 5 + 2 + 1 per head on the cores of units 0, 4, 8, 12, 16 (and 0, 16).
+            if (p == 128) {
+                CHECK(nodes.size() == 8);
+                CHECK(nodes[0] == 3);
+            }
+        }
+    }
+
+    TEST_CASE("partition: publications follow each core's static order") {
+        // Every slot with unit index >= 1 publishes once; qsa_publication is its rank on its core.
+        for (const std::uint32_t rows : {32U, 64U}) {
+            const QsaPartition part = qsa_partition(rows, kListLen, 32, 4, kGridX, kGridY);
+            Ids n(rows, 0);
+            n[1] = kFullRow;
+            for (std::uint32_t c = 0; c < part.cores; ++c) {
+                std::uint32_t k = 0;
+                for (const QsaTask& t : qsa_core_tasks(part, c, n)) {
+                    if (t.kind == QsaTask::Kind::publish) {
+                        ++k;
+                        CHECK(part.slot_core(t.slot) == c);
+                        CHECK(qsa_publication(part, t.slot) == k);
+                        CHECK(t.real == (t.row == 1));
                     }
                 }
             }
         }
+        const QsaPartition part = qsa_partition(32, kListLen, 32, 4, kGridX, kGridY);
+        CHECK(part.chain_end(1) == 0);
+        CHECK(part.chain_end(4) == 1);
+        CHECK(part.chain_end(48) == 2);
+        CHECK(part.chain_end(64) == 3);
+        CHECK(part.pool_depth == 3);  // 2U = 130 on 110 cores
     }
 
-    TEST_CASE("partition: a lone decode row spreads over distinct cores") {
-        for (const std::uint32_t p : {32U, 64U}) {
-            for (const std::uint32_t r : {0U, 17U, 31U}) {
-                CAPTURE(p);
-                CAPTURE(r);
-                const QsaPartition part = qsa_partition(32, kListLen, p, kGridX, kGridY);
-                Ids n(32, 0);
-                n[r] = kFullRow;
-                std::set<std::uint32_t> busy;
-                std::size_t units = 0;
-                for (std::uint32_t c = 0; c < part.cores; ++c) {
-                    const std::size_t here = qsa_core_units(part, c, n).size();
-                    units += here;
-                    if (here > 0) {
-                        busy.insert(c);
-                    }
-                }
-                CHECK(units == 2 * std::size_t{ceil_div(kFullRow, p)});
-                CHECK(busy.size() == std::min<std::size_t>(units, part.cores));
-                CHECK(busy.size() == (p == 32 ? 110 : 66));  // 130 units on 110 cores; 66 units
-                CHECK(part.merge_core(r, 0) == (2 * r) % part.cores);
-                CHECK(part.merge_core(r, 1) == ((2 * r) + 1) % part.cores);
-                CHECK(part.pool_depth() == (p == 32 ? 3 : 2));  // 2J = 130 or 66 on 110 cores
+    TEST_CASE("partition: prefill tasks per core (printed for the PERF record)") {
+        // A 2,048-row chunk at positions 6,144 .. 8,191 (the last chunk of an 8k prompt), K = 512.
+        const Ids list = qsa_list(causal_lists(6145, 2048, 6144, 0, 512), kListLen);
+        const Ids n = n_of(list, kListLen);
+        const QsaPartition part = qsa_partition(2048, kListLen, kQsaPieceEntries, kQsaCombineFanIn, kGridX, kGridY);
+        std::size_t max = 0;
+        std::size_t total = 0;
+        for (std::uint32_t c = 0; c < part.cores; ++c) {
+            std::size_t here = 0;
+            for (const QsaTask& t : qsa_core_tasks(part, c, n)) {
+                here += t.kind == QsaTask::Kind::piece ? 1 : 0;
+                CHECK((t.kind != QsaTask::Kind::node || t.inputs.size() == 1 || t.inputs[1].publication == 0));
             }
+            max = std::max(max, here);
+            total += here;
         }
-    }
-
-    TEST_CASE("partition: the 2R merges on min(2R, C) distinct cores, the pool depth") {
-        for (const std::uint32_t rows : {32U, 2048U}) {
-            const QsaPartition part = qsa_partition(rows, kListLen, 64, kGridX, kGridY);
-            std::vector<std::size_t> merges(part.cores, 0);
-            for (std::uint32_t r = 0; r < rows; ++r) {
-                for (std::uint32_t g = 0; g < 2; ++g) {
-                    ++merges[part.merge_core(r, g)];
-                }
-            }
-            CAPTURE(rows);
-            CHECK(static_cast<std::size_t>(std::count_if(merges.begin(), merges.end(), [](std::size_t m) {
-                      return m > 0;
-                  })) == std::min<std::size_t>(2 * std::size_t{rows}, part.cores));
-            CHECK(*std::max_element(merges.begin(), merges.end()) == ceil_div(2 * rows, part.cores));
-        }
-        // Q = ⌈2J / C⌉ + 1: J = 1 on 64 cores; L = 100,000 at P = 64 (2J = 3,126) on 110.
-        CHECK(qsa_partition(32, 32, 32, kGridX, kGridY).pool_depth() == 2);
-        CHECK(qsa_partition(32, 100000, 64, kGridX, kGridY).pool_depth() == 30);
-    }
-
-    TEST_CASE("partition: prefill units per core (printed for DEVICE and BENCH)") {
-        // A 2,048-row chunk at positions 0 .. 2,047 and 6,144 .. 8,191 (the last chunk of an 8k prompt), K = 512.
-        for (const std::uint32_t first_pos : {0U, 6144U}) {
-            const Ids list = qsa_list(causal_lists(first_pos + 1, 2048, first_pos, 0, 512), kListLen);
-            const Ids n = n_of(list, kListLen);
-            for (const std::uint32_t p : {32U, 64U}) {
-                const QsaPartition part = qsa_partition(2048, kListLen, p, kGridX, kGridY);
-                std::size_t max = 0;
-                std::size_t total = 0;
-                for (std::uint32_t c = 0; c < part.cores; ++c) {
-                    const std::size_t here = qsa_core_units(part, c, n).size();
-                    max = std::max(max, here);
-                    total += here;
-                }
-                std::size_t want = 0;
-                for (const std::uint32_t x : n) {
-                    want += 2 * std::size_t{ceil_div(x, p)};
-                }
-                CHECK(total == want);
-                MESSAGE(
-                    "prefill R = 2048 from position ",
-                    first_pos,
-                    ", P = ",
-                    p,
-                    ": valid units per core max ",
-                    max,
-                    ", mean ",
-                    static_cast<double>(total) / part.cores,
-                    "; slots per core ",
-                    ceil_div(part.slots(), part.cores),
-                    ", ",
-                    part.slots() - total,
-                    " idle slots");
-            }
-        }
+        MESSAGE(
+            "prefill R = 2048, P = ",
+            kQsaPieceEntries,
+            ", F = ",
+            kQsaCombineFanIn,
+            ", u = ",
+            part.unit_level,
+            ": pieces per core max ",
+            max,
+            ", mean ",
+            static_cast<double>(total) / part.cores);
     }
 
     TEST_CASE("partition: invalid inputs throw, naming the value") {
-        auto part = [](std::uint32_t r, std::uint32_t l, std::uint32_t p, std::uint32_t gx, std::uint32_t gy) {
-            return thrown([&] { qsa_partition(r, l, p, gx, gy); });
-        };
-        CHECK(part(0, kListLen, 32, kGridX, kGridY).find("R = 0") != std::string::npos);
-        CHECK(part(16, kListLen, 32, kGridX, kGridY).find("R = 16") != std::string::npos);
-        CHECK(part(33, kListLen, 32, kGridX, kGridY).find("R = 33") != std::string::npos);
-        CHECK(part(32, 0, 32, kGridX, kGridY).find("L = 0") != std::string::npos);
-        CHECK(part(32, kListLen, 0, kGridX, kGridY).find("P = 0") != std::string::npos);
-        CHECK(part(32, kListLen, 32, 0, kGridY).find("grid 0 x 10") != std::string::npos);
-        CHECK(part(32, kListLen, 32, kGridX, 0).find("grid 11 x 0") != std::string::npos);
-        // R·2J = 65,536 · 131,072 = 2³³ slots.
-        CHECK(part(65536, 65536, 1, kGridX, kGridY).find("u32 slot index") != std::string::npos);
-        CHECK_NOTHROW(qsa_partition(32, 1, 1, 1, 1));
-        CHECK(qsa_partition(32, 1, 1, 1, 1).cores == 1);
+        auto part =
+            [](std::uint32_t r, std::uint32_t l, std::uint32_t p, std::uint32_t f, std::uint32_t gx, std::uint32_t gy) {
+                return thrown([&] { qsa_partition(r, l, p, f, gx, gy); });
+            };
+        CHECK(part(0, kListLen, 32, 4, kGridX, kGridY).find("R = 0") != std::string::npos);
+        CHECK(part(16, kListLen, 32, 4, kGridX, kGridY).find("R = 16") != std::string::npos);
+        CHECK(part(33, kListLen, 32, 4, kGridX, kGridY).find("R = 33") != std::string::npos);
+        CHECK(part(32, 0, 32, 4, kGridX, kGridY).find("L = 0") != std::string::npos);
+        CHECK(part(32, kListLen, 0, 4, kGridX, kGridY).find("P = 0") != std::string::npos);
+        CHECK(part(32, kListLen, 32, 1, kGridX, kGridY).find("F = 1") != std::string::npos);
+        CHECK(part(32, kListLen, 32, 4, 0, kGridY).find("grid 0 x 10") != std::string::npos);
+        CHECK(part(32, kListLen, 32, 4, kGridX, 0).find("grid 11 x 0") != std::string::npos);
+        // R·2U = 32 · 2²⁸ = 2³³ slots (u = 0 below 110 rows).
+        CHECK(part(32, 1U << 27, 1, 4, kGridX, kGridY).find("u32 slot index") != std::string::npos);
+        CHECK_NOTHROW(qsa_partition(32, 1, 1, 2, 1, 1));
+        CHECK(qsa_partition(32, 1, 1, 2, 1, 1).cores == 1);
 
-        const QsaPartition p = qsa_partition(32, kListLen, 32, kGridX, kGridY);
+        const QsaPartition p = qsa_partition(32, kListLen, 32, 4, kGridX, kGridY);
         const Ids n(32, 0);
-        CHECK(thrown([&] { qsa_core_units(p, 0, Ids(31, 0)); }).find("31 n values") != std::string::npos);
-        CHECK(thrown([&] { qsa_core_units(p, 110, n); }).find("core 110") != std::string::npos);
+        CHECK(thrown([&] { qsa_core_tasks(p, 0, Ids(31, 0)); }).find("31 n values") != std::string::npos);
+        CHECK(thrown([&] { qsa_core_tasks(p, 110, n); }).find("core 110") != std::string::npos);
         Ids over(32, 0);
         over[3] = kListLen + 1;
-        CHECK(thrown([&] { qsa_core_units(p, 0, over); }).find("n = 2053") != std::string::npos);
+        CHECK(thrown([&] { qsa_core_tasks(p, 0, over); }).find("n = 2053") != std::string::npos);
     }
 
     TEST_CASE("qsa_reference: a hand-computed 2-entry row and an n = 0 row") {
@@ -775,7 +883,7 @@ TEST_SUITE("device") {
         MESSAGE("worst rel L2 ", check_out(c, got, 4e-3, true));
     }
 
-    TEST_CASE("qsa_attention: several chunks in one piece, entries off the runs of 4 (P = 4,096)") {
+    TEST_CASE("qsa_attention: several chunks in one piece, entries off the runs of 4 (P = 256)") {
         constexpr std::uint32_t kSeq = 4096, kLen = 2052;
         Ids n(32, 0);
         n[0] = 33;
@@ -790,7 +898,7 @@ TEST_SUITE("device") {
         std::copy_n(all.begin(), 200, list.begin() + (std::size_t{30} * kLen));
         Case c = make_case(32, kSeq, list, kLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 7);
         const ttnn::Tensor out = filled_out(c);
-        ttiom::ops::detail::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out, 4096);
+        ttiom::ops::detail::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out, 256);
         MESSAGE("worst rel L2 ", check_out(c, out.to_vector<float>(), 4e-3, true));
     }
 
@@ -812,6 +920,54 @@ TEST_SUITE("device") {
             diff += static_cast<std::size_t>(bits_of(got[i]) != bits_of(got2[i]));
         }
         CHECK(diff == 0);
+    }
+    TEST_CASE("qsa_attention: R = 128, a row's pieces folded on one core (u > 0), bitwise the cross-core tree") {
+        // L = 388: J = 4 pieces at the shipped P and F (128, 3), so R = 128 >= 110 cores gives u = 2, the root's
+        // level (units of whole rows: the per-core stack fold); rows of n in {0, 1, 129, 257, 387}, bf16 q, BFP8_b
+        // K/V against qsa_reference. Then row kAt (n = 387, 4 pieces) with its q row at row 5 of R = 32 (u = 0, the
+        // cross-core combine) on the same K/V and list row: bitwise equal (the bits rule).
+        constexpr std::uint32_t kRows = 128, kSeq = 1024, kLen = 388, kAt = 77;
+        const QsaPartition part = qsa_partition(kRows, kLen, kQsaPieceEntries, kQsaCombineFanIn, kGridX, kGridY);
+        REQUIRE(part.unit_level > 0);
+        REQUIRE(qsa_partition(32, kLen, kQsaPieceEntries, kQsaCombineFanIn, kGridX, kGridY).unit_level == 0);
+        const Ids ns = {0, 1, 129, 257, 387};
+        Ids n_of_row(kRows);
+        for (std::uint32_t r = 0; r < kRows; ++r) {
+            n_of_row[r] = ns[(r * 3) % ns.size()];
+        }
+        n_of_row[kAt] = kLen - 1;
+        REQUIRE(ceil_div(kLen - 1, kQsaPieceEntries) == 4);
+        const Ids list = region_list(n_of_row, kSeq, kLen, 61);
+        const Case c = make_case(kRows, kSeq, list, kLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 63);
+        const ttnn::Tensor out = filled_out(c);
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out);
+        const auto got = out.to_vector<float>();
+        MESSAGE("worst rel L2 ", check_out(c, got, 4e-3, true));
+
+        Ids small_n(32, 129);
+        small_n[0] = 0;
+        Ids small_list = region_list(small_n, kSeq, kLen, 65);
+        set_row(small_list, kLen, 5, std::span(list).subspan(std::size_t{kAt} * kLen, kLen));
+        std::vector<float> q(std::size_t{kQHeads} * 32 * kHeadDim);
+        fill(66, q, -1.0F, 1.0F, true);
+        for (std::size_t h = 0; h < kQHeads; ++h) {
+            std::copy_n(
+                c.qv.begin() + static_cast<std::ptrdiff_t>(((h * kRows) + kAt) * kHeadDim),
+                kHeadDim,
+                q.begin() + static_cast<std::ptrdiff_t>(((h * 32) + 5) * kHeadDim));
+        }
+        const ttnn::Tensor q_t = ttnn::Tensor::from_vector(
+            q,
+            spec(DataType::BFLOAT16, Layout::TILE, {1, static_cast<std::uint32_t>(kQHeads), 32, kHeadDim}),
+            &device());
+        const ttnn::Tensor list_t = ttnn::Tensor::from_vector(
+            small_list, spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 1, 32, kLen}), &device());
+        const ttnn::Tensor small_out = ttnn::Tensor::from_vector(
+            std::vector<float>(std::size_t{32} * kOutWidth, 7.0F),
+            spec(DataType::BFLOAT16, Layout::TILE, {1, 1, 32, static_cast<std::uint32_t>(kOutWidth)}),
+            &device());
+        ttiom::ops::qsa_attention(q_t, c.k, c.v, list_t, kScale, small_out);
+        CHECK(differing_bits(out_row(small_out.to_vector<float>(), 5), out_row(got, kAt)) == 0);
     }
 }
 
@@ -1310,7 +1466,7 @@ TEST_SUITE("long") {
         Case c = make_case(32, kSeq, list, kLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 17);
         const ttnn::Tensor out = filled_out(c);
         auto& cq = device().mesh_command_queue();
-        for (const std::uint32_t p : {32U, 64U, 128U, 256U, 512U}) {
+        for (const std::uint32_t p : {32U, 64U, 128U, 256U}) {
             CAPTURE(p);
             for (int i = 0; i < 10; ++i) {
                 ttiom::ops::detail::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out, p);

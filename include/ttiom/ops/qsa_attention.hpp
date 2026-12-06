@@ -31,7 +31,8 @@ namespace ttiom::ops {
 //   rounded to nearest even; fp32 q keeps q and p fp32 in their CBs (TF32 at the FPU) and gives an fp32 out.
 // - Bits: a row's output bits are a function of its q row, its list's valid entries in order and the K/V values
 //   they name, never of R, its index in a tile, the other rows, L, U or where in k and v the rows sit. Its list is
-//   cut into pieces of a fixed entry count, and their partial results are added in ascending order on one core.
+//   cut into pieces of a fixed entry count, and their partial results are combined by a tree of fixed fan-in in
+//   ascending order, whose shape depends on n alone; which core runs which piece or fold never changes the bits.
 // - Enqueued on CQ0; allocates nothing (its scratch is in L1 CBs). scale is compile-time; the buffer addresses are
 //   runtime arguments and each row's n is read on the device, so one program per (shapes, dtypes, memory kinds,
 //   scale) serves any lists, and a trace replays them.

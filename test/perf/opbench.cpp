@@ -1900,8 +1900,8 @@ void add_bfp8_slot_matmul(Table& t) {
 // 7.0 before the replays. decode-1: R = 32, row 0 n = 2,051 picked over all 131,072 rows, rows 1-31 padded;
 // decode-32: row r n = 2,051 in region r of 4,096 rows; pad-32: every row padded; prefill-2048: causal_lists of an
 // 8k prompt's last chunk (positions 6,144 .. 8,191, K = 512: n 2,048 .. 2,051). Bounding-term variants (BFP8_b,
-// bf16 q, through detail::qsa_attention): -p<P> at P entries a piece (the others: kQsaPieceEntries); decode-1-p2080
-// one piece per KV head (no cross-core merge); decode-1-n128 one row of n = 128 (one piece).
+// bf16 q, through detail::qsa_attention): -p<P> at P entries a piece (the others: kQsaPieceEntries), -f<F> at combine
+// fan-in F (the others: kQsaCombineFanIn); decode-1-n128 one row of n = 128 (one piece).
 // check: the worst sampled row's rel L2 (every row at R = 32, every 64th of prefill's) against qsa_reference on q as
 // uploaded and the row's K/V rows as read back; a NaN row, or a padded row not all +0, counts as +inf. GB/s: the K/V
 // bytes the valid entries name (a 256-value row: 272 B BFP8_b, 512 B bf16; 2 heads, K and V), the gather's rate.
@@ -1991,7 +1991,8 @@ void add_qsa_attention(Table& t) {
                          const std::function<Rows()>& lists,
                          DataType kv_dt,
                          DataType q_dt,
-                         std::uint32_t piece) {  // 0: ttiom::ops::qsa_attention's own P
+                         std::uint32_t piece,  // 0 (and fan_in 0): ttiom::ops::qsa_attention's own P and F
+                         std::uint32_t fan_in = 0) {
         const auto make = [=](ttnn::MeshDevice& d) {
             const std::vector<std::uint32_t> list = qsa::qsa_list(lists(), kQsaListLen);
             std::vector<float> host(std::size_t{qsa::kKvHeads} * kQsaSeq * qsa::kHeadDim);
@@ -2014,10 +2015,18 @@ void add_qsa_attention(Table& t) {
             return Case{
                 .run =
                     [=] {
-                        if (piece == 0) {
+                        if (piece == 0 && fan_in == 0) {
                             ttiom::ops::qsa_attention(q, k, v, lt, kQsaScale, out);
                         } else {
-                            ttiom::ops::detail::qsa_attention(q, k, v, lt, kQsaScale, out, piece);
+                            ttiom::ops::detail::qsa_attention(
+                                q,
+                                k,
+                                v,
+                                lt,
+                                kQsaScale,
+                                out,
+                                piece == 0 ? ttiom::ops::detail::kQsaPieceEntries : piece,
+                                fan_in == 0 ? ttiom::ops::detail::kQsaCombineFanIn : fan_in);
                         }
                     },
                 .check = [=] { return qsa_check(q, k, v, out, list, rows, step); },
@@ -2039,12 +2048,14 @@ void add_qsa_attention(Table& t) {
         add(std::format("prefill-2048-{}", tag), kChunk, prefill_entries, prefill, kv_dt, bf16, 0);
     }
     const auto bfp8 = DataType::BFLOAT8_B;
-    for (const std::uint32_t p : {64U, 128U, 256U, 512U}) {
+    for (const std::uint32_t p : {32U, 64U, 96U, 128U, 160U, 192U, 256U}) {
         add(std::format("decode-1-bfp8-p{}", p), R, kQsaFullRow, decode(kQsaFullRow), bfp8, bf16, p);
     }
-    add("decode-1-bfp8-p2080", R, kQsaFullRow, decode(kQsaFullRow), bfp8, bf16, 2080);
+    for (const std::uint32_t f : {2U, 3U, 4U, 8U, 16U}) {
+        add(std::format("decode-1-bfp8-f{}", f), R, kQsaFullRow, decode(kQsaFullRow), bfp8, bf16, 0, f);
+    }
     add("decode-1-bfp8-n128", R, 128, decode(128), bfp8, bf16, 0);
-    for (const std::uint32_t p : {64U, 128U, 256U, 512U}) {
+    for (const std::uint32_t p : {64U, 128U, 256U}) {
         add(std::format("prefill-2048-bfp8-p{}", p), kChunk, prefill_entries, prefill, bfp8, bf16, p);
     }
 }

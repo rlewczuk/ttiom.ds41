@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// qsa_attention's program: the deal of partition.hpp; kernels/dataflow.cpp (both data-movement RISCs, by role) and
-// kernels/compute.cpp. Every core runs all three kernels over its own task list; a piece's partial waits in its
-// core's pool of Q slots until the (row, KV head)'s merge core pulls it.
+// qsa_attention's program: the deal and combine of partition.hpp; kernels/dataflow.cpp (both data-movement RISCs, by
+// role) and kernels/compute.cpp. Every core runs all three kernels over its own task list; a record waits in its
+// core's pool of Q slots until the core of its parent node pulls it.
 
 #include "ttiom/ops/qsa_attention.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -41,8 +42,13 @@ constexpr std::uint32_t kKvHeads = 2;
 constexpr std::uint32_t kHeadDim = 256;
 constexpr std::uint32_t kDt = kHeadDim / kTile;
 constexpr std::uint32_t kF32Tile = 4096;
-constexpr std::uint32_t kPartTiles = 10;  // m, l, out 0 .. 7
-constexpr std::uint32_t kRecordBytes = kPartTiles * 1024;
+constexpr std::uint32_t kPartTiles = 10;  // m, l, o 0 .. 7
+constexpr std::uint32_t kRecordBytes = 4 * kF32Tile;
+// dataflow.cpp's scratch layout, passed to it as compile-time args (it checks them against its uses).
+constexpr std::uint32_t kWindow = 16;          // slots whose lists are read at once
+constexpr std::uint32_t kBounceBytes = 73728;  // one chunk of runs' BFP8_b source tiles (8 runs x 8 d tiles x 1,088 B)
+constexpr std::uint32_t kStageBytes = 16384;
+constexpr std::uint32_t kDramBanks = 8;  // the kernels address d tile t of K, V and out in bank t
 
 std::uint32_t ceil64(std::uint32_t x) { return (x + 63) & ~63U; }
 
@@ -58,19 +64,17 @@ enum Cb : std::uint32_t {
     cb_s,
     cb_sr,
     cb_m,
-    cb_l,
-    cb_corr,
-    cb_fc,
     cb_p,
-    cb_oc,
-    cb_o,
     cb_part,
     cb_min,
     cb_acc,
+    cb_node,
     cb_out,
     cb_scratch0,
     cb_scratch1,
     cb_pool,
+    cb_stack,
+    cb_first,
 };
 
 // One call's shapes and sizes.
@@ -79,7 +83,7 @@ struct Plan {
     bool q_fp32 = false, kv_bfp8 = false;
     std::uint32_t list_page = 0;
     detail::QsaPartition part{};
-    std::uint32_t pool_depth = 0;
+    std::uint32_t top_level = 0;  // D(J)
     std::uint32_t task_bytes = 0;
 };
 
@@ -94,32 +98,32 @@ std::vector<CbSize> cb_sizes(const Plan& p) {
     const F qf = p.q_fp32 ? F::Float32 : F::Float16_b;
     const F kvf = p.kv_bfp8 ? F::Bfp8_b : F::Float16_b;
     const std::uint32_t qt = tt::tile_size(qf), kt = tt::tile_size(kvf);
-    const std::uint32_t list_bytes = ceil64(p.part.piece_entries * 4) + 128;
+    const std::uint32_t chunks = p.part.piece_entries / kTile;
+    const std::uint32_t list_bytes = ceil64(((p.part.piece_entries + 1) * 4) + 63);
+    const std::uint32_t q = p.part.pool_depth;
     return {
         {cb_ctrl, F::UInt32, 64, 4},
         {cb_task, F::UInt32, p.task_bytes, 2},
-        {cb_q, qf, qt, 2 * kDt},
+        {cb_q, qf, qt, kDt},
         {cb_mask, F::Float32, kF32Tile, 2},
         {cb_k, kvf, kt, 2 * kDt},
-        {cb_v, kvf, kt, 2 * kDt},
+        {cb_v, kvf, kt, std::max<std::uint32_t>(chunks, 2) * kDt},  // a piece's V: p · V comes last
         {cb_scaler, F::Float16_b, tt::tile_size(F::Float16_b), 1},
-        {cb_s, F::Float32, kF32Tile, 1},
-        {cb_sr, F::Float32, kF32Tile, 1},
-        {cb_m, F::Float32, kF32Tile, 2},
-        {cb_l, F::Float32, kF32Tile, 2},
-        {cb_corr, F::Float32, kF32Tile, 2},
-        {cb_fc, F::Float32, kF32Tile, 2},
-        {cb_p, qf, qt, 1},
-        {cb_oc, F::Float32, kF32Tile, kDt},
-        {cb_o, F::Float32, kF32Tile, 2 * kDt},
+        {cb_s, F::Float32, kF32Tile, chunks},
+        {cb_sr, F::Float32, kF32Tile, chunks},
+        {cb_m, F::Float32, kF32Tile, 1},
+        {cb_p, qf, qt, chunks},
         {cb_part, F::Float32, kF32Tile, kPartTiles},
-        {cb_min, F::Float32, kF32Tile, 2 * kPartTiles},  // two partials, so the next one's pull overlaps a fold
-        {cb_acc, F::Float32, kF32Tile, 2 * kPartTiles},
-        {cb_out, qf, qt, kDt},
+        {cb_min, F::Float32, kF32Tile, 8},  // two records, so the next pull overlaps a fold
+        {cb_acc, F::Float32, kF32Tile, 8},
+        {cb_node, F::Float32, kF32Tile, 4},
+        {cb_out, qf, qt, 2},
         // Raw L1, laid out by dataflow.cpp (+64: the kernels align the base).
-        {cb_scratch0, F::UInt32, list_bytes + (32 * 64) + 64 + (128 * 128) + 64, 1},
-        {cb_scratch1, F::UInt32, (2 * 128 * 128) + 128 + 64, 1},
-        {cb_pool, F::UInt32, ceil64(16 * p.pool_depth) + (p.pool_depth * kRecordBytes) + 64, 1},
+        {cb_scratch0, F::UInt32, ((kWindow + 1) * list_bytes) + kBounceBytes + 64, 1},
+        {cb_scratch1, F::UInt32, kBounceBytes + kStageBytes + 64 + 64, 1},
+        {cb_pool, F::UInt32, ceil64(16 * q) + (q * kRecordBytes) + 64, 1},
+        {cb_stack, F::UInt32, (std::max<std::uint32_t>(p.part.unit_level, 1) * kRecordBytes) + 64, 1},
+        {cb_first, F::Float32, kF32Tile, 8},
     };
 }
 
@@ -131,7 +135,7 @@ std::uint64_t l1_bytes(const Plan& p) {
     return total;
 }
 
-Plan plan_of(const Tensor& q, const Tensor& k, const Tensor& list, std::uint32_t piece) {
+Plan plan_of(const Tensor& q, const Tensor& k, const Tensor& list, std::uint32_t piece, std::uint32_t fan_in) {
     Plan p;
     p.rows = q.logical_shape()[2];
     p.list_len = list.logical_shape()[3];
@@ -141,8 +145,8 @@ Plan plan_of(const Tensor& q, const Tensor& k, const Tensor& list, std::uint32_t
     p.list_page = static_cast<std::uint32_t>(list.buffer()->aligned_page_size());
     const CoreCoord grid = q.device()->compute_with_storage_grid_size();
     p.part = detail::qsa_partition(
-        p.rows, p.list_len, piece, static_cast<std::uint32_t>(grid.x), static_cast<std::uint32_t>(grid.y));
-    p.pool_depth = p.part.pool_depth();
+        p.rows, p.list_len, piece, fan_in, static_cast<std::uint32_t>(grid.x), static_cast<std::uint32_t>(grid.y));
+    p.top_level = detail::qsa_tree_depth(p.part.pieces_per_row, fan_in);
     p.task_bytes = 64 + ceil64(piece * 4);
     return p;
 }
@@ -151,6 +155,7 @@ struct QsaAttentionDeviceOperation {
     struct operation_attributes_t {
         float scale = 0.0F;
         std::uint32_t piece = 0;
+        std::uint32_t fan_in = 0;
     };
     struct tensor_args_t {
         const Tensor& q;
@@ -165,7 +170,7 @@ struct QsaAttentionDeviceOperation {
     struct MultiCore {
         static ProgramDescriptor create_descriptor(
             const operation_attributes_t& attrs, const tensor_args_t& args, tensor_return_value_t& out) {
-            const Plan p = plan_of(args.q, args.k, args.list, attrs.piece);
+            const Plan p = plan_of(args.q, args.k, args.list, attrs.piece, attrs.fan_in);
             auto* dev = args.q.device();
             const std::uint32_t cores = p.part.cores;
             std::vector<CoreRange> ranges;
@@ -192,8 +197,10 @@ struct QsaAttentionDeviceOperation {
                     .remote_format_descriptors = {},
                 });
             }
-            constexpr std::uint32_t sem_published = 0;
-            desc.semaphores.push_back(SemaphoreDescriptor{.id = sem_published, .core_ranges = all, .initial_value = 0});
+            constexpr std::uint32_t sem_published = 0, sem_written = 1;
+            for (const std::uint32_t id : {sem_published, sem_written}) {
+                desc.semaphores.push_back(SemaphoreDescriptor{.id = id, .core_ranges = all, .initial_value = 0});
+            }
 
             const auto kernel = [&](const char* source) {
                 KernelDescriptor k;
@@ -209,9 +216,13 @@ struct QsaAttentionDeviceOperation {
                     p.rows,
                     p.list_len,
                     p.part.piece_entries,
+                    p.part.fan_in,
+                    p.part.unit_level,
+                    p.part.unit_pieces,
                     p.part.slots_per_row,
                     cores,
-                    p.pool_depth,
+                    p.part.pool_depth,
+                    p.top_level,
                     p.seq,
                     p.kv_bfp8 ? 1U : 0U,
                     p.q_fp32 ? 1U : 0U,
@@ -224,11 +235,18 @@ struct QsaAttentionDeviceOperation {
                     cb_scaler,
                     cb_part,
                     cb_min,
+                    cb_node,
                     cb_out,
                     role == 0 ? cb_scratch0 : cb_scratch1,
                     cb_pool,
+                    cb_stack,
                     sem_published,
-                    p.list_page};
+                    sem_written,
+                    p.list_page,
+                    cb_first,
+                    kWindow,
+                    kBounceBytes,
+                    kStageBytes};
                 TensorAccessorArgs(*args.q.buffer()).append_to(k.compile_time_args);
                 TensorAccessorArgs(*args.k.buffer()).append_to(k.compile_time_args);
                 TensorAccessorArgs(*args.v.buffer()).append_to(k.compile_time_args);
@@ -257,28 +275,29 @@ struct QsaAttentionDeviceOperation {
                 cb_v,
                 cb_scaler,
                 cb_s,
+                cb_sr,
                 cb_m,
-                cb_l,
-                cb_corr,
                 cb_p,
-                cb_oc,
-                cb_o,
                 cb_part,
                 cb_min,
                 cb_acc,
+                cb_node,
                 cb_out,
                 std::bit_cast<std::uint32_t>(attrs.scale),
                 p.q_fp32 ? 1U : 0U,
-                cb_sr,
-                cb_fc};
+                cb_first,
+                p.part.piece_entries / kTile};
             ComputeConfigDescriptor cc{
                 .math_fidelity = MathFidelity::HiFi4,
                 .fp32_dest_acc_en = true,
+                .dst_full_sync_en = true,  // 8 fp32 tiles: a piece's chunks, its o, a fold's operands
                 .unpack_to_dest_mode = {},
                 .math_approx_mode = false};
             cc.unpack_to_dest_mode.assign(NUM_CIRCULAR_BUFFERS, UnpackToDestMode::Default);
-            // Exact copies to Dest; cb_sr and cb_p feed the FPU (row max, row sum, p · v) and stay Default.
-            for (const Cb c : {cb_mask, cb_s, cb_m, cb_l, cb_corr, cb_fc, cb_oc, cb_o, cb_part, cb_min, cb_acc}) {
+            // Exact copies to Dest; cb_sr and cb_p feed the FPU (row max, row sum, p · v) and stay Default, and so does
+            // cb_mask (0 and -inf, exact through srcA): unpacked straight to Dest tile 4, 5 or 7 before the q · Kᵀ
+            // matmuls, its chunk's scores came out wrong (P = 256, n = 129).
+            for (const Cb c : {cb_s, cb_m, cb_min, cb_first, cb_acc}) {
                 cc.unpack_to_dest_mode[c] = UnpackToDestMode::UnpackToDestFp32;
             }
             compute.config = cc;
@@ -301,6 +320,7 @@ struct QsaAttentionDeviceOperation {
         return ttsl::hash::hash_objects_with_default_seed(
             std::bit_cast<std::uint32_t>(attrs.scale),
             attrs.piece,
+            attrs.fan_in,
             args.q.tensor_spec(),
             args.k.tensor_spec(),
             args.v.tensor_spec(),
@@ -339,8 +359,17 @@ std::string shape_str(const ttnn::Shape& s) {
 }
 
 void validate(
-    const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& list, const Tensor& out, std::uint32_t piece) {
-    require(piece > 0 && piece % kTile == 0, "piece entries P = " + std::to_string(piece) + " is not a multiple of 32");
+    const Tensor& q,
+    const Tensor& k,
+    const Tensor& v,
+    const Tensor& list,
+    const Tensor& out,
+    std::uint32_t piece,
+    std::uint32_t fan_in) {
+    require(
+        piece > 0 && piece % kTile == 0 && piece <= detail::kQsaMaxPieceEntries,
+        "piece entries P = " + std::to_string(piece) + " is not a multiple of 32 in [32, 256]");
+    require(fan_in >= 2 && fan_in <= 16, "combine fan-in F = " + std::to_string(fan_in) + " is not in [2, 16]");
     struct Named {
         const char* name;
         const Tensor* t;
@@ -397,12 +426,16 @@ void validate(
     require(
         os[0] == 1 && os[1] == 1 && os[2] == rows && os[3] == kQHeads * kHeadDim,
         "out " + shape_str(os) + " is not [1, 1, R, 4096] for q " + shape_str(qs));
-    const Plan p = plan_of(q, k, list, piece);
+    require(
+        q.device()->allocator()->get_num_banks(BufferType::DRAM) == kDramBanks,
+        "the device has " + std::to_string(q.device()->allocator()->get_num_banks(BufferType::DRAM)) +
+            " DRAM banks, not 8");
+    const Plan p = plan_of(q, k, list, piece, fan_in);
     const std::uint64_t l1 =
         q.device()->l1_size_per_core() - q.device()->allocator()->get_base_allocator_addr(HalMemType::L1);
     require(
         l1_bytes(p) <= l1,
-        "list " + shape_str(ls) + ": L needs a pool of " + std::to_string(p.pool_depth) + " partials, " +
+        "list " + shape_str(ls) + ": L needs a pool of " + std::to_string(p.part.pool_depth) + " partials, " +
             std::to_string(l1_bytes(p)) + " B of L1 a core in all, over " + std::to_string(l1));
 }
 
@@ -417,10 +450,11 @@ void qsa_attention(
     const Tensor& list,
     float scale,
     const Tensor& out,
-    std::uint32_t piece_entries) {
-    validate(q, k, v, list, out, piece_entries);
+    std::uint32_t piece_entries,
+    std::uint32_t fan_in) {
+    validate(q, k, v, list, out, piece_entries, fan_in);
     ttnn::device_operation::launch<QsaAttentionDeviceOperation>(
-        QsaAttentionDeviceOperation::operation_attributes_t{scale, piece_entries},
+        QsaAttentionDeviceOperation::operation_attributes_t{scale, piece_entries, fan_in},
         QsaAttentionDeviceOperation::tensor_args_t{q, k, v, list, out});
 }
 
