@@ -19,7 +19,6 @@
 
 using ttiom::perf::Breakdown;
 using ttiom::perf::Event;
-using ttiom::perf::kLayers;
 using ttiom::perf::LatencyHistogram;
 using ttiom::perf::Part;
 using ttiom::perf::Scope;
@@ -29,12 +28,14 @@ using ttiom::perf::Write;
 
 namespace {
 
+constexpr int kLayers = 40;  // DeepSeek's layer count
+
 Breakdown::Clock::time_point fake_time{};
 Breakdown::Clock::time_point fake_now() { return fake_time; }
 void advance(int ms) { fake_time += std::chrono::milliseconds(ms); }
 
 Breakdown::Options fake(bool timed = true, bool sync_segments = false) {
-    return {.timed = timed, .sync_segments = sync_segments, .now = &fake_now};
+    return {.timed = timed, .sync_segments = sync_segments, .layers = kLayers, .now = &fake_now};
 }
 
 }  // namespace
@@ -350,7 +351,7 @@ TEST_SUITE("breakdown") {
         off.mark(0, Event::picks);
         CHECK(off.take_segments().empty());
 
-        Breakdown b({.layer_events = true, .now = &fake_now});
+        Breakdown b({.layer_events = true, .layers = kLayers, .now = &fake_now});
         b.step();
         b.landed(2);
         advance(3);
@@ -372,10 +373,33 @@ TEST_SUITE("breakdown") {
         CHECK(std::isnan(records[0].a_ms[0]));
     }
 
+    TEST_CASE("layers: records sized by Options::layers, NaN before any mark; past the last layer is out of range") {
+        Breakdown b({.timed = true, .sync_segments = true, .layer_events = true, .layers = 3, .now = &fake_now});
+        b.step();
+        const SegmentTimes& t = b.segments();
+        REQUIRE(t.a_ms.size() == 3);
+        REQUIRE(t.b_ms.size() == 3);
+        REQUIRE(t.events.size() == 3);
+        for (std::size_t l = 0; l < 3; ++l) {
+            CHECK(std::isnan(t.a_ms[l]));
+            CHECK(std::isnan(t.b_ms[l]));
+            CHECK(std::all_of(t.events[l].begin(), t.events[l].end(), [](float v) { return std::isnan(v); }));
+        }
+        CHECK_THROWS_AS(b.landed(3), std::out_of_range);
+        CHECK_THROWS_AS(b.add_segment(Part::device_a, 3, 1.0), std::out_of_range);
+        CHECK_NOTHROW(b.add_segment(Part::device_a, 2, 1.0));
+    }
+
+    TEST_CASE("layers: sync_segments or layer_events without a layer count is refused at construction") {
+        CHECK_THROWS_AS(Breakdown({.sync_segments = true, .now = &fake_now}), std::invalid_argument);
+        CHECK_THROWS_AS(Breakdown({.layer_events = true, .now = &fake_now}), std::invalid_argument);
+        CHECK_NOTHROW(Breakdown({.timed = true, .now = &fake_now}));
+    }
+
     TEST_CASE("perf_layers: each median over the steps that ran the segment, null where none did") {
         // A layer-skip prompt (docs/architecture.md § 3.1): two steps run every segment, two stop after A of layer
         // 20 (the source), so B_20 .. B_39, A_21 .. A_39 and H did not run in them.
-        std::vector<SegmentTimes> records(4);
+        std::vector<SegmentTimes> records(4, SegmentTimes(kLayers));
         for (std::size_t i = 0; i < records.size(); ++i) {
             const bool skipped = i < 2;
             for (std::size_t l = 0; l < static_cast<std::size_t>(kLayers); ++l) {

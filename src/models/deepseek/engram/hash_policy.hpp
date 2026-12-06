@@ -19,10 +19,10 @@
 
 namespace ttiom::models::deepseek::engram {
 
-inline constexpr int kHistory = 3;      // lookbacks: n-grams of up to 4 ids
-inline constexpr int kLayers = 2;       // Engram layers (tables), in the order of EngramFile::layers()
-inline constexpr int kColumns = 24;     // row ids per token and layer: 3 n-gram sizes × 8 heads
-inline constexpr int kMultipliers = 4;  // one per n-gram position
+inline constexpr int kHistory = 3;       // lookbacks: n-grams of up to 4 ids
+inline constexpr int kEngramLayers = 2;  // Engram layers (tables), in the order of EngramFile::layers()
+inline constexpr int kColumns = 24;      // row ids per token and layer: 3 n-gram sizes × 8 heads
+inline constexpr int kMultipliers = 4;   // one per n-gram position
 
 // The hash tables of both Engram layers (engram.py's NgramHash buffers), as the Engram File or ISTA shard 1 holds them.
 struct HashTables {
@@ -32,7 +32,7 @@ struct HashTables {
         std::array<std::int64_t, kColumns> primes, offsets;
         std::array<std::int64_t, kMultipliers> multipliers;
     };
-    std::array<Table, kLayers> tables;
+    std::array<Table, kEngramLayers> tables;
     std::vector<std::int32_t> token_map;  // token id → compressed id
     std::int64_t pad_id;                  // compressed
 
@@ -51,7 +51,7 @@ public:
     static std::unique_ptr<HashPolicy> open(const EngramFile&);
 
     int history() const override { return kHistory; }
-    int layers() const override { return kLayers; }
+    int layers() const override { return kEngramLayers; }
     int columns() const override { return kColumns; }
     std::int32_t vocab() const override { return static_cast<std::int32_t>(tables_.token_map.size()); }
     void rows(int layer, std::span<const std::int32_t> previous, std::int32_t id, std::span<std::uint32_t> out)

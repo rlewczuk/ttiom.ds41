@@ -218,8 +218,6 @@ inline Totals operator+(const Totals& a, const Totals& b) {
     return s;
 }
 
-inline constexpr int kLayers = 40;
-
 // The Step Thread's events in a layer (docs/PERF.md § Overlap gap), perf.layer_events only. pool_first_task and
 // pool_done are the pool's clock reads.
 enum class Event : std::uint8_t {
@@ -249,27 +247,26 @@ inline constexpr std::array<std::string_view, kEvents> kEventNames{
     "l3_written",
     "a_next_enqueued"};
 
-// One step's record, made by step() under perf.sync_segments or perf.layer_events.
+// One step's record, made by step() under perf.sync_segments or perf.layer_events, with one entry per layer of
+// the Model (Options::layers).
 struct SegmentTimes {
+    explicit SegmentTimes(int layers) : a_ms(not_run(layers)), b_ms(not_run(layers)), events(no_events(layers)) {}
+
     // perf.sync_segments: device ms per segment (enqueue start to the end of its Finish). A_L holds layer L−1's
     // combine at its head; H the last combine and the head. NaN: the segment did not run in the step (a layer-skip
     // chunk's segments past its source's A).
-    std::array<double, kLayers> a_ms = not_run(), b_ms = not_run();
+    std::vector<double> a_ms, b_ms;
     double h_ms = std::numeric_limits<double>::quiet_NaN();
     // perf.layer_events: per layer and Event, ms after the layer's L1 readback returned; NaN: not reached.
-    std::array<std::array<float, kEvents>, kLayers> events = no_events();
+    std::vector<std::array<float, kEvents>> events;
 
-    static std::array<double, kLayers> not_run() {
-        std::array<double, kLayers> a{};
-        a.fill(std::numeric_limits<double>::quiet_NaN());
-        return a;
+    static std::vector<double> not_run(int layers) {
+        return std::vector<double>(static_cast<std::size_t>(layers), std::numeric_limits<double>::quiet_NaN());
     }
-    static std::array<std::array<float, kEvents>, kLayers> no_events() {
-        std::array<std::array<float, kEvents>, kLayers> e{};
-        for (auto& layer : e) {
-            layer.fill(std::numeric_limits<float>::quiet_NaN());
-        }
-        return e;
+    static std::vector<std::array<float, kEvents>> no_events(int layers) {
+        std::array<float, kEvents> none{};
+        none.fill(std::numeric_limits<float>::quiet_NaN());
+        return std::vector<std::array<float, kEvents>>(static_cast<std::size_t>(layers), none);
     }
 };
 
@@ -281,11 +278,17 @@ public:
         bool timed = true;           // perf.breakdown; false: scopes and add() charge nothing, counts still count
         bool sync_segments = false;  // perf.sync_segments
         bool layer_events = false;   // perf.layer_events
+        int layers = 0;              // the Model's layer count; required (≥ 1) under sync_segments or layer_events
         Now now = &Clock::now;       // a test's fake clock
     };
 
     Breakdown() : Breakdown(Options{}) {}
-    explicit Breakdown(Options options) : options_(options) {}
+    explicit Breakdown(Options options) : options_(options) {
+        if ((options_.sync_segments || options_.layer_events) && options_.layers < 1) {
+            throw std::invalid_argument("Breakdown: sync_segments and layer_events need Options::layers >= 1");
+        }
+        landed_.resize(options_.layer_events ? static_cast<std::size_t>(options_.layers) : 0);
+    }
     Breakdown(const Breakdown&) = delete;
     Breakdown& operator=(const Breakdown&) = delete;
 
@@ -299,7 +302,7 @@ public:
     void step() {
         ++totals_.steps;
         if (options_.sync_segments || options_.layer_events) {
-            segments_.emplace_back();
+            segments_.emplace_back(options_.layers);
         }
     }
     // layer_events only (else no-ops): layer L's L1 readback returned, the origin of its events; an event of L.
@@ -421,7 +424,7 @@ private:
     int current_ = -1;  // the Part being charged; -1: none
     Clock::time_point since_{};
     std::vector<SegmentTimes> segments_;
-    std::array<Clock::time_point, kLayers> landed_{};
+    std::vector<Clock::time_point> landed_;  // layer_events: per layer, its L1 readback's time
 };
 
 using Scope = Breakdown::Scope;

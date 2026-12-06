@@ -71,10 +71,11 @@ double median(std::vector<double> v) {
 // reached it) and the median over all its layer steps.
 json perf_events(std::string_view phase, const std::vector<perf::SegmentTimes>& records) {
     json layers = json::object(), all = json::object();
+    const std::size_t n = records.empty() ? 0 : records.front().events.size();  // one Breakdown's: all equal
     for (std::size_t e = 0; e < perf::kEvents; ++e) {
         json per_layer = json::array();
         std::vector<double> every;
-        for (std::size_t l = 0; l < static_cast<std::size_t>(perf::kLayers); ++l) {
+        for (std::size_t l = 0; l < n; ++l) {
             std::vector<double> v;
             for (const perf::SegmentTimes& r : records) {
                 if (const float ms = r.events[l][e]; !std::isnan(ms)) {
@@ -161,7 +162,8 @@ json perf_layers(std::string_view phase, const std::vector<perf::SegmentTimes>& 
         return v.empty() ? json(nullptr) : json(median(std::move(v)));
     };
     json a = json::array(), b = json::array();
-    for (std::size_t l = 0; l < static_cast<std::size_t>(perf::kLayers); ++l) {
+    const std::size_t n = records.empty() ? 0 : records.front().a_ms.size();  // one Breakdown's: all equal
+    for (std::size_t l = 0; l < n; ++l) {
         a.push_back(over([l](const perf::SegmentTimes& r) { return r.a_ms[l]; }));
         b.push_back(over([l](const perf::SegmentTimes& r) { return r.b_ms[l]; }));
     }

@@ -829,7 +829,8 @@ TEST_CASE("MOE: breakdown: the host phases charge cold, promotion, routing, sync
 
 TEST_CASE("MOE: layer events: MOE's events once per layer of a Cold run, in the call order") {
     using ttiom::perf::Event;
-    ttiom::perf::Breakdown bd(ttiom::perf::Breakdown::Options{.layer_events = true, .now = &ticking_now});
+    ttiom::perf::Breakdown bd(
+        ttiom::perf::Breakdown::Options{.layer_events = true, .layers = kLayers, .now = &ticking_now});
     MoeOptions options;
     options.breakdown = &bd;
     Rig rig({uniform(4)}, options);

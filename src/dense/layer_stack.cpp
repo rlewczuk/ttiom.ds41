@@ -65,6 +65,7 @@ void EngramHook::upload_rows(const Step& step, int layer, int first_row, int row
 namespace {
 
 constexpr std::int64_t kMaxContext = 131'072;
+constexpr int kOpenLayers = 40, kOpenDim = 5120;  // the backbone check_open accepts (DeepSeek's)
 
 StageSet real_stages(StageEnv& env) {
     return {
@@ -201,7 +202,7 @@ struct Runtime {
     // The Prefill Sweep's chunk whose tensor set is bound, of `chunks` (1 outside a sweep): the device phases' chunk
     // and the carry copies' switch.
     int chunk = 0, chunks = 1;
-    Traces traces{device};  // last: its destructor releases the traces before any buffer goes
+    Traces traces{device, args.n_layers};  // last: its destructor releases the traces before any buffer goes
 
     Shape& shape(int R);
     bool runs(int layer) const { return sink == nullptr || sink->runs_layer(layer); }
@@ -265,9 +266,14 @@ Runtime::Runtime(
     MoeHook& moe_,
     EngramHook* engram_,
     const testing::OpenOptions& options) :
-    device(device_), model_dir(model_dir_), config(config_), moe(moe_), engram(engram_) {
+    device(device_),
+    model_dir(model_dir_),
+    config(config_),
+    moe(moe_),
+    engram(engram_),
+    // here, so that traces (declared last) is sized by it; check_open below refuses a wrong layer count
+    args(ModelArgs::parse(model_dir_.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"))) {
     const DevicePack& pack = model_dir.device_pack();
-    args = ModelArgs::parse(pack.metadata().get<std::string>("ttiom-pack.config.inference"));
     testing::check_open(config, args);
     if (config.layer_skip) {
         skip_source = skip_layout(args).source;  // the engine's T comes from the same function
@@ -365,7 +371,7 @@ void Runtime::capture() {
             chunk->env.kv.chunk_session = 0;
             copy_into_chunk_ring(layers, kv, 0);
         }
-        for (const SegmentId id : segment_order()) {
+        for (const SegmentId id : segment_order(args.n_layers)) {
             segment(*chunk, id);
         }
         if (ring) {
@@ -1077,7 +1083,7 @@ void check_open(const Config& config, const ModelArgs& args) {
         throw std::invalid_argument(
             "LayerStack: context_length " + std::to_string(config.context_length) + " is outside [1, 131072]");
     }
-    if (args.n_layers != kLayers || args.dim != 5120) {
+    if (args.n_layers != kOpenLayers || args.dim != kOpenDim) {
         throw std::invalid_argument(
             "LayerStack: the model has " + std::to_string(args.n_layers) + " layers of dim " +
             std::to_string(args.dim) + ", not 40 of 5120");

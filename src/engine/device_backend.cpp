@@ -240,8 +240,6 @@ std::unique_ptr<host::ThreadPool> make_cold_pool(const host::ThreadPoolOptions& 
 
 namespace {
 
-constexpr int kLayers = 40;
-constexpr std::int32_t kLogitColumns = 129280;
 constexpr std::size_t kStepRows = 32;
 
 // DRAM allocated on the device: interleaved buffers spread evenly over the banks.
@@ -315,7 +313,10 @@ public:
         p_(device_params(config)),
         notices_(notices),
         breakdown_(perf::Breakdown::Options{
-            .timed = p_.breakdown, .sync_segments = p_.sync_segments, .layer_events = p_.layer_events}) {
+            .timed = p_.breakdown,
+            .sync_segments = p_.sync_segments,
+            .layer_events = p_.layer_events,
+            .layers = p_.model->constants().layers}) {
         p_.dense.breakdown = &breakdown_;
         p_.engram.breakdown = &breakdown_;
         p_.moe.breakdown = &breakdown_;
@@ -703,18 +704,18 @@ private:
             kv_policy_ = p_.model->kv_policy(config);
             // The pack's KV sizes against the Model's policy, until LAYER-RECIPE's recipe check: the device reads and
             // writes the pack's layers, the Prompt Cache sizes its payloads by the policy.
-            const dense::LayerTable table = dense::LayerTable::build(
-                dense::ModelArgs::parse(dir_->device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
-                p_.dense.context_length,
-                p_.dense.chunk_tokens,
-                p_.dense.sessions);
+            const dense::ModelArgs args =
+                dense::ModelArgs::parse(dir_->device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
+            logit_columns_ = args.vocab_size;  // the head's width is the Device Pack's
+            const dense::LayerTable table =
+                dense::LayerTable::build(args, p_.dense.context_length, p_.dense.chunk_tokens, p_.dense.sessions);
             check_kv_sizes(table);
             reach_ = p_.model->reach_rule(config, p_.dense.sessions, layer_skip_tail_);
         });
         const double kv_mib = static_cast<double>(stack_->memory().kv_all()) / static_cast<double>(1 << 20);
-        std::array<std::uint32_t, kLayers> slots{};
-        for (int l = 0; l < kLayers; ++l) {
-            slots[static_cast<std::size_t>(l)] = moe_->cache().slots(l).count;
+        std::vector<std::uint32_t> slots(static_cast<std::size_t>(p_.model->constants().layers));
+        for (std::size_t l = 0; l < slots.size(); ++l) {
+            slots[l] = moe_->cache().slots(static_cast<int>(l)).count;
         }
         if (const auto failure = slot_floor_failure(
                 p_.cache.budget_mib,
@@ -738,17 +739,17 @@ private:
         sample_counts_.resize(rows_ ? kStepRows : 1);
         last_row_.fill(-1);
         at_step("info", [&] {
-            if (codec_->vocab() != kLogitColumns) {
+            if (codec_->vocab() != logit_columns_) {
                 throw DeviceError(
                     "the tokenizer has " + std::to_string(codec_->vocab()) + " tokens, the model " +
-                    std::to_string(kLogitColumns) + " logit columns");
+                    std::to_string(logit_columns_) + " logit columns");
             }
             std::uint32_t total = 0;
             for (const std::uint32_t n : slots) {
                 total += n;
             }
             info_ = ModelInfo{
-                .vocab = kLogitColumns,
+                .vocab = logit_columns_,
                 .end_ids = p_.model->end_ids(*codec_),
                 .max_context = p_.dense.context_length,
                 .kv_mib = kv_mib,
@@ -1025,7 +1026,7 @@ private:
                 "window: a part of " + std::to_string(part.ids.size()) + " ids, more than " + std::to_string(limit));
         }
         const std::size_t want =
-            part.kind == PartKind::score ? part.ids.size() * static_cast<std::size_t>(kLogitColumns) : 0;
+            part.kind == PartKind::score ? part.ids.size() * static_cast<std::size_t>(logit_columns_) : 0;
         if (part.logits.size() != want) {
             throw std::invalid_argument(
                 "window: logits hold " + std::to_string(part.logits.size()) + " values, not " + std::to_string(want));
@@ -1088,6 +1089,7 @@ private:
     bool loads_started_ = false;
     std::atomic<bool> loads_reported_{false};  // set on CACHE's thread
     ModelInfo info_{};
+    std::int32_t logit_columns_ = 0;  // the Device Pack's ModelArgs::vocab_size, set at open (kv_io)
     std::int64_t layer_skip_tail_ = 0;
     // sessions > 1 (picked once at open): the per-row fields of a step, allocated at open (no allocation in a step).
     bool rows_ = false;

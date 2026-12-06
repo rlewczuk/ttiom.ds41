@@ -49,7 +49,7 @@ void set_breakdown(LayerStack&, perf::Breakdown*);  // Config::breakdown after o
 void set_replay(LayerStack&, bool);  // on (the default): steps at R = 32 replay; off: every step runs eagerly
 void warm_kv_io(LayerStack&);        // open's kv_io warm-up again: a row read and write-back, a retile of Session 0
 const TraceStats& trace_stats(const LayerStack&);                    // the captures of open
-const std::vector<ttnn::MeshTraceId>& trace_ids(const LayerStack&);  // theirs, in segment_order()
+const std::vector<ttnn::MeshTraceId>& trace_ids(const LayerStack&);  // theirs, in segment_order(layers)
 
 // open's first check: std::invalid_argument for a Config or model DENSE does not run (chunk_tokens: a multiple of 32
 // of at least 32, and of 256 when over 256; sessions in [1, kMaxSessions]; sweep_tokens 0 or a multiple of

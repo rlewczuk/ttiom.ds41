@@ -22,7 +22,7 @@ A Model is a set of adapters, each the implementation of one shared interface. T
 | Router score function | `dense::RouterStage` (per Model) over the shared `route_rows` | `sqrt(softplus(x·W))`, bias, ×1.5 | softmax, no bias, ×1 | § 6.3 |
 | Engram hashing and rows | `engram::HashPolicy`, `engram::RowFormat` | token map, 2–4-grams, 2 tables, 3-id history | raw ids, 2–3-grams, 1 table, EOS cut, 2-id history | § 6.12 |
 | Usage Profile | the existing file format | shipped from DeepSeek's Calibration Set | shipped from Qwen's Calibration Set | § 6.11 |
-| Perf layout | `perf::Breakdown` sized by `RecipeShape::moe.layers` | 40 layers, 81 segments | 40 layers, 81 segments | § 6.13 |
+| Perf layout | `perf::Breakdown` sized by the Model description's layer count (equal to `RecipeShape::moe.layers` by the recipe's check) | 40 layers, 81 segments | 40 layers, 81 segments | § 6.13 |
 | Eval and golden data | `ttiom-eval`'s Model data; `docs/REFDATA.md`'s layout | `data/teacher/set.ids.json`, `refdata/` | `data/teacher/qwen4.ids.json`, `refdata-qwen4/` | § 6.14 |
 | Memory ledger constants | `engine::LedgerModel` | today's measured constants | measured by Qwen's tuning Issue | § 6.2 |
 
@@ -110,7 +110,7 @@ Every key of `docs/engine.md` § Configuration keys (by key or key group), every
 | `placement.policy`, `placement.strata.*`, `placement.tiered.*` (Placement Policy, Promotion, Eviction, Commit, Swap Tick) | shared | works | works; Qwen's defaults tuned in `QWEN-RUNS/PLACEMENT` | `docs/EXPERT-PLACEMENT.md` |
 | `placement.profile.*`, `placement.trace` (Usage Profile, routing trace) | shared format, per-Model shipped data | works | later: `QWEN-RUNS/USAGE-PROFILE` ships Qwen's | `docs/formats.md` |
 | `log.level` | shared | works | works | — |
-| `perf.breakdown`, `perf.sync_segments`, `perf.layer_events` | shared, layout from the recipe (§ 6.13) | works | works once `SEAMS/LAYER-RECIPE` sizes the arrays from the recipe | `docs/PERF.md` |
+| `perf.breakdown`, `perf.sync_segments`, `perf.layer_events` | shared, layout from the Model description's layer count (§ 6.13) | works | works | `docs/PERF.md` |
 | `prompt_cache.*` (13 keys: `device.sessions`, `host.mib`, `ttl`, `orphan_ttl`, `min_tokens`, `log.break_tokens`, `log.dir`, `salt`, `reproducible`, `ssd.dirs`, `ssd.fsync`, `ssd.write_mib_s`, `ssd.persist`) (Prompt Cache, Cache Entry, Tier, Cache Group) | shared store and engine side, layout per Model (§ 6.6) | works | later: `QWEN-STACK/KV-POLICY` | `docs/PROMPT-CACHE.md` |
 | Cache Block | shared name, contents per Model | KV source rows, 1,638,400 B / 512 positions | QSA K/V and pooled index keys, 5,744,640 B / 512 positions (§ 6.6) | `docs/PROMPT-CACHE.md` |
 | Restore Point | shared rules, contents per Model | ring + odd-R compressor state | Recurrent State, conv states, Engram conv history, index-key tails (§ 6.6) | `docs/PROMPT-CACHE.md` |
@@ -220,7 +220,7 @@ Settled:
 
 1. **One `DeviceBackend` over per-Model parts, not a Backend per Model.** By the deletion test: of `device_backend.cpp`'s 1,078 lines, the startup order, the reader and Host Form, the Usage Profile, `MoeStep`, the ledger, the Prompt Cache's KV I/O plumbing, counters and perf are the same for both Models; deleting a per-Model Backend would make that complexity reappear in both. What differs is a handful of factory calls, which `engine::Model` answers. Startup becomes: config (with the Model) → `ModelDir::open(dir, model.files())` → `model.open_codec` → `model.open_recipe` (parses the hyperparameters) → Host Form → reader → Usage Profile → memory ledger (`model.ledger()`, the recipe's `MoeShape`) → device → `LayerStack::open(device, dir, config, recipe, moe, engram)` → traces → `ready`.
 2. **`ModelInfo` without DeepSeek fields.** No `bos` (nothing read it; Qwen has none; a test that needs DeepSeek's BOS takes `codec().special("<｜begin▁of▁sentence｜>")`); `end_ids` (§ 6.7) in place of `eos`, from `Model::end_ids` on the backend's own codec; `model` (the served name, added by `SEAMS/MODEL-IDENTITY`) and `restore_ids` (`ModelConstants::restore_ids`, 0 without Engram) are added. `layer_skip_tail` stays: it is a capability ("the backend may skip later layers of a chunk ending T before its target", 0 = never), read by the shared scheduler's `full_from` rule and set by `FakeBackend` too; DeepSeek's recipe sets it from `prefill.layer_skip`, Qwen's is always 0. Rejected: moving the rule into DeepSeek's code, a per-Model scheduler hook for one integer.
-3. **Constants from the Model.** `kLayers` and `kLogitColumns` (`device_backend.cpp`) become `RecipeShape::moe.layers` and `vocab` (§ 6.3); `perf::kLayers` a runtime layer count (§ 6.13); `dense/trace.hpp`'s `kSegments = 2·40 + 1` becomes 2 · layers + 1 from the recipe; `LayerStack::open`'s refusal of anything but 40 layers of 5,120 and its `kMaxContext` 131,072 become the recipe's checks of its parsed hyperparameters, and `context_length`'s check against `ModelLimits::max_context`, its one owner. The fixed values (layers, experts, k, the restore ids) are owned by the Model's description (`ModelConstants`, § 6.1), so the readers that open no pack (`Config::finish`, `FakeBackend`, `kv_policy(config)`) have them; each recipe checks its parsed `ModelArgs` and its Engram `HashPolicy::history()` against them at open, a mismatch being an open error naming the value. Limits are in `ModelLimits`; the MoE dims beyond the fixed values in `MoeShape` (which `RecipeShape` holds).
+3. **Constants from the Model.** `device_backend.cpp`'s former `kLayers` and `kLogitColumns` are the description's layers and the Device Pack's parsed `ModelArgs::vocab_size` (`SEAMS/LAYER-RECIPE` switches the width to `RecipeShape::vocab`, § 6.3); `perf::Breakdown` takes a runtime layer count (§ 6.13); `dense/trace.hpp`'s segment count is 2 · layers + 1 from the Runtime's parsed hyperparameters; `LayerStack::open`'s refusal of anything but 40 layers of 5,120 and its `kMaxContext` 131,072 become the recipe's checks of its parsed hyperparameters, and `context_length`'s check against `ModelLimits::max_context`, its one owner. The fixed values (layers, experts, k, the restore ids) are owned by the Model's description (`ModelConstants`, § 6.1), so the readers that open no pack (`Config::finish`, `FakeBackend`, `kv_policy(config)`) have them; each recipe checks its parsed `ModelArgs` and its Engram `HashPolicy::history()` against them at open, a mismatch being an open error naming the value. Limits are in `ModelLimits`; the MoE dims beyond the fixed values in `MoeShape` (which `RecipeShape` holds).
 4. **Memory ledger constants per Model.** `memory_ledger.cpp`'s measured constants (`kEngramAllowance`, `kFixedBuffers`, `kPrefillPerRow`, `kSweepPerRow`, `kSessionTokenBytes`) become `LedgerModel` fields from `Model::ledger()`; DeepSeek's keep today's values, Qwen's are measured by `QWEN-RUNS/PLACEMENT` (until then, estimates from `docs/architecture.md` § 11.2). The ledger's arithmetic stays shared.
 5. **`kv_identity`** hashes the files `Model::kv_files(host_form)` names: DeepSeek's device pack, coded pack, engram and (IQ2_XS) host pack, as today; Qwen's device pack, the run's Coded Pack and engram.
 
@@ -656,15 +656,13 @@ Docs later: `docs/architecture.md` § 3.5 (DeepSeek's) and § 11 (Qwen's), `docs
 ### 6.13 Perf breakdown
 
 - **Shared:** `perf::Breakdown`, its components and counts (`docs/PERF.md` § Breakdown), the segment skeleton (A_L, B_L, H), the `perf_layers` and `perf_events` diags.
-- **Per-Model:** the layer count, from `RecipeShape::moe.layers`.
+- **Per-Model:** the layer count, from the Model description (equal to `RecipeShape::moe.layers` by the recipe's check).
 - **Directories:** `include/ttiom/perf/`, `src/dense/trace.*` (shared).
 
 Settled:
 
-1. `perf::kLayers` and the `std::array<…, kLayers>` per-layer timings become vectors sized at construction from the recipe's layer count; `dense/trace.hpp`'s `kLayers` and `kSegments` become the Runtime's 2 · layers + 1. Segment names stay A_L, B_L, H, the shared skeleton of § 6.3; what a segment holds is the recipe's (Qwen's GDN and QSA time sits in `device_a_ms` as DeepSeek's attention does). `FakeBackend` sizes its arrays from the fake Model.
+1. The per-layer timings are vectors sized at construction from the description's layers (`perf::Breakdown::Options::layers`); the Traced Segments are the Runtime's 2 · layers + 1 (`dense::segment_order(layers)`), from its parsed hyperparameters. Segment names stay A_L, B_L, H, the shared skeleton of § 6.3; what a segment holds is the recipe's (Qwen's GDN and QSA time sits in `device_a_ms` as DeepSeek's attention does). `FakeBackend` sizes its arrays from the fake Model.
 2. A decode step of either 40-layer Model makes 81 replays and 41 readbacks; the write counts differ per recipe (Qwen has one Engram layer).
-
-Docs later: `docs/PERF.md` § Breakdown (counts per Model, `perf_layers` length).
 
 ### 6.14 Eval and golden data
 

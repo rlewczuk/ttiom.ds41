@@ -55,7 +55,7 @@ namespace ds = ttiom::models::deepseek::engram;
 namespace {
 
 // DeepSeek's sizes: its policy is the one under these cases.
-constexpr int kTables = ds::kLayers;
+constexpr int kTables = ds::kEngramLayers;
 constexpr int kColumns = ds::kColumns;
 constexpr int kRowValues = ds::kRowValues;
 constexpr int kTokenValues = kColumns * kRowValues;  // 6144 per token and layer

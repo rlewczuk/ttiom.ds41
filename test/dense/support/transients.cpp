@@ -25,6 +25,8 @@ namespace ttiom::test::dense {
 
 namespace {
 
+constexpr int kStackLayers = 40;  // the LayerStack's backbone layers (DeepSeek's)
+
 using tt::tt_metal::BufferType;
 
 const char* type_name(BufferType t) { return t == BufferType::DRAM ? "DRAM" : "L1"; }
@@ -122,7 +124,7 @@ void expect_no_buffer_in_transients(
     ttnn::MeshDevice& device, const AllocationLog& log, std::span<const tt::tt_metal::distributed::MeshTraceId> ids) {
     namespace tracker = tt::tt_metal::distributed::trace_allocation_tracker;
     const auto offenders = buffers_in_transients(log.records());
-    const auto order = ttiom::dense::segment_order();
+    const auto order = ttiom::dense::segment_order(kStackLayers);
     std::map<std::uint32_t, std::unordered_map<std::size_t, std::string>> contexts;  // by trace, under tracking
     for (const Offender& o : offenders) {
         const auto at = std::find_if(ids.begin(), ids.end(), [&](const auto& id) { return *id == o.trace; });

@@ -63,6 +63,9 @@ extern char** environ;  // NOLINT(readability-redundant-declaration): posix_spaw
 
 namespace {
 
+constexpr int kLayers = 40;                   // DeepSeek's backbone layers
+constexpr int kSegments = (2 * kLayers) + 1;  // A_L and B_L per layer, then H
+
 namespace dense = ttiom::test::dense;
 using ttiom::dense::SegmentId;
 using json = nlohmann::json;
@@ -170,7 +173,7 @@ std::vector<std::string> parse_options(const std::vector<std::string>& args) {
 }
 
 // --segments: "all"; "layers=0,2,20" (A_L and B_L of those layers, then H); or a list of A_<L>, B_<L>, H, A_*, B_*.
-// In segment_order(), each once.
+// In segment_order(kLayers), each once.
 std::vector<SegmentId> parse_segments(std::string_view text) {
     const auto layer_of = [&](std::string_view s) {
         int L = -1;
@@ -183,10 +186,9 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
         } catch (const std::exception&) {
             L = -1;
         }
-        if (L < 0 || L >= ttiom::dense::kLayers) {
+        if (L < 0 || L >= kLayers) {
             throw std::invalid_argument(
-                "--segments: '" + std::string(s) + "' is not a layer in 0.." +
-                std::to_string(ttiom::dense::kLayers - 1));
+                "--segments: '" + std::string(s) + "' is not a layer in 0.." + std::to_string(kLayers - 1));
         }
         return L;
     };
@@ -201,10 +203,10 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
             s.remove_prefix(comma + 1);
         }
     };
-    std::set<std::pair<int, int>> chosen;  // (layer, kind): segment_order()'s order
+    std::set<std::pair<int, int>> chosen;  // (layer, kind): segment_order(kLayers)'s order
     const auto add = [&](SegmentId id) { chosen.emplace(id.layer, static_cast<int>(id.kind)); };
     if (text == "all") {
-        for (const SegmentId id : ttiom::dense::segment_order()) {
+        for (const SegmentId id : ttiom::dense::segment_order(kLayers)) {
             add(id);
         }
     } else if (text.starts_with("layers=")) {
@@ -213,15 +215,15 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
             add({.kind = SegmentId::Kind::A, .layer = L});
             add({.kind = SegmentId::Kind::B, .layer = L});
         }
-        add({.kind = SegmentId::Kind::H, .layer = ttiom::dense::kLayers});
+        add({.kind = SegmentId::Kind::H, .layer = kLayers});
     } else {
         for (const std::string_view s : split(text)) {
             if (s == "H") {
-                add({.kind = SegmentId::Kind::H, .layer = ttiom::dense::kLayers});
+                add({.kind = SegmentId::Kind::H, .layer = kLayers});
             } else if (s.size() > 2 && (s[0] == 'A' || s[0] == 'B') && s[1] == '_') {
                 const auto kind = s[0] == 'A' ? SegmentId::Kind::A : SegmentId::Kind::B;
                 if (s.substr(2) == "*") {
-                    for (int L = 0; L < ttiom::dense::kLayers; ++L) {
+                    for (int L = 0; L < kLayers; ++L) {
                         add({.kind = kind, .layer = L});
                     }
                 } else {
@@ -519,13 +521,13 @@ TEST_CASE("segment_profile") {
     auto& queue = device.mesh_command_queue(0);
     const double open_ms = ms_since(open_start);
     const auto& ids = ttiom::dense::testing::trace_ids(stack);
-    if (ids.size() != std::size_t{ttiom::dense::kSegments}) {
+    if (ids.size() != std::size_t{kSegments}) {
         throw std::runtime_error("the stack holds " + std::to_string(ids.size()) + " traces, not 81");
     }
     const ttiom::dense::LayerTable& table = ttiom::dense::testing::layer_table(stack);
 
     json segments = json::array();
-    const auto order = ttiom::dense::segment_order();
+    const auto order = ttiom::dense::segment_order(kLayers);
     for (std::size_t i = 0; i < order.size(); ++i) {
         const SegmentId id = order[i];
         const bool is_selected = std::any_of(

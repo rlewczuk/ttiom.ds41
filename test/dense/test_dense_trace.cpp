@@ -355,7 +355,7 @@ TEST_CASE("Capture: open captures 81 segments, each > 0 bytes, within the trace 
     const ttiom::dense::TraceStats& stats = testing::trace_stats(*s.stack);
     stats.print(std::clog);
     REQUIRE(stats.bytes.size() == 81);
-    const auto order = ttiom::dense::segment_order();
+    const auto order = ttiom::dense::segment_order(kLayers);
     for (std::size_t i = 0; i < order.size(); ++i) {
         CAPTURE(ttiom::dense::name(stats.bytes[i].first));
         CHECK(ttiom::dense::name(stats.bytes[i].first) == ttiom::dense::name(order[i]));
@@ -377,7 +377,7 @@ TEST_CASE("Hooks during open: every segment's device phases eagerly, then every 
     Shared& s = shared();
     std::vector<std::string> expected{"engram.prepare -1 R 0", "moe.prepare -1 R 0"};
     for (const auto [R, capture] : {std::pair{kChunk, false}, {kDecodeRows, false}, {kDecodeRows, true}}) {
-        for (const SegmentId id : ttiom::dense::segment_order()) {
+        for (const SegmentId id : ttiom::dense::segment_order(kLayers)) {
             for (const auto& [phase, layer] : device_phases(id)) {
                 expected.push_back(
                     describe({.phase = phase, .layer = layer, .R = R, .step = -1, .capturing = capture}));
@@ -424,7 +424,7 @@ TEST_CASE("Replay = eager over prefill, a prefill chunk, decode and a Score Wind
         device_calls[c.step].push_back(describe(c));
     }
     std::vector<std::string> per_step;  // one step's device calls, in call order
-    for (const SegmentId id : ttiom::dense::segment_order()) {
+    for (const SegmentId id : ttiom::dense::segment_order(kLayers)) {
         for (const auto& [phase, layer] : device_phases(id)) {
             per_step.push_back(phase + " " + std::to_string(layer) + " R ");
         }
@@ -507,7 +507,7 @@ TEST_CASE("The tracker lists no buffer allocated during open as unsafe for a cap
         after_open[r.uid] = r.after_open;
     }
     const auto& ids = testing::trace_ids(*s.stack);
-    const auto order = ttiom::dense::segment_order();
+    const auto order = ttiom::dense::segment_order(kLayers);
     for (std::size_t i = 0; i < ids.size(); ++i) {
         const auto unsafe =
             tt::tt_metal::distributed::trace_allocation_tracker::get_unsafe_tracked_ids(&device(), ids[i]);
@@ -566,7 +566,7 @@ TEST_CASE("A set EagerMode runs a 32-row step eagerly with replay on: its probes
         }
     }
     std::vector<std::string> expected_calls;
-    for (const SegmentId id : ttiom::dense::segment_order()) {
+    for (const SegmentId id : ttiom::dense::segment_order(kLayers)) {
         for (const auto& [phase, layer] : device_phases(id)) {
             expected_calls.push_back(phase + " " + std::to_string(layer) + " R " + std::to_string(kDecodeRows));
         }
@@ -590,7 +590,7 @@ TEST_CASE("A tiled reshape at a new shape after open lies in a capture's transie
         tt::tt_metal::distributed::Finish(device().mesh_command_queue(0));
     }  // x and y freed: what stays is the program's, its page-mapping tensor (bottom-up DRAM)
     const auto& ids = testing::trace_ids(*s.stack);
-    const auto order = ttiom::dense::segment_order();
+    const auto order = ttiom::dense::segment_order(kLayers);
     int found = 0;  // (buffer, capture) pairs
     for (const auto& o : ttiom::test::dense::buffers_in_transients(s.allocations->records())) {
         if (o.buffer.uid <= newest || o.buffer.type != tt::tt_metal::BufferType::DRAM) {

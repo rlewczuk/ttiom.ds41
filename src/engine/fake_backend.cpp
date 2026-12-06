@@ -140,7 +140,8 @@ FakeBackend::FakeBackend(const Config& config, Notices& notices) :
     breakdown_(perf::Breakdown::Options{
         .timed = config.get_bool("perf.breakdown"),
         .sync_segments = config.get_bool("perf.sync_segments"),
-        .layer_events = config.get_bool("perf.layer_events")}),
+        .layer_events = config.get_bool("perf.layer_events"),
+        .layers = config.model().constants().layers}),
     picks_(static_cast<std::size_t>(sessions_)) {
     for (Sequence& s : seqs_) {
         s.last_row.resize(static_cast<std::size_t>(layout_.vocab));
@@ -332,19 +333,21 @@ std::uint64_t FakeBackend::begin_step() {
             std::this_thread::sleep_for(std::chrono::milliseconds(step_ms_));
         }
         if (breakdown_.sync_segments()) {
-            const double each =
-                std::chrono::duration<double, std::milli>(breakdown_.now() - t0).count() / (2 * perf::kLayers + 1);
             perf::SegmentTimes& seg = breakdown_.segments();
-            seg.a_ms.fill(each);
-            seg.b_ms.fill(each);
+            const auto layers = static_cast<double>(seg.a_ms.size());
+            const double each =
+                std::chrono::duration<double, std::milli>(breakdown_.now() - t0).count() / ((2 * layers) + 1);
+            std::ranges::fill(seg.a_ms, each);
+            std::ranges::fill(seg.b_ms, each);
             seg.h_ms = each;
         }
     }
     if (breakdown_.layer_events()) {
         // Event e of layer L at e + L / 100 ms: increasing in the order of perf::Event, one value per layer.
-        for (std::size_t l = 0; l < perf::kLayers; ++l) {
+        auto& events = breakdown_.segments().events;
+        for (std::size_t l = 0; l < events.size(); ++l) {
             for (std::size_t e = 0; e < perf::kEvents; ++e) {
-                breakdown_.segments().events[l][e] = static_cast<float>(e) + (static_cast<float>(l) / 100.0F);
+                events[l][e] = static_cast<float>(e) + (static_cast<float>(l) / 100.0F);
             }
         }
     }

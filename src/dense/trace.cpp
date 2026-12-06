@@ -24,7 +24,7 @@ std::size_t index(SegmentId id) {
     switch (id.kind) {
         case SegmentId::Kind::A: return std::size_t{2} * static_cast<std::size_t>(id.layer);
         case SegmentId::Kind::B: return (std::size_t{2} * static_cast<std::size_t>(id.layer)) + 1;
-        case SegmentId::Kind::H: return std::size_t{2} * kLayers;
+        case SegmentId::Kind::H: return std::size_t{2} * static_cast<std::size_t>(id.layer);  // layer: the count
     }
     return 0;
 }
@@ -40,13 +40,13 @@ std::string name(SegmentId id) {
     return {};
 }
 
-std::array<SegmentId, kSegments> segment_order() {
-    std::array<SegmentId, kSegments> order{};
-    for (int L = 0; L < kLayers; ++L) {
+std::vector<SegmentId> segment_order(int layers) {
+    std::vector<SegmentId> order(static_cast<std::size_t>((2 * layers) + 1));
+    for (int L = 0; L < layers; ++L) {
         order[index({.kind = SegmentId::Kind::A, .layer = L})] = {.kind = SegmentId::Kind::A, .layer = L};
         order[index({.kind = SegmentId::Kind::B, .layer = L})] = {.kind = SegmentId::Kind::B, .layer = L};
     }
-    order[index({.kind = SegmentId::Kind::H, .layer = kLayers})] = {.kind = SegmentId::Kind::H, .layer = kLayers};
+    order[index({.kind = SegmentId::Kind::H, .layer = layers})] = {.kind = SegmentId::Kind::H, .layer = layers};
     return order;
 }
 
@@ -105,13 +105,14 @@ void Traces::capture(const std::function<void(SegmentId)>& run) {
     namespace trace = ttnn::operations::trace;
     release_all();
     stats_ = TraceStats{.bytes = {}, .total_bytes = 0, .region_bytes = trace_region_bytes(device_)};
-    ids_.reserve(kSegments);
+    const std::vector<SegmentId> order = segment_order(layers_);
+    ids_.reserve(order.size());
     // Every segment's programs are compiled before the first capture: a program first made after a capture
     // would be allocated after it, and a bottom-up buffer it owns would lie in that capture's transients.
-    for (const SegmentId id : segment_order()) {
+    for (const SegmentId id : order) {
         run(id);
     }
-    for (const SegmentId id : segment_order()) {
+    for (const SegmentId id : order) {
         const std::size_t before = device_.get_trace_buffers_size();
         const ttnn::MeshTraceId trace_id = trace::begin_trace_capture(&device_, kCq0);
         try {

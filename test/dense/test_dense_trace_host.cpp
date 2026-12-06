@@ -26,6 +26,7 @@ using ttiom::dense::TraceStats;
 
 namespace {
 
+constexpr int kLayers = 40;  // DeepSeek's
 constexpr int kVocab = 129'280;
 const Config kConfig{.context_length = 4'096, .chunk_tokens = 2'048};
 
@@ -45,12 +46,26 @@ TEST_CASE("segment_order lists A_0, B_0, …, A_39, B_39, H with those names") {
     }
     expected.emplace_back("H");
     std::vector<std::string> names;
-    for (const SegmentId id : segment_order()) {
+    for (const SegmentId id : segment_order(kLayers)) {
         names.push_back(ttiom::dense::name(id));
     }
     CHECK(names == expected);
-    CHECK(segment_order().back().kind == SegmentId::Kind::H);
-    CHECK(segment_order()[2 * 7 + 1].layer == 7);
+    CHECK(segment_order(kLayers).back().kind == SegmentId::Kind::H);
+    CHECK(segment_order(kLayers)[2 * 7 + 1].layer == 7);
+}
+
+TEST_CASE("segment_order(3) lists A_0, B_0, A_1, B_1, A_2, B_2, H; H's layer is the layer count") {
+    const std::vector<SegmentId> order = segment_order(3);
+    std::vector<std::string> names;
+    for (const SegmentId id : order) {
+        names.push_back(ttiom::dense::name(id));
+    }
+    CHECK(names == std::vector<std::string>{"A_0", "B_0", "A_1", "B_1", "A_2", "B_2", "H"});
+    REQUIRE(order.size() == 7);
+    CHECK(order.back().kind == SegmentId::Kind::H);
+    CHECK(order.back().layer == 3);
+    CHECK(order[4].kind == SegmentId::Kind::A);
+    CHECK(order[4].layer == 2);
 }
 
 TEST_CASE("replays: exactly at R = 32 with replay on and no eager mode set") {
@@ -72,7 +87,7 @@ TEST_CASE("replays: exactly at R = 32 with replay on and no eager mode set") {
 TEST_CASE("TraceStats: total_bytes is the sum; print has one line per segment, the total and the region") {
     TraceStats stats{.bytes = {}, .total_bytes = 0, .region_bytes = std::size_t{128} << 20};
     std::size_t sum = 0;
-    for (const SegmentId id : segment_order()) {
+    for (const SegmentId id : segment_order(kLayers)) {
         const std::size_t bytes = 4'096 * (static_cast<std::size_t>(id.layer) + 1) + (id.kind == SegmentId::Kind::B);
         stats.add(id, bytes);
         sum += bytes;

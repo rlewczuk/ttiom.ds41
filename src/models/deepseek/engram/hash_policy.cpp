@@ -54,7 +54,7 @@ void check(const HashTables& h, const std::filesystem::path& path) {
 
 HashTables HashTables::from(const EngramFile& file) {
     HashTables h;
-    for (int t = 0; t < kLayers; ++t) {
+    for (int t = 0; t < kEngramLayers; ++t) {
         auto& table = h.tables[t];
         table.layer = file.layers()[t];
         table.rows = file.rows(table.layer);
@@ -72,8 +72,10 @@ HashTables HashTables::from(const gguf::Reader& reader) {
     const auto& path = reader.path();
     const auto layer_ids = reader.get_array<std::int32_t>("deepseek41.engram.layer_ids");
     const auto num_embeddings = reader.get_array<std::int32_t>("deepseek41.engram.num_embeddings");
-    if (layer_ids.size() != kLayers || num_embeddings.size() != kLayers) {
-        fail(path, "deepseek41.engram.layer_ids and num_embeddings must hold " + std::to_string(kLayers) + " values");
+    if (layer_ids.size() != kEngramLayers || num_embeddings.size() != kEngramLayers) {
+        fail(
+            path,
+            "deepseek41.engram.layer_ids and num_embeddings must hold " + std::to_string(kEngramLayers) + " values");
     }
     const io::DirectReader io(path, false);
     // The tensor `name` of `type` and ne, read whole.
@@ -93,13 +95,15 @@ HashTables HashTables::from(const gguf::Reader& reader) {
     const std::uint64_t vocab = map_info != nullptr && map_info->ne.size() == 1 ? map_info->ne[0] : 0;
     const auto token_map = tensor.operator()<std::int32_t>("engram_token_map.weight", gguf::Type::I32, {vocab});
     // (2, N) in numpy order: layer index major.
-    const auto primes = tensor.operator()<std::int64_t>("engram_primes.weight", gguf::Type::I64, {kColumns, kLayers});
-    const auto offsets = tensor.operator()<std::int64_t>("engram_offsets.weight", gguf::Type::I64, {kColumns, kLayers});
+    const auto primes =
+        tensor.operator()<std::int64_t>("engram_primes.weight", gguf::Type::I64, {kColumns, kEngramLayers});
+    const auto offsets =
+        tensor.operator()<std::int64_t>("engram_offsets.weight", gguf::Type::I64, {kColumns, kEngramLayers});
     const auto multipliers =
-        tensor.operator()<std::int64_t>("engram_multipliers.weight", gguf::Type::I64, {kMultipliers, kLayers});
+        tensor.operator()<std::int64_t>("engram_multipliers.weight", gguf::Type::I64, {kMultipliers, kEngramLayers});
 
     HashTables h;
-    for (int t = 0; t < kLayers; ++t) {
+    for (int t = 0; t < kEngramLayers; ++t) {
         auto& table = h.tables[t];
         table.layer = layer_ids[t];
         if (num_embeddings[t] < 1) {

@@ -42,6 +42,8 @@ using ttiom::dense::Step;
 
 namespace {
 
+constexpr int kSegments = (2 * 40) + 1;  // A_L and B_L of DeepSeek's 40 layers, then H
+
 [[maybe_unused]] const bool configured = [] {
     configure_stack();
     return true;
@@ -117,7 +119,7 @@ TEST_SUITE("stack") {
         c->stack.run(golden_step(c->s2, ttiom::dense::Mode::Decode, 0, 1));
         tt::tt_metal::distributed::Finish(queue);
         const auto& ids = testing::trace_ids(c->stack);
-        REQUIRE(ids.size() == std::size_t{ttiom::dense::kSegments});
+        REQUIRE(ids.size() == std::size_t{kSegments});
         std::vector<double> a, bseg;
         double h = 0;
         for (std::size_t i = 0; i < ids.size(); ++i) {
