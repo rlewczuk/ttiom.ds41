@@ -30,6 +30,8 @@
 
 #include "../prompt_cache/ssd_support.hpp"
 #include "engine/prompt_cache.hpp"
+#include "ttiom/engine/kv_policy.hpp"
+#include "ttiom/engine/model.hpp"
 #include "support/engine_harness.hpp"
 
 using nlohmann::json;
@@ -592,8 +594,9 @@ TEST_SUITE("cache_ssd") {
             s.commit(std::move(t));
         };
         const Ids chain = prompt_of(512);
+        const auto policy = ttiom::engine::model_by_id("deepseek").fake_kv_policy();
         {
-            PromptCache first(options(), {});
+            PromptCache first(options(), *policy);
             first.open_ssd(ssd, std::make_unique<pc::PreadReader>());
             REQUIRE(first.ssd_open());
             commit(*first.store(), chain);
@@ -602,7 +605,7 @@ TEST_SUITE("cache_ssd") {
         }
         pc::test::DeferReader reads;
         reads.defer_cancel = true;
-        PromptCache second(options(), {});
+        PromptCache second(options(), *policy);
         second.open_ssd(ssd, std::make_unique<ForwardReader>(reads));
         REQUIRE(second.ssd_open());
         std::shared_ptr<Prefetch> p = second.prefetch(cat(chain, more));  // a prompt past the stored point

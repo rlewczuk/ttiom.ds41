@@ -32,6 +32,10 @@ public:
     std::vector<std::int32_t> end_ids(const engine::Codec& codec) const override;
     const engine::FakeCodec& fake_codec() const override { return fake_; }
     std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir) const override;
+    std::unique_ptr<engine::KvPolicy> kv_policy(const engine::Config& config) const override;
+    std::unique_ptr<engine::KvReachRule> reach_rule(
+        const engine::Config& config, std::int32_t sets, std::int64_t layer_skip_tail) const override;
+    std::unique_ptr<engine::FakeKvPolicy> fake_kv_policy() const override;
     const KvSources& kv_sources() const { return kv_sources_; }  // for its kv_policy and its recipe's check
 
 private:

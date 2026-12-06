@@ -34,16 +34,17 @@
 #include <vector>
 
 #include "dense/cpu_mask.hpp"
+#include "models/deepseek/kv_policy.hpp"
 #include "ttiom/dense/device.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engine/watchdog.hpp"
 
 using ttiom::engine::Backend;
-using ttiom::engine::KvLayout;
 using ttiom::engine::Part;
 using ttiom::engine::PartKind;
 using ttiom::engine::SampleRow;
+using ttiom::models::deepseek::KvLayout;
 using Clock = std::chrono::steady_clock;
 using Ids = std::vector<std::int32_t>;
 using Bytes = std::vector<std::byte>;
@@ -229,8 +230,10 @@ void round_trip(int sessions, std::int32_t to, std::int64_t R) {
         std::abort();
     });
     ttiom::engine::TimedBackend timed(*backend, watchdog);
-    const KvLayout layout = timed.kv_layout();
-    check_layout(layout);
+    const ttiom::engine::KvPolicy& layout = *timed.kv_policy();
+    const auto* format1 = dynamic_cast<const ttiom::models::deepseek::Format1Policy*>(&layout);
+    REQUIRE(format1 != nullptr);
+    check_layout(format1->layout());
     Driver d(timed, prompt);
 
     const auto t_r = Clock::now();
@@ -238,7 +241,7 @@ void round_trip(int sessions, std::int32_t to, std::int64_t R) {
     d.call(0, 0, kChunk);
     d.call(0, kChunk, R);
     CHECK(timed.point_reach(0) == backend->point_reach(0));
-    Bytes rows(ttiom::engine::rows_bytes(layout, 0, R)), point(ttiom::engine::point_bytes(layout, R));
+    Bytes rows(layout.rows_bytes(0, R)), point(layout.point_bytes(R));
     const auto t_read = Clock::now();
     timed.read_rows(0, 0, R, rows);
     timed.read_point(0, R, point);
@@ -251,13 +254,13 @@ void round_trip(int sessions, std::int32_t to, std::int64_t R) {
     // Preconditions on the target before its restore (the continuation below shows they did no device work).
     CHECK(timed.point_reach(to) == backend->point_reach(to));
     CHECK(timed.point_reach(to) > 2);
-    Bytes small(ttiom::engine::point_bytes(layout, 2)), odd(ttiom::engine::point_bytes(layout, 2'999));
+    Bytes small(layout.point_bytes(2)), odd(layout.point_bytes(2'999));
     CHECK_THROWS_AS(timed.read_point(to, 2, small), std::invalid_argument);    // below point_reach
     CHECK_THROWS_AS(timed.read_point(to, 2'999, odd), std::invalid_argument);  // odd, not position 3,000
     const auto t_write = Clock::now();
     timed.write_rows(to, 0, R, rows);
     CHECK_THROWS_AS(d.call(to, 3'000, 3'001), std::logic_error);  // written, not restored
-    Bytes two(ttiom::engine::rows_bytes(layout, 0, 2));
+    Bytes two(layout.rows_bytes(0, 2));
     CHECK_THROWS_AS(timed.read_rows(to, 0, 2, two), std::logic_error);
     timed.restore(to, R, tail, point);
     std::cout << "kv_roundtrip: write_rows + restore into Session " << to << " at R " << R << ": "

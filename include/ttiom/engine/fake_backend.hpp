@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <span>
 #include <thread>
 #include <vector>
@@ -69,7 +70,6 @@ struct FakeRecord {
     std::uint64_t kv_reads = 0;            // read_rows and read_point calls
 };
 
-class KvReach;  // src/engine/kv_reach.hpp
 class Model;
 
 // The ids of the fake's logit rows: the Model's fake description (Model::fake_codec) on its ByteCodec.
@@ -89,12 +89,14 @@ FakeLogitLayout fake_logit_layout(const Model&);
 // with fake.kv_logits also on its whole prefix (the row's digest). Its breakdown (perf.*): the fake.step_ms sleep is
 // device_a_ms, the row computation dispatch_ms, sample() sampling_ms; per step 1 write, per sample 1 readback, no
 // replays. Under perf.sync_segments each step's record splits the sleep evenly over its 81 segments. Its KV I/O
-// (006-CACHE/KV-IO spec § FakeBackend) has the device's sources and ring, every row and state 16 B [d, splitmix64(d ⊕
-// tag)] generated from the Session's digests; write_rows checks each row's form and restore their agreement
-// (std::logic_error "FakeBackend::write_rows: …" / "FakeBackend::restore: …"); a KvReach with S = 128 + max(32,
-// chunk_tokens) and no lag limits read_point and an in-place restore as the device's ring would. Its Prompt Cache host
-// Tier is prompt_cache.host.mib, "auto" the fallback of 4 GiB (source host_cache), 0 when prompt_cache_wanted is false;
-// kv_identity "fake\nfake.salt=<n>". While prompt_cache_wanted, it prepares prompt_cache.ssd.dirs at construction
+// (006-CACHE/KV-IO spec § FakeBackend, docs/MODELS.md § 6.6) follows the fake Model's FakeKvPolicy
+// (Model::fake_kv_policy): every payload a run of 16-B FakeCells [d, splitmix64(d ⊕ tag)], d the Session's digest at
+// the cell's position; write_rows checks each row's form and restore their agreement (std::logic_error
+// "FakeBackend::write_rows: …" / "FakeBackend::restore: …"); the Model's reach rule (Model::reach_rule, no layer skip)
+// limits read_point and an in-place restore as the device's ring would, and restore's tail holds restore_ids ids. Its
+// Prompt Cache host Tier is prompt_cache.host.mib, "auto" the fallback of 4 GiB (source host_cache), 0 when
+// prompt_cache_wanted is false; kv_identity "fake\nfake.model=<id>\nfake.salt=<n>", so the fake Models never share a
+// namespace. While prompt_cache_wanted, it prepares prompt_cache.ssd.dirs at construction
 // (prepare_cache_dirs) for info().prompt_cache_ssd_dirs; it has no reader.
 class FakeBackend final : public Backend {
 public:
@@ -121,7 +123,7 @@ public:
     bool save_profile() override;
     perf::Totals breakdown() const override { return breakdown_.totals(); }
     std::vector<perf::SegmentTimes> take_segments() override { return breakdown_.take_segments(); }
-    KvLayout kv_layout() const override;
+    const KvPolicy* kv_policy() const override;
     std::int64_t point_reach(std::int32_t session) const override;
     void read_rows(std::int32_t session, std::int64_t first, std::int64_t end, std::span<std::byte> out) override;
     void write_rows(std::int32_t session, std::int64_t first, std::int64_t end, std::span<const std::byte> in) override;
@@ -165,9 +167,9 @@ private:
         // d_q of positions [0, position): d_q = splitmix64(d_{q−1} + x_q · 0x9E3779B97F4A7C15 + q), d_{−1} =
         // splitmix64(salt); the KV rows, ring and state are generated from them (006-CACHE/KV-IO spec § FakeBackend).
         std::vector<std::uint64_t> digests;
-        // Rows written since the last restore or reset, per source and kind (kv, key): a row's digest by row index.
+        // Rows written since the last restore or reset: per cell tag, a digest by position.
         bool write_pending = false;
-        std::vector<std::vector<std::optional<std::uint64_t>>> written;
+        std::unordered_map<std::uint64_t, std::vector<std::optional<std::uint64_t>>> written;
     };
 
     std::uint64_t begin_step();
@@ -177,6 +179,8 @@ private:
     void feed_prompt(Sequence&, std::uint64_t step);
     void extend(Sequence&, std::span<const std::int32_t> ids) const;  // the digests of ids fed at its position
     void check_not_written(const Sequence&, const char* call) const;  // the write-then-restore rule
+    // Each cell's 16-B row [d, splitmix64(d ⊕ tag)] from the Session's digests, zeros for a position < 0.
+    void put_cells(const Sequence&, std::span<const FakeCell> cells, std::span<std::byte> out) const;
     void row(const Sequence&, std::int64_t p, std::int32_t x, std::span<float> out) const;
     void count_rows(std::int32_t session, std::size_t rows);
     void tick();
@@ -185,7 +189,10 @@ private:
     ByteCodec codec_;
     std::vector<std::int32_t> end_ids_;  // the Model's on codec_: ModelInfo::end_ids
     FakeLogitLayout layout_;
-    std::string model_;  // fake.model's served name: ModelInfo::model
+    std::string model_;                        // fake.model's served name: ModelInfo::model
+    std::string model_id_;                     // fake.model: kv_identity's
+    std::int32_t restore_ids_;                 // the Model's: ModelInfo::restore_ids
+    std::unique_ptr<FakeKvPolicy> kv_policy_;  // the Model's fake_kv_policy
     std::uint64_t salt_;
     std::int64_t eos_after_;
     bool tie_;
@@ -209,7 +216,7 @@ private:
 
     // Step Thread state.
     std::vector<Sequence> seqs_;
-    std::unique_ptr<KvReach> reach_;
+    std::unique_ptr<KvReachRule> reach_;
     std::uint64_t next_step_ = 0;
     perf::Breakdown breakdown_;
 

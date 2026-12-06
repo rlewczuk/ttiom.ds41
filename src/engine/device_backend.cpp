@@ -32,7 +32,7 @@
 #include "dense/model_args.hpp"
 #include "engine/cache_reads.hpp"
 #include "engine/events.hpp"
-#include "engine/kv_reach.hpp"
+#include "ttiom/engine/kv_policy.hpp"
 #include "memory_ledger.hpp"
 #include "moe/adapters.hpp"
 #include "ttiom/cache/expert_cache.hpp"
@@ -306,29 +306,13 @@ nlohmann::json reader_diag(
     return {{"reader", {{"choice", round_robin ? "round_robin" : "expected"}, {"drives", std::move(drives)}}}};
 }
 
-KvLayout device_kv_layout(const dense::LayerTable& table) {
-    namespace kv_io = dense::kv_io;
-    KvLayout l{.format = 1};
-    for (const kv_io::Source& k : kv_io::sources(table)) {
-        l.sources.push_back(
-            {.layer = k.layer,
-             .ratio = k.ratio,
-             .kv_row_bytes = static_cast<std::uint32_t>(kv_io::kKvRowBytes),
-             .key_row_bytes = static_cast<std::uint32_t>(kv_io::kKeyRowBytes)});
-    }
-    l.ring_layers = table.num_layers();
-    l.ring_positions = kv_io::kRingPositions;
-    l.ring_row_bytes = static_cast<std::uint32_t>(kv_io::kKvRowBytes);
-    l.state_bytes = static_cast<std::uint32_t>(kv_io::kStateBytes);
-    return l;
-}
-
 namespace {
 
 class DeviceBackend final : public Backend {
 public:
-    DeviceBackend(DeviceParams params, Notices& notices) :
-        p_(std::move(params)),
+    // The Config only for the Model's KV factories at open; the rest through device_params.
+    DeviceBackend(const Config& config, Notices& notices) :
+        p_(device_params(config)),
         notices_(notices),
         breakdown_(perf::Breakdown::Options{
             .timed = p_.breakdown, .sync_segments = p_.sync_segments, .layer_events = p_.layer_events}) {
@@ -336,7 +320,7 @@ public:
         p_.engram.breakdown = &breakdown_;
         p_.moe.breakdown = &breakdown_;
         try {
-            open();
+            open(config);
         } catch (...) {
             close();  // in the shutdown order, not the members' reverse order
             throw;
@@ -558,7 +542,7 @@ public:
             .drives = std::move(drives)};
     }
 
-    KvLayout kv_layout() const override { return kv_layout_; }
+    const KvPolicy* kv_policy() const override { return kv_policy_.get(); }
 
     std::int64_t point_reach(std::int32_t s) const override {
         check_session(s);
@@ -581,15 +565,15 @@ public:
 
     void read_point(std::int32_t s, std::int64_t R, std::span<std::byte> out) override {
         check_session(s);
-        reach_->check(s, R);
-        const std::size_t want = point_bytes(kv_layout_, R);
+        // The rule's source is a dense::KvRingSel until SESSION-STATE moves the ring copies behind SessionState.
+        const auto ring = static_cast<dense::KvRingSel>(reach_->source(s, R));
+        const std::size_t want = kv_policy_->point_bytes(R);
         if (out.size() != want) {
             throw std::invalid_argument(
                 "DeviceBackend::read_point: " + std::to_string(out.size()) + " bytes, not " + std::to_string(want));
         }
         check_written(s, "read_point");
-        stack_->read_point(
-            s, R, out, reach_->ring(s, R) == KvRing::chunk ? dense::KvRingSel::chunk : dense::KvRingSel::own);
+        stack_->read_point(s, R, out, ring);
     }
 
     // docs/architecture.md § 8.2.10 Restore: every check before any change; EngramStage::seed first among the effects,
@@ -602,25 +586,22 @@ public:
                 "DeviceBackend::restore: R " + std::to_string(R) + " outside [0, " +
                 std::to_string(p_.dense.context_length) + ")");
         }
-        if (static_cast<std::int64_t>(tail.size()) != std::min<std::int64_t>(3, R)) {
+        if (static_cast<std::int64_t>(tail.size()) != std::min<std::int64_t>(info_.restore_ids, R)) {
             throw std::invalid_argument(
                 "DeviceBackend::restore: " + std::to_string(tail.size()) + " tail ids at R " + std::to_string(R));
         }
-        if (!point.empty() && point.size() != point_bytes(kv_layout_, R)) {
+        if (!point.empty() && point.size() != kv_policy_->point_bytes(R)) {
             throw std::invalid_argument(
                 "DeviceBackend::restore: a point of " + std::to_string(point.size()) + " bytes, not " +
-                std::to_string(point_bytes(kv_layout_, R)));
+                std::to_string(kv_policy_->point_bytes(R)));
         }
-        if (point.empty() && R != 0) {
-            reach_->check(s, R);
-        }
+        const dense::KvRingSel from =
+            point.empty() && R != 0 ? static_cast<dense::KvRingSel>(reach_->source(s, R)) : dense::KvRingSel::own;
         last_row_.fill(-1);  // a restore ends the last step for every Session (backend.hpp)
         if (R == 0) {
             reset(s);
             return;
         }
-        const dense::KvRingSel from =
-            point.empty() && reach_->ring(s, R) == KvRing::chunk ? dense::KvRingSel::chunk : dense::KvRingSel::own;
         if (engram_) {
             engram_->seed(s, R, tail);
         }
@@ -643,7 +624,7 @@ public:
 
 private:
     // Spec § Startup, steps 2-9 (PROCESS pinned this thread, step 1); docs/engine.md § Startup gives the order.
-    void open() {
+    void open(const Config& config) {
         dir_ = at_step("model_dir", [&] { return ModelDir::open(p_.model_dir); });
         if (p_.dense.layer_skip) {  // before the device opens: a layout that does not qualify refuses the key
             layer_skip_tail_ = at_step("layer_skip", [&] {
@@ -718,15 +699,17 @@ private:
                                                    ", context_length=" + std::to_string(p_.dense.context_length) + ")"
                                              : std::string("layer_stack");
         at_step(stack_step, [&] { stack_ = dense::LayerStack::open(*device_, *dir_, p_.dense, *moe_, engram_.get()); });
-        at_step("kv_io", [&] {  // the stack's table, rebuilt for the KV sources, sizes and S (KV-BACKEND decision 1)
+        at_step("kv_io", [&] {
+            kv_policy_ = p_.model->kv_policy(config);
+            // The pack's KV sizes against the Model's policy, until LAYER-RECIPE's recipe check: the device reads and
+            // writes the pack's layers, the Prompt Cache sizes its payloads by the policy.
             const dense::LayerTable table = dense::LayerTable::build(
                 dense::ModelArgs::parse(dir_->device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
                 p_.dense.context_length,
                 p_.dense.chunk_tokens,
                 p_.dense.sessions);
-            kv_layout_ = device_kv_layout(table);
-            reach_ = std::make_unique<KvReach>(
-                p_.dense.sessions, table.ring_slots(), layer_skip_tail_ != 0 ? layer_skip_tail_ - dense::kWindow : 0);
+            check_kv_sizes(table);
+            reach_ = p_.model->reach_rule(config, p_.dense.sessions, layer_skip_tail_);
         });
         const double kv_mib = static_cast<double>(stack_->memory().kv_all()) / static_cast<double>(1 << 20);
         std::array<std::uint32_t, kLayers> slots{};
@@ -786,7 +769,8 @@ private:
                         : static_cast<std::uint64_t>(p_.dense.sessions - p_.sessions) * stack_->memory().kv_session,
                 .prompt_cache_ssd_dirs =
                     prompt_cache_host_.bytes == 0 ? std::vector<PromptCacheDir>{} : prompt_cache_dirs_,
-                .model = std::string(p_.model->served_name())};
+                .model = std::string(p_.model->served_name()),
+                .restore_ids = p_.model->constants().restore_ids};
         });
     }
 
@@ -983,14 +967,37 @@ private:
         }
     }
 
+    // DeviceError naming the size whose pack and Model values differ.
+    void check_kv_sizes(const dense::LayerTable& table) const {
+        namespace kv_io = dense::kv_io;
+        const auto check = [](const std::string& what, std::size_t pack, std::size_t model) {
+            if (pack != model) {
+                throw DeviceError(
+                    "kv_io: " + what + " is " + std::to_string(pack) + " B in the pack, " + std::to_string(model) +
+                    " B in the Model's description");
+            }
+        };
+        for (const std::int64_t end : {1, 2, 512}) {
+            check(
+                "rows_bytes(0, " + std::to_string(end) + ")",
+                kv_io::rows_bytes(table, 0, end),
+                kv_policy_->rows_bytes(0, end));
+        }
+        for (const std::int64_t R : {4096, 4095}) {
+            check("point_bytes(" + std::to_string(R) + ")", kv_io::point_bytes(table, R), kv_policy_->point_bytes(R));
+        }
+    }
+
     void check_rows(
         const char* call, std::int64_t first, std::int64_t end, std::int64_t limit, std::size_t bytes) const {
-        if (first < 0 || first % 2 != 0 || first >= end || end > limit) {
+        const std::int64_t align = kv_policy_->row_align();
+        if (first < 0 || first % align != 0 || first >= end || end > limit) {
             throw std::invalid_argument(
                 std::string("DeviceBackend::") + call + ": rows [" + std::to_string(first) + ", " +
-                std::to_string(end) + ") need an even first and first < end <= " + std::to_string(limit));
+                std::to_string(end) + ") need a first aligned to " + std::to_string(align) +
+                " and first < end <= " + std::to_string(limit));
         }
-        const std::size_t want = rows_bytes(kv_layout_, first, end);
+        const std::size_t want = kv_policy_->rows_bytes(first, end);
         if (bytes != want) {
             throw std::invalid_argument(
                 std::string("DeviceBackend::") + call + ": " + std::to_string(bytes) + " bytes, not " +
@@ -1091,15 +1098,15 @@ private:
     std::vector<dense::RowSample> samples_;
     std::vector<std::vector<dense::TokenCount>> sample_counts_;  // samples_[i]'s penalty counts
     std::array<int, dense::kMaxSessions> last_row_{};            // each Session's row in the last step, -1 if none
-    KvLayout kv_layout_;
-    std::unique_ptr<KvReach> reach_;                   // fed by every reset, prefill, window and restore
-    std::array<bool, dense::kMaxSessions> written_{};  // write_rows since the Session's last restore or reset
+    std::unique_ptr<KvPolicy> kv_policy_;                        // the Model's, from step kv_io
+    std::unique_ptr<KvReachRule> reach_;                         // fed by every reset, prefill, window and restore
+    std::array<bool, dense::kMaxSessions> written_{};            // write_rows since the Session's last restore or reset
 };
 
 }  // namespace
 
 std::unique_ptr<Backend> make_device_backend(const Config& c, Notices& notices) {
-    return std::make_unique<DeviceBackend>(device_params(c), notices);
+    return std::make_unique<DeviceBackend>(c, notices);
 }
 
 }  // namespace ttiom::engine

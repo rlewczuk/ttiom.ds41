@@ -2,6 +2,7 @@
 
 #include "models/deepseek/model.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -11,6 +12,9 @@
 
 #include "dense/kv_io.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
+#include "models/deepseek/kv_policy.hpp"
+#include "models/deepseek/kv_reach.hpp"
+#include "ttiom/engine/config.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/tokenizer.hpp"
 
@@ -106,6 +110,24 @@ std::vector<std::int32_t> Model::end_ids(const engine::Codec& codec) const {
 
 std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& dir) const {
     return engram::HashPolicy::open(dir.engram());
+}
+
+std::unique_ptr<engine::KvPolicy> Model::kv_policy(const engine::Config&) const {
+    return std::make_unique<Format1Policy>(device_layout(*this));
+}
+
+// S = window + max(32, prefill.chunk_tokens) (LayerTable::ring_slots()); the skip's lag T − window.
+std::unique_ptr<engine::KvReachRule> Model::reach_rule(
+    const engine::Config& config, std::int32_t sets, std::int64_t layer_skip_tail) const {
+    const std::int64_t window = kv_sources_.ring_positions + 1;
+    return std::make_unique<KvReach>(
+        sets,
+        window + std::max<std::int64_t>(32, config.get_int("prefill.chunk_tokens")),
+        layer_skip_tail != 0 ? layer_skip_tail - window : 0);
+}
+
+std::unique_ptr<engine::FakeKvPolicy> Model::fake_kv_policy() const {
+    return std::make_unique<FakeFormat1Policy>(*this);
 }
 
 const Model& model() {

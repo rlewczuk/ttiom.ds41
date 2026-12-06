@@ -35,7 +35,8 @@ PromptFeed prompt_feed(std::int64_t left, std::int64_t cap, std::int32_t session
 std::int64_t full_from(std::int64_t left, std::int64_t rows, std::int64_t chunk, std::int64_t tail);
 
 // Restore Points (docs/architecture.md § 8.2.5 rule 7): where a generate's points fall and the calls a mark, or an
-// odd end of prompt or odd Q, cuts. Positions are Session positions: a point at R holds the KV of tokens [0, R).
+// end of prompt or Q no later call end could give (KvPolicy::readable), cuts. Positions are Session positions: a point
+// at R holds the KV of tokens [0, R).
 inline constexpr std::int64_t segment_gap = 1024;  // a segment point's least distance to the points beside it
 enum class PointKind : std::uint8_t { segment, prompt_end, mark, generation_end, render };  // PROTOCOL's names
 struct PlannedPoint {
@@ -45,6 +46,7 @@ struct PlannedPoint {
 };
 struct CacheTargets {  // one generate's, Session positions; on false: the Prompt Cache is off for it
     bool on = false;
+    const KvPolicy* policy = nullptr;           // the cut rule's readable R; non-null while on
     std::int64_t start = 0;                     // the Session's position before its first prompt call (a restore's R)
     std::optional<std::int64_t> prompt_end;     // H, from generate.cache.history_end
     std::vector<std::int64_t> segments, marks;  // ascending, unique, each in (start, P]
@@ -55,16 +57,18 @@ struct CacheTargets {  // one generate's, Session positions; on false: the Promp
 // The rows from `at` to the next exactness target, the next mark or H after `at`, else to P (the `left` of
 // full_from); P − at with the cache off.
 std::int64_t target_left(const CacheTargets&, std::int64_t at, std::int64_t prompt);
-// prompt_feed's offer [at, at + rows), ending at the first mark, odd H or odd Q in (at, at + rows): the cut call is a
-// short-prompt part when of at most 32 rows at sessions > 1, else a chunk. prompt_feed with the cache off.
+// prompt_feed's offer [at, at + rows), ending at the first target in (at, at + rows) that it cuts at: a mark; H or Q
+// at R unless readable(R, R + 1) (a later call end still gives it); a `keep` segment end at R unless readable(R, R + 1)
+// or readable(R − 1, R + 1). The cut call is a short-prompt part when of at most 32 rows at sessions > 1, else a
+// chunk. prompt_feed with the cache off.
 PromptFeed cache_feed(
     const CacheTargets&, std::int64_t at, std::int64_t prompt, std::int64_t cap, std::int32_t sessions);
 // The points after the call [first, end): the marks, H and the segment ends R with first < R <= end, R >= `lowest`
-// (what the ring reaches) and R even unless R = end (an odd segment end moves to R − 1); segment ends thinned to
+// (what the ring reaches) and readable(R, end) (a segment end not readable moves to R − 1 when that is); thinned to
 // segment_gap from `last_point` (the request's previous point, else start) and before the next H, mark or P, none
 // after H. A `keep` position is a segment end that skips both gap tests (the Anchor and the last message's start,
-// PromptCache::targets). Q (`pre_token`, at most H) skips them too and is read where it lies, as a mark: an odd Q
-// moved to Q − 1 would leave its join's merged token to recompute, and the user wants none (cache_feed cuts there).
+// PromptCache::targets). Q (`pre_token`, at most H) skips them too and is read where it lies, as a mark: Q moved to
+// Q − 1 would leave its join's merged token to recompute, and the user wants none (cache_feed cuts there).
 // Ascending, one per position (mark, then prompt_end, then segment). Empty with the cache off.
 std::vector<PlannedPoint> call_points(
     const CacheTargets&,

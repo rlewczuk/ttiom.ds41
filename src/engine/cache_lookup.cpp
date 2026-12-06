@@ -52,6 +52,7 @@ std::vector<pc::EntryInfo> referring(const pc::Store& store, pc::ObjectKind kind
 CacheMatch lookup(
     std::span<const std::int32_t> prompt,
     pc::Store& store,
+    const KvPolicy& policy,
     std::span<const Resident> residents,
     LookupMode mode,
     std::optional<std::string_view> entry,
@@ -67,6 +68,7 @@ CacheMatch lookup(
         return m;
     }
     const std::int64_t last = n - 1;  // R is never n: at least one row is prefilled
+    const std::int64_t align = policy.row_align();
     const std::int64_t stored_max = max_R < 0 ? last : std::min(last, max_R);  // the stored objects' limit
     const std::int64_t B = store.block_tokens();
     const pc::Chain c(store.ns(), prompt);
@@ -82,13 +84,19 @@ CacheMatch lookup(
             continue;
         }
         idle_shared = std::max(idle_shared, ms);
-        const std::int64_t e = ms / 2 * 2, cap = std::min(ms, last);
+        const std::int64_t e = ms / align * align, cap = std::min(ms, last);
         SessionPlan I;
         if (ms == r.position && r.position >= 1 && r.position <= last && r.reach <= r.position) {
             I = {.R = r.position, .source = MatchSource::in_place};  // (a) exact continuation
         }
-        // (b) the largest even cut of the live ring: an odd one needs a compressor state only a stored point holds.
-        if (const std::int64_t cut = cap / 2 * 2; cut >= 2 && cut >= r.reach && cut > I.R) {
+        // (b) the deepest cut of the live ring the policy finds readable, at cap or one below.
+        std::int64_t cut = 0;
+        if (policy.readable(cap, r.position)) {
+            cut = cap;
+        } else if (policy.readable(cap - 1, r.position)) {
+            cut = cap - 1;
+        }
+        if (cut >= 1 && cut >= r.reach && cut > I.R) {
             I = {.R = cut, .source = MatchSource::in_place};
         }
         live[s] = I.R;
@@ -123,7 +131,7 @@ CacheMatch lookup(
         return m;
     }
     const auto s = static_cast<std::size_t>(m.session);
-    const std::int64_t ms = m.shared[s], e = ms / 2 * 2, cap = std::min(ms, last);
+    const std::int64_t ms = m.shared[s], e = ms / align * align, cap = std::min(ms, last);
     const SessionPlan plan = m.best[s];
     std::int64_t R = live[s];
     MatchSource source = R > 0 ? MatchSource::in_place : MatchSource::none;
@@ -212,29 +220,6 @@ std::int32_t choose_session(const CacheMatch& m, std::span<const Resident> resid
         }
     }
     return best;
-}
-
-std::vector<std::byte> slice_rows(
-    const KvLayout& layout, std::int64_t begin, std::int64_t end, std::int64_t first, std::span<const std::byte> rows) {
-    if (begin < 0 || begin % 2 != 0 || first % 2 != 0 || first < begin || first > end ||
-        rows.size() != rows_bytes(layout, begin, end)) {
-        throw std::invalid_argument(
-            "slice_rows: rows [" + std::to_string(first) + ", " + std::to_string(end) + ") of [" +
-            std::to_string(begin) + ", " + std::to_string(end) + ") in " + std::to_string(rows.size()) + " bytes");
-    }
-    std::vector<std::byte> out;
-    out.reserve(rows_bytes(layout, first, end));
-    std::size_t at = 0;
-    for (const KvSource& k : layout.sources) {
-        const auto all = static_cast<std::size_t>(end / k.ratio - begin / k.ratio);
-        const auto skip = static_cast<std::size_t>(first / k.ratio - begin / k.ratio);
-        for (const std::size_t row : {std::size_t{k.kv_row_bytes}, std::size_t{k.key_row_bytes}}) {
-            const auto from = rows.begin() + static_cast<std::ptrdiff_t>(at + skip * row);
-            out.insert(out.end(), from, rows.begin() + static_cast<std::ptrdiff_t>(at + all * row));
-            at += all * row;
-        }
-    }
-    return out;
 }
 
 }  // namespace ttiom::engine::detail

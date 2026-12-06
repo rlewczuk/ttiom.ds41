@@ -185,12 +185,12 @@ TEST_CASE("cache_exact") {
     ttiom::engine::Backend& b = *backend;
     const std::int64_t P = b.position(0);
     REQUIRE(b.position(1) == P);
-    const ttiom::engine::KvLayout layout = b.kv_layout();
-    Bytes rows0(ttiom::engine::rows_bytes(layout, 0, P)), rows1(rows0.size());
+    const ttiom::engine::KvPolicy& policy = *b.kv_policy();
+    Bytes rows0(policy.rows_bytes(0, P)), rows1(rows0.size());
     b.read_rows(0, 0, P, rows0);
     b.read_rows(1, 0, P, rows1);
     CHECK(rows0 == rows1);
-    Bytes ring0(ttiom::engine::point_bytes(layout, P)), ring1(ring0.size());
+    Bytes ring0(policy.point_bytes(P)), ring1(ring0.size());
     b.read_point(0, P, ring0);
     b.read_point(1, P, ring1);
     CHECK(ring0 == ring1);

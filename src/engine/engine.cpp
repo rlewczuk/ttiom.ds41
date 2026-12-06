@@ -688,7 +688,8 @@ struct EngineState {
         if (count && !c.rejection && prompt_cache) {
             try {
                 const std::vector<Resident> residents = prompt_cache->residents();
-                estimate = lookup(c.ids, *prompt_cache->store(), residents, LookupMode::count).cached_tokens;
+                estimate = lookup(c.ids, *prompt_cache->store(), prompt_cache->policy(), residents, LookupMode::count)
+                               .cached_tokens;
             } catch (...) {
                 end_count();
                 throw;
@@ -1686,8 +1687,8 @@ int Engine::run(Backend& backend, const Codec& codec) {
         const std::int64_t context_length = std::min(s.context_length, info.max_context);
         const grammar::Vocabulary vocabulary = detail::make_vocabulary(codec, info);  // in startup_ms
         std::optional<json> prompt_cache_ready;
-        if (const KvLayout layout = backend.kv_layout(); info.prompt_cache_host_bytes > 0 && layout.format != 0) {
-            const prompt_cache::Key ns = detail::prompt_cache_ns(info.kv_identity, s.salt, layout.format);
+        if (const KvPolicy* policy = backend.kv_policy(); info.prompt_cache_host_bytes > 0 && policy != nullptr) {
+            const prompt_cache::Key ns = detail::prompt_cache_ns(info.kv_identity, s.salt, policy->format());
             const std::int32_t running = std::max<std::int32_t>(1, std::min(info.sessions, s.sessions));
             const std::int32_t extra = std::max<std::int32_t>(0, kv_sets(info) - info.sessions);
             s.prompt_cache = std::make_unique<detail::PromptCache>(
@@ -1698,8 +1699,9 @@ int Engine::run(Backend& backend, const Codec& codec) {
                     .sessions = running + extra,
                     .device_sessions = extra,
                     .warn = [&s](std::string_view code, std::string_view message) { s.warning(code, message); },
-                    .cpus = s.aux_cpus},
-                layout);
+                    .cpus = s.aux_cpus,
+                    .restore_ids = info.restore_ids},
+                *policy);
             s.dump = std::make_unique<CacheDump>(
                 CacheDump::Options{
                     .dir = s.dump_dir,

@@ -76,12 +76,14 @@ struct CacheMatch {
 };
 
 // Read-only for `count` (no touch, no hold, no choice): R is the maximum over the idle Sessions and the store alone.
+// A Session's in-place cut and the rows upload's start follow the policy (readable, row_align).
 // At admission it chooses the Session, holds and touches what it restores, and names the reference (`entry`:
 // generate.cache.entry). Any thread: the Store locks itself.
 // max_R (SSD-READS' redo after a missing object): no stored object restored past it; in-place cuts are not limited.
 CacheMatch lookup(
     std::span<const std::int32_t> prompt,
     prompt_cache::Store&,
+    const KvPolicy&,
     std::span<const Resident>,
     LookupMode,
     std::optional<std::string_view> entry = std::nullopt,
@@ -90,9 +92,5 @@ CacheMatch lookup(
 // The idle Session with the largest in_place R > 0 (ties: lowest index); else the least recently used one (never
 // used first, ties lowest index); −1 when none is idle. A match without per-Session plans (a score) is no match.
 std::int32_t choose_session(const CacheMatch&, std::span<const Resident>);
-
-// Rows [first, end) out of `rows`, rows [begin, end) in rows_bytes' layout (first and begin even, begin <= first).
-std::vector<std::byte> slice_rows(
-    const KvLayout&, std::int64_t begin, std::int64_t end, std::int64_t first, std::span<const std::byte> rows);
 
 }  // namespace ttiom::engine::detail

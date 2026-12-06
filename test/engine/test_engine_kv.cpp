@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The Backend's KV I/O seam (006-CACHE/KV-IO/KV-SEAM): the sizes of rows and points, the defaults of a Backend
-// without KV I/O, KvReach's ring reach rules, FakeBackend's KV I/O and TimedBackend's forwarding. Expected sizes and
-// reach values come from the Spec's arithmetic (006-CACHE/KV-IO spec §§ Byte layout, Ring reach), not from the code.
+// The Backend's KV I/O seam (006-CACHE/KV-IO/KV-SEAM): the defaults of a Backend without KV I/O, FakeBackend's KV
+// I/O and TimedBackend's forwarding. Expected sizes come from the Spec's arithmetic (006-CACHE/KV-IO spec § Byte
+// layout), not from the code; format 1's sizes are tested in test/models/deepseek/test_kv_policy.cpp.
 
 #include <doctest/doctest.h>
 
@@ -23,7 +23,7 @@
 #include <vector>
 
 #include "support/byte_codec.hpp"
-#include "engine/kv_reach.hpp"
+#include "models/deepseek/kv_policy.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/config.hpp"
@@ -32,32 +32,13 @@
 #include "ttiom/hostcache/host_cache.hpp"
 
 using ttiom::engine::FakeBackend;
-using ttiom::engine::KvLayout;
-using ttiom::engine::KvReach;
-using ttiom::engine::KvRing;
-using ttiom::engine::KvSource;
 using ttiom::engine::Part;
 using ttiom::engine::PartKind;
 using ttiom::engine::SampleRow;
+using ttiom::models::deepseek::FakeFormat1Policy;
 using Bytes = std::vector<std::byte>;
 
 namespace {
-
-// The device's layout (spec § Byte layout): bf16 [512] KV rows and bf16 [128] index keys, a 40 × 127 ring of
-// 1,024-B rows, a 4,096-B fp32 state per ratio-2 source.
-KvLayout device_layout() {
-    KvLayout l;
-    l.format = 1;
-    for (const auto& [layer, ratio] :
-         std::vector<std::pair<std::int32_t, std::int32_t>>{{2, 2}, {8, 2}, {14, 2}, {20, 1}}) {
-        l.sources.push_back(KvSource{.layer = layer, .ratio = ratio, .kv_row_bytes = 1024, .key_row_bytes = 256});
-    }
-    l.ring_layers = 40;
-    l.ring_positions = 127;
-    l.ring_row_bytes = 1024;
-    l.state_bytes = 4096;
-    return l;
-}
 
 // A Backend with no KV I/O of its own: only the pure virtuals, position 7.
 class Plain : public ttiom::engine::Backend {
@@ -93,38 +74,6 @@ bool logic_error_naming(F&& f, const std::string& what) {
         return std::string(e.what()).find(what) != std::string::npos;
     }
     return false;
-}
-
-// The device's S at chunk_tokens 2,048 (LayerTable::ring_slots() = 128 + 2,048) and prefill.layer_skip's lag
-// T − 128 = 2,286.
-constexpr std::int64_t kS = 2176;
-constexpr std::int64_t kLag = 2286;
-
-bool readable(const KvReach& r, std::int32_t s, std::int64_t R) {
-    try {
-        r.check(s, R);
-    } catch (const std::invalid_argument&) {
-        return false;
-    }
-    return true;
-}
-
-// The reach of s is exactly `reach`: point_reach, the even R at the reach readable (or R = p when the reach is p)
-// and the even R below it refused.
-void check_reach(const KvReach& r, std::int32_t s, std::int64_t reach) {
-    INFO("session " << s << ", position " << r.position(s) << ", reach " << reach);
-    CHECK(r.point_reach(s) == reach);
-    const std::int64_t first = reach % 2 == 0 ? reach : reach + 1;
-    if (first <= r.position(s)) {
-        CHECK(readable(r, s, first));
-    } else {
-        CHECK(readable(r, s, r.position(s)) == (reach <= r.position(s)));
-    }
-    const std::int64_t below = reach % 2 == 0 ? reach - 2 : reach - 1;
-    if (below >= 0) {
-        CHECK_FALSE(readable(r, s, below));
-        CHECK(r.ring(s, below) == KvRing::none);
-    }
 }
 
 struct NullNotices final : ttiom::engine::Notices {
@@ -196,13 +145,13 @@ std::vector<std::string> kv_sets(std::int32_t sessions) {
 }
 
 Bytes read_rows(ttiom::engine::Backend& b, std::int32_t s, std::int64_t first, std::int64_t end) {
-    Bytes out(ttiom::engine::rows_bytes(b.kv_layout(), first, end));
+    Bytes out(b.kv_policy()->rows_bytes(first, end));
     b.read_rows(s, first, end, out);
     return out;
 }
 
 Bytes read_point(ttiom::engine::Backend& b, std::int32_t s, std::int64_t R) {
-    Bytes out(ttiom::engine::point_bytes(b.kv_layout(), R));
+    Bytes out(b.kv_policy()->point_bytes(R));
     b.read_point(s, R, out);
     return out;
 }
@@ -271,29 +220,9 @@ bool refused_naming(F&& f, const std::string& what) {
 }  // namespace
 
 TEST_SUITE("kv") {
-    TEST_CASE("KV: rows_bytes and point_bytes of the device layout") {
-        const KvLayout l = device_layout();
-        // 512 positions: 3 ratio-2 sources × 256 rows × (1,024 + 256) + 512 rows × 1,280.
-        CHECK(ttiom::engine::rows_bytes(l, 0, 512) == 1'638'400);
-        CHECK(ttiom::engine::rows_bytes(l, 512, 1024) == 1'638'400);
-        // [0, 7): 3 ratio-2 rows per ratio-2 source, 7 ratio-1 rows.
-        CHECK(ttiom::engine::rows_bytes(l, 0, 7) == 3 * 3 * 1'280 + 7 * 1'280);
-        CHECK(ttiom::engine::rows_bytes(l, 0, 7) == 20'480);
-        CHECK(ttiom::engine::rows_bytes(l, 6, 7) == 1'280);
-        CHECK(ttiom::engine::rows_bytes(l, 4, 4) == 0);
-        // 40 layers × 127 positions × 1,024 B; odd R adds 3 states of 4,096 B.
-        CHECK(ttiom::engine::point_bytes(l, 0) == 5'201'920);
-        CHECK(ttiom::engine::point_bytes(l, 4096) == 5'201'920);
-        CHECK(ttiom::engine::point_bytes(l, 4097) == 5'214'208);
-        CHECK_THROWS_AS((void)ttiom::engine::rows_bytes(l, -2, 4), std::invalid_argument);
-        CHECK_THROWS_AS((void)ttiom::engine::rows_bytes(l, 6, 4), std::invalid_argument);
-        CHECK_THROWS_AS((void)ttiom::engine::point_bytes(l, -1), std::invalid_argument);
-    }
-
     TEST_CASE("KV: a Backend without KV I/O") {
         Plain b;
-        CHECK(b.kv_layout().format == 0);
-        CHECK(b.kv_layout().sources.empty());
+        CHECK(b.kv_policy() == nullptr);
         CHECK(b.point_reach(0) == 7);
         std::vector<std::byte> buf(16);
         const std::vector<std::int32_t> tail;
@@ -301,145 +230,6 @@ TEST_SUITE("kv") {
         CHECK(logic_error_naming([&] { b.write_rows(0, 0, 2, buf); }, "write_rows: no KV I/O"));
         CHECK(logic_error_naming([&] { b.read_point(0, 0, buf); }, "read_point: no KV I/O"));
         CHECK(logic_error_naming([&] { b.restore(0, 0, tail, buf); }, "restore: no KV I/O"));
-    }
-
-    TEST_CASE("KV: KvReach rule 1, reset and restore") {
-        KvReach r(1, kS, 0);
-        CHECK(r.position(0) == 0);
-        check_reach(r, 0, 0);
-        CHECK(readable(r, 0, 0));
-        r.fed(0, 2048, false);
-        r.fed(0, 2048, false);
-        r.restored(0, 3000, true);  // lo = 2,873: readable from 3,000 only
-        CHECK(r.position(0) == 3000);
-        check_reach(r, 0, 3000);
-        CHECK(r.ring(0, 3000) == KvRing::own);
-        r.restored(0, 100, true);  // R <= 127: everything
-        check_reach(r, 0, 0);
-        CHECK(readable(r, 0, 100));
-        CHECK(readable(r, 0, 0));
-        r.fed(0, 2048, false);
-        r.fed(0, 2048, false);  // p 4,196, lo 2,020
-        check_reach(r, 0, 2147);
-        r.restored(0, 3000, false);  // in place: lo unchanged
-        CHECK(r.position(0) == 3000);
-        check_reach(r, 0, 2147);
-        CHECK(readable(r, 0, 3000));
-        CHECK_FALSE(readable(r, 0, 3002));
-        CHECK_THROWS_AS(r.restored(0, 2000, false), std::invalid_argument);  // in place below the reach
-        r.reset(0);
-        CHECK(r.position(0) == 0);
-        check_reach(r, 0, 0);
-    }
-
-    TEST_CASE("KV: KvReach rule 2, one KV set") {
-        KvReach r(1, kS, 0);
-        r.fed(0, 2048, false);
-        check_reach(r, 0, 0);  // e − 2,049 < 0
-        CHECK(readable(r, 0, 2048));
-        r.fed(0, 2048, false);
-        check_reach(r, 0, 4096 - 2049);
-        CHECK(r.ring(0, 2048) == KvRing::own);
-        CHECK(readable(r, 0, 4096));
-        CHECK_FALSE(readable(r, 0, 4097));
-        r.fed(0, 1, false);  // a decode row to 4,097
-        check_reach(r, 0, 4097 - 2049);
-        CHECK(readable(r, 0, 4097));
-        CHECK_FALSE(readable(r, 0, 4095));  // odd, not p
-        for (int i = 0; i < 4; ++i) {
-            r.fed(0, 32, false);  // short steps to 4,225
-        }
-        check_reach(r, 0, 4225 - 2049);
-        r.fed(0, 4096, false);  // a Prefill Sweep to 8,321
-        check_reach(r, 0, 8321 - 2049);
-    }
-
-    TEST_CASE("KV: KvReach rule 3, a chunk at several KV sets") {
-        KvReach r(4, kS, 0);
-        r.fed(0, 2048, false);
-        check_reach(r, 0, 0);  // the chunk ring: e − 2,048
-        CHECK(r.ring(0, 0) == KvRing::chunk);
-        CHECK(r.ring(0, 2046) == KvRing::chunk);
-        CHECK(r.ring(0, 2048) == KvRing::own);  // own ring from e − 1
-        r.fed(1, 2048, false);                  // Session 1's chunk takes the chunk ring
-        check_reach(r, 0, 2047);
-        check_reach(r, 1, 0);
-        r.fed(0, 2048, false);  // p 2,048 → e 4,096: lo_c = max(1,920, 1,921, 1,920)
-        check_reach(r, 0, 4096 - 2048);
-        CHECK(r.ring(0, 2048) == KvRing::chunk);
-        CHECK(r.ring(0, 4094) == KvRing::chunk);
-        CHECK(r.ring(0, 4096) == KvRing::own);
-        check_reach(r, 1, 2047);  // Session 1 lost it
-        r.fed(2, 2048, false);
-        check_reach(r, 0, 4095);
-    }
-
-    TEST_CASE("KV: KvReach rule 4, short steps at several KV sets") {
-        KvReach r(4, kS, 0);
-        r.fed(0, 2048, false);
-        r.fed(0, 2047, false);  // e_c 4,095, own reach 4,094
-        r.fed(0, 1, false);     // to 4,096: max(e_c − 1, e − 33) = 4,094; the chunk ring still joins
-        CHECK(r.ring(0, 4094) == KvRing::own);
-        CHECK(r.ring(0, 4092) == KvRing::chunk);
-        check_reach(r, 0, 2048);  // lo_c = max(1,920, 1,921, 1,919)
-        const std::vector<std::pair<std::int64_t, std::int64_t>> steps{
-            {20, 4094}, {1, 4094}, {31, 4115}, {31, 4146}, {31, 4177}, {1, 4178}};
-        std::int64_t e = 4096;
-        for (const auto& [rows, own] : steps) {
-            r.fed(0, rows, false);
-            e += rows;
-            INFO("step to " << e);
-            CHECK(own == std::max<std::int64_t>(4095 - 1, e - 33));
-            CHECK(r.ring(0, own % 2 == 0 ? own : own + 1) == KvRing::own);
-            const std::int64_t below = own % 2 == 0 ? own - 2 : own - 1;
-            CHECK(r.ring(0, below) != KvRing::own);
-        }
-        // The gap: the own ring starts past e_c, so the reach is the own ring's; the chunk ring's range stays.
-        check_reach(r, 0, 4178);
-        CHECK(r.ring(0, 4094) == KvRing::chunk);
-        CHECK(r.ring(0, 4096) == KvRing::none);
-        r.fed(2, 2048, false);  // another set's chunk: the own ring alone
-        check_reach(r, 0, 4178);
-        CHECK(r.ring(0, 4094) == KvRing::none);
-    }
-
-    TEST_CASE("KV: KvReach rule 5, a skipped chunk") {
-        KvReach r(1, kS, kLag);
-        r.fed(0, 2048, true);
-        r.fed(0, 2048, true);  // F = 4,096
-        check_reach(r, 0, 4096 + 2413);
-        CHECK_FALSE(readable(r, 0, 4096));  // p itself is below the reach
-        r.fed(0, 2048, false);
-        check_reach(r, 0, 4096 + 2413);
-        CHECK_FALSE(readable(r, 0, 6144));
-        r.fed(0, 2048, false);  // p 8,192 >= F + 2,413
-        check_reach(r, 0, 4096 + 2413);
-        CHECK(readable(r, 0, 4096 + 2414));
-        CHECK_FALSE(readable(r, 0, 4096 + 2412));
-
-        KvReach four(4, kS, kLag);  // the chunk ring too
-        four.fed(0, 2048, true);
-        check_reach(four, 0, 2048 + 2413);
-        four.fed(0, 2048, false);
-        four.fed(0, 2048, false);  // p 6,144: own reach 6,143, chunk lo_c max(4,334, 3,969, 3,968)
-        check_reach(four, 0, 2048 + 2413);
-        CHECK(four.ring(0, 4462) == KvRing::chunk);
-    }
-
-    TEST_CASE("KV: KvReach check refusals") {
-        KvReach r(2, kS, 0);
-        r.fed(0, 2048, false);
-        r.fed(0, 2048, false);
-        r.fed(0, 3, false);  // p 4,099
-        CHECK(readable(r, 0, 4099));
-        CHECK_FALSE(readable(r, 0, 4100));  // above p
-        CHECK_FALSE(readable(r, 0, 4097));  // odd, not p
-        CHECK_FALSE(readable(r, 0, -2));
-        CHECK_THROWS_AS(r.check(2, 0), std::invalid_argument);
-        CHECK_THROWS_AS(r.check(-1, 0), std::invalid_argument);
-        CHECK_THROWS_AS((void)r.position(2), std::invalid_argument);
-        CHECK_THROWS_AS(r.fed(2, 1, false), std::invalid_argument);
-        CHECK(r.ring(0, 4097) == KvRing::none);
     }
 
     TEST_CASE("KV: fake.kv_logits makes rows depend on the whole prefix") {
@@ -470,8 +260,10 @@ TEST_SUITE("kv") {
 
     TEST_CASE("KV: FakeBackend's layout") {
         const auto b = make_fake(kv_sets(1));
-        const KvLayout l = b->kv_layout();
-        CHECK(l.format == 1);
+        const auto* policy = dynamic_cast<const FakeFormat1Policy*>(b->kv_policy());
+        REQUIRE(policy != nullptr);
+        const ttiom::models::deepseek::KvLayout& l = policy->layout();
+        CHECK(policy->format() == 1);
         REQUIRE(l.sources.size() == 4);
         const std::vector<std::pair<std::int32_t, std::int32_t>> sources{{2, 2}, {8, 2}, {14, 2}, {20, 1}};
         for (std::size_t k = 0; k < 4; ++k) {
@@ -640,15 +432,15 @@ TEST_SUITE("kv") {
         feed(*b, 0, prompt, 2048, 4097);  // own reach 4,096, the chunk ring's 2,048
         const Snapshot before = Snapshot::of(*b, 0);
         CHECK(b->point_reach(0) == 2048);
-        const KvLayout l = b->kv_layout();
+        const ttiom::engine::KvPolicy& l = *b->kv_policy();
         const Bytes rows = read_rows(*b, 0, 0, 512);
         const Bytes point = read_point(*b, 0, 4096);
         const auto tail = tail_at(prompt, 4096);
         const auto refuse = [&](auto&& f) { CHECK_THROWS_AS(f(), std::invalid_argument); };
-        Bytes buf(ttiom::engine::rows_bytes(l, 0, 4));
+        Bytes buf(l.rows_bytes(0, 4));
         refuse([&] { b->read_rows(0, 1, 5, buf); });  // odd first
         refuse([&] {
-            Bytes o(ttiom::engine::rows_bytes(l, 0, 4098));
+            Bytes o(l.rows_bytes(0, 4098));
             b->read_rows(0, 0, 4098, o);
         });                                               // end > position
         refuse([&] { b->read_rows(0, 0, 6, buf); });      // a buffer of another size
@@ -657,7 +449,7 @@ TEST_SUITE("kv") {
         refuse([&] { b->write_rows(0, 1, 513, rows); });  // odd first
         refuse([&] { b->write_rows(0, 0, 510, rows); });  // a buffer of another size
         refuse([&] {
-            Bytes o(ttiom::engine::rows_bytes(l, 8190, 8194));
+            Bytes o(l.rows_bytes(8190, 8194));
             b->write_rows(0, 8190, 8194, o);
         });  // > context
         refuse([&] { b->write_rows(2, 0, 512, rows); });
@@ -721,8 +513,11 @@ TEST_SUITE("kv") {
              {static_cast<ttiom::engine::Backend*>(direct.get()), static_cast<ttiom::engine::Backend*>(&timed)}) {
             feed(*b, 0, prompt, 0, 300);
         }
-        const KvLayout l = timed.kv_layout();
-        CHECK(l.format == 1);
+        CHECK(timed.kv_policy() == inner->kv_policy());
+        const auto* policy = dynamic_cast<const FakeFormat1Policy*>(timed.kv_policy());
+        REQUIRE(policy != nullptr);
+        const ttiom::models::deepseek::KvLayout& l = policy->layout();
+        CHECK(policy->format() == 1);
         CHECK(l.sources.size() == 4);
         CHECK(l.ring_positions == 127);
         CHECK(timed.point_reach(0) == direct->point_reach(0));

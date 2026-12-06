@@ -77,7 +77,7 @@ std::optional<std::int64_t> pre_token_point(
 const char* point_kind_name(prompt_cache::PointKind);
 
 // A Restore Point's payload: read_point(R)'s bytes, then read_rows(⌊R/B⌋·B, R)'s (none when R is a multiple of B).
-std::uint64_t point_payload_bytes(const KvLayout&, std::int64_t R, std::int32_t block_tokens);
+std::uint64_t point_payload_bytes(const KvPolicy&, std::int64_t R, std::int32_t block_tokens);
 
 // A generate's arrival prefetch (SSD-READS): its chain up to the Restore Point held against eviction, the objects only
 // on SSD being read into the host Tier. Its Hold is freed only after the fetch's done ran or its cancel returned
@@ -114,7 +114,8 @@ private:
 };
 
 // Step Thread only, but residents(), resident(tokens, kv_tokens), prefetch() and the Store, which are thread-safe.
-// Made only while the Prompt Cache is on.
+// Made only while the Prompt Cache is on. The KvPolicy is the backend's (Backend::kv_policy), read only while
+// Engine::run serves: the Engine keeps the PromptCache past the backend for its tests' reads.
 class PromptCache {
 public:
     struct Options {
@@ -124,9 +125,12 @@ public:
         std::int32_t sessions = 1;         // the KV sets: every one has a Resident, the choice ranges over them
         std::int32_t device_sessions = 0;  // of them, those beyond the running sessions: cache.stats' device Tier
         std::function<void(std::string_view code, std::string_view message)> warn;
-        std::vector<int> cpus;  // the Store's sweeper and the SSD Tier's writer; empty: the creating thread's
+        std::vector<int> cpus;         // the Store's sweeper and the SSD Tier's writer; empty: the creating thread's
+        std::int32_t restore_ids = 0;  // ModelInfo::restore_ids: restore()'s tail
     };
-    PromptCache(Options, const KvLayout&);
+    PromptCache(Options, const KvPolicy&);
+
+    const KvPolicy& policy() const { return policy_; }
 
     prompt_cache::Key ns() const { return store_->ns(); }
     std::int32_t device_sessions() const { return device_sessions_; }
@@ -210,10 +214,10 @@ public:
         PointStatus status = PointStatus::exists;
         std::optional<std::int64_t> point;  // the position serving D: saved or already there
     };
-    // The Restore Point serving the render's first difference D (the mismatch's) at u, D clamped to [H, F] and made
-    // even below F: exists when the Entry holds a point at u, else saved as kind render from the idle Session's ring
-    // when it still holds the turn and reaches u. stale: the Entry changed or went away since `entry` was read;
-    // dropped: the host Tier had no room.
+    // The Restore Point serving the render's first difference D (the mismatch's) at u, D clamped to [H, F] and moved
+    // to u − 1 when not held and not readable at F: exists when the Entry holds a point at u, else saved as kind render
+    // from the idle Session's ring when it still holds the turn and reaches u. stale: the Entry changed or went away
+    // since `entry` was read; dropped: the host Tier had no room.
     RenderPoint render_point(const LastTurn&, const prompt_cache::EntryInfo& entry, std::int64_t D, Backend&);
 
 private:
@@ -251,7 +255,8 @@ private:
     const DelayedPreadReader* fake_reads_ = nullptr;
     std::unique_ptr<prompt_cache::SsdTier> ssd_;
     std::shared_ptr<Prefetch::Link> link_ = std::make_shared<Prefetch::Link>();
-    KvLayout layout_;
+    const KvPolicy& policy_;
+    std::int32_t restore_ids_;
     std::function<void(std::string_view, std::string_view)> warn_;
     std::vector<int> cpus_;  // Options::cpus
     std::int32_t device_sessions_;

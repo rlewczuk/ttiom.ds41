@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace ttiom::engine::detail {
@@ -37,6 +38,13 @@ std::int64_t next_target(const CacheTargets& t, std::int64_t at, std::int64_t pr
     return next;
 }
 
+const KvPolicy& policy_of(const CacheTargets& t) {
+    if (t.policy == nullptr) {
+        throw std::logic_error("CacheTargets: on without a KvPolicy");
+    }
+    return *t.policy;
+}
+
 int point_rank(PointKind k) {  // on a tie the lower wins (rule 6)
     switch (k) {
         case PointKind::mark: return 0;
@@ -60,14 +68,20 @@ PromptFeed cache_feed(
     if (!t.on) {
         return f;
     }
+    const KvPolicy& P = policy_of(t);
     std::int64_t cut = at + f.rows;
     const auto mark = std::upper_bound(t.marks.begin(), t.marks.end(), at);
     if (mark != t.marks.end()) {
         cut = std::min(cut, *mark);
     }
     for (const auto& r : {t.prompt_end, t.pre_token}) {
-        if (r && *r % 2 == 1 && *r > at) {
+        if (r && *r > at && !P.readable(*r, *r + 1)) {
             cut = std::min(cut, *r);
+        }
+    }
+    for (const std::int64_t r : t.keep) {
+        if (r > at && !P.readable(r, r + 1) && !P.readable(r - 1, r + 1)) {
+            cut = std::min(cut, r);
         }
     }
     return cut == at + f.rows ? f : prompt_feed(cut - at, cap, sessions);
@@ -89,9 +103,10 @@ std::vector<PlannedPoint> call_points(
     if (!t.on) {
         return points;
     }
-    const auto readable = [&](std::int64_t r) { return r > first && r <= end && r >= lowest && r > t.start; };
+    const KvPolicy& P = policy_of(t);
+    const auto in_reach = [&](std::int64_t r) { return r > first && r <= end && r >= lowest && r > t.start; };
     const auto add_exact = [&](std::int64_t r, PointKind kind) {  // a mark, H or Q: read where it lies, or not at all
-        if (readable(r) && (r % 2 == 0 || r == end)) {
+        if (in_reach(r) && P.readable(r, end)) {
             candidates.push_back({{r, kind}, kind == PointKind::segment});
         }
     };
@@ -105,10 +120,13 @@ std::vector<PlannedPoint> call_points(
         add_exact(*t.pre_token, PointKind::segment);
     }
     const auto add_segment = [&](std::int64_t r, bool kept) {
-        if (r % 2 == 1 && r < end) {
+        if (r <= end && !P.readable(r, end)) {
+            if (!P.readable(r - 1, end)) {
+                return;
+            }
             --r;  // one token recomputed
         }
-        if (readable(r) && (!t.prompt_end || r <= *t.prompt_end)) {
+        if (in_reach(r) && (!t.prompt_end || r <= *t.prompt_end)) {
             candidates.push_back({{r, PointKind::segment}, kept});
         }
     };

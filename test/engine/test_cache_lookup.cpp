@@ -17,20 +17,19 @@
 
 #include "engine/cache_lookup.hpp"
 #include "ttiom/engine/backend.hpp"
+#include "ttiom/engine/kv_policy.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/prompt_cache/key.hpp"
 #include "ttiom/prompt_cache/store.hpp"
 #include "ttiom/protocol/event.hpp"
 
 namespace pc = ttiom::prompt_cache;
-using ttiom::engine::KvLayout;
-using ttiom::engine::KvSource;
 using ttiom::engine::detail::CacheMatch;
 using ttiom::engine::detail::choose_session;
 using ttiom::engine::detail::lookup;
 using ttiom::engine::detail::LookupMode;
 using ttiom::engine::detail::MatchSource;
 using ttiom::engine::detail::Resident;
-using ttiom::engine::detail::slice_rows;
 using Ids = std::vector<std::int32_t>;
 
 namespace {
@@ -61,6 +60,27 @@ Resident resident(const Ids& tokens, std::int64_t reach, std::int64_t last_used 
 }
 
 Resident never_used() { return {}; }
+
+// DeepSeek's cut rule (R even or R = position, row_align 2): the fake's policy, with no pack.
+const ttiom::engine::KvPolicy& policy() {
+    static const std::unique_ptr<ttiom::engine::FakeKvPolicy> p =
+        ttiom::engine::model_by_id("deepseek").fake_kv_policy();
+    return *p;
+}
+
+// A Model whose state cannot be cut back (Qwen's rule, docs/MODELS.md § 6.6): R readable only at the position.
+class PositionOnly final : public ttiom::engine::KvPolicy {
+public:
+    std::uint32_t format() const override { return 99; }
+    std::int64_t row_align() const override { return 32; }
+    std::size_t rows_bytes(std::int64_t, std::int64_t) const override { return 0; }
+    std::vector<std::byte> slice_rows(
+        std::int64_t, std::int64_t, std::int64_t, std::span<const std::byte>) const override {
+        return {};
+    }
+    std::size_t point_bytes(std::int64_t) const override { return 0; }
+    bool readable(std::int64_t R, std::int64_t position) const override { return R >= 0 && R == position; }
+};
 
 struct Fixture {
     double now = 1;
@@ -119,7 +139,7 @@ TEST_SUITE("cache_restore") {
             resident(head(T, 1540), 1540),                       // rows reach 1,536
             resident(cat(head(T, 1000), seq(200, 5)), 1200, 3),  // diverges at 1,000
             never_used()};
-        const CacheMatch m = lookup(T, f.store, rs, LookupMode::count);
+        const CacheMatch m = lookup(T, f.store, policy(), rs, LookupMode::count);
         CHECK(m.prompt_tokens == 2100);
         CHECK(m.blocks == 2);
         CHECK(m.shared == std::vector<std::int64_t>{1540, 1000, 0});
@@ -135,7 +155,7 @@ TEST_SUITE("cache_restore") {
         CHECK(m.matched_tokens == 1800);  // max(2·512, 1,540, 1,800)
 
         // The store alone: matched k·B = 1,024 > cached 1,000.
-        const CacheMatch alone = lookup(T, f.store, std::vector<Resident>{never_used()}, LookupMode::count);
+        const CacheMatch alone = lookup(T, f.store, policy(), std::vector<Resident>{never_used()}, LookupMode::count);
         CHECK(alone.cached_tokens == 1000);
         CHECK(alone.matched_tokens == 1024);
     }
@@ -144,7 +164,7 @@ TEST_SUITE("cache_restore") {
         Fixture f;
         const Ids T = seq(1200, 3);
         f.commit("a", T, {512, 1024}, {1100, 1200});
-        const CacheMatch m = lookup(T, f.store, std::vector<Resident>{never_used()}, LookupMode::admission);
+        const CacheMatch m = lookup(T, f.store, policy(), std::vector<Resident>{never_used()}, LookupMode::admission);
         CHECK(m.session == 0);
         CHECK(m.cached_tokens == 1100);
         CHECK(m.matched_tokens == 1100);  // max(2·512, 1,100)
@@ -153,7 +173,7 @@ TEST_SUITE("cache_restore") {
         CHECK(m.upload.from == 0);
         CHECK(positions(m.upload.hold) == std::vector<std::int32_t>{512, 1024, 1100});
         // A Session holding the whole prompt cuts at most at n - 1 (even: 1,198), never n.
-        const CacheMatch own = lookup(T, f.store, std::vector<Resident>{resident(T, 0)}, LookupMode::count);
+        const CacheMatch own = lookup(T, f.store, policy(), std::vector<Resident>{resident(T, 0)}, LookupMode::count);
         CHECK(own.in_place[0].R == 1198);
         CHECK(own.cached_tokens == 1198);
     }
@@ -162,8 +182,8 @@ TEST_SUITE("cache_restore") {
         Fixture f;
         const Ids T = seq(1500, 11);
         SUBCASE("(a)") {
-            const CacheMatch m =
-                lookup(T, f.store, std::vector<Resident>{resident(head(T, 1001), 900)}, LookupMode::admission);
+            const CacheMatch m = lookup(
+                T, f.store, policy(), std::vector<Resident>{resident(head(T, 1001), 900)}, LookupMode::admission);
             CHECK(m.in_place[0].R == 1001);
             CHECK(m.cached_tokens == 1001);
             CHECK(m.source == MatchSource::in_place);
@@ -178,7 +198,7 @@ TEST_SUITE("cache_restore") {
                  std::vector<std::pair<std::int64_t, std::int64_t>>{{700, 800}, {800, 800}, {801, 0}, {900, 0}}) {
                 CAPTURE(reach);
                 const CacheMatch m =
-                    lookup(T, f.store, std::vector<Resident>{resident(tokens, reach)}, LookupMode::admission);
+                    lookup(T, f.store, policy(), std::vector<Resident>{resident(tokens, reach)}, LookupMode::admission);
                 CHECK(m.in_place[0].R == want);
                 CHECK(m.cached_tokens == want);
                 CHECK(m.matched_tokens == 801);
@@ -196,7 +216,7 @@ TEST_SUITE("cache_restore") {
             f.commit("a", head(T, 700), {512}, {600});
             const Ids tokens = cat(head(T, 801), seq(199, 4));
             const CacheMatch m =
-                lookup(T, f.store, std::vector<Resident>{resident(tokens, 900)}, LookupMode::admission);
+                lookup(T, f.store, policy(), std::vector<Resident>{resident(tokens, 900)}, LookupMode::admission);
             CHECK(m.in_place[0].R == 600);
             CHECK(m.in_place[0].source == MatchSource::snapshot);
             CHECK(m.cached_tokens == 600);
@@ -214,7 +234,8 @@ TEST_SUITE("cache_restore") {
         const Ids T = seq(2200, 13);
         f.commit("a", T, {512, 1024, 1536, 2048}, {2100});
         const Ids tokens = cat(head(T, 1301), seq(100, 6));  // m = 1,301, e = 1,300
-        const CacheMatch m = lookup(T, f.store, std::vector<Resident>{resident(tokens, 5000)}, LookupMode::admission);
+        const CacheMatch m =
+            lookup(T, f.store, policy(), std::vector<Resident>{resident(tokens, 5000)}, LookupMode::admission);
         CHECK(m.in_place[0].R == 0);
         CHECK(m.best[0].R == 2100);
         CHECK(m.source == MatchSource::rows);
@@ -229,7 +250,7 @@ TEST_SUITE("cache_restore") {
         Fixture f;
         const Ids T = seq(3000, 17);
         f.commit("a", T, {512, 1024, 1536, 2048, 2560}, {700});
-        const CacheMatch m = lookup(T, f.store, std::vector<Resident>{never_used()}, LookupMode::admission);
+        const CacheMatch m = lookup(T, f.store, policy(), std::vector<Resident>{never_used()}, LookupMode::admission);
         CHECK(m.blocks == 5);
         CHECK(m.cached_tokens == 700);
         CHECK(m.matched_tokens == 2560);
@@ -243,16 +264,16 @@ TEST_SUITE("cache_restore") {
         f.commit("new", cat(T, seq(10, 2)), {}, {}, {1400});  // the same chain: its Blocks and point named again
         const Ids prompt = cat(T, seq(50, 3));
         const std::vector<Resident> rs{never_used()};
-        const CacheMatch m = lookup(prompt, f.store, rs, LookupMode::admission);
+        const CacheMatch m = lookup(prompt, f.store, policy(), rs, LookupMode::admission);
         REQUIRE(m.reference);
         CHECK(m.reference->entry == "new");
         CHECK(m.reference->common == 1500);
-        const CacheMatch named = lookup(prompt, f.store, rs, LookupMode::admission, "old");
+        const CacheMatch named = lookup(prompt, f.store, policy(), rs, LookupMode::admission, "old");
         REQUIRE(named.reference);
         CHECK(named.reference->entry == "old");
         CHECK(named.reference->common == 1500);
-        CHECK_FALSE(lookup(seq(900, 40), f.store, rs, LookupMode::admission).reference);
-        CHECK_FALSE(lookup(prompt, f.store, rs, LookupMode::count).reference);
+        CHECK_FALSE(lookup(seq(900, 40), f.store, policy(), rs, LookupMode::admission).reference);
+        CHECK_FALSE(lookup(prompt, f.store, policy(), rs, LookupMode::count).reference);
     }
 
     TEST_CASE("choose_session: the largest in-place match, else never used, then least recently used; never busy") {
@@ -273,31 +294,30 @@ TEST_SUITE("cache_restore") {
         CHECK(choose_session(m, rs) == -1);
     }
 
-    TEST_CASE("slice_rows: rows [first, end) out of [begin, end), per source kv then key rows") {
-        KvLayout l;
-        l.sources = {
-            KvSource{.layer = 2, .ratio = 2, .kv_row_bytes = 4, .key_row_bytes = 2},
-            KvSource{.layer = 20, .ratio = 1, .kv_row_bytes = 3, .key_row_bytes = 1}};
-        // Each byte names (source, kind, row index).
-        const auto rows = [&](std::int64_t first, std::int64_t end) {
-            std::vector<std::byte> out;
-            for (std::size_t k = 0; k < l.sources.size(); ++k) {
-                const KvSource& s = l.sources[k];
-                for (const std::uint32_t kind : {0u, 1u}) {
-                    for (std::int64_t j = first / s.ratio; j < end / s.ratio; ++j) {
-                        for (std::uint32_t b = 0; b < (kind == 0 ? s.kv_row_bytes : s.key_row_bytes); ++b) {
-                            out.push_back(static_cast<std::byte>(k * 64 + kind * 32 + static_cast<std::uint64_t>(j)));
-                        }
-                    }
-                }
-            }
-            return out;
-        };
-        const std::vector<std::byte> all = rows(4, 21);
-        CHECK(slice_rows(l, 4, 21, 10, all) == rows(10, 21));
-        CHECK(slice_rows(l, 4, 21, 4, all) == all);
-        CHECK(slice_rows(l, 4, 21, 20, all) == rows(20, 21));
-        CHECK_THROWS_AS(slice_rows(l, 4, 21, 3, all), std::invalid_argument);
-        CHECK_THROWS_AS(slice_rows(l, 4, 21, 10, rows(4, 20)), std::invalid_argument);
+    TEST_CASE("lookup: a position-only policy cuts in place only at the position, uploads from its alignment") {
+        Fixture f;
+        const PositionOnly position_only;
+        const Ids T = seq(2200, 13);
+        // (a) the exact continuation stays; (b) no cut below the position.
+        CHECK(
+            lookup(T, f.store, position_only, std::vector<Resident>{resident(head(T, 1001), 900)}, LookupMode::count)
+                .in_place[0]
+                .R == 1001);
+        const Ids diverging = cat(head(T, 801), seq(199, 4));  // m = 801, position 1,000
+        CHECK(
+            lookup(T, f.store, position_only, std::vector<Resident>{resident(diverging, 0)}, LookupMode::count)
+                .in_place[0]
+                .R == 0);
+        CHECK(
+            lookup(T, f.store, policy(), std::vector<Resident>{resident(diverging, 0)}, LookupMode::count)
+                .in_place[0]
+                .R == 800);
+        f.commit("a", T, {512, 1024, 1536, 2048}, {2100});
+        const Ids tokens = cat(head(T, 1301), seq(100, 6));  // m = 1,301: e = 1,280 at row_align 32
+        const CacheMatch m =
+            lookup(T, f.store, position_only, std::vector<Resident>{resident(tokens, 5000)}, LookupMode::admission);
+        CHECK(m.source == MatchSource::rows);
+        CHECK(m.upload.from == 1280);
+        CHECK(positions(m.upload.hold) == std::vector<std::int32_t>{1536, 2048, 2100});
     }
 }

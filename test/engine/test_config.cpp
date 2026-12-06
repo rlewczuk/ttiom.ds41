@@ -26,6 +26,7 @@
 
 #include "ttiom/engine/hardware_defaults.hpp"
 #include "ttiom/engine/codec.hpp"
+#include "ttiom/engine/kv_policy.hpp"
 #include "ttiom/engine/model.hpp"
 #include "ttiom/engram/policy.hpp"
 #include "support/strict.hpp"
@@ -333,6 +334,11 @@ public:
     std::vector<std::int32_t> end_ids(const ttiom::engine::Codec&) const override { never(); }
     const ttiom::engine::FakeCodec& fake_codec() const override { never(); }
     std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ttiom::ModelDir&) const override { never(); }
+    std::unique_ptr<ttiom::engine::KvPolicy> kv_policy(const Config&) const override { never(); }
+    std::unique_ptr<ttiom::engine::KvReachRule> reach_rule(const Config&, std::int32_t, std::int64_t) const override {
+        never();
+    }
+    std::unique_ptr<ttiom::engine::FakeKvPolicy> fake_kv_policy() const override { never(); }
 
 private:
     [[noreturn]] static void never() { throw std::logic_error("OtherModel: never opened"); }

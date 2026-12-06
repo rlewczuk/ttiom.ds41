@@ -4,6 +4,8 @@
 add_executable(test_models
         test_models.cpp
         test_models_pack.cpp
+        deepseek/test_kv_policy.cpp
+        deepseek/test_kv_reach.cpp
 )
 add_dependencies(test_models ttiom)
 target_compile_definitions(test_models
@@ -14,6 +16,7 @@ target_compile_definitions(test_models
 target_include_directories(test_models
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/test
 )
 
 target_link_libraries(test_models

@@ -166,7 +166,7 @@ public:
 
     // A Session's KV as raw host bytes (src/dense/kv_io.hpp, 006-CACHE/KV-IO § Byte layout), between steps. Each
     // throws std::invalid_argument for a session outside [0, sessions), rows or R past context_length, or a buffer
-    // of another size, before any copy. The caller checks reach (KvReach): which rows and points are exact.
+    // of another size, before any copy. The caller checks reach (KvReachRule): which rows and points are exact.
     // Rows [first, end) of every KV source; std::logic_error while the Session's TILE copy is stale (write_rows
     // since its last restore or reset).
     void read_rows(int session, int64_t first, int64_t end, std::span<std::byte> out);

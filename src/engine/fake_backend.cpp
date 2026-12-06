@@ -21,8 +21,8 @@
 #include "dense/cpu_mask.hpp"
 #include "dense/sampling.hpp"
 #include "engine/cache_reads.hpp"
-#include "engine/kv_reach.hpp"
 #include "ttiom/engine/config.hpp"
+#include "ttiom/engine/kv_policy.hpp"
 #include "ttiom/engine/model.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 
@@ -70,20 +70,7 @@ std::optional<float> read_markup_logit(const Config& config) {
     return static_cast<float>(v.get<double>());
 }
 
-// The KV layout (006-CACHE/KV-IO spec § FakeBackend): the device's sources, every row and state 16 B.
-struct KvSrc {
-    std::int32_t layer, ratio;
-};
-constexpr std::array<KvSrc, 4> kSources{{{2, 2}, {8, 2}, {14, 2}, {20, 1}}};
-constexpr std::size_t kRatio1 = 3;  // the source whose rows give every digest
-constexpr std::int32_t kRingLayers = 40;
-constexpr std::int64_t kRingPositions = 127;
-constexpr std::size_t kRow = 16;
-enum class RowKind : std::uint64_t { kv = 1, key = 2, ring = 3, state = 4 };
-
-std::uint64_t tag(RowKind kind, std::int32_t layer) {
-    return (static_cast<std::uint64_t>(kind) << 32) | static_cast<std::uint64_t>(layer);
-}
+constexpr std::size_t kRow = FakeKvPolicy::kCellBytes;
 
 // A row [d, splitmix64(d ⊕ tag)].
 void put_row(std::span<std::byte> out, std::uint64_t d, std::uint64_t t) {
@@ -117,6 +104,9 @@ FakeBackend::FakeBackend(const Config& config, Notices& notices) :
     end_ids_(config.model().end_ids(codec_)),
     layout_(fake_logit_layout(config.model())),
     model_(config.model().served_name()),
+    model_id_(config.model().id()),
+    restore_ids_(config.model().constants().restore_ids),
+    kv_policy_(config.model().fake_kv_policy()),
     salt_(static_cast<std::uint64_t>(config.get_int("fake.salt"))),
     eos_after_(config.get_int("fake.eos_after")),
     tie_(config.get_bool("fake.tie_logits")),
@@ -155,8 +145,7 @@ FakeBackend::FakeBackend(const Config& config, Notices& notices) :
     for (Sequence& s : seqs_) {
         s.last_row.resize(static_cast<std::size_t>(layout_.vocab));
     }
-    reach_ =
-        std::make_unique<KvReach>(sessions_, 128 + std::max<std::int64_t>(32, static_cast<std::int64_t>(chunk_)), 0);
+    reach_ = config.model().reach_rule(config, sessions_, 0);
 }
 
 FakeBackend::~FakeBackend() {
@@ -233,12 +222,13 @@ ModelInfo FakeBackend::info() const {
         .sessions = running_,
         .chunk_tokens = static_cast<std::int64_t>(chunk_),
         .sweep_tokens = static_cast<std::int64_t>(sweep_),
-        .kv_identity = "fake\nfake.salt=" + std::to_string(salt_),
+        .kv_identity = "fake\nfake.model=" + model_id_ + "\nfake.salt=" + std::to_string(salt_),
         .prompt_cache_host_bytes = prompt_cache_bytes_,
         .prompt_cache_host_source = prompt_cache_bytes_ == 0 ? "" : prompt_cache_source_,
         .kv_sets = sessions_,
         .prompt_cache_ssd_dirs = prompt_cache_dirs_,
-        .model = model_};
+        .model = model_,
+        .restore_ids = restore_ids_};
 }
 
 void FakeBackend::load_initial_experts(bool wait) {
@@ -574,17 +564,7 @@ void FakeBackend::check_not_written(const Sequence& s, const char* call) const {
     }
 }
 
-KvLayout FakeBackend::kv_layout() const {
-    KvLayout l{.format = 1};
-    for (const KvSrc& k : kSources) {
-        l.sources.push_back({.layer = k.layer, .ratio = k.ratio, .kv_row_bytes = kRow, .key_row_bytes = kRow});
-    }
-    l.ring_layers = kRingLayers;
-    l.ring_positions = static_cast<std::int32_t>(kRingPositions);
-    l.ring_row_bytes = kRow;
-    l.state_bytes = kRow;
-    return l;
-}
+const KvPolicy* FakeBackend::kv_policy() const { return kv_policy_.get(); }
 
 std::int64_t FakeBackend::point_reach(std::int32_t session) const {
     (void)seq(session);
@@ -594,11 +574,17 @@ std::int64_t FakeBackend::point_reach(std::int32_t session) const {
 namespace {
 
 void check_rows(
-    const char* call, std::int64_t first, std::int64_t end, std::int64_t limit, std::size_t bytes, std::size_t want) {
-    if (first < 0 || first % 2 != 0 || first >= end || end > limit) {
+    const char* call,
+    std::int64_t first,
+    std::int64_t end,
+    std::int64_t limit,
+    std::int64_t align,
+    std::size_t bytes,
+    std::size_t want) {
+    if (first < 0 || first % align != 0 || first >= end || end > limit) {
         throw std::invalid_argument(
             std::string("FakeBackend::") + call + ": rows [" + std::to_string(first) + ", " + std::to_string(end) +
-            ") need an even first and first < end <= " + std::to_string(limit));
+            ") need a first aligned to " + std::to_string(align) + " and first < end <= " + std::to_string(limit));
     }
     if (bytes != want) {
         throw std::invalid_argument(
@@ -606,28 +592,41 @@ void check_rows(
     }
 }
 
+std::string cell_name(const FakeCell& c) {
+    return "tag " + std::to_string(c.tag >> 32) + ":" + std::to_string(c.tag & 0xFFFFFFFFULL) + " position " +
+           std::to_string(c.position);
+}
+
 }  // namespace
+
+void FakeBackend::put_cells(const Sequence& s, std::span<const FakeCell> cells, std::span<std::byte> out) const {
+    std::size_t at = 0;
+    for (const FakeCell& c : cells) {
+        if (c.position < 0) {
+            std::fill_n(out.begin() + static_cast<std::ptrdiff_t>(at), kRow, std::byte{0});
+        } else {
+            put_row(out.subspan(at, kRow), s.digests[static_cast<std::size_t>(c.position)], c.tag);
+        }
+        at += kRow;
+    }
+}
 
 void FakeBackend::read_rows(std::int32_t session, std::int64_t first, std::int64_t end, std::span<std::byte> out) {
     const Sequence& s = seq(session);
-    check_rows("read_rows", first, end, s.position, out.size(), first < end ? rows_bytes(kv_layout(), first, end) : 0);
+    check_rows(
+        "read_rows",
+        first,
+        end,
+        s.position,
+        kv_policy_->row_align(),
+        out.size(),
+        first < end ? kv_policy_->rows_bytes(first, end) : 0);
     check_not_written(s, "read_rows");
     {
         const std::lock_guard lock(mutex_);
         ++record_.kv_reads;
     }
-    std::size_t at = 0;
-    for (const KvSrc& k : kSources) {
-        for (const RowKind kind : {RowKind::kv, RowKind::key}) {
-            for (std::int64_t j = first / k.ratio; j < end / k.ratio; ++j) {
-                put_row(
-                    out.subspan(at, kRow),
-                    s.digests[static_cast<std::size_t>((j + 1) * k.ratio - 1)],
-                    tag(kind, k.layer));
-                at += kRow;
-            }
-        }
-    }
+    put_cells(s, kv_policy_->row_cells(first, end), out);
 }
 
 void FakeBackend::write_rows(
@@ -638,45 +637,32 @@ void FakeBackend::write_rows(
         first,
         end,
         max_context_,
+        kv_policy_->row_align(),
         in.size(),
-        first < end && first >= 0 ? rows_bytes(kv_layout(), first, end) : 0);
+        first < end && first >= 0 ? kv_policy_->rows_bytes(first, end) : 0);
     // Every row's form before any change.
+    const std::vector<FakeCell> cells = kv_policy_->row_cells(first, end);
     std::vector<std::uint64_t> ds;
-    ds.reserve(in.size() / kRow);
-    std::size_t at = 0;
-    for (std::size_t k = 0; k < kSources.size(); ++k) {
-        for (const RowKind kind : {RowKind::kv, RowKind::key}) {
-            for (std::int64_t j = first / kSources[k].ratio; j < end / kSources[k].ratio; ++j) {
-                const auto d = get_row(in.subspan(at, kRow), tag(kind, kSources[k].layer));
-                if (!d) {
-                    throw std::logic_error(
-                        "FakeBackend::write_rows: layer " + std::to_string(kSources[k].layer) +
-                        (kind == RowKind::kv ? " kv" : " key") + " row " + std::to_string(j) + " is not a row");
-                }
-                ds.push_back(*d);
-                at += kRow;
-            }
+    ds.reserve(cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const auto d = get_row(in.subspan(i * kRow, kRow), cells[i].tag);
+        if (!d) {
+            throw std::logic_error("FakeBackend::write_rows: the row of " + cell_name(cells[i]) + " is not a row");
         }
+        ds.push_back(*d);
     }
-    s.written.resize(kSources.size() * 2);
-    std::size_t i = 0;
-    for (std::size_t k = 0; k < kSources.size(); ++k) {
-        const std::int64_t r = kSources[k].ratio;
-        for (std::size_t kind = 0; kind < 2; ++kind) {
-            auto& rows = s.written[k * 2 + kind];
-            rows.resize(static_cast<std::size_t>(max_context_ / r));
-            for (std::int64_t j = first / r; j < end / r; ++j) {
-                rows[static_cast<std::size_t>(j)] = ds[i++];
-            }
-        }
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        auto& rows = s.written[cells[i].tag];
+        rows.resize(static_cast<std::size_t>(max_context_));
+        rows[static_cast<std::size_t>(cells[i].position)] = ds[i];
     }
     s.write_pending = true;
 }
 
 void FakeBackend::read_point(std::int32_t session, std::int64_t R, std::span<std::byte> out) {
     const Sequence& s = seq(session);
-    reach_->check(session, R);
-    const std::size_t want = point_bytes(kv_layout(), R);
+    (void)reach_->source(session, R);
+    const std::size_t want = kv_policy_->point_bytes(R);
     if (out.size() != want) {
         throw std::invalid_argument(
             "FakeBackend::read_point: " + std::to_string(out.size()) + " bytes, not " + std::to_string(want));
@@ -686,26 +672,7 @@ void FakeBackend::read_point(std::int32_t session, std::int64_t R, std::span<std
         const std::lock_guard lock(mutex_);
         ++record_.kv_reads;
     }
-    std::size_t at = 0;
-    for (std::int32_t layer = 0; layer < kRingLayers; ++layer) {
-        for (std::int64_t q = R - kRingPositions; q < R; ++q) {
-            if (q < 0) {
-                std::fill_n(out.begin() + static_cast<std::ptrdiff_t>(at), kRow, std::byte{0});
-            } else {
-                put_row(out.subspan(at, kRow), s.digests[static_cast<std::size_t>(q)], tag(RowKind::ring, layer));
-            }
-            at += kRow;
-        }
-    }
-    if (R % 2 != 0) {
-        for (const KvSrc& k : kSources) {
-            if (k.ratio == 2) {
-                put_row(
-                    out.subspan(at, kRow), s.digests[static_cast<std::size_t>(R - 1)], tag(RowKind::state, k.layer));
-                at += kRow;
-            }
-        }
-    }
+    put_cells(s, kv_policy_->point_cells(R), out);
 }
 
 void FakeBackend::restore(
@@ -715,92 +682,67 @@ void FakeBackend::restore(
         throw std::invalid_argument(
             "FakeBackend::restore: R " + std::to_string(R) + " outside [0, " + std::to_string(max_context_) + ")");
     }
-    if (static_cast<std::int64_t>(tail.size()) != std::min<std::int64_t>(3, R)) {
+    if (static_cast<std::int64_t>(tail.size()) != std::min<std::int64_t>(restore_ids_, R)) {
         throw std::invalid_argument(
             "FakeBackend::restore: " + std::to_string(tail.size()) + " tail ids at R " + std::to_string(R));
     }
-    if (!point.empty() && point.size() != point_bytes(kv_layout(), R)) {
+    if (!point.empty() && point.size() != kv_policy_->point_bytes(R)) {
         throw std::invalid_argument(
             "FakeBackend::restore: a point of " + std::to_string(point.size()) + " bytes, not " +
-            std::to_string(point_bytes(kv_layout(), R)));
+            std::to_string(kv_policy_->point_bytes(R)));
     }
     if (point.empty() && R != 0) {
-        reach_->check(session, R);
+        (void)reach_->source(session, R);
     }
     const auto fail = [](const std::string& what) { throw std::logic_error("FakeBackend::restore: " + what); };
-    // The rows [0, R): the written ones over the Session's own.
-    const auto row = [&](std::size_t k, std::size_t kind, std::int64_t j) -> std::optional<std::uint64_t> {
-        if (!s.written.empty() && s.written[k * 2 + kind][static_cast<std::size_t>(j)]) {
-            return s.written[k * 2 + kind][static_cast<std::size_t>(j)];
+    // The rows [0, R): each cell the written one, else the Session's own; every position named, its cells agreeing.
+    std::vector<std::optional<std::uint64_t>> found(static_cast<std::size_t>(R));
+    for (const FakeCell& c : kv_policy_->row_cells(0, R)) {
+        std::optional<std::uint64_t> d;
+        if (const auto w = s.written.find(c.tag); w != s.written.end()) {
+            d = w->second[static_cast<std::size_t>(c.position)];
         }
-        const std::int64_t q = (j + 1) * kSources[k].ratio - 1;
-        if (q < s.position) {
-            return s.digests[static_cast<std::size_t>(q)];
+        if (!d && c.position < s.position) {
+            d = s.digests[static_cast<std::size_t>(c.position)];
         }
-        return std::nullopt;
-    };
+        if (!d) {
+            fail("the row of " + cell_name(c) + " is missing");
+        }
+        auto& digest = found[static_cast<std::size_t>(c.position)];
+        if (digest && *digest != *d) {
+            fail("the row of " + cell_name(c) + " disagrees with the other rows of its position");
+        }
+        digest = d;
+    }
     std::vector<std::uint64_t> digests(static_cast<std::size_t>(R));
     for (std::int64_t q = 0; q < R; ++q) {
-        const auto d = row(kRatio1, 0, q);
+        const auto& d = found[static_cast<std::size_t>(q)];
         if (!d) {
             fail("position " + std::to_string(q) + "'s rows are missing");
         }
         digests[static_cast<std::size_t>(q)] = *d;
     }
-    for (std::size_t k = 0; k < kSources.size(); ++k) {
-        const std::int64_t r = kSources[k].ratio;
-        for (std::size_t kind = 0; kind < 2; ++kind) {
-            for (std::int64_t j = 0; j < R / r; ++j) {
-                const auto d = row(k, kind, j);
-                if (!d || *d != digests[static_cast<std::size_t>((j + 1) * r - 1)]) {
-                    fail(
-                        "layer " + std::to_string(kSources[k].layer) + (kind == 0 ? " kv" : " key") + " row " +
-                        std::to_string(j) + (d ? " disagrees with layer 20's rows" : " is missing"));
-                }
-            }
-        }
-    }
-    // The ring and state: the point's, or (in place) the Session's own.
-    const auto own = [&](std::int64_t q) { return s.digests[static_cast<std::size_t>(q)]; };
-    std::size_t at = 0;
-    for (std::int32_t layer = 0; layer < kRingLayers; ++layer) {
-        for (std::int64_t q = R - kRingPositions; q < R; ++q, at += kRow) {
-            if (point.empty()) {
-                if (q >= 0 && own(q) != digests[static_cast<std::size_t>(q)]) {
-                    fail("the ring at position " + std::to_string(q) + " disagrees with the rows");
-                }
-                continue;
-            }
-            const auto bytes = point.subspan(at, kRow);
-            if (q < 0) {
-                if (std::any_of(bytes.begin(), bytes.end(), [](std::byte b) { return b != std::byte{0}; })) {
-                    fail("ring layer " + std::to_string(layer) + " position " + std::to_string(q) + " is not zero");
-                }
-                continue;
-            }
-            const auto d = get_row(bytes, tag(RowKind::ring, layer));
-            if (!d || *d != digests[static_cast<std::size_t>(q)]) {
-                fail(
-                    "ring layer " + std::to_string(layer) + " position " + std::to_string(q) +
-                    (d ? " disagrees with the rows" : " is not a row"));
-            }
-        }
+    // The point's cells, or (in place) the Session's own digests, agree with the rows.
+    const std::vector<FakeCell> cells = kv_policy_->point_cells(R);
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const FakeCell& c = cells[i];
         if (point.empty()) {
-            break;  // one layer's positions check the own ring
+            if (c.position >= 0 &&
+                s.digests[static_cast<std::size_t>(c.position)] != digests[static_cast<std::size_t>(c.position)]) {
+                fail("the Session's own " + cell_name(c) + " disagrees with the rows");
+            }
+            continue;
         }
-    }
-    if (R % 2 != 0 && !point.empty()) {
-        for (const KvSrc& k : kSources) {
-            if (k.ratio != 2) {
-                continue;
+        const auto bytes = point.subspan(i * kRow, kRow);
+        if (c.position < 0) {
+            if (std::any_of(bytes.begin(), bytes.end(), [](std::byte b) { return b != std::byte{0}; })) {
+                fail("the point's " + cell_name(c) + " is not zero");
             }
-            const auto d = get_row(point.subspan(at, kRow), tag(RowKind::state, k.layer));
-            if (!d || *d != digests[static_cast<std::size_t>(R - 1)]) {
-                fail(
-                    "layer " + std::to_string(k.layer) + "'s state " +
-                    (d ? "disagrees with the rows" : "is not a state"));
-            }
-            at += kRow;
+            continue;
+        }
+        const auto d = get_row(bytes, c.tag);
+        if (!d || *d != digests[static_cast<std::size_t>(c.position)]) {
+            fail("the point's " + cell_name(c) + (d ? " disagrees with the rows" : " is not a row"));
         }
     }
     const std::uint64_t after = next_step_;

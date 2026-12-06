@@ -206,13 +206,14 @@ const char* point_kind_name(pc::PointKind k) {
     return "?";
 }
 
-std::uint64_t point_payload_bytes(const KvLayout& layout, std::int64_t R, std::int32_t block_tokens) {
+std::uint64_t point_payload_bytes(const KvPolicy& policy, std::int64_t R, std::int32_t block_tokens) {
     const std::int64_t tail = R / block_tokens * block_tokens;
-    return point_bytes(layout, R) + (tail < R ? rows_bytes(layout, tail, R) : 0);
+    return policy.point_bytes(R) + (tail < R ? policy.rows_bytes(tail, R) : 0);
 }
 
-PromptCache::PromptCache(Options o, const KvLayout& layout) :
-    layout_(layout),
+PromptCache::PromptCache(Options o, const KvPolicy& policy) :
+    policy_(policy),
+    restore_ids_(o.restore_ids),
     warn_(o.warn),
     cpus_(o.cpus),
     device_sessions_(o.device_sessions),
@@ -235,6 +236,7 @@ CacheTargets PromptCache::targets(const Running& r, std::span<const std::int32_t
     p.chain.emplace(store_->ns(), ids);
     CacheTargets& t = p.targets;
     t.on = true;
+    t.policy = &policy_;
     t.start = R;
     const auto& cache = r.request.cache;
     if (!cache) {
@@ -301,7 +303,7 @@ CacheMatch PromptCache::lookup_for(
     if (q.cache && q.cache->entry) {
         entry = *q.cache->entry;
     }
-    return lookup(prompt, *store_, residents, LookupMode::admission, entry);
+    return lookup(prompt, *store_, policy_, residents, LookupMode::admission, entry);
 }
 
 CacheMatch PromptCache::admit(std::span<const std::int32_t> prompt, const Request& q, Backend& backend) {
@@ -530,7 +532,7 @@ void PromptCache::load(
         if (r.request.cache && r.request.cache->entry) {
             entry = *r.request.cache->entry;
         }
-        CacheMatch next = lookup(prompt, *store_, rs, LookupMode::admission, entry, max_R);
+        CacheMatch next = lookup(prompt, *store_, policy_, rs, LookupMode::admission, entry, max_R);
         m = std::move(next);  // the old Hold is released after the new one is taken
         redone = true;
     }
@@ -559,7 +561,7 @@ void PromptCache::load(
 
 bool PromptCache::restore(const Running& r, const CacheMatch& m, std::span<const std::int32_t> prompt) {
     const std::int64_t R = m.cached_tokens;
-    const std::int64_t from = std::max<std::int64_t>(0, R - 3);
+    const std::int64_t from = std::max<std::int64_t>(0, R - restore_ids_);
     const auto tail = prompt.subspan(static_cast<std::size_t>(from), static_cast<std::size_t>(R - from));
     if (m.source == MatchSource::in_place) {
         r.backend.restore(r.session, R, tail, {});
@@ -568,9 +570,8 @@ bool PromptCache::restore(const Running& r, const CacheMatch& m, std::span<const
     // A second guard (the Tier checked the headers): each payload's size (the store compared the token ids at lookup).
     const auto objects = m.upload.hold.objects();
     for (const pc::ObjectRef& o : objects) {
-        const std::uint64_t want = o.kind == pc::ObjectKind::block
-                                       ? rows_bytes(layout_, o.position - kBlock, o.position)
-                                       : point_payload_bytes(layout_, o.position, kBlock);
+        const std::uint64_t want = o.kind == pc::ObjectKind::block ? policy_.rows_bytes(o.position - kBlock, o.position)
+                                                                   : point_payload_bytes(policy_, o.position, kBlock);
         if (!o.host || o.host->size() != want) {
             store_->discard(o.kind, o.key);
             if (warn_) {
@@ -593,7 +594,7 @@ bool PromptCache::restore(const Running& r, const CacheMatch& m, std::span<const
         if (first == begin) {
             r.backend.write_rows(r.session, first, end, rows);
         } else {
-            r.backend.write_rows(r.session, first, end, slice_rows(layout_, begin, end, first, rows));
+            r.backend.write_rows(r.session, first, end, policy_.slice_rows(begin, end, first, rows));
         }
     };
     std::span<const std::byte> ring;
@@ -603,7 +604,7 @@ bool PromptCache::restore(const Running& r, const CacheMatch& m, std::span<const
             write(o.position - kBlock, o.position, bytes);
             continue;
         }
-        const std::size_t ring_bytes = point_bytes(layout_, R);
+        const std::size_t ring_bytes = policy_.point_bytes(R);
         ring = bytes.first(ring_bytes);
         write(R / kBlock * kBlock, R, bytes.subspan(ring_bytes));
     }
@@ -665,8 +666,8 @@ std::optional<PromptCache::PointRead> PromptCache::read_point(
         o && o->object.tiers != 0) {
         return out;
     }
-    const std::uint64_t ring = point_bytes(layout_, R);
-    std::optional<pc::Buffer> buf = store_->allocate(point_payload_bytes(layout_, R, kBlock));
+    const std::uint64_t ring = policy_.point_bytes(R);
+    std::optional<pc::Buffer> buf = store_->allocate(point_payload_bytes(policy_, R, kBlock));
     if (!buf) {
         return std::nullopt;
     }
@@ -749,7 +750,7 @@ PromptCache::End PromptCache::end(const Running& r) {
         if (const auto o = store_->object(pc::ObjectKind::block, key); o && o->object.tiers != 0) {
             continue;
         }
-        std::optional<pc::Buffer> buf = store_->allocate(rows_bytes(layout_, end - kBlock, end));
+        std::optional<pc::Buffer> buf = store_->allocate(policy_.rows_bytes(end - kBlock, end));
         if (!buf) {
             p.dropped.push_back("the Block at " + std::to_string(end));
             continue;
@@ -862,14 +863,14 @@ PromptCache::RenderPoint PromptCache::render_point(
     const pc::Entry& e = info.entry;
     const std::int64_t H = last.record.prompt_end, F = e.kv_tokens;
     // The position used: H for a D at or before it, F (the Session's position) for one at or past it, else D. A point
-    // the Entry holds there is the answer, at any parity (prompt_end sits at an odd H when the history ends there).
-    // Backend::read_point takes an odd R only at the Session's position (POINTS' parity rule), so a point still to be
-    // read at an odd position below F is read at the even one before it.
+    // the Entry holds there is the answer, whether readable or not (prompt_end sits where the history ends).
+    // Backend::read_point takes only an R readable at the Session's position F, so a point still to be read at a u
+    // that is not is read at u − 1 when that one is.
     const auto held = [&](std::int64_t at) {
         return std::any_of(e.points.begin(), e.points.end(), [&](const pc::PointRef& p) { return p.position == at; });
     };
     std::int64_t u = std::clamp(D, H, F);
-    if (u % 2 != 0 && u != F && !held(u)) {
+    if (!held(u) && !policy_.readable(u, F)) {
         --u;
     }
     if (held(u)) {
@@ -880,7 +881,7 @@ PromptCache::RenderPoint PromptCache::render_point(
     if (chain.busy || chain.last_used != last.admission || !std::ranges::equal(chain.ids(), kv)) {
         return {.status = PointStatus::session_reused};
     }
-    if (u < backend.point_reach(last.session)) {
+    if (!policy_.readable(u, F) || u < backend.point_reach(last.session)) {
         return {.status = PointStatus::out_of_reach};
     }
     const pc::Chain c(store_->ns(), e.tokens);

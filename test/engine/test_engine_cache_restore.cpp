@@ -148,13 +148,13 @@ Bytes oracle_rows(std::span<const std::int32_t> ids, std::int64_t end) {
             ids.subspan(static_cast<std::size_t>(at), static_cast<std::size_t>(std::min<std::int64_t>(2048, end - at))),
             0);
     }
-    Bytes out(ttiom::engine::rows_bytes(b.kv_layout(), 0, end));
+    Bytes out(b.kv_policy()->rows_bytes(0, end));
     b.read_rows(0, 0, end, out);
     return out;
 }
 
 Bytes rows(ttiom::engine::Backend& b, std::int32_t s, std::int64_t end) {
-    Bytes out(ttiom::engine::rows_bytes(b.kv_layout(), 0, end));
+    Bytes out(b.kv_policy()->rows_bytes(0, end));
     b.read_rows(s, 0, end, out);
     return out;
 }
@@ -621,7 +621,7 @@ TEST_SUITE("cache_restore") {
         const std::int64_t P = b.position(0);
         REQUIRE(b.position(1) == P);
         CHECK(rows(b, 0, P) == rows(b, 1, P));
-        Bytes r0(ttiom::engine::point_bytes(b.kv_layout(), P)), r1(r0.size());
+        Bytes r0(b.kv_policy()->point_bytes(P)), r1(r0.size());
         b.read_point(0, P, r0);
         b.read_point(1, P, r1);
         CHECK(r0 == r1);

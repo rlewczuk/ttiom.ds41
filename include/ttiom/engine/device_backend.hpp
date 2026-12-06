@@ -28,12 +28,10 @@
 namespace ttiom {
 class ModelDir;
 }
-namespace ttiom::dense {
-class LayerTable;  // src/dense/layer_table.hpp
-}
 
 // The device backend's parameters (002-ENGINE/ENGINE/DEVICE spec § Key mapping): every component's, from the
-// config. make_device_backend (backend.hpp) reads the config only through device_params.
+// config. make_device_backend (backend.hpp) reads the config only through device_params and the Model's KV factories
+// (Model::kv_policy, reach_rule).
 namespace ttiom::engine {
 
 class Config;
@@ -122,9 +120,5 @@ nlohmann::json reader_diag(
 // device-pack, coded-pack, engram, and host-pack under iq2_xs, in manifest order, then `host.form=<form>`, joined by
 // '\n'. Pure.
 std::string kv_identity(const nlohmann::json& manifest, host::FormKind);
-
-// The device's KvLayout (006-CACHE/KV-IO spec § Byte layout): format 1, the table's KV sources (kv_io::sources) with
-// kv_io's row, ring and state sizes, so rows_bytes / point_bytes of it equal kv_io's. Pure.
-KvLayout device_kv_layout(const dense::LayerTable&);
 
 }  // namespace ttiom::engine

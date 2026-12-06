@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "engine/kv_reach.hpp"
+#include "models/deepseek/kv_reach.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace ttiom::engine {
+namespace ttiom::models::deepseek {
 
 namespace {
 constexpr std::int64_t kRing = 127;      // ring positions a point carries: R − 127 .. R − 1
@@ -53,7 +53,7 @@ void KvReach::restored(std::int32_t s, std::int64_t R, bool with_point) {
         k.lo = std::max<std::int64_t>(0, R - kRing);
     } else {
         check(s, R);
-        if (ring(s, R) == KvRing::chunk) {  // the chunk ring's positions are copied into the own ring
+        if (ring(s, R) == Ring::chunk) {  // the chunk ring's positions are copied into the own ring
             k.lo = std::max<std::int64_t>(0, R - kRing);
         }
     }
@@ -91,19 +91,19 @@ void KvReach::fed(std::int32_t s, std::int64_t rows, bool skipped) {
 
 std::int64_t KvReach::position(std::int32_t s) const { return set(s).p; }
 
-KvRing KvReach::ring(std::int32_t s, std::int64_t R) const {
+KvReach::Ring KvReach::ring(std::int32_t s, std::int64_t R) const {
     const Set& k = set(s);
     if (R < 0 || R > k.p || (R % 2 != 0 && R != k.p)) {
-        return KvRing::none;
+        return Ring::none;
     }
     const std::int64_t first = std::max<std::int64_t>(0, R - kRing);
     if (first >= k.lo) {
-        return KvRing::own;
+        return Ring::own;
     }
     if (k.owns_chunk && first >= k.lo_c && R <= k.e_c) {
-        return KvRing::chunk;
+        return Ring::chunk;
     }
-    return KvRing::none;
+    return Ring::none;
 }
 
 std::int64_t KvReach::point_reach(std::int32_t s) const {
@@ -116,8 +116,13 @@ std::int64_t KvReach::point_reach(std::int32_t s) const {
     return own;
 }
 
+std::uint32_t KvReach::source(std::int32_t s, std::int64_t R) const {
+    check(s, R);
+    return ring(s, R) == Ring::chunk ? 1 : 0;
+}
+
 void KvReach::check(std::int32_t s, std::int64_t R) const {
-    if (ring(s, R) == KvRing::none) {
+    if (ring(s, R) == Ring::none) {
         const Set& k = set(s);
         throw std::invalid_argument(
             "KvReach: R " + std::to_string(R) + " not readable from session " + std::to_string(s) + " at position " +
@@ -125,4 +130,4 @@ void KvReach::check(std::int32_t s, std::int64_t R) const {
     }
 }
 
-}  // namespace ttiom::engine
+}  // namespace ttiom::models::deepseek

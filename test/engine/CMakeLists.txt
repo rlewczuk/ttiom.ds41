@@ -44,8 +44,7 @@ add_executable(test_engine
 )
 
 # The codec tests use TOKENIZER's tiny vocabulary (test/tokenizer/tiny_gguf.hpp includes tokenizer/unicode.h);
-# test_device_backend.cpp's make_backend cases moe/adapters.hpp and the loader fixtures (loader_test.hpp), its
-# device_kv_layout case the model's config.json (test/dense/dense_model_config.hpp).
+# test_device_backend.cpp's make_backend cases moe/adapters.hpp and the loader fixtures (loader_test.hpp).
 target_include_directories(test_engine
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
@@ -110,8 +109,8 @@ target_compile_definitions(test_engine PRIVATE TTIOM_CONVERT_MINI_DIR="${PROJECT
 # uninterrupted Session at R, with a few preconditions refused on the target first.
 # engine_kv_roundtrip_<R>: one Session (Session 0 -> 0); engine_kv_roundtrip_four_<R>: four (Session 0 -> 2); R = 4,096
 # and 4,095, an entry each so each process opens the model once for one R. Opt-in (the open alone is minutes); their
-# fast default checks are dense_kv_io (device round trips and restore exactness), host_engine_kv (KvReach,
-# FakeBackend) and host_engine_device's device_kv_layout case.
+# fast default checks are dense_kv_io (device round trips and restore exactness), host_engine_kv (FakeBackend) and
+# host_models (DeepSeek's KvReach and its kv_policy against kv_io).
 # Run each as its own job: set -a; . .cswd/machine.env; set +a; TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram --wait 1800 --timeout 1200 -- ctest --preset model -R '^engine_kv_roundtrip_4096$'
 # (likewise _4095, _four_4096, _four_4095).

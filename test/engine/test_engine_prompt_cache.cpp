@@ -38,6 +38,7 @@
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/fake_backend.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 #include "ttiom/prompt_cache/key.hpp"
 #include "ttiom/prompt_cache/store.hpp"
@@ -45,7 +46,6 @@
 
 using nlohmann::json;
 using ttiom::engine::FakeBackend;
-using ttiom::engine::KvLayout;
 using ttiom::engine::detail::CacheTargets;
 using ttiom::engine::detail::PlannedPoint;
 using ttiom::engine::detail::PointKind;
@@ -83,14 +83,14 @@ struct Oracle {
         }
     }
     Bytes rows(std::int64_t first, std::int64_t end) {
-        Bytes out(ttiom::engine::rows_bytes(b.kv_layout(), first, end));
+        Bytes out(b.kv_policy()->rows_bytes(first, end));
         b.read_rows(0, first, end, out);
         return out;
     }
     // A Restore Point's payload at R: the ring (and state), then the rows since the last Block boundary.
     Bytes point(std::span<const std::int32_t> ids, std::int64_t R) {
         feed(ids.first(static_cast<std::size_t>(R)));
-        Bytes out(ttiom::engine::point_bytes(b.kv_layout(), R));
+        Bytes out(b.kv_policy()->point_bytes(R));
         b.read_point(0, R, out);
         if (R % B != 0) {
             const Bytes tail = rows(R / B * B, R);
@@ -207,6 +207,13 @@ std::string kind_name(pc::PointKind k) {
 
 using Points = std::vector<std::pair<std::int64_t, std::string>>;
 
+// The FakeBackend's cut rule under fake.model deepseek: the fake DeepSeek's policy.
+const ttiom::engine::KvPolicy& deepseek_policy() {
+    static const std::unique_ptr<ttiom::engine::FakeKvPolicy> p =
+        ttiom::engine::model_by_id("deepseek").fake_kv_policy();
+    return *p;
+}
+
 // prompt_plan's points for the prompt (sessions 1, chunk and sweep 2,048, no layer skip: the FakeBackend's ring
 // reaches every point of its call), then the end of generation at F.
 Points expected_points(std::int64_t P, const CacheTargets& t, std::int64_t F, std::int32_t sessions = 1) {
@@ -298,7 +305,13 @@ void check_save(std::int32_t sessions, int n, const std::vector<std::string>& ex
     // keep: no Anchor (kind "message"); the last message ending at or before H = 5,990 ends at boundary 54 (5,400)
     // and starts at boundary 48 (4,800).
     const CacheTargets t{
-        .on = true, .start = 0, .prompt_end = 5990, .segments = segment_ends, .marks = {3000}, .keep = {4800}};
+        .on = true,
+        .policy = &deepseek_policy(),
+        .start = 0,
+        .prompt_end = 5990,
+        .segments = segment_ends,
+        .marks = {3000},
+        .keep = {4800}};
     const Points want = expected_points(6000, t, 6019, sessions);
     CHECK(std::any_of(want.begin(), want.end(), [](const auto& p) { return p.second == "segment"; }));
     for (int k = 0; k < n; ++k) {
@@ -551,7 +564,13 @@ TEST_SUITE("prompt_cache") {
         const json cache{{"history_end", 5991}, {"marks", {1500, 4100}}};
         const Run r =
             serve({"fake.eos_after=-1"}, {gen("r", {{"tokens", prompt}, {"max_tokens", 4}, {"cache", cache}})});
-        const CacheTargets t{.on = true, .start = 0, .prompt_end = 5991, .segments = {}, .marks = {1500, 4100}};
+        const CacheTargets t{
+            .on = true,
+            .policy = &deepseek_policy(),
+            .start = 0,
+            .prompt_end = 5991,
+            .segments = {},
+            .marks = {1500, 4100}};
         std::vector<std::size_t> want, got;
         for (const auto& c : ttiom::engine::detail::prompt_plan(6000, 2048, 2048, 1, 0, false, t)) {
             want.push_back(static_cast<std::size_t>(c.rows));
