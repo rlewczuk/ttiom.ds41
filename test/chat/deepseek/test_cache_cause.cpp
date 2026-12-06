@@ -9,10 +9,12 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
-#include "break_event.hpp"
+#include "chat/break_event.hpp"
+#include "chat/deepseek/encode.hpp"
 #include "chat/deepseek/format.hpp"
 #include "ttiom/chat/cache_cause.hpp"
 #include "ttiom/chat/chat.hpp"
@@ -26,6 +28,7 @@ using ttiom::test::chat::break_event;
 using ttiom::test::chat::break_event_generated;
 
 Rendered render(const Chat& c) { return deepseek::format().render(c); }
+const std::vector<std::string_view>& specials = deepseek::detail::special_tokens();
 BreakCause classify_break(const CacheBreakEvent& e, const Rendered& r) {
     return deepseek::format().classify_break(e, r);
 }
@@ -260,7 +263,7 @@ TEST_CASE("classify_break: reasoning dropped, in history and in a generated span
     // Generated: the client returns the answer without its reasoning.
     const Rendered prompt = render(no_drop({msg(Role::user, "Q1")}));
     const Rendered next = render(no_drop({msg(Role::user, "Q1"), assistant("A1"), msg(Role::user, "Q2")}));
-    const CacheBreakEvent e = break_event_generated(prompt, "R1</think>A1<｜end▁of▁sentence｜>", next);
+    const CacheBreakEvent e = break_event_generated(prompt, "R1</think>A1<｜end▁of▁sentence｜>", next, specials);
     REQUIRE(e.old_side.segment);
     CHECK(e.old_side.segment->kind == "generated");
     CHECK(cause(e, next) == "reasoning_dropped");
@@ -272,7 +275,8 @@ TEST_CASE("classify_break: reasoning changed, in history and in a generated span
         render(no_drop({msg(Role::user, "Q1"), assistant("A1", "Let me think B."), msg(Role::user, "Q2")}));
     CHECK(cause(break_event(before, after), after) == "reasoning_changed");
     const Rendered prompt = render(no_drop({msg(Role::user, "Q1")}));
-    const CacheBreakEvent e = break_event_generated(prompt, "Let me think A.</think>A1<｜end▁of▁sentence｜>", after);
+    const CacheBreakEvent e =
+        break_event_generated(prompt, "Let me think A.</think>A1<｜end▁of▁sentence｜>", after, specials);
     CHECK(e.generated_span);
     CHECK(cause(e, after) == "reasoning_changed");
 }
@@ -291,7 +295,7 @@ TEST_CASE("classify_break: tool arguments re-serialized, in history and in a gen
         "string=\"false\">[1,2]</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜>";
     const Rendered next = render(tool_chat(
         {msg(Role::system, "S"), msg(Role::user, "Q1"), calling(R"({"days": [1,2]})", "Hmm."), tool("c1", "ok")}));
-    const CacheBreakEvent e = break_event_generated(prompt, completion, next);
+    const CacheBreakEvent e = break_event_generated(prompt, completion, next, specials);
     REQUIRE(e.old_side.segment);
     CHECK(e.old_side.segment->kind == "generated");
     CHECK(e.new_side.segment->kind == "tool_call");
@@ -548,7 +552,7 @@ TEST_CASE("classify_break: the turn after a side Request is side_request/branch"
     SUBCASE("B at the message start") {
         const Rendered side = chat({assistant("Done."), msg(Role::user, HANDOFF)});
         const Rendered next = chat({assistant("Done."), msg(Role::user, "Task 2: fix the parser.")});
-        const CacheBreakEvent e = break_event_generated(side, summary, next);
+        const CacheBreakEvent e = break_event_generated(side, summary, next, specials);
         REQUIRE(e.old_side.segment);
         CHECK(e.old_side.segment->kind == "user");
         CHECK(e.old_side.char_offset == 8);  // <｜User｜>
@@ -560,7 +564,7 @@ TEST_CASE("classify_break: the turn after a side Request is side_request/branch"
     SUBCASE("B inside the message") {
         const Rendered side = chat({msg(Role::user, "Today: x.\n\n" + HANDOFF)});
         const Rendered next = chat({msg(Role::user, "Today: x.")});
-        const CacheBreakEvent e = break_event_generated(side, summary, next);
+        const CacheBreakEvent e = break_event_generated(side, summary, next, specials);
         REQUIRE(e.old_side.segment);
         CHECK(e.old_side.segment->kind == "user");
         CHECK(e.old_side.char_offset > 8);
@@ -570,7 +574,7 @@ TEST_CASE("classify_break: the turn after a side Request is side_request/branch"
     SUBCASE("the full history continued past the reference's last turn (opencode)") {
         const Rendered side = chat({msg(Role::user, HANDOFF)});
         const Rendered next = chat({calling(R"({"n": 2})"), tool("c1", "ok2"), msg(Role::user, "Q2.")});
-        const CacheBreakEvent e = break_event_generated(side, summary, next);
+        const CacheBreakEvent e = break_event_generated(side, summary, next, specials);
         REQUIRE(e.old_side.segment);
         CHECK(e.old_side.segment->kind == "user");
         CHECK(e.old_side.token_offset == 0);

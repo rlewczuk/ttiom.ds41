@@ -24,6 +24,7 @@ add_library(ttiom_chat STATIC
         deepseek/output_grammar.cpp
         deepseek/output_parser.cpp
         deepseek/template.cpp
+        qwen4/cause_rules.cpp
         qwen4/format.cpp
         qwen4/format.hpp
         qwen4/output_grammar.cpp

@@ -13,17 +13,19 @@
 #include <vector>
 
 #include "break_event.hpp"
-#include "cases.hpp"
 
 namespace ttiom::test::chat {
 
 CheckCase render_check(
-    const ttiom::chat::Rendered& prompt, std::string_view completion, const ttiom::chat::Rendered& next) {
+    const ttiom::chat::Rendered& prompt,
+    std::string_view completion,
+    const ttiom::chat::Rendered& next,
+    const std::vector<std::string_view>& specials) {
     std::vector<Tok> head;
     std::vector<std::int64_t> prompt_starts;
     append(head, std::get<protocol::Parts>(prompt.prompt), &prompt_starts);
     const auto P = std::ssize(head);
-    append(head, split(std::string(completion)));
+    append(head, split_at(completion, specials));
     const auto H = prompt_starts.at(static_cast<std::size_t>(prompt.history_end));
 
     std::vector<Tok> next_tokens;

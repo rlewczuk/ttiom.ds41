@@ -11,14 +11,16 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "chat/deepseek/encode.hpp"
 #include "chat/deepseek/format.hpp"
-#include "render_check.hpp"
+#include "chat/render_check.hpp"
 #include "ttiom/chat/cache_cause.hpp"
 #include "ttiom/chat/chat.hpp"
 
@@ -31,6 +33,7 @@ using ttiom::test::chat::CheckCase;
 using ttiom::test::chat::render_check;
 
 Rendered render(const Chat& c) { return deepseek::format().render(c); }
+const std::vector<std::string_view>& specials = deepseek::detail::special_tokens();
 RenderCause classify_render(
     const RenderCheck& check, const Rendered& next, std::int64_t sent_from, std::int64_t P, const Message& turn) {
     return deepseek::format().classify_render(check, next, sent_from, P, turn);
@@ -101,7 +104,7 @@ std::string completion_of(const Turn& t) {
 }
 
 RenderCause classified(const Turn& t, const std::string& completion) {
-    const CheckCase c = render_check(t.prompt, completion, t.next);
+    const CheckCase c = render_check(t.prompt, completion, t.next, specials);
     const RenderCheck r = read_render_check(c.result);
     REQUIRE(r.result == R::mismatch);
     return classify_render(r, t.next, c.sent_from, c.P, t.turn);
@@ -218,7 +221,7 @@ TEST_CASE("read_render_check: a malformed answer names the field") {
 
 TEST_CASE("render_check: a completion equal to the sent turn matches") {
     const Turn t = turn_of(Mode::chat, assistant("Hello"));
-    const CheckCase c = render_check(t.prompt, completion_of(t), t.next);
+    const CheckCase c = render_check(t.prompt, completion_of(t), t.next, specials);
     const RenderCheck r = read_render_check(c.result);
     CHECK(r.result == R::match);
     CHECK(r.old_side.tokens == r.new_side.tokens);
@@ -239,7 +242,7 @@ TEST_CASE("classify_render: eos, a generation stopped on a stop string against t
 
 TEST_CASE("classify_render: out of range answers") {
     const Turn t = turn_of(Mode::chat, assistant("Hello world"));
-    const CheckCase cc = render_check(t.prompt, edited(completion_of(t), "world", "there"), t.next);
+    const CheckCase cc = render_check(t.prompt, edited(completion_of(t), "world", "there"), t.next, specials);
     RenderCheck r = read_render_check(cc.result);
     REQUIRE(r.result == R::mismatch);
     SUBCASE("offset past both ends") {
@@ -267,7 +270,7 @@ TEST_CASE("classify_render: out of range answers") {
 TEST_CASE("classify_render: reasoning_dropped, the trailer's <think> rendered as </think>") {
     const Turn t = turn_of(Mode::thinking, assistant("Hello", "Let me think."));
     const std::string completion = "Let me think.</think>Hello<｜end▁of▁sentence｜>";
-    const CheckCase cc = render_check(t.prompt, completion, t.next);
+    const CheckCase cc = render_check(t.prompt, completion, t.next, specials);
     const RenderCheck r = read_render_check(cc.result);
     REQUIRE(r.result == R::mismatch);
     CHECK(r.start + *r.offset == cc.P - 1);
@@ -285,7 +288,7 @@ TEST_CASE("classify_render: args_reserialized, generated [1,2] against the rende
     const std::string exact = completion_of(t);
     REQUIRE(
         exact.find(R"(<｜DSML｜ parameter name="x" string="false">[1, 2]</｜DSML｜ parameter>)") != std::string::npos);
-    const CheckCase cc = render_check(t.prompt, edited(exact, "[1, 2]", "[1,2]"), t.next);
+    const CheckCase cc = render_check(t.prompt, edited(exact, "[1, 2]", "[1,2]"), t.next, specials);
     const RenderCheck r = read_render_check(cc.result);
     REQUIRE(r.result == R::mismatch);
     CHECK(r.before.ends_with("[1,"));

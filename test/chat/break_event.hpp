@@ -37,8 +37,15 @@ protocol::CacheBreakEvent break_event(
     const ttiom::chat::Rendered& old_r,
     const ttiom::chat::Rendered& new_r,
     const std::vector<std::string>& merges = {});
-// The reference head is old_prompt plus a completion (template text, split on the special tokens), its generated span.
+// The reference head is old_prompt plus a completion (template text, split on specials, the template's special
+// texts), its generated span.
 protocol::CacheBreakEvent break_event_generated(
-    const ttiom::chat::Rendered& old_prompt, std::string_view completion, const ttiom::chat::Rendered& new_r);
+    const ttiom::chat::Rendered& old_prompt,
+    std::string_view completion,
+    const ttiom::chat::Rendered& new_r,
+    const std::vector<std::string_view>& specials);
+
+// text split at specials, the longest at each position, into specials and the strings between (none empty).
+protocol::Parts split_at(std::string_view text, const std::vector<std::string_view>& specials);
 
 }  // namespace ttiom::test::chat

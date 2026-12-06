@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ttiom/chat/cache_cause.hpp"
 #include "ttiom/chat/format.hpp"
 #include "ttiom/chat/output_constraint.hpp"
 
@@ -25,6 +26,10 @@ std::unique_ptr<OutputParser> make_parser(ParserOptions options);
 // call reads back through qwen4_detector.py's _CALL_RE and _ARG_RE. Throws std::invalid_argument for an inconsistent
 // constraint or a client string that is not valid UTF-8 (chat::detail::output_grammar).
 std::string output_grammar(const OutputConstraint& constraint);
+
+// The marker reads of the cause classifiers (classify_break, classify_render) on Qwen's render: the effort turn,
+// <think>, and the <function=…> and <parameter=…> texts of a call body.
+const CauseRules& cause_rules();
 
 namespace detail {
 // The template's special texts: <|endoftext|> <|im_end|> <|im_start|> <think> </think> <tool_call> </tool_call>

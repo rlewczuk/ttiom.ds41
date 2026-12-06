@@ -274,9 +274,22 @@ std::optional<BreakCause> reasoning(const Facts& f, const NewText& text) {
     if (it != segments.end()) {
         const auto [first, last] = text.segment_parts[static_cast<std::size_t>(it - segments.begin())];
         const auto& parts = std::get<protocol::Parts>(f.render.prompt).parts;
-        for (std::size_t k = first; k < last; ++k) {
+        // A string counts only where in_reasoning holds within the segment's own text, so not in a role frame the
+        // segment opens with (a role name after a special).
+        const auto part_text = [&](std::size_t k) -> std::string_view {
             const auto* s = std::get_if<std::string>(&parts[k]);
-            has_text = has_text || (s && !s->empty());
+            return s ? std::string_view(*s) : std::string_view(std::get<protocol::Special>(parts[k]).name);
+        };
+        std::string segment;
+        for (std::size_t k = first; k < last; ++k) {
+            segment += part_text(k);
+        }
+        const std::string_view seg = segment;
+        std::size_t at = 0;  // the part's position in segment
+        for (std::size_t k = first; k < last; ++k) {
+            const bool text_part = std::holds_alternative<std::string>(parts[k]) && !part_text(k).empty();
+            has_text = has_text || (text_part && f.rules.in_reasoning(seg.substr(0, at), seg.substr(at)));
+            at += part_text(k).size();
         }
     }
     if (!has_text) {

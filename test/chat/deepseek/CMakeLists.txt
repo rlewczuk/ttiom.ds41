@@ -5,16 +5,12 @@
 # test/data/chat/deepseek/ from the source tree and write nothing. ttiom_grammar is linked here only, to compile and
 # match the output grammars.
 add_executable(test_chat_deepseek
-        break_event.cpp
-        break_event.hpp
         cases.cpp
         cases.hpp
         grammar_check.cpp
         grammar_check.hpp
         parser_stream.cpp
         parser_stream.hpp
-        render_check.cpp
-        render_check.hpp
         test_cache_cause.cpp
         test_format.cpp
         test_golden.cpp

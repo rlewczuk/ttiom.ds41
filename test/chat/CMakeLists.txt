@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The chat tests' Model-free helpers (case files, parser streams, grammar checks), for test_chat and each Model's
-# chat tests.
+# The chat tests' Model-free helpers (case files, parser streams, grammar checks, cache_break events and render check
+# answers), for test_chat and each Model's chat tests.
 add_library(ttiom_chat_test_support STATIC
+        break_event.cpp
+        break_event.hpp
         case_json.cpp
         case_json.hpp
         grammar_check.cpp
         grammar_check.hpp
         parser_stream.cpp
         parser_stream.hpp
+        render_check.cpp
+        render_check.hpp
 )
 
 # The internal headers (src/chat/), ttiom_grammar's test vocabulary (test/grammar/vocab.hpp), and these helpers as

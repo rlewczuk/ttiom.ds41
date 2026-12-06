@@ -10,10 +10,9 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
-
-#include "cases.hpp"
 
 namespace ttiom::test::chat {
 
@@ -72,6 +71,33 @@ std::string decoded(const std::vector<Tok>& tokens, std::int64_t from, std::int6
         text += tokens[static_cast<std::size_t>(k)].text;
     }
     return text;
+}
+
+protocol::Parts split_at(std::string_view text, const std::vector<std::string_view>& specials) {
+    protocol::Parts out;
+    std::string run;
+    for (std::size_t i = 0; i < text.size();) {
+        std::string_view hit;
+        for (const std::string_view s : specials) {
+            if (text.substr(i).starts_with(s) && s.size() > hit.size()) {
+                hit = s;
+            }
+        }
+        if (hit.empty()) {
+            run += text[i++];
+            continue;
+        }
+        if (!run.empty()) {
+            out.parts.emplace_back(std::move(run));
+        }
+        run.clear();
+        out.parts.emplace_back(protocol::Special{std::string(hit)});
+        i += hit.size();
+    }
+    if (!run.empty()) {
+        out.parts.emplace_back(std::move(run));
+    }
+    return out;
 }
 
 std::int64_t code_points(std::string_view s) {
@@ -203,10 +229,13 @@ protocol::CacheBreakEvent break_event(
 }
 
 protocol::CacheBreakEvent break_event_generated(
-    const Rendered& old_prompt, std::string_view completion, const Rendered& new_r) {
+    const Rendered& old_prompt,
+    std::string_view completion,
+    const Rendered& new_r,
+    const std::vector<std::string_view>& specials) {
     Side old_s = side_of(old_prompt);
     const auto prompt_end = std::ssize(old_s.tokens);
-    append(old_s.tokens, split(std::string(completion)));
+    append(old_s.tokens, split_at(completion, specials));
     return event_of(old_s, side_of(new_r), prompt_end);
 }
 

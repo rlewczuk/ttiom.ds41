@@ -7,6 +7,7 @@ add_executable(test_chat_qwen4
         cases.hpp
         grammar_check.cpp
         grammar_check.hpp
+        test_cache_cause.cpp
         test_cases.cpp
         test_format.cpp
         test_grammar_oracle.cpp
@@ -14,6 +15,7 @@ add_executable(test_chat_qwen4
         test_output_parser.cpp
         test_parser_oracle.cpp
         test_render.cpp
+        test_render_cause.cpp
         test_schema_type.cpp
 )
 
