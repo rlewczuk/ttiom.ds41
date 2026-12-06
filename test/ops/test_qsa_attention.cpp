@@ -2,13 +2,15 @@
 
 // qsa_attention's tests. host: the partition (src/ops/qsa_attention/partition.hpp): every unit once, a row's plan
 // independent of R, its index and the other rows, the decode spread, the merge cores and the pool depth, the
-// prefill load printed; the fp64 reference, its compact threaded form and the list builder
+// prefill load printed, the staging plan (QsaStage: slots from the shapes, every window tile row placed once, the
+// fallback range); the fp64 reference, its compact threaded form and the list builder
 // (qsa_attention_reference.hpp) against hand values. device: ttiom::ops::qsa_attention through its header (and
 // detail:: for P) against qsa_reference on q as uploaded and K/V as read back, with R = 128's per-core fold (u > 0)
 // bitwise R = 32's cross-core combine. long: the accuracy grid (q × K/V dtype
 // pairs, piece boundaries from P), peaked softmax, layouts (Session regions at S = 131,072, U = 4), the prefill shape
-// (R = 2,048), the bits rule, fixed order (repeats, cache hit, trace replay on new inputs, L1), no allocation, every
-// invalid call, and P's decode-1 timing.
+// (R = 2,048), the bits rule, the K/V stage (staged, fallback and unstaged bitwise equal at R = 2,048, its rows bitwise
+// R = 32's, and under a caller's L1 buffer), fixed order (repeats, cache hit, trace replay on new inputs, L1), no
+// allocation, every invalid call (CBs over a caller's L1 buffer included), and P's decode-1 timing.
 
 #include <doctest/doctest.h>
 
@@ -405,6 +407,68 @@ TEST_SUITE("host") {
         CHECK(thrown([&] { qsa_core_tasks(p, 0, over); }).find("n = 2053") != std::string::npos);
     }
 
+    TEST_CASE("stage: enabled at u > 0, slots from the shapes and the budget, never the lists") {
+        constexpr std::uint64_t kBudget = 768 * 1024;
+        const auto part = [](std::uint32_t rows) {
+            return qsa_partition(rows, kListLen, kQsaPieceEntries, kQsaCombineFanIn, kGridX, kGridY);
+        };
+        CHECK_FALSE(qsa_stage(part(32), 131072, true, kBudget).enabled());
+        CHECK_FALSE(qsa_stage(part(64), 131072, true, kBudget).enabled());
+        const QsaStage bfp8 = qsa_stage(part(2048), 131072, true, kBudget);
+        CHECK(bfp8.enabled());
+        CHECK(bfp8.cores == 110);
+        CHECK(bfp8.slot_bytes() == 36864);  // 4 planes x 8 pages x (1,088 + 64 B of exponents)
+        CHECK(bfp8.slots == 21);            // 786,432 / 36,864; the whole K would need 38
+        CHECK(bfp8.capacity() == 21 * 110 * 32);
+        CHECK(qsa_stage(part(128), 131072, true, kBudget).slots == 21);
+        CHECK(qsa_stage(part(2048), 8192, true, kBudget).slots == 3);  // ⌈256 tile rows / 110⌉
+        CHECK(qsa_stage(part(2048), 32, true, kBudget).slots == 1);
+        const QsaStage bf16 = qsa_stage(part(2048), 131072, false, kBudget);
+        CHECK(bf16.slot_bytes() == 65536);
+        CHECK(bf16.slots == 12);
+        CHECK(bf16.page_offset(1, 2, 3) == ((1 * 12 + 2) * 8 + 3) * 2048);
+        CHECK(bfp8.exp_offset(2, 1, 5) == (4 * 21 * 8 * 1088) + (((2 * 21 + 1) * 8 + 5) * 64));
+        CHECK(qsa_stage(part(2048), 131072, true, 36863).slots == 0);
+        CHECK(qsa_stage(part(2048), 131072, true, kBudget, 1).slots == 1);
+        CHECK(qsa_stage(part(2048), 131072, true, kBudget, 0).slots == 0);
+    }
+
+    TEST_CASE("stage: every window tile row placed once, the fallback range, entries staged or DRAM") {
+        const QsaPartition part = qsa_partition(2048, kListLen, kQsaPieceEntries, kQsaCombineFanIn, kGridX, kGridY);
+        for (const auto [bfp8, max_slots] : {std::pair{true, 3U}, {false, 3U}, {true, 1U}, {false, 21U}}) {
+            CAPTURE(bfp8);
+            CAPTURE(max_slots);
+            // U = 4 Sessions of S = 4,096: windows inside one Session and across Session boundaries.
+            const QsaStage st = qsa_stage(part, 4 * 4096, bfp8, 768 * 1024, max_slots);
+            REQUIRE(st.enabled());
+            for (const auto [lo, end] : {std::pair{0U, 8192U}, {4096U - 64, 4096U + 64}, {32U, 16384U}, {96U, 128U}}) {
+                CAPTURE(lo);
+                CAPTURE(end);
+                const QsaStageRange r = st.range(lo, end);
+                CHECK(r.end == end);
+                CHECK(r.first == (end - lo > st.capacity() ? end - st.capacity() : lo));
+                std::set<std::pair<std::uint32_t, std::uint32_t>> seen;
+                for (std::uint32_t e = 0; e < 4 * 4096; e += 32) {
+                    QsaStagePlace at{};
+                    const bool staged = st.place(r, e, at);
+                    CHECK(staged == (e >= r.first && e < r.end));
+                    if (staged) {
+                        CHECK(at.core == ((e - r.first) / 32) % 110);
+                        CHECK(at.slot == ((e - r.first) / 32) / 110);
+                        CHECK(at.slot < st.slots);
+                        CHECK(seen.insert({at.core, at.slot}).second);
+                        for (std::uint32_t d = 1; d < 32; ++d) {  // the tile row's other entries: the same place
+                            QsaStagePlace same{};
+                            CHECK(st.place(r, e + d, same));
+                            CHECK(same == at);
+                        }
+                    }
+                }
+                CHECK(seen.size() == (r.end - r.first) / 32);
+            }
+        }
+    }
+
     TEST_CASE("qsa_reference: a hand-computed 2-entry row and an n = 0 row") {
         // U = 2, S = 32; row 0 lists rows 37 (unit 1, row 5) and 3 (unit 0, row 3); row 1 is padded.
         // q·k: every q head has d0 = 1, scale 1. KV head 0: k d0 = (0, ln 3) → weights (1/4, 3/4); v d5 = (4, 8)
@@ -682,6 +746,15 @@ ttnn::Tensor filled_out(const Case& c, float value = 7.0F) {
         std::vector<float>(std::size_t{c.rows} * kOutWidth, value),
         spec(c.q_dtype, Layout::TILE, {1, 1, c.rows, static_cast<std::uint32_t>(kOutWidth)}, c.l1),
         &device());
+}
+
+// A caller's L1 buffer of about per_core bytes on every L1 bank (interleaved 1-KiB pages, the same count a bank),
+// allocated below whatever L1 already holds; the op's CBs must stay under it.
+ttnn::Tensor hold_l1(std::uint64_t per_core) {
+    const std::uint32_t banks = device().allocator()->get_num_banks(tt::tt_metal::BufferType::L1);
+    const auto pages = static_cast<std::uint32_t>(per_core / 1024);
+    return ttnn::create_device_tensor(
+        spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 1, banks * pages, 256}, true), &device());
 }
 
 std::vector<double> reference(const Case& c) {
@@ -1289,6 +1362,201 @@ TEST_SUITE("long") {
         }
     }
 
+    TEST_CASE("qsa_attention: staged, fallback and unstaged give the same bits") {
+        // R = 2,048 causal rows (an 8k prompt's last chunk, S = 8,192) with row kAt a source row of 2,051 distinct
+        // entries in shuffled order (singles, off the runs of 4): the default call (the window [0, 8,192) staged),
+        // stage slots 1 (capacity 3,520 rows: entries below 4,672 from DRAM) and stage slots 0 (all DRAM) give
+        // bitwise equal outputs, and the source row is bitwise its copy at row 5 of R = 32 (u = 0, unstaged); every
+        // 64th row within its bound of qsa_reference. Pairs: bf16 q x BFP8_b, fp32 q x bf16.
+        constexpr std::uint32_t kRows = 2048, kSeq = 8192, kAt = 1001, kEvery = 64;
+        const QsaPartition part = qsa_partition(kRows, kListLen, kQsaPieceEntries, kQsaCombineFanIn, kGridX, kGridY);
+        REQUIRE(qsa_stage(part, kSeq, true, 768 * 1024, 1).capacity() < kSeq);
+        Ids list = qsa_list(causal_lists(71, kRows, kSeq - kRows, 0, 512), kListLen);
+        shuffled_row(list, kListLen, kAt, kFullRow, kSeq, 72);
+        const std::span<const std::uint32_t> src(list.data() + (std::size_t{kAt} * kListLen), kFullRow);
+        for (const auto& [qd, kvd] :
+             {std::pair{DataType::BFLOAT16, DataType::BFLOAT8_B}, std::pair{DataType::FLOAT32, DataType::BFLOAT16}}) {
+            const std::string pair = pair_name(qd, kvd);
+            CAPTURE(pair);
+            const Case c = make_case(kRows, kSeq, list, kListLen, qd, kvd, 73);
+            std::vector<std::vector<float>> outs;
+            for (const std::uint32_t slots : {kQsaStageAuto, 1U, 0U}) {
+                const ttnn::Tensor out = filled_out(c);
+                ttiom::ops::detail::qsa_attention(
+                    c.q, c.k, c.v, c.list_t, kScale, out, kQsaPieceEntries, kQsaCombineFanIn, slots);
+                outs.push_back(out.to_vector<float>());
+            }
+            CHECK(differing_bits(outs[0], outs[1]) == 0);
+            CHECK(differing_bits(outs[0], outs[2]) == 0);
+
+            // The source row at row 5 of R = 32 (the other rows padded) on the same K/V: u = 0, never staged.
+            Ids small(std::size_t{32} * kListLen, kSkipRow);
+            set_row(small, kListLen, 5, src);
+            std::vector<float> q(std::size_t{kQHeads} * 32 * kHeadDim, 0.0F);
+            for (std::size_t h = 0; h < kQHeads; ++h) {
+                std::copy_n(
+                    c.qv.begin() + static_cast<std::ptrdiff_t>(((h * kRows) + kAt) * kHeadDim),
+                    kHeadDim,
+                    q.begin() + static_cast<std::ptrdiff_t>(((h * 32) + 5) * kHeadDim));
+            }
+            const ttnn::Tensor q_t = ttnn::Tensor::from_vector(
+                q, spec(qd, Layout::TILE, {1, static_cast<std::uint32_t>(kQHeads), 32, kHeadDim}), &device());
+            const ttnn::Tensor list_t = ttnn::Tensor::from_vector(
+                small, spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 1, 32, kListLen}), &device());
+            const ttnn::Tensor out32 = ttnn::Tensor::from_vector(
+                std::vector<float>(std::size_t{32} * kOutWidth, 7.0F),
+                spec(qd, Layout::TILE, {1, 1, 32, static_cast<std::uint32_t>(kOutWidth)}),
+                &device());
+            ttiom::ops::qsa_attention(q_t, c.k, c.v, list_t, kScale, out32);
+            CHECK(differing_bits(out_row(out32.to_vector<float>(), 5), out_row(outs[0], kAt)) == 0);
+
+            // Every 64th row (and kAt) against the reference, as a case of their 32 rows.
+            Case s = c;
+            s.rows = kRows / kEvery;
+            s.list.assign(std::size_t{s.rows} * kListLen, kSkipRow);
+            s.qv.assign(std::size_t{kQHeads} * s.rows * kHeadDim, 0.0F);
+            std::vector<float> got(std::size_t{s.rows} * kOutWidth);
+            for (std::uint32_t i = 0; i < s.rows; ++i) {
+                const std::uint32_t r = i == 1 ? kAt : i * kEvery;
+                std::copy_n(
+                    list.begin() + static_cast<std::ptrdiff_t>(std::size_t{r} * kListLen),
+                    kListLen,
+                    s.list.begin() + static_cast<std::ptrdiff_t>(std::size_t{i} * kListLen));
+                for (std::size_t h = 0; h < kQHeads; ++h) {
+                    std::copy_n(
+                        c.qv.begin() + static_cast<std::ptrdiff_t>(((h * kRows) + r) * kHeadDim),
+                        kHeadDim,
+                        s.qv.begin() + static_cast<std::ptrdiff_t>(((h * s.rows) + i) * kHeadDim));
+                }
+                std::copy_n(
+                    out_row(outs[0], r).begin(),
+                    kOutWidth,
+                    got.begin() + static_cast<std::ptrdiff_t>(std::size_t{i} * kOutWidth));
+            }
+            MESSAGE(pair, ": worst sampled row rel L2 ", check_out(s, got, bound_of(qd), false));
+        }
+    }
+
+    TEST_CASE("qsa_attention: a staged program repeated and replayed on new lists and K/V") {
+        // Regression (PREFILL R1-3): the staging prefix's window, stage and semaphores are per launch. R = 2,048
+        // causal rows, S = 16,384, bf16 q, BFP8_b: lists A name the window [0, 8,192), lists B (other K/V, q and
+        // list contents written into the same buffers) [4,096, 12,288). After a call on A, the default (staged)
+        // program called again on B and a trace captured on A and replayed on B are both bitwise the unstaged
+        // (stage slots 0) call on B, which differs from A's output.
+        constexpr std::uint32_t kRows = 2048, kSeq = 16384;
+        const Ids list_a = qsa_list(causal_lists(91, kRows, 8192 - kRows, 0, 512), kListLen);
+        const Ids list_b = qsa_list(causal_lists(92, kRows, 8192 - kRows, 4096, 512), kListLen);
+        Case c = make_case(kRows, kSeq, list_a, kListLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 93);
+        const ttnn::Tensor out = filled_out(c);
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out);
+        const std::vector<float> first = out.to_vector<float>();
+
+        ttnn::MeshDevice* mesh = &device();
+        const ttnn::Tensor traced = filled_out(c);
+        const auto id = ttnn::operations::trace::begin_trace_capture(mesh, ttnn::QueueId(0));
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, traced);
+        ttnn::operations::trace::end_trace_capture(mesh, id, ttnn::QueueId(0));
+        const HostQkv h = host_qkv(kRows, 1, kSeq, DataType::BFLOAT16, 94);
+        ttnn::copy_to_device(ttnn::Tensor::from_vector(h.q, c.q.tensor_spec()), c.q, ttnn::QueueId(0));
+        ttnn::copy_to_device(ttnn::Tensor::from_vector(h.k, c.k.tensor_spec()), c.k, ttnn::QueueId(0));
+        ttnn::copy_to_device(ttnn::Tensor::from_vector(h.v, c.v.tensor_spec()), c.v, ttnn::QueueId(0));
+        ttnn::copy_to_device(ttnn::Tensor::from_vector(list_b, c.list_t.tensor_spec()), c.list_t, ttnn::QueueId(0));
+        ttnn::operations::trace::execute_trace(mesh, id, ttnn::QueueId(0), true);
+        const std::vector<float> replayed = traced.to_vector<float>();
+        ttnn::operations::trace::release_trace(mesh, id);
+
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out);
+        const std::vector<float> again = out.to_vector<float>();
+        const ttnn::Tensor unstaged = filled_out(c, -3.0F);
+        ttiom::ops::detail::qsa_attention(
+            c.q, c.k, c.v, c.list_t, kScale, unstaged, kQsaPieceEntries, kQsaCombineFanIn, 0);
+        const std::vector<float> want = unstaged.to_vector<float>();
+        CHECK(differing_bits(want, first) != 0);
+        CHECK(differing_bits(again, want) == 0);
+        CHECK(differing_bits(replayed, want) == 0);
+    }
+
+    TEST_CASE("qsa_attention: prefill R = 2,048 with q, list and out in L1, staged") {
+        // Regression (PREFILL R1-2): the stage's L1 budget leaves room for the L1-resident q, list and out (about
+        // 0.4 MB a core here), which tt-metal allocates from the top of L1 above the CBs. S = 65,536 (a stage of
+        // 19 slots, 0.7 MB, were L1 free of them), bf16 q, BFP8_b K/V, lists over [0, 8,192): bitwise the call
+        // with q, list and out in DRAM.
+        constexpr std::uint32_t kRows = 2048, kSeq = 65536;
+        const Ids list = qsa_list(causal_lists(95, kRows, 8192 - kRows, 0, 512), kListLen);
+        std::vector<float> want;
+        {  // before any L1 tensor exists: the DRAM call's stage takes the L1 they would
+            const Case dram = make_case(kRows, kSeq, list, kListLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 96);
+            const ttnn::Tensor out_dram = filled_out(dram);
+            ttiom::ops::qsa_attention(dram.q, dram.k, dram.v, dram.list_t, kScale, out_dram);
+            want = out_dram.to_vector<float>();
+        }
+        const Case l1 = make_case(kRows, kSeq, list, kListLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 96, 1, true);
+        const ttnn::Tensor out_l1 = filled_out(l1);
+        REQUIRE(out_l1.memory_config().buffer_type() == tt::tt_metal::BufferType::L1);
+        ttiom::ops::qsa_attention(l1.q, l1.k, l1.v, l1.list_t, kScale, out_l1);
+        CHECK(differing_bits(out_l1.to_vector<float>(), want) == 0);
+    }
+
+    TEST_CASE("qsa_attention: prefill R = 2,048 staged while the caller holds L1") {
+        // Regression (PREFILL R2-1): the stage takes only the L1 below the lowest L1 buffer at the call. S = 65,536
+        // (19 slots with L1 free), bf16 q, BFP8_b K/V in DRAM, lists over [0, 8,192); a caller's 320 KiB a core in
+        // L1 (fewer slots: a new program) used to clash with the CBs at enqueue. Under it an eager call and a traced
+        // replay are bitwise the call without it, and once it is gone the call hits the first program again.
+        constexpr std::uint32_t kRows = 2048, kSeq = 65536;
+        const Ids list = qsa_list(causal_lists(97, kRows, 8192 - kRows, 0, 512), kListLen);
+        const Case c = make_case(kRows, kSeq, list, kListLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 98);
+        const ttnn::Tensor out = filled_out(c);
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, out);
+        const std::vector<float> want = out.to_vector<float>();
+        auto& cache = device().get_program_cache();
+        const std::size_t entries = cache.num_entries();
+        {
+            const ttnn::Tensor held = hold_l1(320 * 1024);
+            const ttnn::Tensor eager = filled_out(c, -3.0F);
+            ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, eager);
+            CHECK(differing_bits(eager.to_vector<float>(), want) == 0);
+            CHECK(cache.num_entries() == entries + 1);
+            ttnn::MeshDevice* mesh = &device();
+            const ttnn::Tensor traced = filled_out(c);
+            const auto id = ttnn::operations::trace::begin_trace_capture(mesh, ttnn::QueueId(0));
+            ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, traced);
+            ttnn::operations::trace::end_trace_capture(mesh, id, ttnn::QueueId(0));
+            ttnn::operations::trace::execute_trace(mesh, id, ttnn::QueueId(0), true);
+            CHECK(differing_bits(traced.to_vector<float>(), want) == 0);
+            ttnn::operations::trace::release_trace(mesh, id);
+        }
+        const ttnn::Tensor again = filled_out(c, -3.0F);
+        ttiom::ops::qsa_attention(c.q, c.k, c.v, c.list_t, kScale, again);
+        CHECK(differing_bits(again.to_vector<float>(), want) == 0);
+        CHECK(cache.num_entries() == entries + 1);
+    }
+
+    TEST_CASE("qsa_attention: staged, half a list over the window scan's buffer (R = 128, L = 45,000)") {
+        // Regression (PREFILL R1-1): a half list of 22,500 entries (90 KB) is over both RISCs' scan buffers (72 and
+        // ~84 KB), so the scan reads it in parts; it used to read none and never end. Rows of n in {0, 1, 129} and
+        // 4 rows of n = L - 1 over S = 49,152 (valid entries across the parts), bf16 q, BFP8_b K/V: the staged call
+        // is bitwise the unstaged one and within its bound of qsa_reference.
+        constexpr std::uint32_t kRows = 128, kSeq = 49152, kLen = 45000;
+        const QsaPartition part = qsa_partition(kRows, kLen, kQsaPieceEntries, kQsaCombineFanIn, kGridX, kGridY);
+        REQUIRE(qsa_stage(part, kSeq, true, 768 * 1024).enabled());
+        const Ids ns = {0, 1, 129};
+        Ids n_of_row(kRows);
+        for (std::uint32_t r = 0; r < kRows; ++r) {
+            n_of_row[r] = r % 37 == 3 ? kLen - 1 : ns[r % ns.size()];
+        }
+        const Ids list = region_list(n_of_row, kSeq, kLen, 81);
+        const Case c = make_case(kRows, kSeq, list, kLen, DataType::BFLOAT16, DataType::BFLOAT8_B, 83);
+        std::vector<std::vector<float>> outs;
+        for (const std::uint32_t slots : {kQsaStageAuto, 0U}) {
+            const ttnn::Tensor out = filled_out(c);
+            ttiom::ops::detail::qsa_attention(
+                c.q, c.k, c.v, c.list_t, kScale, out, kQsaPieceEntries, kQsaCombineFanIn, slots);
+            outs.push_back(out.to_vector<float>());
+        }
+        CHECK(differing_bits(outs[0], outs[1]) == 0);
+        MESSAGE("worst rel L2 ", check_out(c, outs[0], 4e-3, true));
+    }
+
     TEST_CASE("qsa_attention: fixed order") {
         // R = 32, S = 8,192, the default case's lists, bf16 q, BFP8_b: 3 repeated calls; a call on new tensors of
         // the same contents (a program-cache hit on other buffers); a captured call replayed after new q, list and
@@ -1454,6 +1722,14 @@ TEST_SUITE("long") {
             call(c.q, c.k, c.v, c.list_t, c.v), Has("out and v are the same buffer"), std::invalid_argument);
         CHECK_THROWS_WITH_AS(
             call(c.q, c.k, c.v, c.list_t, c.list_t), Has("out and list are the same buffer"), std::invalid_argument);
+        {  // Regression (PREFILL R2-1): the CBs must fit below the caller's L1 buffers, else no enqueue (tt-metal's
+           // CB clash) but std::invalid_argument; the call fits again once the buffer is gone.
+            const auto bank = device().allocator()->get_bank_size(tt::tt_metal::BufferType::L1);
+            const ttnn::Tensor held = hold_l1(bank - (16 * 1024));
+            CHECK_THROWS_WITH_AS(
+                call(c.q, c.k, c.v, c.list_t, out), Has("below the lowest L1 buffer"), std::invalid_argument);
+        }
+        call(c.q, c.k, c.v, c.list_t, out);
     }
 
     TEST_CASE("qsa_attention: piece size") {

@@ -30,6 +30,9 @@
 // order and none can deadlock. Every slot with i >= 1 publishes once at e(s), a placeholder when its unit is empty,
 // so a core's publications follow a static order (row, then (e(s), s)) and a node waits for "the k-th publication of
 // core X" (qsa_publication) without knowing any other row's n.
+//
+// Staging (QsaStage, below): at u > 0 each call first copies the K/V rows its lists name into the cores' L1, where
+// the gather reads them; which source a row is read from never changes its bytes.
 namespace ttiom::ops::detail {
 
 // P, the entries of a piece: a multiple of 32 (one K chunk is one tile row of 32 entries), at most
@@ -37,6 +40,9 @@ namespace ttiom::ops::detail {
 // bf16 q): see docs/PERF.md § Op microbenchmarks § qsa_attention, record of 007-QWEN4-35B/OP-QSA-ATTENTION-SPEED.
 inline constexpr std::uint32_t kQsaPieceEntries = 128;
 inline constexpr std::uint32_t kQsaMaxPieceEntries = 256;
+
+// No cap on the stage's slots beyond the L1 budget (detail::qsa_attention's default).
+inline constexpr std::uint32_t kQsaStageAuto = 0xFFFF'FFFFU;
 
 // F, the combine tree's fan-in (the same record as kQsaPieceEntries).
 inline constexpr std::uint32_t kQsaCombineFanIn = 3;
@@ -133,5 +139,58 @@ struct QsaTask {
 // from the list). Throws std::invalid_argument when n_per_row's size is not R, an n is over L, or core >= C.
 std::vector<QsaTask> qsa_core_tasks(
     const QsaPartition& partition, std::uint32_t core, std::span<const std::uint32_t> n_per_row);
+
+// Staging (scheduling only, never the numerics). At u > 0 every call first copies the window of K/V rows its lists
+// name into the L1 of its C cores, and the gather reads an entry from there when it is staged, else from DRAM; both
+// put the same bytes at the same chunk positions. Entries are flattened, e = u·S + s; the window [lo, end) is the
+// valid entries' tile-row-aligned min and max, found on the device from the lists alone (so a trace replays it).
+//   Planes p = 2·kv + g (K head 0, K head 1, V head 0, V head 1). Staged tile row w (32 entries from the staged
+//   range's first) sits on core w mod C in slot w / C of each plane: its 8 d tiles as native pages at byte
+//   ((p·slots + slot)·8 + t)·tile of the stage, and for BFP8_b an exponent plane after the 4·slots·8 pages, 64 B per
+//   block j of 4 rows at ((p·slots + slot)·8 + j)·64: [t][h] 4 B each, the tile's bytes 16·(2⌊j/4⌋ + h) + 4(j mod 4).
+//   The stage holds capacity = slots·C·32 entries; a window over it stages its last capacity entries, and the
+//   entries below them (and any outside the window) come from DRAM.
+struct QsaStageRange {
+    std::uint32_t first, end;  // entries, multiples of 32
+    bool operator==(const QsaStageRange&) const = default;
+};
+
+struct QsaStagePlace {
+    std::uint32_t core, slot;
+    bool operator==(const QsaStagePlace&) const = default;
+};
+
+struct QsaStage {
+    std::uint32_t cores;       // C
+    std::uint32_t slots;       // tile rows a plane holds per core; 0: unstaged
+    std::uint32_t tile_bytes;  // 1,088 (BFP8_b) or 2,048 (bf16)
+    bool exp_plane;            // BFP8_b
+
+    bool enabled() const { return slots > 0; }
+    std::uint64_t capacity() const { return std::uint64_t{slots} * cores * 32; }
+    // The 4 planes of one slot.
+    std::uint32_t slot_bytes() const { return 4 * 8 * (tile_bytes + (exp_plane ? 64 : 0)); }
+    std::uint32_t bytes() const { return slots * slot_bytes(); }
+    std::uint32_t page_offset(std::uint32_t plane, std::uint32_t slot, std::uint32_t t) const {
+        return (((plane * slots) + slot) * 8 + t) * tile_bytes;
+    }
+    std::uint32_t exp_offset(std::uint32_t plane, std::uint32_t slot, std::uint32_t block) const {
+        return (4 * slots * 8 * tile_bytes) + ((((plane * slots) + slot) * 8 + block) * 64);
+    }
+    // The staged entries of the window [lo, end): its last capacity() entries.
+    QsaStageRange range(std::uint32_t lo, std::uint32_t end) const;
+    // Where entry e's tile row is staged, or false (DRAM).
+    bool place(const QsaStageRange& range, std::uint32_t e, QsaStagePlace& at) const;
+};
+
+// The staging of a call: enabled iff u > 0; slots = the fewest that hold all `entries` (U·S) rows, at most
+// budget_bytes / slot_bytes() and at most max_slots (the tests' and opbench's override). A function of the shapes and
+// the budget (the L1 free at the call), never of the lists.
+QsaStage qsa_stage(
+    const QsaPartition& partition,
+    std::uint64_t entries,
+    bool kv_bfp8,
+    std::uint64_t budget_bytes,
+    std::uint32_t max_slots = kQsaStageAuto);
 
 }  // namespace ttiom::ops::detail

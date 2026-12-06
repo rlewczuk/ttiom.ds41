@@ -48,7 +48,9 @@ constexpr std::uint32_t kRecordBytes = 4 * kF32Tile;
 constexpr std::uint32_t kWindow = 16;          // slots whose lists are read at once
 constexpr std::uint32_t kBounceBytes = 73728;  // one chunk of runs' BFP8_b source tiles (8 runs x 8 d tiles x 1,088 B)
 constexpr std::uint32_t kStageBytes = 16384;
-constexpr std::uint32_t kDramBanks = 8;  // the kernels address d tile t of K, V and out in bank t
+constexpr std::uint32_t kExpBounce = 32 * 64;       // a chunk's staged exponent blocks, per role
+constexpr std::uint64_t kStageBudget = 768 * 1024;  // the most L1 a core gives the K/V stage
+constexpr std::uint32_t kDramBanks = 8;             // the kernels address d tile t of K, V and out in bank t
 
 std::uint32_t ceil64(std::uint32_t x) { return (x + 63) & ~63U; }
 
@@ -75,6 +77,10 @@ enum Cb : std::uint32_t {
     cb_pool,
     cb_stack,
     cb_first,
+    cb_kvstage,
+    cb_vjob,
+    cb_lfirst,
+    cb_lmin,
 };
 
 // One call's shapes and sizes.
@@ -85,7 +91,13 @@ struct Plan {
     detail::QsaPartition part{};
     std::uint32_t top_level = 0;  // D(J)
     std::uint32_t task_bytes = 0;
+    detail::QsaStage stage{};
 };
+
+// The stage CB: dataflow.cpp's mailbox (16 B a RISC), the window, then the stage (+64: the kernels align the base).
+std::uint32_t stage_cb_bytes(const Plan& p) {
+    return p.stage.enabled() ? ceil64(32 * p.part.cores) + 64 + p.stage.bytes() + 64 : 64;
+}
 
 struct CbSize {
     Cb id;
@@ -102,12 +114,12 @@ std::vector<CbSize> cb_sizes(const Plan& p) {
     const std::uint32_t list_bytes = ceil64(((p.part.piece_entries + 1) * 4) + 63);
     const std::uint32_t q = p.part.pool_depth;
     return {
-        {cb_ctrl, F::UInt32, 64, 4},
-        {cb_task, F::UInt32, p.task_bytes, 2},
+        {cb_ctrl, F::UInt32, 64, 32},  // deep, so the reader runs ahead of the compute
+        {cb_task, F::UInt32, 64, 32},
         {cb_q, qf, qt, kDt},
         {cb_mask, F::Float32, kF32Tile, 2},
-        {cb_k, kvf, kt, 2 * kDt},
-        {cb_v, kvf, kt, std::max<std::uint32_t>(chunks, 2) * kDt},  // a piece's V: p · V comes last
+        {cb_k, kvf, kt, std::max<std::uint32_t>(chunks, 2) * kDt},
+        {cb_v, kvf, kt, 2 * std::max<std::uint32_t>(chunks, 2) * kDt},  // the next piece's V beside this one's
         {cb_scaler, F::Float16_b, tt::tile_size(F::Float16_b), 1},
         {cb_s, F::Float32, kF32Tile, chunks},
         {cb_sr, F::Float32, kF32Tile, chunks},
@@ -119,11 +131,15 @@ std::vector<CbSize> cb_sizes(const Plan& p) {
         {cb_node, F::Float32, kF32Tile, 4},
         {cb_out, qf, qt, 2},
         // Raw L1, laid out by dataflow.cpp (+64: the kernels align the base).
-        {cb_scratch0, F::UInt32, ((kWindow + 1) * list_bytes) + kBounceBytes + 64, 1},
-        {cb_scratch1, F::UInt32, kBounceBytes + kStageBytes + 64 + 64, 1},
+        {cb_scratch0, F::UInt32, ((kWindow + 1) * list_bytes) + kBounceBytes + kExpBounce + 64, 1},
+        {cb_scratch1, F::UInt32, kBounceBytes + kStageBytes + 64 + kExpBounce + 64, 1},
         {cb_pool, F::UInt32, ceil64(16 * q) + (q * kRecordBytes) + 64, 1},
         {cb_stack, F::UInt32, (std::max<std::uint32_t>(p.part.unit_level, 1) * kRecordBytes) + 64, 1},
         {cb_first, F::Float32, kF32Tile, 8},
+        {cb_kvstage, F::UInt32, stage_cb_bytes(p), 1},
+        {cb_vjob, F::UInt32, p.task_bytes, 3},
+        {cb_lfirst, F::Float32, kF32Tile, 8},
+        {cb_lmin, F::Float32, kF32Tile, 8},
     };
 }
 
@@ -135,7 +151,29 @@ std::uint64_t l1_bytes(const Plan& p) {
     return total;
 }
 
-Plan plan_of(const Tensor& q, const Tensor& k, const Tensor& list, std::uint32_t piece, std::uint32_t fan_in) {
+// L1 a core has for the CBs now: from the allocator's base (where the CBs start) to the lowest L1 buffer allocated
+// on the compute cores (any caller's, and this call's q, list and out when in L1), or to the top of the L1 banks when
+// there is none. tt-metal refuses at enqueue a program whose CBs end above that address.
+std::uint64_t l1_free(const Tensor& q) {
+    auto* dev = q.device();
+    const std::uint64_t base = dev->allocator()->get_base_allocator_addr(HalMemType::L1);
+    const std::uint64_t top =
+        dev->lowest_occupied_compute_l1_address().value_or(base + dev->allocator()->get_bank_size(BufferType::L1));
+    return top > base ? top - base : 0;
+}
+
+// plan_of's l1 for a program whose stage slots were resolved before the launch (validate): no L1 bound beyond them.
+constexpr std::uint64_t kSlotsResolved = ~std::uint64_t{0};
+
+// The stage gets at most stage_slots slots and what l1 (l1_free's bytes) has left after the other CBs.
+Plan plan_of(
+    const Tensor& q,
+    const Tensor& k,
+    const Tensor& list,
+    std::uint32_t piece,
+    std::uint32_t fan_in,
+    std::uint32_t stage_slots,
+    std::uint64_t l1) {
     Plan p;
     p.rows = q.logical_shape()[2];
     p.list_len = list.logical_shape()[3];
@@ -148,6 +186,10 @@ Plan plan_of(const Tensor& q, const Tensor& k, const Tensor& list, std::uint32_t
         p.rows, p.list_len, piece, fan_in, static_cast<std::uint32_t>(grid.x), static_cast<std::uint32_t>(grid.y));
     p.top_level = detail::qsa_tree_depth(p.part.pieces_per_row, fan_in);
     p.task_bytes = 64 + ceil64(piece * 4);
+    // The stage takes what l1 has left after the other CBs (and its mailbox), at most kStageBudget.
+    const std::uint64_t used = l1_bytes(p) + ceil64(32 * p.part.cores) + 64 + 64;
+    const std::uint64_t budget = std::min(kStageBudget, l1 > used ? l1 - used : 0);
+    p.stage = detail::qsa_stage(p.part, std::uint64_t{k.logical_shape()[0]} * p.seq, p.kv_bfp8, budget, stage_slots);
     return p;
 }
 
@@ -156,6 +198,7 @@ struct QsaAttentionDeviceOperation {
         float scale = 0.0F;
         std::uint32_t piece = 0;
         std::uint32_t fan_in = 0;
+        std::uint32_t stage_slots = 0;  // resolved by validate from the L1 free at the call: the program's stage
     };
     struct tensor_args_t {
         const Tensor& q;
@@ -170,7 +213,8 @@ struct QsaAttentionDeviceOperation {
     struct MultiCore {
         static ProgramDescriptor create_descriptor(
             const operation_attributes_t& attrs, const tensor_args_t& args, tensor_return_value_t& out) {
-            const Plan p = plan_of(args.q, args.k, args.list, attrs.piece, attrs.fan_in);
+            const Plan p =
+                plan_of(args.q, args.k, args.list, attrs.piece, attrs.fan_in, attrs.stage_slots, kSlotsResolved);
             auto* dev = args.q.device();
             const std::uint32_t cores = p.part.cores;
             std::vector<CoreRange> ranges;
@@ -197,8 +241,9 @@ struct QsaAttentionDeviceOperation {
                     .remote_format_descriptors = {},
                 });
             }
-            constexpr std::uint32_t sem_published = 0, sem_written = 1;
-            for (const std::uint32_t id : {sem_published, sem_written}) {
+            constexpr std::uint32_t sem_published = 0, sem_written = 1, sem_count = 2, sem_window = 3, sem_staged = 4,
+                                    sem_go = 5;
+            for (const std::uint32_t id : {sem_published, sem_written, sem_count, sem_window, sem_staged, sem_go}) {
                 desc.semaphores.push_back(SemaphoreDescriptor{.id = id, .core_ranges = all, .initial_value = 0});
             }
 
@@ -246,7 +291,17 @@ struct QsaAttentionDeviceOperation {
                     cb_first,
                     kWindow,
                     kBounceBytes,
-                    kStageBytes};
+                    kStageBytes,
+                    p.stage.enabled() ? 1U : 0U,
+                    p.stage.slots,
+                    cb_kvstage,
+                    sem_count,
+                    sem_window,
+                    sem_staged,
+                    sem_go,
+                    cb_vjob,
+                    cb_lfirst,
+                    cb_lmin};
                 TensorAccessorArgs(*args.q.buffer()).append_to(k.compile_time_args);
                 TensorAccessorArgs(*args.k.buffer()).append_to(k.compile_time_args);
                 TensorAccessorArgs(*args.v.buffer()).append_to(k.compile_time_args);
@@ -286,7 +341,9 @@ struct QsaAttentionDeviceOperation {
                 std::bit_cast<std::uint32_t>(attrs.scale),
                 p.q_fp32 ? 1U : 0U,
                 cb_first,
-                p.part.piece_entries / kTile};
+                p.part.piece_entries / kTile,
+                cb_lfirst,
+                cb_lmin};
             ComputeConfigDescriptor cc{
                 .math_fidelity = MathFidelity::HiFi4,
                 .fp32_dest_acc_en = true,
@@ -297,7 +354,7 @@ struct QsaAttentionDeviceOperation {
             // Exact copies to Dest; cb_sr and cb_p feed the FPU (row max, row sum, p · v) and stay Default, and so does
             // cb_mask (0 and -inf, exact through srcA): unpacked straight to Dest tile 4, 5 or 7 before the q · Kᵀ
             // matmuls, its chunk's scores came out wrong (P = 256, n = 129).
-            for (const Cb c : {cb_s, cb_m, cb_min, cb_first, cb_acc}) {
+            for (const Cb c : {cb_s, cb_m, cb_min, cb_first, cb_acc, cb_lfirst, cb_lmin}) {
                 cc.unpack_to_dest_mode[c] = UnpackToDestMode::UnpackToDestFp32;
             }
             compute.config = cc;
@@ -315,12 +372,15 @@ struct QsaAttentionDeviceOperation {
         return *args.out;
     }
 
-    // The key: scale, P and the tensors' specs (shapes, dtypes, layouts, memory); never the lists or addresses.
+    // The key: scale, P, F, the stage's slots and the tensors' specs (shapes, dtypes, layouts, memory); never the
+    // lists or addresses. The slots come from the L1 free at the call, so a call under other L1 buffers that leave
+    // fewer slots gets its own program, and a cache hit has the CBs validate checked.
     static ttsl::hash::hash_t compute_program_hash(const operation_attributes_t& attrs, const tensor_args_t& args) {
         return ttsl::hash::hash_objects_with_default_seed(
             std::bit_cast<std::uint32_t>(attrs.scale),
             attrs.piece,
             attrs.fan_in,
+            attrs.stage_slots,
             args.q.tensor_spec(),
             args.k.tensor_spec(),
             args.v.tensor_spec(),
@@ -358,14 +418,16 @@ std::string shape_str(const ttnn::Shape& s) {
     return r + "]";
 }
 
-void validate(
+// Throws std::invalid_argument for an invalid call; else the stage's slots, as the L1 free now allows.
+std::uint32_t validate(
     const Tensor& q,
     const Tensor& k,
     const Tensor& v,
     const Tensor& list,
     const Tensor& out,
     std::uint32_t piece,
-    std::uint32_t fan_in) {
+    std::uint32_t fan_in,
+    std::uint32_t stage_slots) {
     require(
         piece > 0 && piece % kTile == 0 && piece <= detail::kQsaMaxPieceEntries,
         "piece entries P = " + std::to_string(piece) + " is not a multiple of 32 in [32, 256]");
@@ -430,13 +492,14 @@ void validate(
         q.device()->allocator()->get_num_banks(BufferType::DRAM) == kDramBanks,
         "the device has " + std::to_string(q.device()->allocator()->get_num_banks(BufferType::DRAM)) +
             " DRAM banks, not 8");
-    const Plan p = plan_of(q, k, list, piece, fan_in);
-    const std::uint64_t l1 =
-        q.device()->l1_size_per_core() - q.device()->allocator()->get_base_allocator_addr(HalMemType::L1);
+    const std::uint64_t l1 = l1_free(q);
+    const Plan p = plan_of(q, k, list, piece, fan_in, stage_slots, l1);
     require(
         l1_bytes(p) <= l1,
         "list " + shape_str(ls) + ": L needs a pool of " + std::to_string(p.part.pool_depth) + " partials, " +
-            std::to_string(l1_bytes(p)) + " B of L1 a core in all, over " + std::to_string(l1));
+            std::to_string(l1_bytes(p)) + " B of L1 a core in all, over the " + std::to_string(l1) +
+            " B free below the lowest L1 buffer");
+    return p.stage.slots;
 }
 
 }  // namespace
@@ -451,10 +514,11 @@ void qsa_attention(
     float scale,
     const Tensor& out,
     std::uint32_t piece_entries,
-    std::uint32_t fan_in) {
-    validate(q, k, v, list, out, piece_entries, fan_in);
+    std::uint32_t fan_in,
+    std::uint32_t stage_slots) {
+    const std::uint32_t slots = validate(q, k, v, list, out, piece_entries, fan_in, stage_slots);
     ttnn::device_operation::launch<QsaAttentionDeviceOperation>(
-        QsaAttentionDeviceOperation::operation_attributes_t{scale, piece_entries, fan_in},
+        QsaAttentionDeviceOperation::operation_attributes_t{scale, piece_entries, fan_in, slots},
         QsaAttentionDeviceOperation::tensor_args_t{q, k, v, list, out});
 }
 

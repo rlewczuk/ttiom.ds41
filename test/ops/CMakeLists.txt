@@ -365,9 +365,12 @@ ttiom_add_test(NAME op_qsa_attention_host COMMAND test_ops_qsa_attention --test-
 ttiom_add_test(NAME op_qsa_attention_device COMMAND test_ops_qsa_attention --test-suite=device LABEL device
                TIMEOUT 180)
 # scripts/device-run --device --timeout 450 -- build/test/ops/test_ops_qsa_attention --test-suite=long
-# 35 s with an empty kernel cache (load 2.9-8.5, io full avg60 0-0.02), 29 s warm (load 8.5-35, io full avg60 0),
-# 2026-12-05; peak RSS 4.7 GB; writes 1.1 MiB cold, 0.1 MiB warm, tt-metal's logs 2.7 MiB, its kernel cache 191 MiB
-# when empty (firmware included). The prefill case takes 6-14 s (its two fp64 references, ~34 G multiply-adds each).
+# 2026-12-06: 55 s with its kernels compiled in the run (an empty kernel cache), 28-34 s warm, each from load 6-8
+# (io full avg60 < 1) rising to 31-41 under its own threaded fp64 references; peak RSS 4.7 GB; writes 1.6 MiB,
+# tt-metal's logs 8.2 MiB, its kernel cache 266 MiB when empty (firmware included): under 64 MiB without the kernel
+# cache. The prefill case takes 6-14 s (its two fp64 references, ~34 G multiply-adds each), the staged / fallback /
+# unstaged case about 4-6 s, the staged repeat and replay, L1 tensors, caller's L1 buffer and L = 45,000 cases about 1-1.7 s each (2026-12-06,
+# Round 3: 32 s warm at load 21-32).
 ttiom_add_test(NAME op_qsa_attention_long COMMAND test_ops_qsa_attention --test-suite=long LABEL long TIMEOUT 300
                LOCKS device)
 

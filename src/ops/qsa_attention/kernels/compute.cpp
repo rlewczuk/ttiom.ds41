@@ -8,7 +8,7 @@
 //   piece (a = chunks of 32 entries, b = the last chunk is short, c = the unit's last piece: pop q), max first:
 //     S_c = mask + Σ_t q_t · K_c,tᵀ            (mask on the short chunk: 0, or -inf past its entries; FPU into Dest)
 //     m   = rowmax over all S_c               (FPU row max, accumulated over the chunks)
-//     p_c = exp(S_c·scale − m·scale)          (SFPU; packed bf16 to nearest even for bf16 q, else fp32)
+//     p_c = exp(S_c·scale − m·scale)          (SFPU on rows 0 .. 7 only; bf16 to nearest even for bf16 q, else fp32)
 //     l   = Σ_c rowsum p_c                    (FPU row sums of p as packed, so l matches p · V)
 //     o_t = Σ_c p_c · V_c,t                   (FPU, the 8 d tiles accumulated in Dest)
 //   then its partial (M = m·scale, l, o_0 .. o_7) to cb_part, unnormalized.
@@ -56,8 +56,63 @@ constexpr uint32_t scale_bits = get_compile_time_arg_val(15);  // fp32 bits of s
 constexpr bool q_fp32 = get_compile_time_arg_val(16) != 0;
 constexpr uint32_t cb_first = get_compile_time_arg_val(17);    // a node's first input
 constexpr uint32_t max_chunks = get_compile_time_arg_val(18);  // P / 32: cb_s, cb_sr and cb_p move whole, front at 0
+constexpr uint32_t cb_lfirst = get_compile_time_arg_val(19);   // a local node's inputs (dataflow.cpp, kInput)
+constexpr uint32_t cb_lmin = get_compile_time_arg_val(20);
+
+#ifdef TRISC_MATH
+namespace ckernel::sfpu {
+// The column-broadcast binop on tile rows 0 .. 7 only (row bands 0, 1 of faces 0 / 1): the full-tile op's code per
+// element, so rows 0 .. 7 get the full-tile op's bits.
+template <BinaryOp BINOP>
+inline void qsa_bcast_col_rows8(std::uint32_t data, std::uint32_t col, std::uint32_t out) {
+    for (std::uint32_t band = 0; band < 2; ++band) {
+        const std::uint32_t off = band * ROW_BAND_STRIDE;
+        _process_col_bcast_row_band_<BINOP>(
+            (col * DEST_TILE_SIZE_RAW) + FACE0_BASE + off,
+            FACE0_BASE + off,
+            FACE1_BASE + off,
+            data * DEST_TILE_SIZE_RAW,
+            out * DEST_TILE_SIZE_RAW);
+    }
+}
+}  // namespace ckernel::sfpu
+#endif
 
 namespace {
+
+// SFPU ops on q rows 0 .. 7 only (faces 0 / 1, 4 iterations of 2 rows each; VectorMode::R): the full-tile ops'
+// per-element code, so rows 0 .. 7 keep their bits; rows 8 .. 31 are never read into rows 0 .. 7.
+inline void scale_rows8(uint32_t d) {
+    MATH(SFPU_UNARY_CALL(
+        DST_SYNC_MODE,
+        DST_ACCUM_MODE,
+        calculate_binop_with_scalar,
+        (APPROX, MUL_UNARY, 4, DST_ACCUM_MODE),
+        d,
+        VectorMode::R,
+        scale_bits));
+}
+inline void sub_col_rows8(uint32_t d, uint32_t col) {
+    MATH((SFPU_BINARY_CALL(
+        DST_SYNC_MODE, DST_ACCUM_MODE, qsa_bcast_col_rows8, (ckernel::BinaryOp::SUB), d, col, d, VectorMode::None)));
+}
+inline void exp_rows8(uint32_t d) { exp_tile<false, false, InputClamping::ClampToNegative, 4>(d, VectorMode::R); }
+inline void bf16_rows8(uint32_t d) {
+    MATH(SFPU_UNARY_CALL(
+        DST_SYNC_MODE, DST_ACCUM_MODE, calculate_typecast_fp32_to_fp16b, (APPROX, 4), d, VectorMode::R));
+}
+// SUB on column vectors (faces 0 / 2, all rows: the record's M repeats m in every row band).
+inline void sub_cols(uint32_t a, uint32_t b, uint32_t out) {
+    MATH((SFPU_BINARY_CALL(
+        DST_SYNC_MODE,
+        DST_ACCUM_MODE,
+        calculate_sfpu_binary,
+        (APPROX, ckernel::BinaryOp::SUB, 8, DST_ACCUM_MODE, ckernel::DstRoundingMode::Default),
+        a,
+        b,
+        out,
+        VectorMode::C)));
+}
 
 constexpr uint32_t kEnd = 0, kPiece = 1, kNode = 2;  // dataflow.cpp has the same
 constexpr uint32_t kDt = 8;
@@ -152,20 +207,20 @@ inline void piece(uint32_t chunks, bool masked, bool last) {
         }
         binop_with_scalar_tile_init();
         for (uint32_t c = 0; c <= n; ++c) {
-            mul_unary_tile(c, scale_bits);
+            scale_rows8(c);
         }
         sfpu_sub_bcast_col_init();
         for (uint32_t c = 0; c < n; ++c) {
-            sfpu_sub_bcast_col(1 + c, 0);
+            sub_col_rows8(1 + c, 0);
         }
         exp_tile_init<false>();
         for (uint32_t c = 0; c < n; ++c) {
-            exp_tile<false>(1 + c);
+            exp_rows8(1 + c);
         }
         if constexpr (!q_fp32) {
             typecast_tile_init<f32, bf16>();
             for (uint32_t c = 0; c < n; ++c) {
-                typecast_tile<f32, bf16>(1 + c);
+                bf16_rows8(1 + c);
             }
         }
         tile_regs_commit();
@@ -233,8 +288,8 @@ inline void fold(uint32_t cb_a, uint32_t a0, uint32_t cb_b, uint32_t b0, uint32_
     binary_max_tile_init();
     binary_max_tile(0, 1, 2, VectorMode::C);
     sub_binary_tile_init();
-    sub_binary_tile(0, 2, 0);
-    sub_binary_tile(1, 2, 1);
+    sub_cols(0, 2, 0);
+    sub_cols(1, 2, 1);
     exp_tile_init<false>();
     exp_tile<false>(0, VectorMode::C);
     exp_tile<false>(1, VectorMode::C);
@@ -280,7 +335,7 @@ inline void finish(uint32_t cb_x, uint32_t x0) {
     copy_tile(cb_x, x0 + 2, 1);
     copy_tile(cb_x, x0 + 3, 2);
     recip_tile_init();
-    recip_tile(0);
+    recip_tile(0, VectorMode::C);
     sfpu_mul_bcast_col_init();
     sfpu_mul_bcast_col(1, 0);
     sfpu_mul_bcast_col(2, 0);
@@ -297,24 +352,25 @@ inline void finish(uint32_t cb_x, uint32_t x0) {
     cb_push_back(cb_out, 2);
 }
 
-inline void node(uint32_t inputs, bool finish_it) {
+inline void node(uint32_t inputs, bool finish_it, bool local) {
     DeviceZoneScopedN("node");
-    cb_wait_front(cb_first, kRec);
+    const uint32_t first = local ? cb_lfirst : cb_first, others = local ? cb_lmin : cb_min;
+    cb_wait_front(first, kRec);
     if (inputs == 1) {
-        finish(cb_first, 0);
-        cb_pop_front(cb_first, kRec);
+        finish(first, 0);
+        cb_pop_front(first, kRec);
         return;
     }
-    cb_wait_front(cb_min, kRec);
-    fold(cb_first, 0, cb_min, 0, inputs == 2 && !finish_it ? cb_node : cb_acc);
-    cb_pop_front(cb_first, kRec);
-    cb_pop_front(cb_min, kRec);
+    cb_wait_front(others, kRec);
+    fold(first, 0, others, 0, inputs == 2 && !finish_it ? cb_node : cb_acc);
+    cb_pop_front(first, kRec);
+    cb_pop_front(others, kRec);
     for (uint32_t c = 2; c < inputs; ++c) {
         cb_wait_front(cb_acc, kRec);
-        cb_wait_front(cb_min, kRec);
-        fold(cb_acc, 0, cb_min, 0, c + 1 == inputs && !finish_it ? cb_node : cb_acc);
+        cb_wait_front(others, kRec);
+        fold(cb_acc, 0, others, 0, c + 1 == inputs && !finish_it ? cb_node : cb_acc);
         cb_pop_front(cb_acc, kRec);
-        cb_pop_front(cb_min, kRec);
+        cb_pop_front(others, kRec);
     }
     if (finish_it) {
         cb_wait_front(cb_acc, kRec);
@@ -343,7 +399,7 @@ void kernel_main() {
             DeviceZoneScopedN("piece");
             piece(a, b != 0, c != 0);
         } else {
-            node(a, b != 0);
+            node(a, b != 0, c != 0);
         }
     }
 }

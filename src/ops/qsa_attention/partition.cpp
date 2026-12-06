@@ -131,6 +131,32 @@ std::uint32_t qsa_publication(const QsaPartition& p, std::uint32_t slot) {
     return k + 1;
 }
 
+QsaStage qsa_stage(
+    const QsaPartition& p, std::uint64_t entries, bool kv_bfp8, std::uint64_t budget_bytes, std::uint32_t max_slots) {
+    QsaStage st{.cores = p.cores, .slots = 0, .tile_bytes = kv_bfp8 ? 1088U : 2048U, .exp_plane = kv_bfp8};
+    if (p.unit_level == 0) {
+        return st;
+    }
+    const std::uint64_t tile_rows = (entries + 31) / 32;
+    const std::uint64_t need = (tile_rows + p.cores - 1) / p.cores;
+    st.slots = static_cast<std::uint32_t>(std::min({need, budget_bytes / st.slot_bytes(), std::uint64_t{max_slots}}));
+    return st;
+}
+
+QsaStageRange QsaStage::range(std::uint32_t lo, std::uint32_t end) const {
+    const std::uint64_t cap = capacity();
+    return {.first = end - lo > cap ? static_cast<std::uint32_t>(end - cap) : lo, .end = end};
+}
+
+bool QsaStage::place(const QsaStageRange& range, std::uint32_t e, QsaStagePlace& at) const {
+    if (slots == 0 || e < range.first || e >= range.end) {
+        return false;
+    }
+    const std::uint32_t w = (e - range.first) / 32;
+    at = {.core = w % cores, .slot = w / cores};
+    return true;
+}
+
 std::vector<QsaTask> qsa_core_tasks(
     const QsaPartition& p, std::uint32_t core, std::span<const std::uint32_t> n_per_row) {
     if (n_per_row.size() != p.rows) {
