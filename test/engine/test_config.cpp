@@ -29,6 +29,7 @@
 #include "ttiom/engine/kv_policy.hpp"
 #include "ttiom/engine/model.hpp"
 #include "ttiom/engram/policy.hpp"
+#include "ttiom/loader/model_dir.hpp"
 #include "support/strict.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engine/device_backend.hpp"
@@ -330,6 +331,9 @@ public:
     const ttiom::engine::ModelConstants& constants() const override { return constants_; }
     const std::vector<HardwareRow>& hardware_rows() const override { return rows_; }
     // Never opened: these tests only finish a Config.
+    ttiom::ModelFiles files() const override { never(); }
+    std::vector<std::string> kv_files(std::string_view) const override { never(); }
+    ttiom::engine::LedgerModel ledger() const override { never(); }
     std::unique_ptr<ttiom::engine::Codec> open_codec(const ttiom::ModelDir&) const override { never(); }
     std::vector<std::int32_t> end_ids(const ttiom::engine::Codec&) const override { never(); }
     const ttiom::engine::FakeCodec& fake_codec() const override { never(); }

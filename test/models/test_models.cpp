@@ -13,6 +13,7 @@
 #include "models/deepseek/model.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/model.hpp"
+#include "ttiom/loader/model_dir.hpp"
 
 namespace {
 
@@ -138,4 +139,45 @@ TEST_CASE("DeepSeek: a codec without its end text is a runtime_error naming it")
     } catch (const std::runtime_error& e) {
         CHECK(std::string(e.what()).find("<｜end▁of▁sentence｜>") != std::string::npos);
     }
+}
+
+// SEAMS/MODEL-FILES' table: DeepSeek's file roles, shape, Prompt Cache files and ledger constants.
+TEST_CASE("DeepSeek: the Model Directory's roles and shape") {
+    using ttiom::FileRole;
+    const ttiom::ModelFiles f = deepseek::model().files();
+    CHECK(
+        f.required == std::vector<FileRole>{
+                          FileRole::device_pack,
+                          FileRole::coded_pack,
+                          FileRole::engram,
+                          FileRole::ista_shards,
+                          FileRole::usage_profile});
+    CHECK(f.optional == std::vector<FileRole>{FileRole::host_pack});
+    CHECK(f.shape.layers == 40);
+    CHECK(f.shape.experts == 384);
+    CHECK(f.shape.hidden == 5120);
+    CHECK(f.shape.intermediate == 2304);
+    CHECK(f.shape.ista_tensors == 1008);
+}
+
+TEST_CASE("DeepSeek: the Prompt Cache's files per host.form") {
+    const Model& m = deepseek::model();
+    CHECK(m.kv_files("iq2_xs") == std::vector<std::string>{"device-pack", "coded-pack", "engram", "host-pack"});
+    CHECK(m.kv_files("mxfp4") == std::vector<std::string>{"device-pack", "coded-pack", "engram"});
+    try {
+        (void)m.kv_files("bfp8_b");
+        FAIL("no throw");
+    } catch (const std::invalid_argument& e) {
+        CHECK(std::string(e.what()).find("bfp8_b") != std::string::npos);
+        CHECK(std::string(e.what()).find("deepseek") != std::string::npos);
+    }
+}
+
+TEST_CASE("DeepSeek: the memory ledger's constants") {
+    const ttiom::engine::LedgerModel l = deepseek::model().ledger();
+    CHECK(l.engram_allowance == 1'000'000'000);
+    CHECK(l.fixed_buffers == 1'760'305'696);  // 1,764,500,000 - 4 MiB
+    CHECK(l.prefill_per_row == 170'514);
+    CHECK(l.sweep_per_row == 76'485);
+    CHECK(l.session_token_bytes == 239);
 }

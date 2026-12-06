@@ -20,6 +20,7 @@
 #include "dense/model_args.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/engine/codec.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/tokenizer.hpp"
 
@@ -35,7 +36,7 @@ std::string model_dir() {
 
 TEST_SUITE("pack") {
     TEST_CASE("DeepSeek's constants and KV sources equal the Device Pack's ModelArgs and LayerTable") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir());
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir(), ttiom::engine::model_by_id("deepseek").files());
         const auto args = ttiom::dense::ModelArgs::parse(
             dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
         const ttiom::models::deepseek::Model& m = ttiom::models::deepseek::model();
@@ -53,7 +54,7 @@ TEST_SUITE("pack") {
     }
 
     TEST_CASE("DeepSeek's open_codec on the Model Directory: 129,280 ids, end ids [1], the tokenizer's EOS") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir());
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir(), ttiom::engine::model_by_id("deepseek").files());
         const ttiom::models::deepseek::Model& m = ttiom::models::deepseek::model();
         const std::unique_ptr<ttiom::engine::Codec> codec = m.open_codec(dir);
         CHECK(codec->vocab() == 129'280);

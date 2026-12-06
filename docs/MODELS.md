@@ -156,6 +156,13 @@ struct ModelConstants {  // the fixed values: read where no pack is open; each r
     int k;            // Routed Experts per token
     int restore_ids;  // the Engram hash history, ModelInfo::restore_ids and restore()'s tail; 0: no Engram
 };
+struct LedgerModel {  // the memory ledger's measured constants (docs/architecture.md § 10.8), in bytes
+    std::uint64_t engram_allowance;     // the Engram File's page-cache allowance
+    std::uint64_t fixed_buffers;        // the dense and scratch buffers
+    std::uint64_t prefill_per_row;      // the prefill window's buffers per chunk row
+    std::uint64_t sweep_per_row;        // a sweep's buffers per row past the chunk
+    std::uint64_t session_token_bytes;  // per Session and context token
+};
 class Model {  // one per engine process; const after construction, so thread-safe
 public:
     virtual ~Model() = default;
@@ -167,9 +174,11 @@ public:
     virtual const ModelConstants& constants() const = 0;
     virtual const std::vector<HardwareRow>& hardware_rows() const = 0;
     // Factories, each added by the SEAMS leaf named, in DeviceBackend::open's order (§ 6.2).
-    virtual ModelFiles files() const = 0;              // MODEL-FILES: the Model Directory's roles
-    virtual std::vector<std::string> kv_files(std::string_view host_form) const = 0;  // MODEL-FILES: kv_identity's
-    virtual LedgerModel ledger() const = 0;            // MODEL-FILES: the memory ledger's measured constants (§ 6.2)
+    virtual ModelFiles files() const = 0;  // MODEL-FILES: the Model Directory's roles and shape, ModelDir::open's (§ 6.4)
+    // MODEL-FILES: the manifest roles kv_identity hashes under this host.form (§ 6.2); std::invalid_argument naming a
+    // form the Model lacks.
+    virtual std::vector<std::string> kv_files(std::string_view host_form) const = 0;
+    virtual LedgerModel ledger() const = 0;  // MODEL-FILES: the memory ledger's measured constants (§ 6.2)
     virtual std::unique_ptr<Codec> open_codec(const ModelDir&) const = 0;  // the device's codec
     // Primary first (§ 6.7): its end texts through Codec::special, so the device's TokenizerCodec and the fake's
     // ByteCodec give the set from the same texts; std::runtime_error naming a missing text.
@@ -221,8 +230,8 @@ Settled:
 1. **One `DeviceBackend` over per-Model parts, not a Backend per Model.** By the deletion test: of `device_backend.cpp`'s 1,078 lines, the startup order, the reader and Host Form, the Usage Profile, `MoeStep`, the ledger, the Prompt Cache's KV I/O plumbing, counters and perf are the same for both Models; deleting a per-Model Backend would make that complexity reappear in both. What differs is a handful of factory calls, which `engine::Model` answers. Startup becomes: config (with the Model) → `ModelDir::open(dir, model.files())` → `model.open_codec` → `model.open_recipe` (parses the hyperparameters) → Host Form → reader → Usage Profile → memory ledger (`model.ledger()`, the recipe's `MoeShape`) → device → `LayerStack::open(device, dir, config, recipe, moe, engram)` → traces → `ready`.
 2. **`ModelInfo` without DeepSeek fields.** No `bos` (nothing read it; Qwen has none; a test that needs DeepSeek's BOS takes `codec().special("<｜begin▁of▁sentence｜>")`); `end_ids` (§ 6.7) in place of `eos`, from `Model::end_ids` on the backend's own codec; `model` (the served name, added by `SEAMS/MODEL-IDENTITY`) and `restore_ids` (`ModelConstants::restore_ids`, 0 without Engram) are added. `layer_skip_tail` stays: it is a capability ("the backend may skip later layers of a chunk ending T before its target", 0 = never), read by the shared scheduler's `full_from` rule and set by `FakeBackend` too; DeepSeek's recipe sets it from `prefill.layer_skip`, Qwen's is always 0. Rejected: moving the rule into DeepSeek's code, a per-Model scheduler hook for one integer.
 3. **Constants from the Model.** `device_backend.cpp`'s former `kLayers` and `kLogitColumns` are the description's layers and the Device Pack's parsed `ModelArgs::vocab_size` (`SEAMS/LAYER-RECIPE` switches the width to `RecipeShape::vocab`, § 6.3); `perf::Breakdown` takes a runtime layer count (§ 6.13); `dense/trace.hpp`'s segment count is 2 · layers + 1 from the Runtime's parsed hyperparameters; `LayerStack::open`'s refusal of anything but 40 layers of 5,120 and its `kMaxContext` 131,072 become the recipe's checks of its parsed hyperparameters, and `context_length`'s check against `ModelLimits::max_context`, its one owner. The fixed values (layers, experts, k, the restore ids) are owned by the Model's description (`ModelConstants`, § 6.1), so the readers that open no pack (`Config::finish`, `FakeBackend`, `kv_policy(config)`) have them; each recipe checks its parsed `ModelArgs` and its Engram `HashPolicy::history()` against them at open, a mismatch being an open error naming the value. Limits are in `ModelLimits`; the MoE dims beyond the fixed values in `MoeShape` (which `RecipeShape` holds).
-4. **Memory ledger constants per Model.** `memory_ledger.cpp`'s measured constants (`kEngramAllowance`, `kFixedBuffers`, `kPrefillPerRow`, `kSweepPerRow`, `kSessionTokenBytes`) become `LedgerModel` fields from `Model::ledger()`; DeepSeek's keep today's values, Qwen's are measured by `QWEN-RUNS/PLACEMENT` (until then, estimates from `docs/architecture.md` § 11.2). The ledger's arithmetic stays shared.
-5. **`kv_identity`** hashes the files `Model::kv_files(host_form)` names: DeepSeek's device pack, coded pack, engram and (IQ2_XS) host pack, as today; Qwen's device pack, the run's Coded Pack and engram.
+4. **Memory ledger constants per Model.** The ledger's five measured constants are `LedgerModel`'s fields (`engram_allowance`, `fixed_buffers`, `prefill_per_row`, `sweep_per_row`, `session_token_bytes`), from `Model::ledger()` into `LedgerInputs::model`; DeepSeek's keep their values (and derivations, in `src/models/deepseek/model.cpp`), Qwen's are measured by `QWEN-RUNS/PLACEMENT` (until then, estimates from `docs/architecture.md` § 11.2). The ledger's arithmetic stays shared.
+5. **`kv_identity(manifest, roles, host_form)`** hashes the manifest entries whose role is among `Model::kv_files(host_form)`'s manifest roles, then `host.form=<host_form>`: DeepSeek's `device-pack`, `coded-pack`, `engram` and (IQ2_XS) `host-pack`, byte for byte as before; Qwen's device pack, the run's Coded Pack and engram.
 
 Docs later: `docs/engine.md` (startup), `docs/architecture.md` § 10.8 (ledger constants per Model).
 
@@ -333,7 +342,23 @@ class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, fou
 
 Settled:
 
-1. **File set per Model:** the table; `ModelDir::open(dir, model.files())` checks the manifest against the Model's roles, so the ISTA shards and the Host Pack are DeepSeek's, and Qwen's tokenizer keys sit in its Device Pack header (§ 6.7).
+1. **File set per Model:** the table; `ModelDir::open(dir, model.files())` checks the manifest against the Model's roles and the shape in `ModelFiles`, so the ISTA shards and the Host Pack are DeepSeek's, and Qwen's tokenizer keys sit in its Device Pack header (§ 6.7). The loader keeps the role table (each role's files, manifest role, format, major, header coverage); a Model only picks roles. A required role the manifest lacks is an open error naming its file; an optional one not listed is skipped; an entry of no role in the set is a plain entry (size and checksum only). Accessors of a role the directory does not hold (`ista()`, `coded_pack()`, `engram()`, `host_pack()`) throw naming its file. `open` refuses (`std::invalid_argument`) a set without a required `device_pack`, with a role twice, or with `host_pack` but not `ista_shards` (its source check reads the shards' entries). A new role (`QWEN-EXPERT-PACKS`' BFP8_b Coded Pack) is a new `FileRole` with its row in the table.
+
+   ```cpp
+   namespace ttiom {  // include/ttiom/loader/model_dir.hpp
+   enum class FileRole : std::uint8_t { device_pack, coded_pack, engram, usage_profile, ista_shards, host_pack };
+   struct ModelShape {               // no default values: each Model gives its own
+       int layers, experts;
+       std::uint32_t hidden, intermediate;
+       std::uint32_t ista_tensors;   // per ISTA shard; read only when the Model has FileRole::ista_shards
+   };
+   struct ModelFiles {
+       std::vector<FileRole> required, optional;  // each role at most once over both lists
+       ModelShape shape;                          // what ModelDir::open checks the files against
+   };
+   // static ModelDir ModelDir::open(const std::filesystem::path& dir, const ModelFiles& files);  the only overload
+   }  // namespace ttiom
+   ```
 2. **Qwen's n-gram table container:** the Engram File container, a new major version whose keys give the table count, row values, row format and hash family, so `RowReader` reads one row per lookup at `row index × row bytes` from either version. Rejected: tt-hous's flat `.bin` (no header, checksum or manifest entry), a GGUF tensor in the Device Pack (the Device Pack is uploaded whole).
 3. **Shared containers, per-Model rule tables:** the rule tables live in `ttiom.deepseek.convert` behind `ModelRules`; `ttiom-convert build` takes the Model from the checkpoint's `config.json` (`model_type`), never a flag, and refuses a missing or unknown one, or another Model's source flag, before the Model Directory is touched; `verify` holds a directory to the rules of its manifest's `model`. Qwen's stored transforms: per-head permutation of q/k projection rows and norms (rotated dims last, adjacent pairs; `docs/architecture.md` § 11.1), the HF value-head order kept (repeat_interleave, never llama.cpp's tiled order), fused `gate_up_proj` split, the GR inject at its pitch-32 layout.
 4. **Per-Model config parsing:** the Device Pack keeps each Model's hyperparameters as verbatim strings: DeepSeek's `config.inference` (read by `ModelArgs`), Qwen's `config.hf` (`text_config`, read by `Qwen4Args`). A Model reads only its own key.

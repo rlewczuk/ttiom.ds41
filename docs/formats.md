@@ -92,7 +92,7 @@ One checksum serves every file, tensor and journal entry: **pieced XXH3-128**.
 
 ## Model Directory
 
-One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` (`TTIOM_MODEL_DIR`). Which files a Model's directory holds, in which order and at which major versions, comes from that Model's converter rules (`ModelRules.files`, `docs/MODELS.md` § 6.4); the table is DeepSeek's set (`ttiom.deepseek.convert.rules`). A complete DeepSeek directory holds these files; `host-pack.gguf` is optional, and the IQ2_XS Host Form requires it (§ Manifest):
+One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` (`TTIOM_MODEL_DIR`). Which files a Model's directory holds, in which order and at which major versions, comes from that Model's converter rules (`ModelRules.files`, `docs/MODELS.md` § 6.4); the engine opens it with the Model's file roles and shape (`ModelDir::open(dir, model.files())`), checking the roles that Model has and treating any other listed file as a plain entry (size and checksum). The table is DeepSeek's set (`ttiom.deepseek.convert.rules`); the ISTA shards and `host-pack.gguf` are DeepSeek's roles. A complete DeepSeek directory holds these files; `host-pack.gguf` is optional, and the IQ2_XS Host Form requires it (§ Manifest):
 
 | File | Role | Written by | In the manifest |
 |---|---|---|---|
@@ -996,7 +996,7 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 
 ### Quick check
 
-At engine startup (`ModelDir::open`). It reads about 56 MB of headers (16 MiB each of them the Pack's, the Coded Pack's and the Host Pack's, 5.3 MB ISTA shard 1's), and no payload:
+At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has (`docs/MODELS.md` § 6.4), and the numbers below are DeepSeek's shape, which the Model's `ModelFiles` gives. For DeepSeek it reads about 56 MB of headers (16 MiB each of them the Pack's, the Coded Pack's and the Host Pack's, 5.3 MB ISTA shard 1's), and no payload:
 
 1. `manifest.json` parses, `format` is `ttiom-manifest`, and its major version is 1.
 2. Every listed file exists as a regular file of the listed `size`.

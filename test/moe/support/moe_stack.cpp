@@ -22,6 +22,7 @@
 #include "moe/testing.hpp"
 #include "ref_hooks.hpp"
 #include "test_paths.hpp"
+#include "ttiom/engine/model.hpp"
 
 namespace ttiom::test::moe {
 
@@ -90,7 +91,7 @@ const ModelDir& model_dir() {
             std::cerr << "skipped: valgrind cannot map the Host Pack the kit's Cold Experts read\n";
             std::exit(77);
         }
-        return ModelDir::open(path);
+        return ModelDir::open(path, ttiom::engine::model_by_id("deepseek").files());
     }();
     return dir;
 }

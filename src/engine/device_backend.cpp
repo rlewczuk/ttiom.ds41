@@ -53,6 +53,9 @@ constexpr int kRouterPicks = 6;  // k: moe.skip.substitute_top counts the picks 
 // The IQ2_XS kernel's scratch a row (src/host/iq2xs_form.cpp, its x quants and windows), which the prefill-window
 // slope holds at R and its scratch_bytes does not count: the prefill-sweep entry's per-row part past R (§ 10.8).
 constexpr std::uint64_t kIq2xsSweepRowScratch = 21'912;
+
+// host.form's value of the form device_params parsed.
+std::string_view form_name(host::FormKind form) { return form == host::FormKind::mxfp4 ? "mxfp4" : "iq2_xs"; }
 }  // namespace
 
 DeviceParams device_params(const Config& c) {
@@ -142,16 +145,16 @@ DeviceParams device_params(const Config& c) {
     return p;
 }
 
-std::string kv_identity(const nlohmann::json& manifest, host::FormKind form) {
+std::string kv_identity(
+    const nlohmann::json& manifest, std::span<const std::string> roles, std::string_view host_form) {
     std::string out;
     for (const auto& f : manifest.at("files")) {
         const std::string role = f.at("role").get<std::string>();
-        if (role == "device-pack" || role == "coded-pack" || role == "engram" ||
-            (role == "host-pack" && form == host::FormKind::iq2_xs)) {
+        if (std::find(roles.begin(), roles.end(), role) != roles.end()) {
             out += f.at("name").get<std::string>() + ":" + f.at("checksum").get<std::string>() + "\n";
         }
     }
-    return out + "host.form=" + (form == host::FormKind::mxfp4 ? "mxfp4" : "iq2_xs");
+    return out + "host.form=" + std::string(host_form);
 }
 
 int resolve_stream_slots(std::optional<int> explicit_slots, int lanes, int workers) {
@@ -185,6 +188,7 @@ LedgerInputs ledger_inputs(
         .promotion_staging_bytes = ExpertCache::staging_bytes(p.cache),
         .layers = static_cast<std::uint16_t>(layers),
         .experts = static_cast<std::uint16_t>(experts),
+        .model = p.model->ledger(),
         .slot_bytes = std::move(slot_bytes),
         .host_form_scratch = form.scratch_bytes(p.dense.chunk_tokens),
         .sweep_row_scratch = p.host_form == host::FormKind::iq2_xs ? kIq2xsSweepRowScratch : 0,
@@ -626,7 +630,7 @@ public:
 private:
     // Spec § Startup, steps 2-9 (PROCESS pinned this thread, step 1); docs/engine.md § Startup gives the order.
     void open(const Config& config) {
-        dir_ = at_step("model_dir", [&] { return ModelDir::open(p_.model_dir); });
+        dir_ = at_step("model_dir", [&] { return ModelDir::open(p_.model_dir, p_.model->files()); });
         if (p_.dense.layer_skip) {  // before the device opens: a layout that does not qualify refuses the key
             layer_skip_tail_ = at_step("layer_skip", [&] {
                 return dense::skip_layout(dense::ModelArgs::parse(dir_->device_pack().metadata().get<std::string>(
@@ -758,7 +762,8 @@ private:
                 .chunk_tokens = p_.dense.chunk_tokens,
                 .sweep_tokens = dense::sweep_rows(p_.dense),
                 .layer_skip_tail = layer_skip_tail_,
-                .kv_identity = kv_identity(dir_->manifest(), p_.host_form),
+                .kv_identity =
+                    kv_identity(dir_->manifest(), p_.model->kv_files(form_name(p_.host_form)), form_name(p_.host_form)),
                 .prompt_cache_host_bytes = prompt_cache_host_.bytes,
                 .prompt_cache_host_source =
                     prompt_cache_host_.bytes == 0 ? "" : prompt_cache_source_name(prompt_cache_host_.source),

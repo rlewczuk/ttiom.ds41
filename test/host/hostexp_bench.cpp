@@ -48,6 +48,7 @@
 
 #include "host/kernels.hpp"
 #include "synthetic.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
@@ -526,7 +527,7 @@ int mxfp4_mode(const std::vector<Pool>& pools, const std::string& cases_arg, dou
         std::fprintf(stderr, "hostexp_bench: --form mxfp4 needs --cases of decode,G,chunk,R\n");
         return 64;
     }
-    const ttiom::ModelDir dir = ttiom::ModelDir::open(model);
+    const ttiom::ModelDir dir = ttiom::ModelDir::open(model, ttiom::engine::model_by_id("deepseek").files());
     const auto form = ttiom::host::make_host_form(ttiom::host::FormKind::mxfp4, dir);
     int max_rows = 1;
     for (const auto& g : groups) {
@@ -748,7 +749,7 @@ int run(int argc, char** argv) {
         std::fprintf(stderr, "hostexp_bench: set TTIOM_MODEL_DIR\n");
         return 64;
     }
-    const ttiom::ModelDir dir = ttiom::ModelDir::open(model);
+    const ttiom::ModelDir dir = ttiom::ModelDir::open(model, ttiom::engine::model_by_id("deepseek").files());
     const auto iq2 = ttiom::host::make_host_form(ttiom::host::FormKind::iq2_xs, dir);
 
     std::vector<Case> cases{decode_case()};

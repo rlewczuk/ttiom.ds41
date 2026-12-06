@@ -45,7 +45,7 @@ engine::DeviceParams params(const char* form, const char* cpus, const char* chun
 TEST_SUITE("form_mini") {
     TEST_CASE("host.form=mxfp4 without a Host Pack: one slot size, the scratch, the Coded Pack's floor, the flag") {
         const ttiom::test::mini::NoHostPackDir copy(mini_dir, "engine-form-mini");
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, ttiom::test::mini::shape(mini_dir));
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, ttiom::test::mini::files(mini_dir));
         REQUIRE_FALSE(dir.has_host_pack());
         const ttiom::reader::Reader reader(dir, {});
         for (const char* cpus : {"host.cpus=4-6", "host.cpus=4-11"}) {
@@ -72,7 +72,7 @@ TEST_SUITE("form_mini") {
 
     TEST_CASE("host.form=mxfp4 at a grown chunk: R and the Host Form's scratch at the resolved R") {
         const ttiom::test::mini::NoHostPackDir copy(mini_dir, "engine-form-mini");
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, ttiom::test::mini::shape(mini_dir));
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, ttiom::test::mini::files(mini_dir));
         const ttiom::reader::Reader reader(dir, {});
         const engine::DeviceParams p = params("mxfp4", "host.cpus=4-6", "prefill.chunk_tokens=8192");
         const auto form = engine::open_host_form(dir, p.host_form);
@@ -85,7 +85,7 @@ TEST_SUITE("form_mini") {
     TEST_CASE("host.form=mxfp4: the CPU check fails the step, naming the missing feature once under host_form") {
         namespace hd = ttiom::host::detail;
         const ttiom::test::mini::NoHostPackDir copy(mini_dir, "engine-form-mini");
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, ttiom::test::mini::shape(mini_dir));
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, ttiom::test::mini::files(mini_dir));
         CHECK_NOTHROW((void)engine::open_host_form(dir, FormKind::mxfp4));
         hd::CpuFeatures fake = hd::detect_cpu_features();
         fake.avx512bf16 = false;

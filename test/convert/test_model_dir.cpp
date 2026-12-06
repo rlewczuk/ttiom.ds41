@@ -7,52 +7,32 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <nlohmann/json.hpp>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "mini_model_dir.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 namespace {
 
 const std::filesystem::path mini_dir{TTIOM_CONVERT_MINI_DIR};
 
-nlohmann::json read_json(const std::filesystem::path& path) {
-    std::ifstream f(path);
-    if (!f) {
-        throw std::runtime_error(path.string() + ": cannot open; run the convert_mini_dir test");
-    }
-    return nlohmann::json::parse(f);
-}
-
-ttiom::ModelShape mini_shape() {
-    const nlohmann::json s = read_json(mini_dir / "model_shape.json");
-    return {
-        .layers = s["layers"].get<int>(),
-        .experts = s["experts"].get<int>(),
-        .hidden = s["hidden"].get<std::uint32_t>(),
-        .intermediate = s["intermediate"].get<std::uint32_t>(),
-        .ista_tensors = s["ista_tensors"].get<std::uint32_t>()};
-}
-
 }  // namespace
 
 TEST_SUITE("host") {
     TEST_CASE("modeldir: the converter's mini directory opens with its Host Pack and passes the full check") {
         const std::filesystem::path dir = mini_dir / "model";
-        const ttiom::ModelDir model = ttiom::ModelDir::open(dir, mini_shape());
+        const ttiom::ModelDir model = ttiom::ModelDir::open(dir, ttiom::test::mini::files(mini_dir));
 
         std::map<std::string, std::vector<double>> calls;
         model.verify_full(0, [&](std::string_view file, double done) { calls[std::string(file)].push_back(done); });
 
         // Every listed file reported, never decreasing, ending with its only 1.0.
-        const nlohmann::json manifest = read_json(dir / "manifest.json");
+        const nlohmann::json manifest = ttiom::test::mini::read_json(dir / "manifest.json");
         std::vector<std::string> listed;
         for (const nlohmann::json& f : manifest["files"]) {
             listed.push_back(f["name"].get<std::string>());

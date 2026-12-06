@@ -39,7 +39,7 @@
 
 using ttiom::ExpertCacheConfig;
 using ttiom::ModelDir;
-using ttiom::ModelShape;
+using ttiom::ModelFiles;
 using ttiom::engine::Config;
 using ttiom::engine::ConfigOptions;
 using ttiom::engine::CpuTopology;
@@ -82,13 +82,14 @@ constexpr std::size_t kMiB = std::size_t{1} << 20;
 // The loader fixtures' Model Directories (loader_fixtures), for make_backend: nothing is bound, so no device opens.
 ModelDir open_fixture(const char* name) {
     const auto& s = record()["modeldir"]["shape"];
-    const ModelShape shape{
+    ModelFiles files = ttiom::engine::model_by_id("deepseek").files();
+    files.shape = {
         .layers = s["layers"].get<int>(),
         .experts = s["experts"].get<int>(),
         .hidden = s["hidden"].get<std::uint32_t>(),
         .intermediate = s["intermediate"].get<std::uint32_t>(),
         .ista_tensors = s["ista_tensors"].get<std::uint32_t>()};
-    return ModelDir::open(fixture(name), shape);
+    return ModelDir::open(fixture(name), files);
 }
 
 // One unpinned worker on the process's first CPU: the Backend only keeps the pool.
@@ -602,8 +603,12 @@ TEST_SUITE("device") {
             FAIL("no ", role, " in the fixture's manifest");
             return std::string();
         };
-        const std::string iq2 = ttiom::engine::kv_identity(dir.manifest(), ttiom::host::FormKind::iq2_xs);
-        const std::string mx = ttiom::engine::kv_identity(dir.manifest(), ttiom::host::FormKind::mxfp4);
+        const ttiom::engine::Model& deepseek = ttiom::engine::model_by_id("deepseek");
+        const auto identity = [&](const std::string& form) {
+            return ttiom::engine::kv_identity(dir.manifest(), deepseek.kv_files(form), form);
+        };
+        const std::string iq2 = identity("iq2_xs");
+        const std::string mx = identity("mxfp4");
         CHECK(
             iq2 == line_of("device-pack") + "\n" + line_of("engram") + "\n" + line_of("coded-pack") + "\n" +
                        line_of("host-pack") + "\nhost.form=iq2_xs");
@@ -613,7 +618,7 @@ TEST_SUITE("device") {
         const auto ns = [&](const char* set, const char* salt) {
             const DeviceParams p = device_params(with_sets({"model_dir=/m", set}));
             return ttiom::engine::detail::prompt_cache_ns(
-                ttiom::engine::kv_identity(dir.manifest(), p.host_form), salt, 1);
+                identity(p.host_form == ttiom::host::FormKind::mxfp4 ? "mxfp4" : "iq2_xs"), salt, 1);
         };
         const auto base = ns("sessions=1", "");
         CHECK(base.hex().size() == 32);

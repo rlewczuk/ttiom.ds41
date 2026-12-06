@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,6 +30,9 @@ public:
     const engine::ModelLimits& limits() const override { return limits_; }
     const engine::ModelConstants& constants() const override { return constants_; }
     const std::vector<engine::HardwareRow>& hardware_rows() const override { return rows_; }
+    ModelFiles files() const override;
+    std::vector<std::string> kv_files(std::string_view host_form) const override;
+    engine::LedgerModel ledger() const override;
     std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir) const override;
     std::vector<std::int32_t> end_ids(const engine::Codec& codec) const override;
     const engine::FakeCodec& fake_codec() const override { return fake_; }

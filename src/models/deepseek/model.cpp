@@ -96,6 +96,52 @@ std::string_view Model::served_name() const { return "deepseek-v4.1-flash"; }
 
 std::string_view Model::manifest_name() const { return "DeepSeek-V4.1-Flash-1017"; }
 
+ModelFiles Model::files() const {
+    return {
+        .required =
+            {FileRole::device_pack,
+             FileRole::coded_pack,
+             FileRole::engram,
+             FileRole::ista_shards,
+             FileRole::usage_profile},
+        .optional = {FileRole::host_pack},
+        .shape = {
+            .layers = constants_.layers,
+            .experts = constants_.experts,
+            .hidden = 5120,
+            .intermediate = 2304,
+            .ista_tensors = 1008}};
+}
+
+// The Host Pack is the IQ2_XS Host Form's source; MXFP4's is the Coded Pack.
+std::vector<std::string> Model::kv_files(std::string_view host_form) const {
+    if (host_form == "iq2_xs") {
+        return {"device-pack", "coded-pack", "engram", "host-pack"};
+    }
+    if (host_form == "mxfp4") {
+        return {"device-pack", "coded-pack", "engram"};
+    }
+    throw std::invalid_argument("deepseek: no host.form " + std::string(host_form) + "; it has iq2_xs and mxfp4");
+}
+
+// The sources are .cswd/issues/005-SSD-STREAMING/RSS-BASELINE/findings.md § Ledger table (not committed).
+engine::LedgerModel Model::ledger() const {
+    return {
+        // "Engram allowance": the proposed constant (run E), no key.
+        .engram_allowance = 1'000'000'000,
+        // "Dense and scratch buffers, fixed": K = 1,764.5 MB (heaptrack, fit intercept), less v1's 4 MiB of Promotion
+        // staging, which is its own entry.
+        .fixed_buffers = 1'764'500'000 - 4'194'304,
+        // "Prefill window buffers": the least-squares slope per chunk row of the locked runs D512L, D1024L, A.
+        .prefill_per_row = 170'514,
+        // "Prefill sweep buffers": the host bytes a row of a sweep past R that span its chunks, from the code
+        // (docs/architecture.md § 10.8): MOE's x and y 2 × 20,480, its per-pick and per-row vectors 413, the LayerStep
+        // copies 1,920, ENGRAM's Lookup buffers 24,960, DENSE's step tables 8,232.
+        .sweep_per_row = 76'485,
+        // "Per-Session host state": 239 B per Session and context token.
+        .session_token_bytes = 239};
+}
+
 std::unique_ptr<engine::Codec> Model::open_codec(const ModelDir& dir) const {
     return std::make_unique<engine::TokenizerCodec>(Tokenizer(dir.ista().metadata()));
 }

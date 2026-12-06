@@ -22,6 +22,7 @@
 #include "host_test.hpp"
 #include "mxfp4_fixture.hpp"
 #include "test_paths.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
@@ -45,7 +46,7 @@ const ttiom::ModelDir& model_dir() {
             std::cerr << "skipped: no " << (p / "manifest.json").string() << "\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(p);
+        return ttiom::ModelDir::open(p, ttiom::engine::model_by_id("deepseek").files());
     }();
     return dir;
 }

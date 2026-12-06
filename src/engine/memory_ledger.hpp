@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ttiom/engine/config.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/placement/policy.hpp"
 
 namespace ttiom::engine {
@@ -35,6 +36,7 @@ struct LedgerInputs {  // all plain numbers; the last three keep their defaults 
     int chunk_tokens;             // R
     std::uint64_t promotion_staging_bytes;
     std::uint16_t layers, experts;            // the Coded Pack's expert.layers, .count
+    LedgerModel model;                        // the Model's measured constants (Model::ledger())
     std::vector<std::uint64_t> slot_bytes{};  // per (layer, expert), layer-major; empty: no classes
     std::uint64_t host_form_scratch = 0;      // HostForm::scratch_bytes(max(R, sweep_tokens))
     int sweep_tokens = 0;                     // prefill.sweep_tokens resolved; <= R: no sweep

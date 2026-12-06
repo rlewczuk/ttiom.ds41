@@ -37,6 +37,7 @@
 #include "stack_hooks.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/device.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 using namespace ttiom::test::dense;
@@ -48,7 +49,8 @@ using ttiom::dense::Step;
 namespace {
 
 const ttiom::ModelDir& model_dir() {
-    static const ttiom::ModelDir dir = ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"));
+    static const ttiom::ModelDir dir = ttiom::ModelDir::open(
+        ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
     return dir;
 }
 

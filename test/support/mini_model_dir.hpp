@@ -3,7 +3,7 @@
 #pragma once
 
 // The mini Model Directory of the ctest fixture convert_mini_dir (its build directory, TTIOM_CONVERT_MINI_DIR in the
-// test target): its shape, and a copy without the Host Pack. Header only; the target links libttiom.
+// test target): its shape and file roles, and a copy without the Host Pack. Header only; the target links libttiom.
 
 #include <unistd.h>
 
@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 namespace ttiom::test::mini {
@@ -36,6 +37,13 @@ inline ModelShape shape(const std::filesystem::path& mini) {
         .hidden = s["hidden"].get<std::uint32_t>(),
         .intermediate = s["intermediate"].get<std::uint32_t>(),
         .ista_tensors = s["ista_tensors"].get<std::uint32_t>()};
+}
+
+// DeepSeek's file roles with the mini directory's shape.
+inline ModelFiles files(const std::filesystem::path& mini) {
+    ModelFiles f = engine::model_by_id("deepseek").files();
+    f.shape = shape(mini);
+    return f;
 }
 
 // The mini directory without the Host Pack: symlinks to its files under TMPDIR, the manifest without the entry.

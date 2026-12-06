@@ -27,6 +27,7 @@ namespace {
 const fs::path mini_dir{TTIOM_CONVERT_MINI_DIR};
 
 ttiom::ModelShape mini_shape() { return ttiom::test::mini::shape(mini_dir); }
+ttiom::ModelFiles mini_files() { return ttiom::test::mini::files(mini_dir); }
 
 std::uint64_t pad(std::uint64_t x) { return (x + 4095) / 4096 * 4096; }
 
@@ -38,7 +39,7 @@ struct NoHostPackDir : ttiom::test::mini::NoHostPackDir {
 
 TEST_SUITE("hostform_mini") {
     TEST_CASE("the IQ2_XS form locates every record of the mini Host Pack, and make_kernel refuses its shape") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", mini_shape());
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", mini_files());
         REQUIRE(dir.has_host_pack());
         const ttiom::HostPack& pack = dir.host_pack();
         const auto form = ttiom::host::make_host_form(FormKind::iq2_xs, dir);
@@ -78,7 +79,7 @@ TEST_SUITE("hostform_mini") {
 
     TEST_CASE("make_host_form(iq2_xs) throws std::runtime_error without a Host Pack") {
         const NoHostPackDir copy;
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, mini_shape());
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, mini_files());
         REQUIRE_FALSE(dir.has_host_pack());
         CHECK_THROWS_WITH_AS(
             (void)ttiom::host::make_host_form(FormKind::iq2_xs, dir),
@@ -90,7 +91,7 @@ TEST_SUITE("hostform_mini") {
         "the MXFP4 form locates every Coded Pack region without a Host Pack; make_kernel and the CPU check refuse") {
         namespace hd = ttiom::host::detail;
         const NoHostPackDir copy;
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, mini_shape());
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, mini_files());
         REQUIRE_FALSE(dir.has_host_pack());
         const auto form = ttiom::host::make_host_form(FormKind::mxfp4, dir);
         CHECK(form->kind() == FormKind::mxfp4);

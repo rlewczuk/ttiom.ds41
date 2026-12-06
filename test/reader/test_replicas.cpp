@@ -233,8 +233,7 @@ void read_through(const Replicas& reps, const fs::path& model) {
 
 TEST_SUITE("replicas") {
     TEST_CASE("replicas: every layout lists the used copies, the Model Directory's first, and serves reads from each") {
-        const ttiom::ModelShape shape = ttiom::test::mini::shape(mini_dir);
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", shape);
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", ttiom::test::mini::files(mini_dir));
         REQUIRE(dir.has_host_pack());
         const fs::path model = dir.coded_pack().reader(0).path().parent_path();
         const auto in_model = [&](int p) { return model / kPack[static_cast<std::size_t>(p)]; };
@@ -270,7 +269,7 @@ TEST_SUITE("replicas") {
 
     TEST_CASE("replicas: a host-pack.gguf in a Replica is ignored while the manifest lists none") {
         const ttiom::test::mini::NoHostPackDir nohost(mini_dir, "reader-replicas");
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(nohost.dir, ttiom::test::mini::shape(mini_dir));
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(nohost.dir, ttiom::test::mini::files(mini_dir));
         REQUIRE_FALSE(dir.has_host_pack());
         Layout l(nohost.dir);
         const fs::path d = l.add("r1", "fake1n1", {0, 1});
@@ -288,7 +287,7 @@ TEST_SUITE("replicas") {
     }
 
     TEST_CASE("replicas: a check failure names the file or directory; the first in list order throws") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", ttiom::test::mini::shape(mini_dir));
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", ttiom::test::mini::files(mini_dir));
         const fs::path model = dir.coded_pack().reader(0).path().parent_path();
         Layout l(model);
         // A symlink to a sparse file of another size.

@@ -8,6 +8,7 @@
 #include <memory>
 #include <nlohmann/json_fwd.hpp>
 #include <string_view>
+#include <vector>
 
 #include "ttiom/loader/coded_pack.hpp"
 #include "ttiom/loader/device_pack.hpp"
@@ -17,12 +18,20 @@
 
 namespace ttiom {
 
-struct ModelShape {  // the dimensions every file must have; defaults = docs/formats.md
-    int layers = 40;
-    int experts = 384;
-    std::uint32_t hidden = 5120;
-    std::uint32_t intermediate = 2304;
-    std::uint32_t ista_tensors = 1008;
+// The kinds of file a Model Directory may hold (docs/formats.md § Model Directory); the loader knows each
+// one's file names, manifest role, format and major.
+enum class FileRole : std::uint8_t { device_pack, coded_pack, engram, usage_profile, ista_shards, host_pack };
+
+struct ModelShape {  // the dimensions every file must have; each Model gives its own
+    int layers, experts;
+    std::uint32_t hidden, intermediate;
+    std::uint32_t ista_tensors;  // per ISTA shard; read only when the Model has FileRole::ista_shards
+};
+
+// A Model's file set (docs/MODELS.md § 6.4): the roles its directory must and may list, and their shape.
+struct ModelFiles {
+    std::vector<FileRole> required, optional;  // each role at most once over both lists
+    ModelShape shape;                          // what ModelDir::open checks the files against
 };
 
 // The Model Directory (docs/formats.md § Model Directory): its manifest, checked
@@ -30,9 +39,12 @@ struct ModelShape {  // the dimensions every file must have; defaults = docs/for
 // after open and safe to share across threads. References it hands out survive a move.
 class ModelDir {
 public:
-    // The quick check (docs/formats.md § Quick check); throws LoadError naming the
-    // file, and the manifest entry, key or tensor, with the found and expected values.
-    static ModelDir open(const std::filesystem::path& dir, const ModelShape& shape = {});
+    // The quick check (docs/formats.md § Quick check) of the roles in files; throws LoadError naming the
+    // file, and the manifest entry, key or tensor, with the found and expected values. A required role
+    // the manifest lacks throws; an optional one is skipped; an entry of no role in files is a plain entry
+    // (its size and checksum only). std::invalid_argument for files without device_pack in required,
+    // with a role twice, or with host_pack but not ista_shards.
+    static ModelDir open(const std::filesystem::path& dir, const ModelFiles& files);
 
     ModelDir(ModelDir&&) noexcept;
     ModelDir& operator=(ModelDir&&) noexcept;
@@ -49,7 +61,8 @@ public:
     std::filesystem::path shipped_profile() const;  // <dir>/usage-profile.shipped
     std::filesystem::path learned_profile() const;  // <dir>/usage-profile.learned, whether or not it exists
     const DevicePack& device_pack() const;
-    // The Coded Pack, opened and checked at open like the Device Pack.
+    // The Coded Pack, opened and checked at open like the Device Pack. This, ista() and engram() throw
+    // LoadError "<dir>/<file>: not in manifest.json" when the directory does not hold the role.
     const CodedPack& coded_pack() const;
     // The Host Pack, opened and checked at open whenever the manifest lists it (docs/formats.md § Manifest).
     bool has_host_pack() const;

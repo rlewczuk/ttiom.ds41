@@ -27,6 +27,7 @@
 #include "ttiom/loader/error.hpp"
 #include "ttiom/loader/host_pack.hpp"
 #include "ttiom/loader/ista.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 using ttiom::DevicePack;
@@ -245,7 +246,7 @@ TEST_SUITE("host") {
 TEST_SUITE("model") {
     TEST_CASE("hostpack:model the real Host Pack opens, gives example 2 and its records are their ISTA slices") {
         const auto dir = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        const ttiom::ModelDir model = ttiom::ModelDir::open(dir);
+        const ttiom::ModelDir model = ttiom::ModelDir::open(dir, ttiom::engine::model_by_id("deepseek").files());
         if (!model.has_host_pack()) {
             std::cerr << "skipped: " << (dir / "manifest.json").string() << " lists no host-pack.gguf\n";
             std::exit(77);

@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ttiom/cache/expert_cache.hpp"
@@ -116,9 +117,9 @@ nlohmann::json reader_diag(
     bool round_robin,
     std::span<const std::filesystem::path> cache_dirs = {});
 
-// What the KV depends on (006-CACHE/ENGINE-SAVE spec § Namespace): `name:checksum` of each manifest file of role
-// device-pack, coded-pack, engram, and host-pack under iq2_xs, in manifest order, then `host.form=<form>`, joined by
-// '\n'. Pure.
-std::string kv_identity(const nlohmann::json& manifest, host::FormKind);
+// What the KV depends on (006-CACHE/ENGINE-SAVE spec § Namespace): `name:checksum` of each manifest file whose role
+// is in roles (the Model's kv_files(host_form)), in manifest order, then `host.form=<host_form>`, joined by '\n'.
+// Pure.
+std::string kv_identity(const nlohmann::json& manifest, std::span<const std::string> roles, std::string_view host_form);
 
 }  // namespace ttiom::engine

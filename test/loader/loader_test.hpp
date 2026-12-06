@@ -21,7 +21,28 @@
 #include <utility>
 #include <vector>
 
+#include "ttiom/loader/model_dir.hpp"
+
 namespace ttiom::test::loader {
+
+// DeepSeek's file roles (src/models/deepseek/model.cpp's files()) with the given shape, written out so that the
+// fixture cases do not depend on the Model's choices. Real-directory cases use model_by_id("deepseek").files().
+inline ModelFiles deepseek_files(const ModelShape& shape) {
+    return {
+        .required =
+            {FileRole::device_pack,
+             FileRole::coded_pack,
+             FileRole::engram,
+             FileRole::ista_shards,
+             FileRole::usage_profile},
+        .optional = {FileRole::host_pack},
+        .shape = shape};
+}
+
+// DeepSeek's roles with the 40-layer shape of the real Model Directory, for fixture cases.
+inline ModelFiles deepseek_files() {
+    return deepseek_files({.layers = 40, .experts = 384, .hidden = 5120, .intermediate = 2304, .ista_tensors = 1008});
+}
 
 // A path under the fixture directory.
 inline std::filesystem::path fixture(const std::filesystem::path& relative) {

@@ -15,7 +15,8 @@
 
 namespace ttiom {
 class ModelDir;
-}
+struct ModelFiles;
+}  // namespace ttiom
 
 namespace ttiom::engram {
 class HashPolicy;
@@ -44,6 +45,14 @@ struct ModelConstants {  // the fixed values: read where no pack is open; each r
     int restore_ids;     // the Engram hash history, ModelInfo::restore_ids and restore()'s tail; 0: no Engram
 };
 
+struct LedgerModel {                 // the memory ledger's measured constants (docs/architecture.md § 10.8), in bytes
+    std::uint64_t engram_allowance;  // the Engram File's page-cache allowance
+    std::uint64_t fixed_buffers;     // the dense and scratch buffers
+    std::uint64_t prefill_per_row;   // the prefill window's buffers per chunk row
+    std::uint64_t sweep_per_row;     // a sweep's buffers per row past the chunk
+    std::uint64_t session_token_bytes;  // per Session and context token
+};
+
 class Model {  // one per process; const, so thread-safe
 public:
     virtual ~Model() = default;
@@ -53,6 +62,13 @@ public:
     virtual const ModelLimits& limits() const = 0;
     virtual const ModelConstants& constants() const = 0;
     virtual const std::vector<HardwareRow>& hardware_rows() const = 0;
+    // The Model Directory's file roles and shape, which ModelDir::open checks (docs/MODELS.md § 6.4).
+    virtual ModelFiles files() const = 0;
+    // The manifest roles whose entries the Prompt Cache namespace hashes under this host.form (kv_identity);
+    // std::invalid_argument naming a form the Model lacks.
+    virtual std::vector<std::string> kv_files(std::string_view host_form) const = 0;
+    // The memory ledger's measured constants.
+    virtual LedgerModel ledger() const = 0;
     // The device's codec, from the Model Directory's files.
     virtual std::unique_ptr<Codec> open_codec(const ModelDir&) const = 0;
     // The end tokens (ModelInfo::end_ids, the primary first): its end texts through Codec::special, so the device's

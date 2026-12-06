@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The host memory ledger (docs/architecture.md § 10.8). The constants' sources are
+// The host memory ledger (docs/architecture.md § 10.8). The Model's measured constants come in LedgerInputs::model
+// (DeepSeek's in src/models/deepseek/model.cpp); the others' sources are
 // .cswd/issues/005-SSD-STREAMING/RSS-BASELINE/findings.md § Ledger table (not committed).
 
 #include "memory_ledger.hpp"
@@ -21,22 +22,10 @@ namespace ttiom::engine {
 
 namespace {
 
-// § Ledger table, "Engram allowance": the proposed constant (run E), no key.
-constexpr std::uint64_t kEngramAllowance = 1'000'000'000;
-// "Dense and scratch buffers, fixed": K = 1,764.5 MB (heaptrack, fit intercept), less v1's 4 MiB of Promotion
-// staging, which is its own entry.
-constexpr std::uint64_t kFixedBuffers = 1'764'500'000 - 4'194'304;
-// "Prefill window buffers": the least-squares slope per chunk row of the locked runs D512L, D1024L, A.
-constexpr std::uint64_t kPrefillPerRow = 170'514;
-// "Prefill sweep buffers": the host bytes a row of a sweep past R that span its chunks, from the code
-// (docs/architecture.md § 10.8): MOE's x and y 2 × 20,480, its per-pick and per-row vectors 413, the LayerStep copies
-// 1,920, ENGRAM's Lookup buffers 24,960, DENSE's step tables 8,232.
-constexpr std::uint64_t kSweepPerRow = 76'485;
-// "auto"'s sweep (decision 25): the Acceptance cell's prompt.
+// § Ledger table, "auto"'s sweep (decision 25): the Acceptance cell's prompt.
 constexpr int kAutoSweep = 32'768;
-// "Per-Session host state": ≈ 470 kB per Session, 239 B per Session and context token.
+// "Per-Session host state": ≈ 470 kB per Session (its per-token bytes are the Model's).
 constexpr std::uint64_t kSessionBytes = 470'000;
-constexpr std::uint64_t kSessionTokenBytes = 239;
 // "tt-metal": one 1 GiB hugetlb page (status HugetlbPages) and ≈ 81 MB of file-mapped libraries (smaps).
 constexpr std::uint64_t kTtmetalSysmem = 1ULL << 30;
 constexpr std::uint64_t kTtmetalLibraries = 81'000'000;
@@ -140,13 +129,13 @@ MemoryLedger split_memory(const LedgerInputs& in, const placement::UsageProfile&
     const auto sweep = static_cast<std::uint64_t>(std::max(in.sweep_tokens, 0));
     l.sweep_tokens = std::max(in.sweep_tokens, in.chunk_tokens);
     l.entries = {
-        {"engram_allowance", kEngramAllowance, "page_cache"},
-        {"fixed_buffers", kFixedBuffers, "anonymous"},
-        {"prefill_window", kPrefillPerRow * R, "anonymous"},
-        {"prefill_sweep", sweep > R ? (sweep - R) * (kSweepPerRow + in.sweep_row_scratch) : 0, "anonymous"},
+        {"engram_allowance", in.model.engram_allowance, "page_cache"},
+        {"fixed_buffers", in.model.fixed_buffers, "anonymous"},
+        {"prefill_window", in.model.prefill_per_row * R, "anonymous"},
+        {"prefill_sweep", sweep > R ? (sweep - R) * (in.model.sweep_per_row + in.sweep_row_scratch) : 0, "anonymous"},
         {"promotion_staging", in.promotion_staging_bytes, "anonymous"},
         {"startup_transient", 0, "anonymous"},  // freed before the Host Cache region is mapped (§ 10.3 decision 7)
-        {"session_state", kSessionBytes * S + kSessionTokenBytes * S * C, "anonymous"},
+        {"session_state", kSessionBytes * S + in.model.session_token_bytes * S * C, "anonymous"},
         {"prompt_cache_host", in.prompt_cache_bytes, "anonymous"},
         {"ttmetal_sysmem", kTtmetalSysmem, "hugetlb"},
         {"ttmetal_libraries", kTtmetalLibraries, "page_cache"},

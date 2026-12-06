@@ -35,6 +35,7 @@
 #include "ref_report.hpp"
 #include "replay_check.hpp"
 #include "test_paths.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/dense/device.hpp"
 
@@ -126,7 +127,8 @@ std::size_t kv_alignment(ttiom::dense::LayerStack& stack) {
 
 void check_open(Blocks& b, double seconds) {
     {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"));
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(
+            ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
         const WeightBytes w = weight_bytes(b.stack, dir.device_pack());
         const std::size_t report = testing::memory_report(b.stack).weights;
         std::clog << std::format(

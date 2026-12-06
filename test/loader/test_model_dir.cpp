@@ -32,13 +32,17 @@
 #include "ttiom/loader/error.hpp"
 #include "ttiom/loader/gguf.hpp"
 #include "ttiom/loader/io.hpp"
+#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
+using ttiom::FileRole;
 using ttiom::LoadError;
 using ttiom::Matrix;
 using ttiom::ModelDir;
+using ttiom::ModelFiles;
 using ttiom::ModelShape;
 using ttiom::test::RefDump;
+using ttiom::test::loader::deepseek_files;
 using ttiom::test::loader::fixture;
 using ttiom::test::loader::record;
 using ttiom::test::loader::restore;
@@ -120,7 +124,7 @@ struct ModelCopy {
         --alive;
     }
     std::filesystem::path operator/(const std::string& name) const { return dir / name; }
-    ModelDir open() const { return ModelDir::open(dir, shape_from_record()); }
+    ModelDir open() const { return ModelDir::open(dir, deepseek_files(shape_from_record())); }
 };
 
 std::uint8_t get_byte(const std::filesystem::path& path, std::uint64_t offset) {
@@ -259,6 +263,61 @@ void check_progress(const Progress& calls, const std::vector<std::string>& liste
     CHECK(reported == expected);
 }
 
+// copy's manifest without the entries of names; the files stay.
+void drop_entries(const ModelCopy& copy, const std::vector<std::string>& names) {
+    edit_manifest(copy, [&](json& m) {
+        json& files = m["files"];
+        files.erase(
+            std::remove_if(
+                files.begin(),
+                files.end(),
+                [&](const json& f) {
+                    return std::find(names.begin(), names.end(), f["name"].get<std::string>()) != names.end();
+                }),
+            files.end());
+    });
+}
+
+// The listed names but names.
+std::vector<std::string> listed_names_but(const std::vector<std::string>& names) {
+    std::vector<std::string> left;
+    for (const auto& name : listed_names()) {
+        if (std::find(names.begin(), names.end(), name) == names.end()) {
+            left.push_back(name);
+        }
+    }
+    return left;
+}
+
+std::vector<std::string> shard_names() {
+    std::vector<std::string> names;
+    for (std::uint32_t i = 0; i < ttiom::IstaGguf::shard_count; ++i) {
+        names.push_back(shard_name(i));
+    }
+    return names;
+}
+
+// A Model with the Device Pack, the Coded Pack and the Engram File, and the Usage Profile optional:
+// no ISTA shards, no Host Pack.
+ModelFiles without_shards() {
+    return {
+        .required = {FileRole::device_pack, FileRole::coded_pack, FileRole::engram},
+        .optional = {FileRole::usage_profile},
+        .shape = shape_from_record()};
+}
+
+// fn throws std::invalid_argument whose message holds part.
+void require_invalid_naming(const std::function<void()>& fn, const std::string& part) {
+    try {
+        fn();
+    } catch (const std::invalid_argument& e) {
+        INFO(e.what());
+        CHECK(std::string(e.what()).find(part) != std::string::npos);
+        return;
+    }
+    FAIL("no std::invalid_argument; expected one naming " << part);
+}
+
 std::uint64_t record_offset(const json& tensors, const std::string& name) {
     for (const json& t : tensors) {
         if (t["name"] == name) {
@@ -372,7 +431,7 @@ TEST_SUITE("host") {
     TEST_CASE("modeldir: the synthetic directory opens") {
         const ModelShape shape = shape_from_record();
         {
-            const ModelDir model = ModelDir::open(fixture("model"), shape);
+            const ModelDir model = ModelDir::open(fixture("model"), deepseek_files(shape));
             CHECK(model.manifest()["format"] == "ttiom-manifest");
             CHECK(model.manifest()["files"].size() == 9);
             CHECK(model.shipped_profile() == fixture("model") / profile_name);
@@ -396,7 +455,7 @@ TEST_SUITE("host") {
     }
 
     TEST_CASE("modeldir: open lists and checks the four ISTA shards but maps none of them") {
-        const ModelDir model = ModelDir::open(fixture("model"), shape_from_record());
+        const ModelDir model = ModelDir::open(fixture("model"), deepseek_files(shape_from_record()));
         std::vector<std::string> shards;
         for (std::uint32_t file = 0; file < ttiom::IstaGguf::shard_count; ++file) {
             const std::filesystem::path path = fixture("model") / ttiom::IstaGguf::shard_name(file);
@@ -415,7 +474,7 @@ TEST_SUITE("host") {
     }
 
     TEST_CASE("modeldir: a moved ModelDir keeps its readers") {
-        ModelDir a = ModelDir::open(fixture("model"), shape_from_record());
+        ModelDir a = ModelDir::open(fixture("model"), deepseek_files(shape_from_record()));
         const ttiom::DevicePack* pack = &a.device_pack();
         const ttiom::PackTensor* embedding = &a.embedding();
         const ModelDir b = std::move(a);
@@ -669,17 +728,18 @@ TEST_SUITE("host") {
         }
     }
 
-    TEST_CASE("modeldir: the default ModelShape throws naming the Pack and both layer counts") {
+    TEST_CASE("modeldir: the 40-layer shape throws naming the Pack and both layer counts") {
         const int layers = shape_from_record().layers;
         require_throws_naming(
-            [] { (void)ModelDir::open(fixture("model")); }, {pack_name, std::to_string(layers), "40"});
+            [] { (void)ModelDir::open(fixture("model"), deepseek_files()); },
+            {pack_name, std::to_string(layers), "40"});
     }
 
     TEST_CASE("modeldir: one ModelShape field changed throws naming the first file holding it") {
         const ModelShape good = shape_from_record();
         auto check = [](ModelShape shape, const std::string& file, std::uint64_t found, std::uint64_t expected) {
             require_throws_naming(
-                [&] { (void)ModelDir::open(fixture("model"), shape); },
+                [&] { (void)ModelDir::open(fixture("model"), deepseek_files(shape)); },
                 {file, std::to_string(found), std::to_string(expected)});
         };
         SUBCASE("layers") {
@@ -713,7 +773,7 @@ TEST_SUITE("host") {
         ModelShape s = good;
         s.intermediate += 256;
         require_throws_naming(
-            [&] { (void)ModelDir::open(fixture("model"), s); },
+            [&] { (void)ModelDir::open(fixture("model"), deepseek_files(s)); },
             {coded_name,
              "layers.0.ffn.experts.0.w1.weight",
              nk(good.intermediate, good.hidden),
@@ -740,7 +800,7 @@ TEST_SUITE("host") {
     }
 
     TEST_CASE("modeldir: verify_full passes with 1 and 8 threads, reporting every listed file") {
-        const ModelDir model = ModelDir::open(fixture("model"), shape_from_record());
+        const ModelDir model = ModelDir::open(fixture("model"), deepseek_files(shape_from_record()));
         for (const unsigned threads : {1u, 8u}) {
             CAPTURE(threads);
             check_progress(verify(model, threads), listed_names());
@@ -851,7 +911,7 @@ TEST_SUITE("host") {
     }
 
     TEST_CASE("modeldir: the directory gives the Coded Pack") {
-        const ModelDir model = ModelDir::open(fixture("model"), shape_from_record());
+        const ModelDir model = ModelDir::open(fixture("model"), deepseek_files(shape_from_record()));
         CHECK(model.manifest()["version"] == json::array({1, 2}));
         CHECK(model.manifest()["files"].size() == 9);
         const ttiom::CodedPack& coded = model.coded_pack();
@@ -908,7 +968,7 @@ TEST_SUITE("host") {
     }
 
     TEST_CASE("modeldir: host the directory gives the Host Pack, and verify_full hashes each record once") {
-        const ModelDir model = ModelDir::open(fixture("model"), shape_from_record());
+        const ModelDir model = ModelDir::open(fixture("model"), deepseek_files(shape_from_record()));
         REQUIRE(model.has_host_pack());
         const ttiom::HostPack& h = model.host_pack();
         CHECK(h.metadata().path() == fixture("model") / host_name);
@@ -922,7 +982,7 @@ TEST_SUITE("host") {
 
     TEST_CASE("modeldir: host a directory without its entry passes both checks, and host_pack() names the step") {
         const auto check = [](const std::filesystem::path& dir) {
-            const ModelDir model = ModelDir::open(dir, shape_from_record());
+            const ModelDir model = ModelDir::open(dir, deepseek_files(shape_from_record()));
             CHECK_FALSE(model.has_host_pack());
             CHECK(model.manifest()["files"].size() == 8);
             CHECK_THROWS_WITH_AS(
@@ -982,6 +1042,77 @@ TEST_SUITE("host") {
         require_throws_naming([&] { model.verify_full(4); }, {host_name, other["name"].get<std::string>()});
     }
 
+    // After the ModelCopy cases above, which pay for the process's scratch copy (scratch_file).
+    TEST_CASE(
+        "modeldir: files a directory without ISTA shards or Usage Profile opens under a Model without them, not with a "
+        "Host Pack") {
+        std::vector<std::string> dropped = shard_names();
+        dropped.push_back(profile_name);
+        const ModelCopy copy;
+        drop_entries(copy, dropped);
+        {
+            const ModelDir model = ModelDir::open(copy.dir, without_shards());
+            check_progress(verify(model, 4), listed_names_but(dropped));  // host-pack.gguf a plain entry
+            CHECK_THROWS_WITH_AS(
+                (void)model.ista(), ((copy / shard_name(0)).string() + ": not in manifest.json").c_str(), LoadError);
+        }
+        require_throws_naming(
+            [&] { (void)ModelDir::open(copy.dir, deepseek_files(shape_from_record())); },
+            {"manifest.json", "no entry for " + shard_name(0)});
+        // The Host Pack listed, its sources' ISTA shards optional and not held.
+        const ModelFiles host_without_shards{
+            .required = {FileRole::device_pack, FileRole::coded_pack, FileRole::engram},
+            .optional = {FileRole::ista_shards, FileRole::host_pack, FileRole::usage_profile},
+            .shape = shape_from_record()};
+        require_throws_naming(
+            [&] { (void)ModelDir::open(copy.dir, host_without_shards); }, {host_name, "no ISTA shards"});
+    }
+
+    TEST_CASE("modeldir: files an optional Usage Profile that is listed is checked") {
+        const ModelCopy copy;
+        drop_entries(copy, shard_names());
+        set_byte(copy / profile_name, 7, 'X');
+        refresh_entry(copy, profile_name);
+        require_throws_naming(
+            [&] { (void)ModelDir::open(copy.dir, without_shards()); }, {profile_name, "TTIOM-UX", "TTIOM-UP"});
+    }
+
+    TEST_CASE("modeldir: files open refuses a file set it cannot check") {
+        const ModelShape shape = shape_from_record();
+        SUBCASE("no Device Pack required") {
+            require_invalid_naming(
+                [&] {
+                    (void)ModelDir::open(
+                        fixture("model"),
+                        ModelFiles{
+                            .required = {FileRole::engram}, .optional = {FileRole::device_pack}, .shape = shape});
+                },
+                "device_pack");
+        }
+        SUBCASE("a role in both lists") {
+            require_invalid_naming(
+                [&] {
+                    (void)ModelDir::open(
+                        fixture("model"),
+                        ModelFiles{
+                            .required = {FileRole::device_pack, FileRole::engram},
+                            .optional = {FileRole::engram},
+                            .shape = shape});
+                },
+                "engram");
+        }
+        SUBCASE("the Host Pack without the ISTA shards") {
+            require_invalid_naming(
+                [&] {
+                    (void)ModelDir::open(
+                        fixture("model"),
+                        ModelFiles{
+                            .required = {FileRole::device_pack}, .optional = {FileRole::host_pack}, .shape = shape});
+                },
+                "host_pack");
+        }
+    }
+
     // Last host case of the last test_loader file: no case wrote under the fixture.
     TEST_CASE("modeldir: the shared fixture is unchanged") {
         ttiom::io::AlignedBuffer buf;
@@ -1002,11 +1133,11 @@ TEST_SUITE("model") {
     TEST_CASE("modeldir: real directory opens a second time within 2 s and 256 MB of VmRSS") {
         const auto dir = real_dir_or_skip();
         {
-            const ModelDir warm = ModelDir::open(dir);
+            const ModelDir warm = ModelDir::open(dir, ttiom::engine::model_by_id("deepseek").files());
         }
         const std::uint64_t before = vm_rss();
         const auto start = std::chrono::steady_clock::now();
-        const ModelDir model = ModelDir::open(dir);
+        const ModelDir model = ModelDir::open(dir, ttiom::engine::model_by_id("deepseek").files());
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
         const std::uint64_t after = vm_rss();
         MESSAGE("second open: " << took.count() << " s, VmRSS +" << (after - std::min(after, before)) << " B");
@@ -1015,7 +1146,7 @@ TEST_SUITE("model") {
     }
 
     TEST_CASE("modeldir: real Pack verifies 64 random tensors") {
-        const ModelDir model = ModelDir::open(real_dir_or_skip());
+        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::engine::model_by_id("deepseek").files());
         const auto& pack = model.device_pack();
         const auto tensors = pack.tensors();
         std::mt19937_64 rng(0x6D6F646C);
@@ -1028,7 +1159,7 @@ TEST_SUITE("model") {
     }
 
     TEST_CASE("modeldir: real Engram hash tables equal ISTA shard 1's") {
-        const ModelDir model = ModelDir::open(real_dir_or_skip());
+        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::engine::model_by_id("deepseek").files());
         const auto shard1 = ttiom::test::require_path("TTIOM_ISTA_DIR") / ttiom::IstaGguf::shard_name(0);
         const auto& engram = model.engram();
         CHECK(as_bytes_vector(engram.token_map()) == gguf_tensor_bytes(shard1, "engram_token_map.weight"));
@@ -1051,7 +1182,7 @@ TEST_SUITE("model") {
     }
 
     TEST_CASE("modeldir: real Engram rows equal the checkpoint's FP8 and E8M0 bytes for 1,000 rows per layer") {
-        const ModelDir model = ModelDir::open(real_dir_or_skip());
+        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::engine::model_by_id("deepseek").files());
         const auto checkpoint = ttiom::test::require_path("TTIOM_CHECKPOINT_DIR");
         std::vector<RefDump> shards;
         for (const char* name : {"model-00047-of-00048.safetensors", "model-00048-of-00048.safetensors"}) {
@@ -1092,7 +1223,7 @@ TEST_SUITE("model") {
     }
 
     TEST_CASE("modeldir: real directory passes verify_full(16) [full]") {
-        const ModelDir model = ModelDir::open(real_dir_or_skip());
+        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::engine::model_by_id("deepseek").files());
         const auto start = std::chrono::steady_clock::now();
         const Progress calls = verify(model, 16);
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;

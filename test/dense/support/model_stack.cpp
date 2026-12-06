@@ -22,7 +22,7 @@ const ttiom::ModelDir& model_dir() {
             std::cerr << "skipped: no " << (path / "manifest.json").string() << "\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(path);
+        return ttiom::ModelDir::open(path, ttiom::engine::model_by_id("deepseek").files());
     }();
     return dir;
 }
