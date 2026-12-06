@@ -57,6 +57,7 @@ public:
     std::unique_ptr<ttiom::engine::PieceDecoder> decoder() const override { return bytes_.decoder(); }
     std::size_t join_start(std::string_view text) const override { return bytes_.join_start(text); }
     std::int32_t vocab() const override { return bytes_.vocab(); }
+    bool joins_strings() const override { return bytes_.joins_strings(); }
 
     // True once an encode is blocked on the marker; false after the timeout.
     bool wait_entered(std::chrono::duration<double> timeout = std::chrono::seconds(5)) const {

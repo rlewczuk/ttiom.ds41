@@ -131,7 +131,13 @@ DeviceParams device_params(const Config& c) {
     p.dense.alternates = skip.candidates != SkipCandidates::off && skip.substitute
                              ? static_cast<int>(c.get_int("moe.skip.substitute_top")) - constants.k
                              : 0;
-    p.host_form = c.get_string("host.form") == "mxfp4" ? host::FormKind::mxfp4 : host::FormKind::iq2_xs;
+    if (const std::string form = c.get_string("host.form"); form == "mxfp4") {
+        p.host_form = host::FormKind::mxfp4;
+    } else if (form == "iq2_xs") {
+        p.host_form = host::FormKind::iq2_xs;
+    } else {
+        throw DeviceError("host_form: " + form + " has no Host Form yet (007-QWEN4-35B/QWEN-RUNS/8BIT)");
+    }
     p.debug = c.get_string("log.level") == "debug";
     p.breakdown = c.get_bool("perf.breakdown");
     p.sync_segments = c.get_bool("perf.sync_segments");

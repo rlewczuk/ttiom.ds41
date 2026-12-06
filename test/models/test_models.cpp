@@ -47,9 +47,11 @@ TEST_CASE("registry: an unknown name or id throws naming it and the known ones")
     const std::string name = error_of([] { (void)model_for_manifest("Llama-9"); });
     CHECK(name.find("Llama-9") != std::string::npos);
     CHECK(name.find("DeepSeek-V4.1-Flash-1017") != std::string::npos);
-    const std::string id = error_of([] { (void)model_by_id("qwen4"); });
-    CHECK(id.find("qwen4") != std::string::npos);
+    CHECK(name.find("Qwen4-35B-A3B") != std::string::npos);
+    const std::string id = error_of([] { (void)model_by_id("llama"); });
+    CHECK(id.find("llama") != std::string::npos);
     CHECK(id.find("deepseek") != std::string::npos);
+    CHECK(id.find("qwen4") != std::string::npos);
 }
 
 TEST_CASE("DeepSeek: names, limits and constants") {

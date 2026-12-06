@@ -329,6 +329,46 @@ TEST_SUITE("kv") {
         }
     }
 
+    TEST_CASE("KV: fake Qwen round trip at an odd and an even R; 2 tail ids, no in-place restore below the position") {
+        const Ids prompt = ids_of(5000, 11);
+        std::vector<std::string> sets = kv_sets(1);
+        sets.emplace_back("fake.model=qwen4");
+        const auto two = [&](std::int64_t R) {
+            const auto from = static_cast<std::size_t>(std::max<std::int64_t>(0, R - 2));
+            return std::span(prompt).subspan(from, static_cast<std::size_t>(R) - from);
+        };
+        for (const std::int64_t R : {3001, 3000}) {
+            INFO("R " << R);
+            const auto rr = static_cast<std::size_t>(R);
+            const auto b = make_fake(sets);
+            feed(*b, 0, prompt, 0, 2048);
+            feed(*b, 0, prompt, 2048, rr);
+            CHECK(b->point_reach(0) == R);
+            const auto saved = blocks(*b, 0, R);  // the last Block ends mid-group: zero rows past R
+            const Bytes point = read_point(*b, 0, R);
+            CHECK(point.size() == 656);
+            feed(*b, 0, prompt, rr, 4000);
+            CHECK(b->point_reach(0) == 4000);
+            // In place only at the position; a point with Engram's 2 tail ids, not 3.
+            CHECK_THROWS_AS(b->restore(0, R, two(R), {}), std::invalid_argument);
+            CHECK_THROWS_AS(b->restore(0, 4000, tail_at(prompt, 4000), {}), std::invalid_argument);
+            b->reset(0);
+            feed(*b, 0, ids_of(100, 5), 0, 100);
+            write_blocks(*b, 0, R, saved);
+            CHECK_THROWS_AS(b->restore(0, R, tail_at(prompt, R), point), std::invalid_argument);
+            b->restore(0, R, two(R), point);
+            CHECK(b->position(0) == R);
+            CHECK(b->point_reach(0) == R);
+            feed(*b, 0, prompt, rr, 5000);
+
+            const auto ref = make_fake(sets);
+            feed(*ref, 0, prompt, 0, 2048);
+            feed(*ref, 0, prompt, 2048, 5000);
+            CHECK(read_rows(*b, 0, 0, 5000) == read_rows(*ref, 0, 0, 5000));
+            CHECK(read_point(*b, 0, 5000) == read_point(*ref, 0, 5000));
+        }
+    }
+
     TEST_CASE("KV: FakeBackend restore in place and at 0") {
         const Ids prompt = ids_of(5000, 6);
         for (const std::int32_t sessions : {1, 4}) {

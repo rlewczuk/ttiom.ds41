@@ -45,6 +45,8 @@ engine::FakeCodec fake_codec_of_deepseek() {
              {"<think>", 263},
              {"</think>", 264},
              {"｜DSML｜", 265}},
+        .pre = "joyai-llm",
+        .joins_strings = true,
         .held_ids = {0, 2},
         .markup_ids = {3 + '<', 3 + '/', 3 + '"', 265}};
 }
@@ -146,7 +148,7 @@ engine::LedgerModel Model::ledger() const {
 }
 
 std::unique_ptr<engine::Codec> Model::open_codec(const ModelDir& dir) const {
-    return std::make_unique<engine::TokenizerCodec>(Tokenizer(dir.ista().metadata()));
+    return std::make_unique<engine::TokenizerCodec>(Tokenizer(dir.ista().metadata()), true);
 }
 
 std::vector<std::int32_t> Model::end_ids(const engine::Codec& codec) const {

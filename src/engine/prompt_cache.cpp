@@ -171,7 +171,7 @@ std::optional<std::int64_t> pre_token_point(
     }
     const auto end = static_cast<std::size_t>(b);
     std::size_t a = end;
-    while (a > 0 && std::holds_alternative<std::string>(parts->parts[a - 1])) {
+    while (a > 0 && std::holds_alternative<std::string>(parts->parts[a - 1]) && (a == end || codec.joins_strings())) {
         --a;
     }
     if (a == end) {
@@ -181,8 +181,8 @@ std::optional<std::int64_t> pre_token_point(
     for (std::size_t i = a; i < end; ++i) {
         run += std::get<std::string>(parts->parts[i]);
     }
-    // pos[a] is exact: a special or the prompt start comes before item a. s is a pre-token boundary, so with a
-    // canonical encoding a token ends there.
+    // pos[a] is exact: a special, a string encoded apart or the prompt start comes before item a. s is a pre-token
+    // boundary, so with a canonical encoding a token ends there.
     const std::size_t s = codec.join_start(run);
     auto q = static_cast<std::size_t>(pos[a]);
     for (std::size_t bytes = 0; q < ids.size();) {

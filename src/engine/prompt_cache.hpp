@@ -61,7 +61,8 @@ std::vector<prompt_cache::Segment> segment_map(std::span<const protocol::Segment
 std::vector<std::int64_t> kept_points(std::span<const prompt_cache::Segment> map, std::int64_t H);
 
 // Q, CacheTargets::pre_token, unfiltered: the position of the first token at or after the Codec's join_start of the run
-// of adjacent strings that ends at item b − 1 (pos: boundary_positions'). A later prompt that appends to this one
+// of adjacent strings that ends at item b − 1, item b − 1 alone under a Codec that does not join strings (pos:
+// boundary_positions'). A later prompt that appends to this one
 // (a join) can merge that last pre-token with the joined text, moving the shared prefix before p(b); every token before
 // Q stays. Strings after b play no part: the bound holds for any appended text. nullopt unless the prompt is parts
 // with boundaries and item b − 1 is a string (after a special nothing merges); a tokens prompt has no text, and its ids

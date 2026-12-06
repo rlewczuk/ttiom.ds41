@@ -198,7 +198,8 @@ TEST_SUITE("seam") {
     }
 
     TEST_CASE("ByteCodec: another description sets its specials and vocabulary") {
-        const ttiom::engine::FakeCodec fake{.specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 259}}};
+        const ttiom::engine::FakeCodec fake{
+            .specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 259}}, .pre = "joyai-llm", .joins_strings = true};
         const ByteCodec codec(fake);
         CHECK(codec.vocab() == 260);
         CHECK(codec.encode("x<d><a>") == Ids{3 + 'x', 259, 0});
@@ -211,10 +212,11 @@ TEST_SUITE("seam") {
         const auto refused = [](Specials specials) {
             CAPTURE(specials.size());
             CHECK_THROWS_AS(
-                ByteCodec(ttiom::engine::FakeCodec{.specials = std::move(specials)}), std::invalid_argument);
+                ByteCodec(ttiom::engine::FakeCodec{.specials = std::move(specials), .pre = "joyai-llm"}),
+                std::invalid_argument);
         };
-        CHECK_NOTHROW(
-            ByteCodec(ttiom::engine::FakeCodec{.specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 259}}}));
+        CHECK_NOTHROW(ByteCodec(ttiom::engine::FakeCodec{
+            .specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 259}}, .pre = "joyai-llm"}));
         refused({{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 260}});   // a gap at 259
         refused({{"<a>", 0}, {"<b>", 1}, {"<d>", 259}});               // a gap at 2
         refused({{"<a>", 0}, {"<b>", 1}, {"<c>", 2}, {"<d>", 100}});   // a byte's id
@@ -224,10 +226,33 @@ TEST_SUITE("seam") {
         refused({{"<a>", 0}, {"", 1}, {"<c>", 2}});                    // an empty text
     }
 
+    TEST_CASE("ByteCodec: join_start by the description's pre-tokenizer, joins_strings as described") {
+        ttiom::engine::FakeCodec fake{
+            .specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}}, .pre = "qwen4", .joins_strings = false};
+        const ByteCodec qwen(fake);
+        CHECK(qwen.join_start("x 12345") == 6);  // qwen4: each digit a pre-token
+        CHECK_FALSE(qwen.joins_strings());
+        fake.pre = "joyai-llm";
+        fake.joins_strings = true;
+        const ByteCodec joyai(fake);
+        CHECK(joyai.join_start("x 12345") == 5);  // JoyAI: digits in threes, "123" "45"
+        CHECK(joyai.joins_strings());
+        fake.pre = "llama3";
+        try {
+            (void)ByteCodec(fake);
+            FAIL("no throw");
+        } catch (const std::invalid_argument& e) {
+            const std::string what = e.what();
+            CHECK(what.find("llama3") != std::string::npos);
+            CHECK(what.find("joyai-llm") != std::string::npos);
+            CHECK(what.find("qwen4") != std::string::npos);
+        }
+    }
+
     TEST_CASE("TokenizerCodec on the tiny vocabulary follows Tokenizer and Tokenizer::Decoder") {
         namespace tiny = ttiom::test::tokenizer::tiny;
         const ttiom::Tokenizer reference = ttiom::test::tokenizer::tiny_vocab().tokenizer();
-        const TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer());
+        const TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer(), true);
         CHECK(codec.tokenizer().vocab_size() == reference.vocab_size());
         CHECK(static_cast<std::size_t>(codec.vocab()) == reference.vocab_size());
 
@@ -248,7 +273,7 @@ TEST_SUITE("seam") {
     TEST_CASE("TokenizerCodec: special, is_special and encode_plain follow the Tokenizer") {
         namespace tiny = ttiom::test::tokenizer::tiny;
         const ttiom::Tokenizer reference = ttiom::test::tokenizer::tiny_vocab().tokenizer();
-        const TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer());
+        const TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer(), true);
         CHECK(codec.special("<s>") == tiny::bos);         // CONTROL
         CHECK(codec.special("</s>") == tiny::eos);        // CONTROL
         CHECK(codec.special("<think>") == tiny::think);   // USER_DEFINED

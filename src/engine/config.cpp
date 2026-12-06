@@ -106,7 +106,7 @@ const std::vector<KeyDef>& engine_keys() {
         {"host.decode_spin_us", Kind::integer, 10000},
         // Every Host Form the shared code knows; the Model's ModelLimits::host_forms, its first the default, and the
         // hardware table narrow it (Config::finish).
-        {"host.form", Kind::enumeration, nullptr, 0, 0, {"iq2_xs", "mxfp4"}},
+        {"host.form", Kind::enumeration, nullptr, 0, 0, {"iq2_xs", "mxfp4", "bfp8_b"}},
         {"engram.decode_readers", Kind::integer, 4, 1},
         {"engram.batch_readers", Kind::integer, 16, 1},
         {"engram.cpus", Kind::cpulist, nullptr, 0, 0, {}, true},

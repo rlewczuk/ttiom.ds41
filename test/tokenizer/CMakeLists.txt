@@ -9,8 +9,8 @@
 # run gives the same bytes.
 # host_tokenizer_cases checks the codepoint sweep (the last line) on a sample;
 # tokenizer_cases_full regenerates it too.
-set(qwen4_dir ${CMAKE_CURRENT_BINARY_DIR}/qwen4)
-set(qwen4_gguf ${qwen4_dir}/tokenizer.gguf)
+set(qwen4_gguf ${TTIOM_QWEN4_TOKENIZER_GGUF})
+cmake_path(GET qwen4_gguf PARENT_PATH qwen4_dir)
 if(UV_EXECUTABLE)
   set(python ${UV_EXECUTABLE} run --project python --frozen python -B)
   ttiom_add_test(NAME host_tokenizer_cases

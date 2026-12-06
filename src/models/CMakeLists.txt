@@ -21,6 +21,10 @@ target_sources(libttiom
         deepseek/engram/hash_policy.hpp
         deepseek/engram/row_format.cpp
         deepseek/engram/row_format.hpp
+        qwen4/fake_kv.cpp
+        qwen4/fake_kv.hpp
+        qwen4/model.cpp
+        qwen4/model.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/kv_policy.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/model.hpp
 )

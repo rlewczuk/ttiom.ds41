@@ -643,18 +643,29 @@ void FakeBackend::write_rows(
         kv_policy_->row_align(),
         in.size(),
         first < end && first >= 0 ? kv_policy_->rows_bytes(first, end) : 0);
-    // Every row's form before any change.
+    // Every row's form before any change; a zero cell (past `end` in its row group) holds zeros and is not stored.
     const std::vector<FakeCell> cells = kv_policy_->row_cells(first, end);
     std::vector<std::uint64_t> ds;
     ds.reserve(cells.size());
     for (std::size_t i = 0; i < cells.size(); ++i) {
-        const auto d = get_row(in.subspan(i * kRow, kRow), cells[i].tag);
+        const auto bytes = in.subspan(i * kRow, kRow);
+        if (cells[i].position < 0) {
+            if (std::any_of(bytes.begin(), bytes.end(), [](std::byte b) { return b != std::byte{0}; })) {
+                throw std::logic_error("FakeBackend::write_rows: the row of " + cell_name(cells[i]) + " is not zero");
+            }
+            ds.push_back(0);
+            continue;
+        }
+        const auto d = get_row(bytes, cells[i].tag);
         if (!d) {
             throw std::logic_error("FakeBackend::write_rows: the row of " + cell_name(cells[i]) + " is not a row");
         }
         ds.push_back(*d);
     }
     for (std::size_t i = 0; i < cells.size(); ++i) {
+        if (cells[i].position < 0) {
+            continue;
+        }
         auto& rows = s.written[cells[i].tag];
         rows.resize(static_cast<std::size_t>(max_context_));
         rows[static_cast<std::size_t>(cells[i].position)] = ds[i];
@@ -701,6 +712,9 @@ void FakeBackend::restore(
     // The rows [0, R): each cell the written one, else the Session's own; every position named, its cells agreeing.
     std::vector<std::optional<std::uint64_t>> found(static_cast<std::size_t>(R));
     for (const FakeCell& c : kv_policy_->row_cells(0, R)) {
+        if (c.position < 0) {
+            continue;  // a zero cell past R in its row group
+        }
         std::optional<std::uint64_t> d;
         if (const auto w = s.written.find(c.tag); w != s.written.end()) {
             d = w->second[static_cast<std::size_t>(c.position)];

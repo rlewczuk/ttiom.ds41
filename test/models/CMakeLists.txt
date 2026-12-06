@@ -6,11 +6,14 @@ add_executable(test_models
         test_models_pack.cpp
         deepseek/test_kv_policy.cpp
         deepseek/test_kv_reach.cpp
+        qwen4/test_fake_kv.cpp
+        qwen4/test_model.cpp
 )
 add_dependencies(test_models ttiom)
 target_compile_definitions(test_models
     PRIVATE
         TTIOM_BIN="$<TARGET_FILE:ttiom>"
+        TTIOM_QWEN4_TOKENIZER_GGUF="${TTIOM_QWEN4_TOKENIZER_GGUF}"
 )
 
 target_include_directories(test_models
@@ -25,6 +28,10 @@ target_link_libraries(test_models
         libttiom
 )
 
-ttiom_add_test(NAME host_models COMMAND test_models --test-suite-exclude=pack LABEL host)
+ttiom_add_test(NAME host_models COMMAND test_models --test-suite-exclude=pack,qwen4-codec LABEL host)
 # Suite pack: the real Device Pack's headers and build/ttiom --print-config on it (no device, ≈ 1 s).
 ttiom_add_test(NAME host_models_pack COMMAND test_models --test-suite=pack LABEL host NEEDS TTIOM_MODEL_DIR)
+# Suite qwen4-codec: Qwen's codec on qwen4_tokenizer_fixture's header-only GGUF (no device, < 1 s).
+ttiom_add_test(NAME host_models_qwen4 COMMAND test_models --test-suite=qwen4-codec LABEL host
+               NEEDS TTIOM_QWEN4_CHECKPOINT_DIR)
+set_tests_properties(host_models_qwen4 PROPERTIES FIXTURES_REQUIRED qwen4_tokenizer_fixture)

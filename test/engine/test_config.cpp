@@ -1083,6 +1083,37 @@ TEST_SUITE("config") {
         CHECK(e.key().empty());
     }
 
+    TEST_CASE("Qwen from a manifest-only Model Directory: its context, Host Forms, owners, k and hardware.model") {
+        const TempDir dir;
+        dir.write("manifest.json", R"({"model": "Qwen4-35B-A3B"})");
+        const auto qwen = [&](std::initializer_list<const char*> sets) {
+            ConfigOptions o = options();
+            o.model = nullptr;  // from the manifest
+            Config c(o);
+            c.apply_model_dir(dir.path);
+            for (const char* s : sets) {
+                c.apply_set(s);
+            }
+            c.finish();
+            return c;
+        };
+        const Config q = qwen({});
+        CHECK(q.model().id() == "qwen4");
+        CHECK(q.get_string("host.form") == "mxfp4");
+        CHECK(event_of(q)["hardware"]["model"] == "qwen4");
+        CHECK(qwen({"context_length=1048576"}).get_int("context_length") == 1'048'576);
+        check_names(error_of([&] { (void)qwen({"context_length=1048577"}); }), "context_length");
+        CHECK(qwen({"host.form=bfp8_b"}).get_string("host.form") == "bfp8_b");
+        check_names(error_of([&] { (void)qwen({"host.form=iq2_xs"}); }), "host.form");
+        const ConfigError owned = error_of([&] { (void)qwen({"prefill.layer_skip=true"}); });
+        check_names(owned, "prefill.layer_skip");
+        CHECK(std::string(owned.what()) == "prefill.layer_skip: a deepseek key; the Model Directory holds qwen4");
+        CHECK(qwen({"moe.skip.substitute_top=256"}).get_int("moe.skip.substitute_top") == 256);
+        check_names(error_of([&] { (void)qwen({"moe.skip.substitute_top=257"}); }), "moe.skip.substitute_top");
+        // DeepSeek refuses the new form.
+        check_names(set_error("host.form=bfp8_b"), "host.form");
+    }
+
     TEST_CASE("another Model: its key owners, ranges and Host Forms; DeepSeek's keys left out of its event") {
         const Config d = other_with_sets({});
         CHECK(d.model().id() == "other");
@@ -1120,7 +1151,7 @@ TEST_SUITE("config") {
         CHECK(
             std::string(set_error("prefill.chunk_tokens=288").what()) ==
             "prefill.chunk_tokens: must be a multiple of 256 above 256");
-        CHECK(std::string(set_error("host.form=q4").what()) == "host.form: must be one of iq2_xs, mxfp4");
+        CHECK(std::string(set_error("host.form=q4").what()) == "host.form: must be one of iq2_xs, mxfp4, bfp8_b");
     }
 
     TEST_CASE("the Model: model_dir's manifest.json names it; a missing or bad manifest is a model_dir error") {
@@ -1166,10 +1197,10 @@ TEST_SUITE("config") {
         CHECK(d.model().id() == "deepseek");
         CHECK(event_of(d)["hardware"]["model"] == "deepseek");
         Config bad(o);
-        bad.apply_set("fake.model=qwen4");
+        bad.apply_set("fake.model=llama");
         const ConfigError e = error_of([&] { bad.finish(); });
         check_names(e, "fake.model");
-        CHECK(std::string(e.what()).find("qwen4") != std::string::npos);
+        CHECK(std::string(e.what()).find("llama") != std::string::npos);
         check_names(set_error("fake.model=deepseek"), "fake.model");  // only with --fake-backend
     }
 

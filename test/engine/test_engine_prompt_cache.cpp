@@ -31,6 +31,7 @@
 #include "support/byte_codec.hpp"
 #include "../tokenizer/tiny_gguf.hpp"
 #include "engine/prompt_cache.hpp"
+#include "engine/prompt_check.hpp"
 #include "engine/scheduler.hpp"
 #include "support/engine_harness.hpp"
 #include "support/forwarding.hpp"
@@ -393,6 +394,7 @@ TEST_SUITE("prompt_cache") {
             std::unique_ptr<ttiom::engine::PieceDecoder> decoder() const override { return b.decoder(); }
             std::size_t join_start(std::string_view t) const override { return b.join_start(t); }
             std::int32_t vocab() const override { return 1001; }
+            bool joins_strings() const override { return true; }
         } pair;
         const Parts split{{std::string("xc"), std::string("dy")}};
         CHECK(boundary_positions(split, Ids{3 + 'x', 1000, 3 + 'y'}, pair) == std::vector<std::int64_t>{0, 1, 3});
@@ -459,7 +461,7 @@ TEST_SUITE("prompt_cache") {
         using ttiom::protocol::Parts;
         using ttiom::protocol::Special;
         namespace tiny = ttiom::test::tokenizer::tiny;
-        const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer());
+        const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer(), true);
         // The ids as the engine encodes a parts prompt: each run of strings as one plain text (prompt_check.cpp).
         const auto encode = [&](const Parts& parts) {
             Ids ids;
@@ -504,7 +506,7 @@ TEST_SUITE("prompt_cache") {
         CHECK_FALSE(pre_token_point(ttiom::protocol::Text{"ab"}, some, {}, codec, 0));
 
         // Qwen4's codec: a digit is a pre-token, so Q is at the last digit ("12345", JoyAI: "45").
-        const ttiom::engine::TokenizerCodec qwen(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer());
+        const ttiom::engine::TokenizerCodec qwen(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer(), false);
         const Parts digits{{Special{"<|im_end|>"}, std::string("x 12345")}};
         const Ids qwen_ids = [&] {
             Ids ids{*qwen.special("<|im_end|>")};
@@ -517,6 +519,58 @@ TEST_SUITE("prompt_cache") {
         CHECK(pre_token_point(digits, qwen_ids, qwen_pos, qwen, 2) == 7);
         const Parts joyai_digits{{Special{"<think>"}, std::string("x 12345")}};
         CHECK(q_of(joyai_digits, 2) == 6);
+    }
+
+    TEST_CASE("Parts runs: under joins_strings false each string is encoded alone; boundaries and Q follow") {
+        using ttiom::engine::detail::boundary_positions;
+        using ttiom::engine::detail::check_prompt;
+        using ttiom::engine::detail::pre_token_point;
+        using ttiom::protocol::Parts;
+        using ttiom::protocol::Special;
+        namespace q = ttiom::test::tokenizer::tiny_qwen4;
+        const ttiom::engine::TokenizerCodec apart(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer(), false);
+        const ttiom::engine::TokenizerCodec joined(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer(), true);
+        ttiom::engine::ModelInfo info{};
+        info.vocab = q::size;
+        // "aa" + "a": alone "aa" and byte a; joined "aaa" (ranked before "aa").
+        const Parts parts{{Special{"<|im_end|>"}, std::string("aa"), std::string("a")}};
+        const Ids ids_apart = check_prompt(parts, apart, info, 100).ids;
+        const Ids ids_joined = check_prompt(parts, joined, info, 100).ids;
+        CHECK(ids_apart == Ids{q::eos, q::aa, 'a'});
+        CHECK(ids_joined == Ids{q::eos, q::aaa});
+        const std::vector<std::int64_t> pos_apart = boundary_positions(parts, ids_apart, apart);
+        const std::vector<std::int64_t> pos_joined = boundary_positions(parts, ids_joined, joined);
+        CHECK(pos_apart == std::vector<std::int64_t>{0, 1, 2, 3});
+        CHECK(pos_joined == std::vector<std::int64_t>{0, 1, 1, 2});
+        // Q before H = 3: the run is "a" alone (at position 2), or "aaa" from position 1.
+        CHECK(pre_token_point(parts, ids_apart, pos_apart, apart, 3) == 2);
+        CHECK(pre_token_point(parts, ids_joined, pos_joined, joined, 3) == 1);
+        CHECK(pre_token_point(parts, ids_apart, pos_apart, apart, 2) == 1);
+    }
+
+    TEST_CASE("Parts runs: count and generate take the Codec's run rule") {
+        for (const bool joins : {false, true}) {
+            CAPTURE(joins);
+            const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer(), joins);
+            EngineHarness h;
+            ttiom::test::engine::Forwarding backend(h);
+            backend.codec_override = &codec;
+            backend.info_end_ids = Ids{ttiom::test::tokenizer::tiny_qwen4::eos};  // a special of the codec
+            h.start(&backend);
+            REQUIRE(h.err().wait_for([](const Lines& l) { return !of(l, "ready").empty(); }));
+            const json parts{{"parts", json::array({"aa", "a"})}};
+            json count{{"type", "count"}, {"id", "c"}};
+            count.update(parts);
+            json g = parts;
+            g["max_tokens"] = 1;
+            h.send(count.dump() + "\n" + gen("g", g).dump() + "\n");
+            h.close();
+            REQUIRE(h.join() == 0);
+            const Lines out = h.out().lines();
+            const std::int64_t want = joins ? 1 : 2;
+            CHECK(final_of(out, "c").at("prompt_tokens") == want);
+            CHECK(final_of(out, "g").at("prompt_tokens") == want);
+        }
     }
 
     TEST_CASE("Defaults: ready carries ns and the fake's 4 GiB host Tier") {
@@ -557,6 +611,27 @@ TEST_SUITE("prompt_cache") {
         REQUIRE(h.engine().prompt_cache());
         const Points points = entry_points(*h.engine().prompt_cache(), entry);
         CHECK(points == Points{{700, "mark"}, {1501, "prompt_end"}, {1601, "generation_end"}});
+    }
+
+    TEST_CASE("Cuts, fake Qwen: an odd mark and an even history_end end their calls; points there, reach at the end") {
+        EngineHarness h({"fake.model=qwen4", "fake.eos_after=-1"});
+        h.start();
+        REQUIRE(h.err().wait_for([](const Lines& l) { return !of(l, "ready").empty(); }));
+        const json cache{{"history_end", 1500}, {"marks", {701}}};
+        h.send(gen("r", {{"tokens", token_prompt(1600)}, {"max_tokens", 2}, {"cache", cache}}));
+        REQUIRE(h.out().wait_for([](const Lines& l) { return !of(l, "final", "r").empty(); }));
+        h.close();
+        CHECK(h.join() == 0);
+        std::vector<std::size_t> got;
+        for (const auto& c : h.fake().record().chunks) {
+            got.push_back(c.length);
+        }
+        CHECK(got == std::vector<std::size_t>{701, 799, 100});
+        CHECK(h.fake().point_reach(0) == h.fake().position(0));
+        const std::string entry = final_of(h.out().lines(), "r").at("cache").at("entry").get<std::string>();
+        REQUIRE(h.engine().prompt_cache());
+        const Points points = entry_points(*h.engine().prompt_cache(), entry);
+        CHECK(points == Points{{701, "mark"}, {1500, "prompt_end"}, {1601, "generation_end"}});
     }
 
     TEST_CASE("Cuts: two marks and an odd history_end end their calls; their points at their own positions") {

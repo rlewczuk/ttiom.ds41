@@ -36,8 +36,9 @@ PromptCheck check_prompt(
     } else if (const auto* ids = std::get_if<protocol::Tokens>(&prompt)) {
         c.ids = ids->ids;
     } else {
-        // Each run of adjacent strings is encoded as one plain text, so where a sender splits a string never
-        // changes the ids; only special items become special tokens.
+        // Under a codec that joins strings, each run of adjacent strings is encoded as one plain text, so where a
+        // sender splits a string never changes the ids; otherwise each string is encoded alone. Only special items
+        // become special tokens.
         const auto& parts = std::get<protocol::Parts>(prompt).parts;
         const auto t0 = std::chrono::steady_clock::now();
         std::string run;
@@ -63,6 +64,11 @@ PromptCheck check_prompt(
                     run_start = i;
                 }
                 run += *str;
+                if (!codec.joins_strings()) {
+                    if (auto error = flush()) {
+                        return bad(std::move(*error));
+                    }
+                }
                 continue;
             }
             if (auto error = flush()) {

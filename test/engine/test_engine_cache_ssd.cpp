@@ -345,6 +345,22 @@ TEST_SUITE("cache_ssd") {
         CHECK_FALSE(reads->empty());
     }
 
+    // R2-5: the fake Models' namespaces differ, so one SSD directory under both restores nothing across them.
+    TEST_CASE("cache_ssd: a deepseek and a qwen4 fake run over one directory: no hit across them, a hit within") {
+        TempDir tmp;
+        const fs::path dir = tmp.path / "pc";
+        const Ids f = prime(dir);  // the deepseek fake
+        REQUIRE(deepest_point(dir, 1 << 30) > 0);
+        Live qwen(sets_for(dir, {"fake.model=qwen4"}));
+        const json miss = qwen.run(gen("f", f, 8));
+        CHECK(miss.at("cached_tokens") == 0);
+        const Ids g = cat(cat(f, qwen.ids("f")), more);
+        CHECK(qwen.close() == 0);
+        Live again(sets_for(dir, {"fake.model=qwen4"}));
+        CHECK(again.run(gen("g", g, 8)).at("cached_tokens") == f.size() + 7);  // qwen4's end-of-generation point
+        CHECK(again.close() == 0);
+    }
+
     TEST_CASE("cache_ssd: a Request queued before ready restores from SSD at admission") {
         TempDir tmp;
         const fs::path dir = tmp.path / "pc";

@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "tokenizer/bpe.hpp"
 #include "tokenizer/unicode.h"
 #include "tokenizer/utf8.hpp"
 
@@ -60,8 +61,13 @@ private:
 
 }  // namespace
 
-ByteCodec::ByteCodec(const FakeCodec& fake) : specials_(fake.specials) {
+ByteCodec::ByteCodec(const FakeCodec& fake) : specials_(fake.specials), joins_strings_(fake.joins_strings) {
     const auto fail = [](const std::string& why) { throw std::invalid_argument("ByteCodec: " + why); };
+    const tokenizer_detail::PreTokenizer* pre = tokenizer_detail::find_pre_tokenizer(fake.pre);
+    if (pre == nullptr) {
+        fail("unknown pre-tokenizer \"" + fake.pre + "\" (known: " + tokenizer_detail::pre_tokenizer_names() + ")");
+    }
+    join_start_ = pre->join_start;
     // With every id in range and none twice, the count fixes the set: exactly 0-2 and 259 .. vocab − 1.
     if (specials_.size() < byte_offset) {
         fail("fewer than the three specials 0-2");
@@ -151,9 +157,10 @@ std::string ByteCodec::token_bytes(std::int32_t id) const {
 
 std::unique_ptr<PieceDecoder> ByteCodec::decoder() const { return std::make_unique<BytePieceDecoder>(*this); }
 
-std::size_t ByteCodec::join_start(std::string_view text) const { return tokenizer_detail::joyai_join_start(text); }
+std::size_t ByteCodec::join_start(std::string_view text) const { return join_start_(text); }
 
-TokenizerCodec::TokenizerCodec(Tokenizer tokenizer) : tokenizer_(std::move(tokenizer)) {}
+TokenizerCodec::TokenizerCodec(Tokenizer tokenizer, bool joins_strings) :
+    tokenizer_(std::move(tokenizer)), joins_strings_(joins_strings) {}
 
 std::vector<std::int32_t> TokenizerCodec::encode(std::string_view text) const { return tokenizer_.encode(text); }
 

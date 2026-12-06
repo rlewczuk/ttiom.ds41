@@ -378,7 +378,23 @@ std::map<std::string, std::shared_future<Outcome>>& runs() {
             {"out_of_range", plain({"--fake-backend", "--set", "context_length=131073"})},
             {"skip_inactive", plain({"--fake-backend", "--set", "moe.skip.mass_budget=0.2"}, generate("a", 4))},
             {"skip_out_of_range", plain({"--fake-backend", "--set", "moe.skip.threshold=1.5"})},
-            {"fake_model_unknown", plain({"--fake-backend", "--set", "fake.model=qwen4"})},
+            {"fake_model_unknown", plain({"--fake-backend", "--set", "fake.model=llama"})},
+            {"fake_qwen",
+             plain(
+                 {"--fake-backend",
+                  "--set",
+                  "fake.model=qwen4",
+                  "--set",
+                  "fake.eos_after=2",
+                  "--set",
+                  "perf.sync_segments=true"},
+                 json{
+                     {"type", "generate"},
+                     {"id", "user"},
+                     {"parts", json::array({json{{"special", "<｜User｜>"}}, "hi"})},
+                     {"max_tokens", 4}}
+                         .dump() +
+                     "\n" + generate("a", 8))},
             {"manifest_missing", [] { return manifest_scenario(nullptr); }},
             {"manifest_no_model", [] { return manifest_scenario(R"({"format": "ttiom-manifest"})"); }},
             {"manifest_unknown_model", [] { return manifest_scenario(R"({"model": "Llama-9"})"); }},
@@ -972,6 +988,35 @@ TEST_SUITE("process") {
         CHECK(o.err[0].value("type", "") == "config");
         CHECK(o.err[1].value("type", "") == "fatal");
         CHECK(o.err[1].value("code", "") == "startup_failed");
+    }
+
+    TEST_CASE(
+        "fake.model=qwen4: ready names Qwen with 263 ids; 40 perf layers; DeepSeek's special refused; stop at 1") {
+        const Outcome& o = run("fake_qwen");
+        CHECK(o.f.exit_code == 0);
+        const auto ready = of_type(o.err, "ready");
+        REQUIRE(ready.size() == 1);
+        CHECK(ready[0].value("model", "") == "qwen4-35b-a3b");
+        CHECK(ready[0].value("vocab", 0) == 263);
+        const auto finals = of_type(o.out, "final");
+        REQUIRE(finals.size() == 2);
+        CHECK(finals[0].value("id", "") == "user");
+        CHECK(finals[0].value("finish_reason", "") == "error");
+        CHECK(finals[0].at("error").value("code", "") == "bad_request");
+        CHECK(finals[1].value("id", "") == "a");
+        CHECK(finals[1].value("finish_reason", "") == "stop");
+        const auto tokens = of_type(o.out, "token");
+        REQUIRE_FALSE(tokens.empty());
+        CHECK(tokens.back().value("id", "") == "a");
+        CHECK(tokens.back().value("token", -1) == 1);
+        std::size_t layers = 0;
+        for (const json& d : of_type(o.err, "diag")) {
+            if (d.contains("perf_layers")) {
+                CHECK(d.at("perf_layers").at("a_ms").size() == 40);
+                ++layers;
+            }
+        }
+        CHECK(layers > 0);
     }
 
     TEST_CASE(
