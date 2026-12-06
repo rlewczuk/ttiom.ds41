@@ -35,3 +35,5 @@ ttiom_add_test(NAME host_models_pack COMMAND test_models --test-suite=pack LABEL
 ttiom_add_test(NAME host_models_qwen4 COMMAND test_models --test-suite=qwen4-codec LABEL host
                NEEDS TTIOM_QWEN4_CHECKPOINT_DIR)
 set_tests_properties(host_models_qwen4 PROPERTIES FIXTURES_REQUIRED qwen4_tokenizer_fixture)
+
+add_subdirectory(qwen4)

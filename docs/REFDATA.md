@@ -51,7 +51,7 @@ golden.ulp_distance(a, b)         # bf16 only, elementwise int64 steps on ordere
 golden.rel_l2(a, b), golden.max_abs(a, b)   # b is the golden tensor; float64
 ```
 
-C++: `ttiom::test::RefDump` reads the model sets, which use the REF dump layout. `ttiom::test::dense` (`test/support/dense/`) reads them by absolute position, derives the points they lack and holds the metrics, the tie rule and REF's report numbers.
+C++: `ttiom::test::RefDump` reads the model sets, which use the REF dump layout. `ttiom::test::dense` (`test/support/dense/`) reads them by absolute position, derives the points they lack and holds the metrics, the tie rule and REF's report numbers. Qwen's sets: `ttiom::test::qwen4` (§ Qwen golden data › Reading it (C++)).
 
 Integrity: `scripts/golden verify` (or `cd $TTIOM_DATA_DIR/refdata && sha256sum -c SHA256SUMS`) fails on a changed, missing or unlisted file, a leftover `*.tmp/`, or a writable set.
 
@@ -274,6 +274,37 @@ TTIOM_QWEN4_TEACHER_DEVICE=cpu OMP_NUM_THREADS=1 scripts/qwen4-teacher golden mo
 chmod -R u+w test/data/qwen4/golden-tiny                    # 0555 directories block git's checkout and rm
 rm -rf $T
 ```
+
+#### Reading it (C++)
+
+`ttiom_qwen4_testkit` (`test/support/qwen4/`, namespace `ttiom::test::qwen4`, headers included as `"qwen4/<name>.hpp"`) is the host-only kit through which QWEN-STACK's tests read these sets. It uses `ttiom_dense_testkit`'s `dense/metrics.hpp` (metrics and tie rule) and does not copy it.
+
+- `Golden` reads by absolute position, as `dense::Golden` does: p < n from `prefill/` (row p − `first_pos`, or `first_pos.<point>`), else `decode/{p − n}/` row 0. Layers and points come from the set's files and manifest, never the constants, so the tiny set reads the same way.
+- `kv` rows [0, R) of `qsa.k`/`qsa.v` are QSA's cache at R; `state(R, …)` reads `state/{R}/L{ll}` per R.
+- `router_probs` is the derived `router.probs`, a float64 softmax of `router.logits` rounded to fp32; the other two derived points are left to the consumer.
+- `CeilingReport` (`ceiling_report.hpp`) is the source of every c below.
+- Tests: `host_qwen4_testkit` (`host`) checks the kit on the committed `golden-tiny`. `host_qwen4_testkit_golden` (`host`, `NEEDS TTIOM_DATA_DIR`) checks the real sets and selections; without `refdata-qwen4/` it prints `skipped: no <path>` and exits 77, which ctest reports as skipped.
+
+#### Device bounds (Qwen)
+
+§ Device bounds' form, with the ceiling in REF's place (`qwen4/bounds.hpp`). c is the ceiling report's number for the same set, mode, phase (decode: the worst step; the chained bound's c is the report's gathered `decode` entry), layer and point; a device test prints it beside its own (`report_line`), and a missing c throws. No test relaxes a bound: a QWEN-STACK test that misses one stops and reports, and the user sets it.
+
+| Check | Bound |
+|---|---|
+| `per-layer` (golden `in`, picks and `indexer.topk` fed): `mid`, `out` rel L2 | ≤ max(8.8e-2, 4c) (`point_bound`) |
+| `per-layer`: every other float point | ≤ max(5e-2, 4c) |
+| `routed.out`, `ffn.y` | reported only (MXFP4 is not in the ceiling; QWEN-STACK/MOE bounds them against `ttiom_devexp_testkit`) |
+| own `router.picks`, `indexer.topk` before feeding | untied rows ≤ max(1 %, 2 × c's untied fraction) (`untied_bound`; 0 rows: 1 %) |
+| chained (`free`), per set and phase (decode: every step's positions) | mean KL over all positions ≤ max(0.05, 2 × c's mean KL); top-1 disagreement on the confident positions (report `margin` > 1 nat, `ChainedBound::top1_positions`) ≤ max(15 %, 2 × (1 − c's `confident_top1`)), the 15 % floor alone where the report has no confident position (`chained_bound`; user decision of 2026-12-06) |
+
+A NaN or infinite c is never replaced by the floor: a NaN c gives a NaN bound, which fails the device test, and `host_qwen4_testkit_golden` rejects any non-finite bound before a device test runs.
+
+The selections (`qwen4/selection.hpp`, DeepSeek's descriptor form; a schedule may start at a state R: restore `state/{R}` and the `kv` rows [0, R), then compare the positions the set holds):
+
+| Selection | Label | Runs |
+|---|---|---|
+| `qwen4-fast` | `device` | `s1` per-layer at layers 0, 1, 2, 3, 39: Chunk [0, 96) + Decode, and Rows32 [0, 64) + Score16 [64, 96) + Decode; `l1` per-layer at 3, 39 from state 2,048: Chunk [2048, 2560) + Decode |
+| `qwen4-full` | `model` | `s1` per-layer at every layer (both schedules); `l1` per-layer at the QSA layers from 2,048 and at every layer from 2,496 (Chunk [2496, 2560) + Decode); `s1` and `l1` free, Chunk [0, n) + Decode |
 
 ## Kernel sets
 
