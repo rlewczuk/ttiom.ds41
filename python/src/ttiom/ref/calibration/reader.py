@@ -23,8 +23,9 @@ class Document:
     ids: np.ndarray  # u32, a view of ids.u32
 
 
-def default_dir() -> Path:
-    return paths.data_dir() / "calibration"
+def default_dir(model: str | None = None) -> Path:
+    """$TTIOM_DATA_DIR/calibration for DeepSeek's set, calibration-<model> for another Model's."""
+    return paths.data_dir() / ("calibration" if model is None else f"calibration-{model}")
 
 
 def sha256_file(path: Path) -> str:

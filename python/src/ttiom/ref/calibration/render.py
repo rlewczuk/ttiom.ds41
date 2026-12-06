@@ -6,8 +6,10 @@ import re
 from collections.abc import Callable
 
 import numpy as np
+import tokenizers
 
 from ttiom.ref.calibration.adapters import FILTER, Sample
+from ttiom.ref.calibration.reader import sha256_file
 from ttiom.ref.tokenizer import Tokenizer
 
 SPECIAL = "special token"
@@ -44,6 +46,8 @@ class Renderer:
     """The production pair is prompts._tokenizer() and prompts._encoding().encode_messages; encode_messages may be
     None for a Renderer that only checks spans."""
 
+    model = None  # DeepSeek's
+
     def __init__(self, tokenizer: Tokenizer, encode_messages: Callable[..., str] | None):
         self.tokenizer, self.encode_messages = tokenizer, encode_messages
         backend = tokenizer.backend_tokenizer
@@ -62,6 +66,14 @@ class Renderer:
         n = len(tokenizer)
         texts = backend.decode_batch([[i] for i in range(n)], skip_special_tokens=False)
         self._newline = np.array([t.endswith("\n") for t in texts], dtype=bool)
+
+    def provenance(self) -> dict:
+        """calibration.json's record of the tokenizer."""
+        return {"tokenizer_sha256": sha256_file(self.tokenizer.path), "tokenizers_version": tokenizers.__version__}
+
+    def teacher_ids(self, text: str) -> np.ndarray:
+        """A Teacher text's ids: tokenized raw, without BOS (parent spec § Calibration Set)."""
+        return self.encode(text)
 
     def encode(self, text: str) -> np.ndarray:
         """The ids of text, no BOS, as u32."""

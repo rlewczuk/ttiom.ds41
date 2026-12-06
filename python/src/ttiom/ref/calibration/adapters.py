@@ -126,6 +126,12 @@ def arxiv(row: dict, filters: dict) -> Sample | str:
     return Sample(text=row["text"]) if row["metadata"]["license"] in filters["licenses"] else FILTER
 
 
+def open_swe_traces(row: dict, filters: dict) -> Sample | str:
+    from ttiom.quality.sessions import trajectory  # sessions imports this package
+
+    return trajectory(row, filters)
+
+
 ADAPTERS: dict[str, Callable[[dict, dict], Sample | str]] = {
     "toucan": toucan,
     "github-code-clean": github_code,
@@ -134,10 +140,13 @@ ADAPTERS: dict[str, Callable[[dict, dict], Sample | str]] = {
     "wikipedia": wikipedia,
     "arxiv": arxiv,
 }
+# Qwen's coding-session dataset (only in a Qwen sources file)
+SESSION_ADAPTERS: dict[str, Callable[[dict, dict], Sample | str]] = {"open-swe-traces": open_swe_traces}
 # the parquet columns each adapter reads (JSONL rows are read whole)
 COLUMNS: dict[str, list[str]] = {
     "toucan": ["messages", "available_tools", "metadata"],
     "github-code-clean": ["code", "license"],
     "openr1-math": ["problem", "generations", "correctness_math_verify", "is_reasoning_complete"],
     "wikipedia": ["title", "text"],
+    "open-swe-traces": ["messages", "tools", "repo", "license", "resolved"],
 }

@@ -252,7 +252,12 @@ def _golden_compare(args: argparse.Namespace) -> int:
 
 def _profile_fetch_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--sources", metavar="FILE", type=Path, default=sources.COMMITTED, help="the sources file")
-    parser.add_argument("--dir", metavar="DIR", type=Path, help="the set (default $TTIOM_DATA_DIR/calibration)")
+    parser.add_argument(
+        "--dir",
+        metavar="DIR",
+        type=Path,
+        help="the set (default $TTIOM_DATA_DIR/calibration, calibration-qwen4 for Qwen)",
+    )
 
 
 def _profile_fetch(args: argparse.Namespace) -> int:
@@ -272,7 +277,7 @@ def _profile_check_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _profile_check(args: argparse.Namespace) -> int:
     found = calibration.check(args.dir, args.teacher_texts)
-    print(f"{found.shared} token 13-grams shared with the Teacher texts; {found.dropped} dropped by fetch")
+    print(f"{found.shared} {found.what}; {found.dropped} dropped by fetch")
     for problem in found.problems:
         print(f"FAIL: {problem}")
     print(f"FAIL: {len(found.problems)} violations" if found.problems else "the set passes")
@@ -291,6 +296,19 @@ def _trace_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--traces", metavar="DIR", type=Path, help="the traces of a run other than a full golden one")
     parser.add_argument("--threads", metavar="N", type=_count(1), help="--source ref: torch threads")
+
+
+def _deepseek_only(command: str, cal_dir: Path | None, sources_path: Path | None = None) -> None:
+    """ValueError unless the Calibration Set (and the sources file) is DeepSeek's: Qwen's is traced elsewhere."""
+    cal_dir = cal_dir if cal_dir is not None else calibration.reader.default_dir()
+    cal = cal_dir / "calibration.json"
+    model = json.loads(cal.read_text()).get("model") if cal.is_file() else None
+    what = f"{cal_dir} is"
+    if model is None and sources_path is not None:
+        model, what = sources.load(sources_path).model, f"{sources_path} pins"
+    if model is not None:
+        only = "trace, build, compare and all work on DeepSeek's only"
+        raise ValueError(f"profile {command}: {what} {model}'s Calibration Set; {only}")
 
 
 def _calibration_argument(parser: argparse.ArgumentParser) -> None:
@@ -328,6 +346,7 @@ def _stopped(run: Callable[[argparse.Namespace], int]) -> Callable[[argparse.Nam
 
 
 def _profile_trace(args: argparse.Namespace) -> int:
+    _deepseek_only("trace", args.calibration)
     print(f"traces in {_run_trace(args)}")
     return 0
 
@@ -350,6 +369,7 @@ def _run_build(traces: Path | None, args: argparse.Namespace) -> int:
 
 
 def _profile_build(args: argparse.Namespace) -> int:
+    _deepseek_only("build", args.calibration)
     return _run_build(args.traces, args)
 
 
@@ -364,6 +384,7 @@ def _profile_compare_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _profile_compare(args: argparse.Namespace) -> int:
+    _deepseek_only("compare", args.calibration)
     out = args.out if args.out is not None else profile_build.DEFAULT_OUT
     s = profile_compare.compare(out, args.strata_profile, args.calibration)
     sp, ov = s["spearman"], s["top32_overlap"]
@@ -385,6 +406,7 @@ def _profile_all_arguments(parser: argparse.ArgumentParser) -> None:
 def _profile_all(args: argparse.Namespace) -> int:
     """fetch (unless the set's calibration.json exists: fetch writes it last), check, trace, build, compare."""
     cal_dir = args.calibration if args.calibration is not None else calibration.reader.default_dir()
+    _deepseek_only("all", cal_dir, args.sources)
     args.dir = cal_dir
     if not (cal_dir / "calibration.json").is_file():
         _profile_fetch(args)

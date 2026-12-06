@@ -320,6 +320,33 @@ The GPU-free tests check the same driver and capture on the CPU with REF's kerne
 
 `python/tests/ref/test_golden_model_format.py` checks the captured sets from their headers: metadata, required points, shapes, the teacher layout, `s2`'s argmax chain and stream continuity, and `l1-inject`'s table, rows and `first_pos`. Its tests marked `model` read `l1-inject`'s values (GBs): the derived `routed.out`, the equality with `l1`, the candidate filter beyond 16,384 positions and stream continuity at every position.
 
+## Calibration Sets
+
+The documents the Usage Profile and the quantizers calibrate on (`ttiom.ref.calibration`; the original rules: `.cswd/issues/002-ENGINE/PROFILE/spec.md` § Calibration Set). Each set is `ids.u32`, `documents.jsonl` and `calibration.json` (`calibration.load` reads either), with its pinned downloads in `sources/`.
+
+| Set | Sources file | Tokens | Model |
+|---|---|---|---|
+| `$TTIOM_DATA_DIR/calibration/` | `python/src/ttiom/ref/calibration_sources.json` | 1.75–1.85M: code, chat, agent, multilingual, math, long | DeepSeek: `tokenizer.json`, `encode_messages`, BOS |
+| `$TTIOM_DATA_DIR/calibration-qwen4/` | `python/src/ttiom/ref/calibration_sources_qwen4.json` (`"model": "qwen4"`) | 2.11–2.21M: DeepSeek's six sources and pins, then `coding-session` (Open-SWE-Traces' claudecode shard 0, 360,000 tokens, documents ≤ 32,768) | Qwen: the shipped encoder (chat at effort off, thinking at xhigh), raw text with no BOS and no control ids |
+
+```sh
+# DeepSeek's: the defaults
+uv run --project python ttiom-ref profile fetch
+uv run --project python ttiom-ref profile check
+# Qwen's: seed the cache with hard links (only the 389 MB claudecode parquet downloads)
+mkdir -p $TTIOM_DATA_DIR/calibration-qwen4
+cp -al $TTIOM_DATA_DIR/calibration/sources $TTIOM_DATA_DIR/calibration-qwen4/sources
+cp -al $TTIOM_DATA_DIR/teacher-qwen4/sources/nvidia $TTIOM_DATA_DIR/calibration-qwen4/sources/
+uv run --project python ttiom-ref profile fetch --sources python/src/ttiom/ref/calibration_sources_qwen4.json
+uv run --project python ttiom-ref profile check --dir $TTIOM_DATA_DIR/calibration-qwen4   # the Model from calibration.json
+```
+
+- `fetch` (CPU only) samples deterministically: a rerun gives byte-identical `ids.u32` and `documents.jsonl`, and `calibration.json` equal but for `commit` and `dirty` (the opt-in tests of `python/tests/ref/test_calibration_qwen.py` rerun both sets). Budgets: ≤ 60 min, ≤ 16 GB, writes ≤ 20 MB besides the download; measured 2026-12-06 with a warm cache: Qwen 27 s and 6.3 GB peak RSS, DeepSeek 22 s and 5.8 GB.
+- `profile trace`, `build`, `compare` and `all` work on DeepSeek's set only and refuse Qwen's (exit 1).
+- Overlap with the Teacher, by token 13-grams:
+  - DeepSeek: any 13-gram shared with the five Teacher texts (tokenized raw) drops a document.
+  - Qwen: the reference grams are the five Teacher texts' (tokenized as `qwen4.ids.json`) and the long sample's (`long.ids.json`, checked against `qwen4-long.json`). Every coding session shares the chat template and the SWE-rebench task boilerplate with the long sample, so grams of a template stoplist are exempt: the 13-grams in ≥ 3 of 400 reference sessions (the first 200 kept rows of the long sample's opencode file outside its repository, and of the claudecode file, in seed order, rendered at xhigh and cut to 32,768). The 200 claudecode rows are never documents (`drops.reference`). Any other shared 13-gram drops a document; the tokens the exempt grams cover stay ≤ 5 % of the set (`overlap.exempt`), and `check` rebuilds the stoplist from the pin-checked files in `sources/` (a missing or changed file is a problem; `check` never downloads) and compares its sha256.
+
 ## Routing traces
 
 `ttiom-golden trace` records only the Gate's `router.picks` and `router.weights` of `model.py` layer-streamed, into routing traces (`docs/formats.md` § Routing trace), for the Usage Profile. `ttiom-ref profile trace --source golden` (PROFILE/PIPELINE) runs it once per batch, each under its own `ram` and `gpu` locks, and stages the run in `$TTIOM_DATA_DIR/staging/traces/calibration/`.
