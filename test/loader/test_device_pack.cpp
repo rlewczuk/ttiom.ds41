@@ -101,8 +101,10 @@ TEST_SUITE("host") {
         CHECK(ttiom::to_data_type(TensixFormat::fp32) == DataType::FLOAT32);
         CHECK(ttiom::tile_bytes(TensixFormat::bf16) == 2048);
         CHECK(ttiom::tile_bytes(TensixFormat::fp32) == 4096);
-        CHECK_THROWS_AS(ttiom::to_data_type(TensixFormat{2}), std::invalid_argument);
-        CHECK_THROWS_AS(ttiom::tile_bytes(TensixFormat{2}), std::invalid_argument);
+        CHECK(ttiom::to_data_type(TensixFormat::bfp8_b) == DataType::BFLOAT8_B);
+        CHECK(ttiom::tile_bytes(TensixFormat::bfp8_b) == 1088);
+        CHECK_THROWS_AS(ttiom::to_data_type(TensixFormat{3}), std::invalid_argument);
+        CHECK_THROWS_AS(ttiom::tile_bytes(TensixFormat{3}), std::invalid_argument);
     }
 
     TEST_CASE("pack: the synthetic Pack is well-formed") {
@@ -306,7 +308,7 @@ TEST_SUITE("host") {
 
     TEST_CASE("pack: variants open or throw LoadError naming the file and the item") {
         const auto& variants = pack_record()["variants"];
-        REQUIRE(variants.size() == 13);
+        REQUIRE(variants.size() == 19);
         for (const auto& [name, variant] : variants.items()) {
             SUBCASE(name.c_str()) {
                 const auto path = fixture(variant["file"].get<std::string>());

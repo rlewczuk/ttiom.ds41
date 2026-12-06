@@ -87,7 +87,7 @@ class DeepSeekRules:
     manifest_name = MODEL_NAME
     # docs/formats.md § Model Directory, in manifest order; the Host Pack is optional.
     files = (
-        FileRole("device-pack.gguf", "device-pack", "ttiom-pack", 2, PACK_D),
+        FileRole("device-pack.gguf", "device-pack", "ttiom-pack", 3, PACK_D, oldest=2),
         FileRole("engram.gguf", "engram", "ttiom-engram", 1, ENGRAM_D),
         *(FileRole(shard_name(i), "ista-shard", "gguf", 3, 0) for i in range(SHARDS)),
         FileRole(
@@ -154,6 +154,9 @@ class DeepSeekRules:
             layer, e, w = missing[0]
             name = f"layers.{layer}.ffn.experts.{e}.{list(_W_ORDER)[w]}.weight"
             raise PlanError(f"{name}: missing, with {len(missing)} expert matrices in all")
+
+    def stored(self, src: Sources, entry: Entry) -> None:
+        return None  # every Pack tensor is its checkpoint tensor
 
     def tokenizer_keys(self, src: Sources) -> list[tuple]:
         return []  # the tokenizer is ISTA shard 1's

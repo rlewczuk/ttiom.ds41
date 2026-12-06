@@ -40,8 +40,8 @@ def test_lookups_by_model_type_and_manifest_name():
     assert registry.by_model_type("deepseek_v41") is RULES
     assert registry.by_manifest_name("DeepSeek-V4.1-Flash-1017") is RULES
     assert registry.by_manifest_name("Nope") is None
-    assert registry.known() == [RULES]
-    with pytest.raises(PlanError, match="model_type 'nope' is no known Model; known: deepseek_v41"):
+    assert registry.known() == [RULES, registry.by_model_type("qwen4_moe")]
+    with pytest.raises(PlanError, match="model_type 'nope' is no known Model; known: deepseek_v41, qwen4_moe"):
         registry.by_model_type("nope")
 
 

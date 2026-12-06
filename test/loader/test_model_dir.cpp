@@ -517,21 +517,19 @@ TEST_SUITE("host") {
     }
 
     TEST_CASE("modeldir: an entry of an unknown major throws naming the file and both majors") {
-        // (file, major in the entry, the major this reader knows); a Pack entry [1, 0] is an old Pack.
+        // (file, major in the entry, the majors this reader knows); a Pack entry [1, 0] is an old Pack.
         for (const auto& [name, major, known] :
-             {std::tuple{pack_name, 1, 2},
-              std::tuple{pack_name, 3, 2},
-              std::tuple{engram_name, 2, 1},
-              std::tuple{profile_name, 2, 1}}) {
+             {std::tuple{pack_name, 1, "2–3"},
+              std::tuple{pack_name, 4, "2–3"},
+              std::tuple{engram_name, 2, "1"},
+              std::tuple{profile_name, 2, "1"}}) {
             CAPTURE(name);
             CAPTURE(major);
             const ModelCopy copy;
             edit_manifest(copy, [&](json& m) { entry(m, name)["version"] = {major, 0}; });
             require_throws_naming(
                 [&] { copy.open(); },
-                {"manifest.json",
-                 name,
-                 "version major " + std::to_string(major) + ", this reader knows " + std::to_string(known)});
+                {"manifest.json", name, "version major " + std::to_string(major) + ", this reader knows " + known});
         }
     }
 
@@ -550,7 +548,7 @@ TEST_SUITE("host") {
         REQUIRE(get_byte(copy / pack_name, value) == 2);
         set_byte(copy / pack_name, value, 1);
         refresh_entry(copy, pack_name);  // the header checksum passes: the GGUF major check is the one reached
-        require_throws_naming([&] { copy.open(); }, {pack_name, "ttiom-pack.version_major: 1, this reader knows 2"});
+        require_throws_naming([&] { copy.open(); }, {pack_name, "ttiom-pack.version_major: 1, this reader knows 2–3"});
     }
 
     TEST_CASE("modeldir: each fixed file missing from the manifest throws naming it") {
@@ -1113,6 +1111,38 @@ TEST_SUITE("host") {
         }
     }
 
+    TEST_CASE("modeldir: the converter's mini Qwen directories open with the roles of Qwen's rules") {
+        const json& q = record()["qwen4"];
+        const json& s = q["shape"];
+        const ModelFiles files{
+            .required = {FileRole::device_pack},
+            .optional = {FileRole::usage_profile},
+            .shape = {
+                .layers = s["layers"].get<int>(),
+                .experts = s["experts"].get<int>(),
+                .hidden = s["hidden"].get<std::uint32_t>(),
+                .intermediate = s["intermediate"].get<std::uint32_t>(),
+                .ista_tensors = 0}};
+        const ModelDir dir = ModelDir::open(fixture(q["dir"].get<std::string>()), files);
+        const ttiom::DevicePack& pack = dir.device_pack();
+        CHECK(pack.version_major() == 3);
+        const ttiom::PackTensor* t = pack.find(q["bfp8"]["tensor"].get<std::string>());
+        REQUIRE(t != nullptr);
+        CHECK(t->format == ttiom::TensixFormat::bfp8_b);
+        CHECK(t->bytes.size == 4 * 1088);
+        CHECK(pack.find("embed.weight")->format == ttiom::TensixFormat::bf16);
+        CHECK(pack.verify(*t));
+
+        // --dense-bf16: version 2, every tensor bf16
+        const ModelDir bf16 = ModelDir::open(fixture(q["dense_bf16_dir"].get<std::string>()), files);
+        CHECK(bf16.device_pack().version_major() == 2);
+        for (const ttiom::PackTensor& u : bf16.device_pack().tensors()) {
+            CAPTURE(u.name);
+            CHECK(u.format == ttiom::TensixFormat::bf16);
+        }
+        CHECK(bf16.device_pack().find(q["bfp8"]["tensor"].get<std::string>())->bytes.size == 4 * 2048);
+    }
+
     // Last host case of the last test_loader file: no case wrote under the fixture.
     TEST_CASE("modeldir: the shared fixture is unchanged") {
         ttiom::io::AlignedBuffer buf;
@@ -1233,5 +1263,33 @@ TEST_SUITE("model") {
             listed.push_back(f["name"].get<std::string>());
         }
         check_progress(calls, listed);
+    }
+}
+
+// On Qwen's real Model Directory ($TTIOM_QWEN4_MODEL_DIR, ttiom-convert build of $TTIOM_QWEN4_CHECKPOINT_DIR).
+TEST_SUITE("model") {
+    TEST_CASE("qwen4dir: the real Qwen directory opens with its rules' roles and its Pack verifies 64 tensors") {
+        const auto dir = ttiom::test::require_path("TTIOM_QWEN4_MODEL_DIR");
+        if (!std::filesystem::exists(dir / "manifest.json")) {
+            std::cerr << "skipped: no " << (dir / "manifest.json").string()
+                      << "; ttiom-convert build writes it (python/tests/qwen4/convert/test_model.py)\n";
+            std::exit(77);
+        }
+        const ModelDir model = ModelDir::open(
+            dir,
+            ModelFiles{
+                .required = {FileRole::device_pack},
+                .optional = {FileRole::usage_profile},
+                .shape = {.layers = 40, .experts = 256, .hidden = 2048, .intermediate = 512, .ista_tensors = 0}});
+        const auto& pack = model.device_pack();
+        CHECK(pack.version_major() == 3);
+        const auto tensors = pack.tensors();
+        std::mt19937_64 rng(0x7177656E);
+        std::uniform_int_distribution<std::size_t> tensor_of(0, tensors.size() - 1);
+        for (int i = 0; i < 64; ++i) {
+            const auto& t = tensors[tensor_of(rng)];
+            CAPTURE(t.name);
+            CHECK(pack.verify(t));
+        }
     }
 }

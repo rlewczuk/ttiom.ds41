@@ -53,7 +53,7 @@ def _init(model_type: str, checkpoint_dir: Path, dirs: dict, model_dir: Path) ->
 def _tensor(file: str, entry: Entry) -> bytes:
     path, rules, src = _W["model"] / file, _W["rules"], _W["src"]
     if file == PACK_FILE:
-        return pack.write_tensor(path, entry, src.checkpoint)
+        return pack.write_tensor(path, entry, src.checkpoint, stored=rules.stored(src, entry))
     if file == CODED_FILE:
         return coded.write_tensor(path, entry, rules, src)
     return engram.write_tensor(path, entry, rules, src)
@@ -204,11 +204,13 @@ class _Build(step.Journaled):
     NOUN = "build"
     RESTART = "rerun with --restart to build it afresh"
 
-    def __init__(self, rules: ModelRules, checkpoint_dir, dirs: dict, model_dir, jobs: int, profile, summary, usage):
+    def __init__(
+        self, rules: ModelRules, checkpoint_dir, dirs: dict, model_dir, jobs: int, profile, dense_bf16, summary, usage
+    ):
         super().__init__(model_dir, journal.NAME, jobs, summary, usage)
         self.rules, self.checkpoint_dir = rules, Path(checkpoint_dir).absolute()
         self.dirs = {k: Path(v).absolute() for k, v in dirs.items()}
-        self.profile = profile
+        self.profile, self.dense_bf16 = profile, dense_bf16
         # The GGUFs build writes, in this order; each only when the Model's files list it.
         self.ggufs = [f for f in (PACK_FILE, ENGRAM_FILE, CODED_FILE) if plan.lists(rules, f)]
 
@@ -240,7 +242,7 @@ class _Build(step.Journaled):
         rules = self.rules
         self.src = _open(rules, self.checkpoint_dir, self.dirs)
         self.checkpoint = self.src.checkpoint
-        self.plan = plan.make_plan(rules, self.src, self.profile)
+        self.plan = plan.make_plan(rules, self.src, self.profile, self.dense_bf16)
         hashes = plan.plan_hash(self.plan, self.src)
         self.coded = None
         if CODED_FILE in self.ggufs:
@@ -370,22 +372,23 @@ def source_dirs(rules: ModelRules, dirs) -> dict[str, Path]:
     return {key: Path(dirs[key]) if key in dirs else paths.require(var) for key, var in rules.source_dirs.items()}
 
 
-def build(checkpoint_dir, model_dir, jobs: int, restart: bool, *, dirs=None, profile=None) -> Summary:
+def build(checkpoint_dir, model_dir, jobs: int, restart: bool, *, dirs=None, profile=None, dense_bf16=False) -> Summary:
     """Builds or resumes the Model Directory model_dir from the checkpoint, whose config.json's model_type names the
     Model, and the Model's other sources `dirs` (DeepSeek: {"ista": ISTA's shards}; a missing one from its
     environment variable), then runs the Model's finish step (DeepSeek's host-pack, also when the build itself is up
     to date; HOST_PACK); returns once manifest.json is in place and the checks passed. `profile` replaces the
-    committed Usage Profile (tests only). An unknown Model or a foreign source directory is refused before model_dir
-    is touched. Raises BuildError (or the PlanError, SourceError or OSError of its cause). Samples the resources of
-    this process and its workers."""
+    committed Usage Profile (tests only). `dense_bf16` stores the tensors the rules give bfp8_b as bf16 (the plan
+    hash covers it, so a resume with the other setting is refused). An unknown Model or a foreign source directory is
+    refused before model_dir is touched. Raises BuildError (or the PlanError, SourceError or OSError of its cause).
+    Samples the resources of this process and its workers."""
     start = time.monotonic()
     rules = registry.for_checkpoint(checkpoint_dir)
     dirs = source_dirs(rules, dirs)
-    summary = step.run_step(
-        lambda summary, usage: _Build(rules, checkpoint_dir, dirs, model_dir, jobs, profile, summary, usage),
-        jobs,
-        restart,
-    )
+
+    def make(summary, usage):
+        return _Build(rules, checkpoint_dir, dirs, model_dir, jobs, profile, dense_bf16, summary, usage)
+
+    summary = step.run_step(make, jobs, restart)
     if HOST_PACK and (h := rules.finish(model_dir, jobs)) is not None:
         summary.files |= h.files
         summary.tensors |= h.tensors
@@ -416,6 +419,9 @@ def add_parser(subparsers) -> argparse.ArgumentParser:
         parser.add_argument(f"--{flag}-dir", type=Path, help=f"default: ${var}")
     step.add_jobs(parser)
     parser.add_argument("--restart", action="store_true", help="delete the outputs and the journal, then build afresh")
+    parser.add_argument(
+        "--dense-bf16", action="store_true", help="store every tensor the Model's rules give bfp8_b as bf16"
+    )
     return parser
 
 
@@ -423,7 +429,7 @@ def run(args: argparse.Namespace) -> int:
     checkpoint_dir = args.checkpoint_dir if args.checkpoint_dir is not None else paths.checkpoint_dir()
     dirs = {key: d for key in _source_flags() if (d := getattr(args, f"{key}_dir")) is not None}
     model_dir = args.model_dir if args.model_dir is not None else paths.model_dir()
-    summary = build(checkpoint_dir, model_dir, args.jobs, args.restart, dirs=dirs)
+    summary = build(checkpoint_dir, model_dir, args.jobs, args.restart, dirs=dirs, dense_bf16=args.dense_bf16)
     for line in summary.lines():
         print(line)
     return 0

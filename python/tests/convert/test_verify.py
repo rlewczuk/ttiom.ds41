@@ -205,9 +205,9 @@ def test_quick_check_names_manifest_json_for_a_wrong_header_field(copy, shape, f
     raises(lambda: quick_check(copy, shape=shape), "manifest.json", *parts)
 
 
-# (file, the entry's major, the major this reader knows); a Pack entry [1, 0] is an old Pack.
+# (file, the entry's major, the majors this reader knows); a Pack entry [1, 0] is an old Pack.
 @pytest.mark.parametrize(
-    ("name", "major", "known"), [(PACK, 1, 2), (PACK, 3, 2), (ENGRAM, 2, 1), (PROFILE, 2, 1), (CODED, 2, 1)]
+    ("name", "major", "known"), [(PACK, 1, "2–3"), (PACK, 4, "2–3"), (ENGRAM, 2, 1), (PROFILE, 2, 1), (CODED, 2, 1)]
 )
 def test_quick_check_names_the_entry_of_an_unknown_major(copy, shape, name, major, known):
     edit_manifest(copy, lambda m: entry(m, name).update(version=[major, 0]))
@@ -227,7 +227,7 @@ def test_quick_check_names_an_old_pack_header_behind_a_2_0_entry_and_both_majors
     assert (copy / PACK).read_bytes()[value] == 2
     set_byte(copy / PACK, value, 1)
     refresh_entry(copy, PACK)  # the header checksum passes: the GGUF major check is the one reached
-    raises(lambda: quick_check(copy, shape=shape), PACK, "ttiom-pack.version_major: 1, this reader knows 2")
+    raises(lambda: quick_check(copy, shape=shape), PACK, "ttiom-pack.version_major: 1, this reader knows 2–3")
 
 
 def test_quick_check_names_each_fixed_file_missing_from_the_manifest(copy, shape, record):
@@ -350,7 +350,8 @@ def test_quick_check_names_a_pack_whose_architecture_differs(copy, shape):
 
 # LOADER's broken Packs (test/loader/fixtures/pack.py variants()) and Engram Files (engram.py BAD), at the mini shape.
 PACK_CASES = ("minor", "arch", "major", "offset", "alignment", "length", "code", "code3", "tile", "padded")
-PACK_CASES += ("size", "source", "truncated")
+PACK_CASES += ("size", "source", "truncated", "major4", "major3", "bfp8", "bfp8_major2", "bfp8_row_major")
+PACK_CASES += ("code3_major3",)
 ENGRAM_BAD = ("major2.gguf", "row-bytes.gguf", "short-table.gguf")
 
 
@@ -360,7 +361,9 @@ def test_quick_check_names_the_pack_and_the_item_of_each_of_loaders_broken_packs
     variant = record["pack"]["variants"][case]
     use_instead(copy, PACK, out / variant["file"])
     file = PACK
-    if variant["opens"]:  # every item opens; then the Coded Pack, of the directory's model, is not of the variant's
+    if case in ("major3", "bfp8"):  # every item opens; then the header's 3.0 is not the directory's [2, 0] entry
+        parts = ["ttiom-pack.version_major 3, manifest 2"]
+    elif variant["opens"]:  # every item opens; then the Coded Pack, of the directory's model, is not of the variant's
         file, parts = CODED, ["differs from the Device Pack's"]
     elif variant["message"] == Path(variant["file"]).name:  # LOADER names the path: here device-pack.gguf
         parts = []
@@ -712,9 +715,16 @@ def test_cli_verify_takes_the_directory_from_ttiom_model_dir(copy, shape, monkey
     assert "TTIOM_MODEL_DIR" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("args", [["--shape", "1,2,3"], ["--shape", "1,2,3,4,0"], ["--threads", "-1"]])
+@pytest.mark.parametrize(
+    "args", [["--shape", "1,2,3"], ["--shape", "1,2,3,0,0"], ["--shape", "1,2,3,4,-1"], ["--threads", "-1"]]
+)
 def test_cli_verify_exits_2_for_a_malformed_value(copy, args, capsys):
     assert cli.main(["verify", "--model-dir", str(copy), *args]) == 2
+
+
+def test_the_shape_argument_takes_ista_tensors_0():
+    """A Model without ISTA shards (Qwen) has ista_tensors 0; every other field must be at least 1."""
+    assert verify._shape("4,4,64,64,0") == ModelShape(4, 4, 64, 64, 0)
 
 
 def test_cli_help_lists_verify(capsys, monkeypatch):

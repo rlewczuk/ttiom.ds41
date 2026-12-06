@@ -13,6 +13,7 @@ from ttiom.convert.rules import ModelRules
 # model_type -> the module whose RULES are the Model's rules (a test may put a rules object in its place)
 _MODELS: dict[str, "str | ModelRules"] = {
     "deepseek_v41": "ttiom.deepseek.convert.rules",
+    "qwen4_moe": "ttiom.qwen4.convert.rules",
 }
 
 

@@ -523,3 +523,28 @@ ttiom_add_test(NAME dense_kv_io_reach COMMAND test_kv_io --test-case=Reach* LABE
                NEEDS TTIOM_MODEL_DIR)
 ttiom_add_test(NAME dense_kv_io_rates COMMAND test_kv_io --test-case=Rates LABEL long TIMEOUT 900 LOCKS device
                NEEDS TTIOM_MODEL_DIR)
+
+# A bfp8_b Device Pack tensor uploaded and read back against the converter's decode (QWEN-PACKS; loader_fixtures'
+# mini Qwen directory).
+add_executable(test_dense_bfp8_upload
+        test_dense_bfp8_upload.cpp
+)
+
+target_include_directories(test_dense_bfp8_upload
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/test/loader
+)
+
+target_link_libraries(test_dense_bfp8_upload
+    PRIVATE
+        ttiom_dense_test_support
+)
+
+target_compile_definitions(test_dense_bfp8_upload
+    PRIVATE
+        TTIOM_LOADER_FIXTURES="${PROJECT_BINARY_DIR}/test/loader/fixtures"
+)
+
+ttiom_add_test(NAME device_dense_bfp8_upload COMMAND test_dense_bfp8_upload LABEL device)
+set_tests_properties(device_dense_bfp8_upload PROPERTIES FIXTURES_REQUIRED loader_fixtures)

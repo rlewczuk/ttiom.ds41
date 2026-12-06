@@ -340,8 +340,12 @@ class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, fou
     def open(self, checkpoint: Checkpoint, dirs: Mapping[str, Path]) -> Sources: ...  # src.shape, src.hashed()
     def classify(self, src: Sources, name: str) -> TensorClass: ...  # every checkpoint tensor to one class, or raise
     def check_classes(self, src: Sources, classes: Mapping[str, TensorClass]) -> None: ...
+    def stored(self, src: Sources, entry: Entry) -> np.ndarray | None: ...  # a Pack tensor's transformed fp32 values in
+                                        # HF layout (before orientation), or None: the payload streams from the checkpoint
     def tokenizer_keys(self, src: Sources) -> list[tuple]: ...
-    def coded_tensors(self, src: Sources) -> list[dict]: ...        # name, shape (N, K), sources, source_file
+    def coded_tensors(self, src: Sources) -> list[dict]: ...        # name, shape (N, K), sources, source_file;
+                                        # canonical names layers.L.ffn.experts.E.w1/w3/w2.weight (Qwen's sources:
+                                        # gate_up_proj[E,0:I], [E,I:2I], down_proj[E])
     def expert_pages(self, src: Sources, entry: Entry, form: str, budget: int) -> Iterable[np.ndarray]: ...
     def engram_plan(self, src: Sources) -> EngramPlan: ...  # when files list engram.gguf: specs, files, keys
     def engram_check(self, plan: Plan, src: Sources) -> None: ...   # before the Engram File's first byte
@@ -350,12 +354,18 @@ class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, fou
     def finish(self, model_dir: Path, jobs: int) -> Summary | None: ...  # after the manifest (DeepSeek: host-pack)
 ```
 
-`FileRole(name, role, format, major, header_bytes, minor=0, optional=False)`; `TensorClass(kind, orientation, row_major, groups, layer, dtype)` with `kind` one of `pack`, `scale`, `coded`, `engram`, `excluded`. Whole-tensor stored transforms (Qwen's splits, merges, permutations) are added with their first user (`QWEN-PACKS`).
+`FileRole(name, role, format, major, header_bytes, minor=0, optional=False, oldest=None)`: `major` the newest major the reader knows, `oldest` the oldest (default `major`; DeepSeek's and Qwen's `device-pack.gguf`: 2–3). `TensorClass(kind, orientation, row_major, groups, layer, dtype, format, name, shape, into)` with `kind` one of `pack`, `scale`, `part`, `coded`, `engram`, `excluded`:
+
+- `format`: the stored `Format` (default: from the dtype, bf16 or fp32; Qwen: `bfp8_b` for its BFP8_b classes);
+- `name`, `shape`: the stored name and HF-layout shape when they differ from the checkpoint tensor's (Qwen: `embed.weight`, `down_inject.weight`, `conv1d` [T, C]);
+- `into`: for a `part`, the Pack weight it is stored in (Qwen's `block_inject_weight` into its `input_mix_weight_down`); the weight's `tensor.source` lists its parts after it.
+
+`stored` is how whole-tensor transforms (Qwen's RoPE permutation, `down_inject`, conv taps; `docs/formats.md` § Device Pack § Qwen4-35B-A3B) reach the shared writer: the writer orients, tiles and encodes what it returns, after checking it finite and, for bf16, exact. `ttiom-convert build --dense-bf16` maps every `bfp8_b` class to bf16 (a version 2 Pack); the setting is in the plan hash, so a resume with the other setting is refused.
 
 | Role (file) | DeepSeek | Qwen |
 |---|---|---|
 | `manifest.json` | yes, `model` `DeepSeek-V4.1-Flash-1017` | yes, `model` `Qwen4-35B-A3B` |
-| `device-pack.gguf` | dense weights FP8 → bf16, embedding, `config.hf` + `config.inference` | dense weights per QUANT-FORMATS (start: 2-D BFP8_b; embedding, router, gates, norms bf16), embedding, `config.hf`, the `tokenizer.ggml.*` keys |
+| `device-pack.gguf` | version 2: dense weights FP8 → bf16, embedding, `config.hf` + `config.inference` | version 3: dense weights per QUANT-FORMATS (BFP8_b, with `qsa_o`, `gdn_qkv`, `gdn_out`, `hc_mix_down`, the embedding, router, gates and norms bf16; version 2 all bf16 with `--dense-bf16`), embedding, `config.hf` only, the `tokenizer.ggml.*` keys |
 | `coded-pack.gguf` | MXFP4 Coded Form from the checkpoint's FP4 | MXFP4 Coded Form quantized from bf16 (QUANT-METHODS' method) |
 | `coded-pack-bfp8.gguf` | — | optional: BFP8_b Coded Form, the 8-bit run |
 | `host-pack.gguf` | optional: IQ2_XS records | — |

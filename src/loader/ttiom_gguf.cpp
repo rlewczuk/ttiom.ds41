@@ -44,12 +44,17 @@ void check_architecture(const gguf::Reader& metadata, std::string_view arch) {
     }
 }
 
-void check_major(const gguf::Reader& metadata, std::string_view arch, std::uint32_t major) {
+std::uint32_t check_major(
+    const gguf::Reader& metadata, std::string_view arch, std::uint32_t newest, std::uint32_t oldest) {
     const auto key = std::string(arch) + ".version_major";
-    if (const auto found = metadata.get<std::uint32_t>(key); found != major) {
-        throw LoadError(
-            metadata.path(), key + ": " + std::to_string(found) + ", this reader knows " + std::to_string(major));
+    oldest = oldest == 0 ? newest : oldest;
+    const auto found = metadata.get<std::uint32_t>(key);
+    if (found < oldest || found > newest) {
+        const std::string known =
+            oldest == newest ? std::to_string(newest) : std::to_string(oldest) + "–" + std::to_string(newest);
+        throw LoadError(metadata.path(), key + ": " + std::to_string(found) + ", this reader knows " + known);
     }
+    return found;
 }
 
 void check_alignment_and_offset(const gguf::Reader& metadata, std::uint64_t d) {

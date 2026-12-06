@@ -44,6 +44,7 @@ class Format(IntEnum):
 
     bf16 = 0
     fp32 = 1
+    bfp8_b = 2  # from version 3
 
 
 class Orientation(IntEnum):
@@ -115,7 +116,8 @@ NK, KN = Orientation.nk, Orientation.kn
 
 _DTYPE_FORMAT = {"F8_E4M3": Format.bf16, "BF16": Format.bf16, "F32": Format.fp32}
 _SCALED = ("F8_E4M3",)
-_TILE_BYTES = {Format.bf16: 2048, Format.fp32: 4096}  # § Tile byte layout
+_TILE_BYTES = {Format.bf16: 2048, Format.fp32: 4096, Format.bfp8_b: 1088}  # § Tile byte layout
+_STORED_AS = ("BF16", "F32")  # the source dtypes a class's own format applies to
 _ELEMENT_BYTES = {Format.bf16: 2, Format.fp32: 4}
 
 
@@ -136,21 +138,28 @@ class _Classes:
     all: dict[str, "TensorClass"]  # every checkpoint tensor
     weights: dict[str, "TensorClass"]  # the Pack's, in checkpoint order
     excluded: list[str]
+    parts: dict[str, list[str]]  # Pack weight -> the parts stored in it, in checkpoint order
 
 
 def _classify(rules: "ModelRules", src: "Sources") -> _Classes:
     """Every checkpoint name in exactly one class of the rules; a scale goes with its Pack weight."""
-    from ttiom.convert.rules import EXCLUDED, PACK, SCALE
+    from ttiom.convert.rules import EXCLUDED, PACK, PART, SCALE
 
     classes = {name: rules.classify(src, name) for name in src.checkpoint.tensors}
     weights = {name: c for name, c in classes.items() if c.kind == PACK}
+    parts: dict[str, list[str]] = {}
     for name, c in classes.items():
         if c.kind == SCALE:
             weight = name.removesuffix(".scale") + ".weight"
             if weight not in weights:
                 raise PlanError(f"{name}: a scale without its Pack weight {weight}")
+        if c.kind == PART:
+            if c.into not in weights:
+                raise PlanError(f"{name}: a part of {c.into}, which is no Pack weight")
+            check_dtype(src.checkpoint, name, c.dtype)
+            parts.setdefault(c.into, []).append(name)
     rules.check_classes(src, classes)
-    return _Classes(classes, weights, sorted(n for n, c in classes.items() if c.kind == EXCLUDED))
+    return _Classes(classes, weights, sorted(n for n, c in classes.items() if c.kind == EXCLUDED), parts)
 
 
 def check_dtype(checkpoint: Checkpoint, name: str, want: str | None) -> str:
@@ -198,18 +207,36 @@ def _stored(name: str, shape: list[int], orientation: Orientation, groups: int) 
     return (groups, n, k) if orientation == NK else (groups, k, n)
 
 
-def _pack_specs(rules: "ModelRules", checkpoint: Checkpoint, classes: _Classes) -> list[dict]:
+def _format(name: str, cls: "TensorClass", dtype: str, dense_bf16: bool) -> Format:
+    """The stored format: the class's own (BF16 and F32 sources only; bfp8_b as bf16 with dense_bf16), else the
+    dtype's."""
+    if cls.format is None:
+        return _DTYPE_FORMAT[dtype]
+    if dtype not in _STORED_AS:
+        raise PlanError(f"{name}: a {dtype} source cannot be stored {cls.format.name}")
+    if cls.format == Format.bfp8_b and dense_bf16:
+        return Format.bf16
+    return cls.format
+
+
+def _pack_specs(rules: "ModelRules", checkpoint: Checkpoint, classes: _Classes, dense_bf16: bool) -> list[dict]:
     """The Pack entries' fields but index and offset, in file order (§ Tensor order and names): the layers' tensors
-    by (layer, name), then the rules' pack_tail."""
+    by (layer, stored name), then the rules' pack_tail (stored names)."""
     file_index = {f: i for i, f in enumerate(checkpoint.files)}
-    dense, tail = [], {}
+    dense, tail, names = [], {}, {}
     for name, cls in classes.weights.items():
         dtype = check_dtype(checkpoint, name, cls.dtype)
         info = checkpoint.tensors[name]
-        shape = _shape(info)
-        scale = _check_scale(checkpoint, classes, name, dtype, shape)
+        stored_name = cls.name or name
+        if stored_name in names:
+            raise PlanError(f"{name}: stored as {stored_name}, as {names[stored_name]} is")
+        names[stored_name] = name
+        shape = list(cls.shape) if cls.shape is not None else _shape(info)
+        scale = _check_scale(checkpoint, classes, name, dtype, _shape(info))
         orientation, row_major = cls.orientation, cls.row_major
-        fmt = _DTYPE_FORMAT[dtype]
+        fmt = _format(name, cls, dtype, dense_bf16)
+        if fmt == Format.bfp8_b and row_major:
+            raise PlanError(f"{name}: bfp8_b is tiled only, not row-major")
         b, r, c = _stored(name, shape, orientation, cls.groups)
         if row_major:
             if b != 1:
@@ -220,11 +247,11 @@ def _pack_specs(rules: "ModelRules", checkpoint: Checkpoint, classes: _Classes) 
             tiles, tb = b * _blocks32(r) * _blocks32(c), _TILE_BYTES[fmt]
             tile, padded, size, ne = TILE, (b, _blocks32(r) * 32, _blocks32(c) * 32), tiles * tb, (tb, tiles)
         spec = {
-            "name": name,
+            "name": stored_name,
             "ggml_type": Q.I8,
             "ne": ne,
             "bytes": size,
-            "sources": (name, scale) if scale else (name,),
+            "sources": (name, scale) if scale else (name, *classes.parts.get(name, ())),
             "source_file": file_index[info.file],
             "format": fmt,
             "orientation": orientation,
@@ -233,9 +260,9 @@ def _pack_specs(rules: "ModelRules", checkpoint: Checkpoint, classes: _Classes) 
             "padded_shape": padded,
         }
         if cls.layer is not None:
-            dense.append(((cls.layer, name.encode()), spec))
-        elif name in rules.pack_tail:
-            tail[name] = spec
+            dense.append(((cls.layer, stored_name.encode()), spec))
+        elif stored_name in rules.pack_tail:
+            tail[stored_name] = spec
         else:
             raise PlanError(f"{name}: a Pack tensor of no layer, and not in the rules' tail {list(rules.pack_tail)}")
     absent = [name for name in rules.pack_tail if name not in tail]
@@ -288,7 +315,7 @@ def _pack_kvs(rules: "ModelRules", src: "Sources", pack: tuple[Entry, ...], conv
     a, checkpoint, shape = PACK_ARCH, src.checkpoint, src.shape
     return [
         ("general.name", V.STRING, rules.manifest_name),
-        (f"{a}.version_major", V.UINT32, 2),
+        (f"{a}.version_major", V.UINT32, pack_major(pack)),
         (f"{a}.version_minor", V.UINT32, 0),
         (f"{a}.converter", V.STRING, conv),
         *config_kvs(rules, checkpoint, a),
@@ -305,6 +332,11 @@ def _pack_kvs(rules: "ModelRules", src: "Sources", pack: tuple[Entry, ...], conv
         (f"{a}.tensor.source_file", V.ARRAY, [e.source_file for e in pack], V.UINT16),
         (f"{a}.tensor.checksum", V.ARRAY, [0] * (2 * len(pack)), V.UINT64),
     ]
+
+
+def pack_major(pack: tuple[Entry, ...]) -> int:
+    """§ Magic and version: 3 when a tensor is bfp8_b (a format code version 2 does not have), else 2."""
+    return 3 if any(e.format == Format.bfp8_b for e in pack) else 2
 
 
 def _header(arch: str, d: int, kvs: list[tuple], entries: tuple[Entry, ...]) -> int:
@@ -325,12 +357,12 @@ def lists(rules: "ModelRules", name: str) -> bool:
     return any(f.name == name for f in rules.files)
 
 
-def make_plan(rules: "ModelRules", src: "Sources", profile: Path | str | None = None) -> Plan:
+def make_plan(rules: "ModelRules", src: "Sources", profile: Path | str | None = None, dense_bf16: bool = False) -> Plan:
     """The plan of the Model Directory from the Model's sources `src`; `profile` is the Usage Profile to copy (None:
-    the rules' default). The Engram File is planned when the rules' files list it (lists), and is empty (no entries,
-    0 bytes) otherwise."""
+    the rules' default); `dense_bf16` stores every tensor the rules give bfp8_b as bf16. The Engram File is planned
+    when the rules' files list it (lists), and is empty (no entries, 0 bytes) otherwise."""
     classes = _classify(rules, src)
-    pack, pack_bytes = _entries(_pack_specs(rules, src.checkpoint, classes), PACK_D)
+    pack, pack_bytes = _entries(_pack_specs(rules, src.checkpoint, classes, dense_bf16), PACK_D)
     conv = converter()
     if lists(rules, ENGRAM_FILE):
         eplan = rules.engram_plan(src)

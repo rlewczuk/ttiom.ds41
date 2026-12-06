@@ -201,8 +201,8 @@ def _check_fixed_entry(r: _Manifest, e: _Entry, f: FileRole, where: str) -> None
         r.fail(where, f'role "{e.role}", expected "{f.role}"', e.name)
     if e.format != f.format:
         r.fail(where, f'format "{e.format}", expected "{f.format}"', e.name)
-    if e.major != f.major:
-        r.fail(where, f"version major {e.major}, this reader knows {f.major} for {f.format}", e.name)
+    if not f.majors[0] <= e.major <= f.major:
+        r.fail(where, f"version major {e.major}, this reader knows {_majors_text(f.majors)} for {f.format}", e.name)
 
     def covers(header: bool) -> str:
         return '"header"' if header else '"file"'
@@ -211,6 +211,10 @@ def _check_fixed_entry(r: _Manifest, e: _Entry, f: FileRole, where: str) -> None
         r.fail(where, f"covers {covers(e.header_bytes is not None)}, expected {covers(f.header_bytes != 0)}", e.name)
     if f.header_bytes and e.header_bytes != f.header_bytes:
         r.fail(where, f"header_bytes {e.header_bytes}, expected {f.header_bytes}", e.name)
+
+
+def _majors_text(majors: tuple[int, int]) -> str:
+    return str(majors[1]) if majors[0] == majors[1] else f"{majors[0]}–{majors[1]}"
 
 
 def _check_model(r: _Manifest, manifest) -> ModelRules:
@@ -387,8 +391,9 @@ class _Tensor:
 # The Device Pack (LOADER's DevicePack::open, items 1-3).
 
 PACK_ARCH = "ttiom-pack"
-_FORMATS = ("bf16", "fp32")
-_TILE_BYTES = (2048, 4096)
+_FORMATS = ("bf16", "fp32", "bfp8_b")
+_TILE_BYTES = (2048, 4096, 1088)
+_BFP8_B, _BFP8_B_MAJOR = 2, 3  # format code 2 and the first major that has it
 # docs/formats.md § Keys: the per-tensor arrays of n, 4n, 3n and 2n elements.
 _PACK_ARRAYS = (
     ("tensor.format", _VT.UINT8, 1),
@@ -410,15 +415,15 @@ def _braces(values) -> str:
     return "{" + ", ".join(str(v) for v in values) + "}"
 
 
-def _open_header(g: _Gguf, arch: str, arrays, major: int) -> tuple[list, int]:
+def _open_header(g: _Gguf, arch: str, arrays, majors: tuple[int, int]) -> tuple[list, int, int]:
     """§ Quick check step 3, common to the Pack and the Coded Pack: the architecture, major version (the reader's
-    `major`), alignment and data offset, and the per-tensor arrays (element i of each describes tensor info i).
-    Returns the tensor infos and the length of <arch>.source.files."""
+    (oldest, newest)), alignment and data offset, and the per-tensor arrays (element i of each describes tensor info
+    i). Returns the tensor infos, the length of <arch>.source.files and the major found."""
     major_key = f"{arch}.version_major"
     if (found := g.get("general.architecture", _VT.STRING)) != arch:
         g.fail(f"general.architecture: {found}, expected {arch}")
-    if (found_major := g.get(major_key, _VT.UINT32)) != major:
-        g.fail(f"{major_key}: {found_major}, this reader knows {major}")
+    if not majors[0] <= (found_major := g.get(major_key, _VT.UINT32)) <= majors[1]:
+        g.fail(f"{major_key}: {found_major}, this reader knows {_majors_text(majors)}")
     if (alignment := g.get("general.alignment", _VT.UINT32)) != 4096:
         g.fail(f"general.alignment: {alignment}, expected 4096")
     if g.data_offset != PACK_D:
@@ -429,15 +434,16 @@ def _open_header(g: _Gguf, arch: str, arrays, major: int) -> tuple[list, int]:
         k = f"{arch}.{name}"
         if not g.has(k, vtype, True, per_tensor * n):
             g.fail(f"{k}: expected ARRAY[{vtype.name}] of {per_tensor * n} elements, found {g.describe(k)}")
-    return infos, len(g.array(f"{arch}.source.files", _VT.STRING))
+    return infos, len(g.array(f"{arch}.source.files", _VT.STRING)), found_major
 
 
-def _open_pack(g: _Gguf, major: int) -> list[_Tensor]:
+def _open_pack(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
     def key(name: str) -> str:
         return f"{PACK_ARCH}.{name}"
 
     # 1. Architecture, major version, alignment, data offset; 2. the per-tensor arrays.
-    infos, source_file_count = _open_header(g, PACK_ARCH, _PACK_ARRAYS, major)
+    infos, source_file_count, major = _open_header(g, PACK_ARCH, _PACK_ARRAYS, majors)
+    codes = len(_FORMATS) if major >= _BFP8_B_MAJOR else _BFP8_B
     formats = g.array(key("tensor.format"), _VT.UINT8).tolist()
     orientations = g.array(key("tensor.orientation"), _VT.UINT8).tolist()
     tiles = g.array(key("tensor.tile"), _VT.UINT8).tolist()
@@ -457,14 +463,17 @@ def _open_pack(g: _Gguf, major: int) -> list[_Tensor]:
         if info.tensor_type != _QT.I8 or len(ne) != 2:
             fail("", f"GGUF type {info.tensor_type.name} with {len(ne)} dimensions, expected I8 with 2")
         format_ = formats[i]
-        if format_ > 1:
-            fail("tensor.format", f"code {format_}, expected 0 or 1")
+        if format_ >= codes:
+            expected = ", ".join(map(str, range(codes - 1))) + f" or {codes - 1}"
+            fail("tensor.format", f"code {format_} in a version {major} Pack, expected {expected}")
         if orientations[i] > 1:
             fail("tensor.orientation", f"code {orientations[i]}, expected 0 or 1")
         tile = tuple(tiles[4 * i : 4 * i + 4])
         tiled, row_major = tile == (32, 32, 16, 16), tile == (0, 0, 0, 0)
         if not tiled and not row_major:
             fail("tensor.tile", f"{', '.join(map(str, tile))}, expected 32, 32, 16, 16 or 0, 0, 0, 0")
+        if row_major and format_ == _BFP8_B:
+            fail("tensor.tile", "a bfp8_b tensor is row-major; bfp8_b is tiled only")
         shape = tuple(shapes[3 * i : 3 * i + 3])
         padded = tuple(padded_shapes[3 * i : 3 * i + 3])
         expected_padded = (shape[0], *(shape[1:] if row_major else map(_round_up_32, shape[1:])))
@@ -499,7 +508,7 @@ _ROW_BYTES, _ROWS_PER_BLOCK, _BLOCK_BYTES = 264, 15, 4096
 _TABLES, _COLUMNS, _MULTIPLIERS, _ENGRAM_TENSORS = 2, 24, 4, 6
 
 
-def _open_engram(g: _Gguf, major: int) -> list[_Tensor]:
+def _open_engram(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
     def key(name: str) -> str:
         return f"{ENGRAM_ARCH}.{name}"
 
@@ -521,7 +530,8 @@ def _open_engram(g: _Gguf, major: int) -> list[_Tensor]:
 
     if (arch := g.get("general.architecture", _VT.STRING)) != ENGRAM_ARCH:
         g.fail(f"general.architecture is '{arch}', not '{ENGRAM_ARCH}'")
-    key_equal("version_major", major)
+    if not majors[0] <= (major := g.get(key("version_major"), _VT.UINT32)) <= majors[1]:
+        g.fail(f"{key('version_major')} is {major}, not {_majors_text(majors)}")
     equal("general.alignment", g.alignment, 4096)
     equal(f"the data section (at the end of {key('header_pad')})", g.data_offset, ENGRAM_D)
     key_equal("row_bytes", _ROW_BYTES)
@@ -576,11 +586,11 @@ _CODED_ARRAYS = (
 )
 
 
-def _open_coded(g: _Gguf, major: int) -> list[_Tensor]:
+def _open_coded(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
     def key(name: str) -> str:
         return f"{CODED_ARCH}.{name}"
 
-    infos, source_file_count = _open_header(g, CODED_ARCH, _CODED_ARRAYS, major)
+    infos, source_file_count, _ = _open_header(g, CODED_ARCH, _CODED_ARRAYS, majors)
     n = len(infos)
     shapes = g.array(key("tensor.shape"), _VT.UINT32).tolist()
     source_files = g.array(key("tensor.source_file"), _VT.UINT16).tolist()
@@ -689,8 +699,8 @@ def _open_host(g: _Gguf, pack: _Gguf, shape: ModelShape, f: FileRole, config_key
 
     if (found := g.get("general.architecture", _VT.STRING)) != HOST_ARCH:
         g.fail(f"general.architecture: {found}, expected {HOST_ARCH}")
-    if (major := g.get(key("version_major"), _VT.UINT32)) != f.major:
-        g.fail(f"{key('version_major')}: {major}, this reader knows {f.major}")
+    if not f.majors[0] <= (major := g.get(key("version_major"), _VT.UINT32)) <= f.majors[1]:
+        g.fail(f"{key('version_major')}: {major}, this reader knows {_majors_text(f.majors)}")
     if (alignment := g.get("general.alignment", _VT.UINT32)) != 4096:
         g.fail(f"general.alignment: {alignment}, expected 4096")
     if g.data_offset != PACK_D:
@@ -972,7 +982,7 @@ def _quick(dir, manifest, shape: ModelShape | None) -> _State:
             e = entries[i]
             _check_header_checksum(dir, e)
             g = opened[role] = _Gguf(dir, e.name)
-            tensors[i] = open_(g, f.major)
+            tensors[i] = open_(g, f.majors)
             _check_version_major(g, arch, e)
     pack = one("device-pack")
     if (found := one("coded-pack")) is not None:
@@ -980,7 +990,7 @@ def _quick(dir, manifest, shape: ModelShape | None) -> _State:
         e = entries[i]
         _check_header_checksum(dir, e)
         g = opened["coded-pack"] = _Gguf(dir, e.name)
-        tensors[i] = _open_coded(g, f.major)
+        tensors[i] = _open_coded(g, f.majors)
         _check_version_major(g, CODED_ARCH, e)
         pack_sources = _sources(r, parsed, pack[1], pack[0].name)
         _check_same_model(g, opened["device-pack"], _sources(r, parsed, i, e.name), pack_sources, rules.config_keys)
@@ -1264,8 +1274,10 @@ def _shape(text: str) -> ModelShape:
         values = [int(v) for v in text.split(",")]
     except ValueError:
         values = []
-    if len(values) != len(fields) or min(values) < 1:
-        raise argparse.ArgumentTypeError(f"{text!r}: expected {len(fields)} integers >= 1, {','.join(fields)}")
+    if len(values) != len(fields) or min(values[:-1]) < 1 or values[-1] < 0:
+        raise argparse.ArgumentTypeError(
+            f"{text!r}: expected {len(fields)} integers, {','.join(fields)}: >= 1, and ista_tensors >= 0"
+        )
     return ModelShape(*values)
 
 

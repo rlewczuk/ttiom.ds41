@@ -42,6 +42,7 @@ Machine paths are CMake cache options and environment variables of the same name
 | `TTIOM_CHECKPOINT_DIR` | the original checkpoint | PATH |
 | `TTIOM_ISTA_DIR` | the ISTA GSQ-RCO GGUF | PATH |
 | `TTIOM_QWEN4_CHECKPOINT_DIR` | Qwen4-35B-A3B's bf16 checkpoint (its tokenizer files: `tiktoken.model`, `tokenizer_config.json`, `tokenization_qwen4.py`) | PATH |
+| `TTIOM_QWEN4_MODEL_DIR` | Qwen4-35B-A3B's Model Directory, built by `ttiom-convert build` from `TTIOM_QWEN4_CHECKPOINT_DIR` | PATH |
 | `TTIOM_OPENRESPONSES_DIR` | the Open Responses checkout, for the opt-in OR compliance test (`server_or_compliance`) | PATH |
 | `TTIOM_BUN` | bun, for the opt-in OR compliance test | FILEPATH |
 | `TTIOM_TMP_DIR` | temp files of the tests and tools (`docs/TESTING_MANUAL.md` § Test temp files); the scripts make `$TTIOM_TMP_DIR/<checkout dir name>` the `TMPDIR` | environment only |

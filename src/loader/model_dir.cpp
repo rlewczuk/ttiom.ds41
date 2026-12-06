@@ -66,8 +66,15 @@ struct RoleRow {
     FileRole role;
     std::vector<std::string> names;
     std::string manifest_role, format;
-    std::uint64_t major;
+    std::uint64_t major;         // the newest major this reader knows
     std::uint64_t header_bytes;  // 0: covers the file
+    std::uint64_t oldest = 0;    // the oldest major this reader knows; 0: major only
+
+    std::uint64_t oldest_major() const { return oldest == 0 ? major : oldest; }
+    std::string majors_text() const {
+        return oldest_major() == major ? std::to_string(major)
+                                       : std::to_string(oldest_major()) + "–" + std::to_string(major);
+    }
 };
 
 // In the order of the quick check's file steps, which the "no entry for" messages follow.
@@ -78,7 +85,7 @@ const std::vector<RoleRow>& role_table() {
             shards.push_back(IstaGguf::shard_name(i).string());
         }
         return std::vector<RoleRow>{
-            {FileRole::device_pack, {"device-pack.gguf"}, "device-pack", "ttiom-pack", 2, pack_d},
+            {FileRole::device_pack, {"device-pack.gguf"}, "device-pack", "ttiom-pack", 3, pack_d, 2},
             {FileRole::engram, {"engram.gguf"}, "engram", "ttiom-engram", 1, engram_data_offset},
             {FileRole::ista_shards, shards, "ista-shard", "gguf", 3, 0},
             {FileRole::usage_profile, {std::string(profile_name)}, "usage-profile", "ttiom-usage-profile", 1, 0},
@@ -259,11 +266,10 @@ void check_role_entry(const ManifestReader& r, const Entry& e, const RoleRow& f,
     if (e.format != f.format) {
         r.fail(where, "format " + in_quotes(e.format) + ", expected " + in_quotes(f.format));
     }
-    if (e.major != f.major) {
+    if (e.major < f.oldest_major() || e.major > f.major) {
         r.fail(
             where,
-            "version major " + std::to_string(e.major) + ", this reader knows " + std::to_string(f.major) + " for " +
-                f.format);
+            "version major " + std::to_string(e.major) + ", this reader knows " + f.majors_text() + " for " + f.format);
     }
     const bool header = f.header_bytes != 0;
     if (e.covers_header != header) {

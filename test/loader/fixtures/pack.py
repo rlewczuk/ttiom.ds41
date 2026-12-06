@@ -23,8 +23,8 @@ D = 16 * 1024 * 1024
 VOCAB = 1000
 SEED = 0x7061636B
 
-BF16, FP32 = 0, 1
-TILE_BYTES = {BF16: 2048, FP32: 4096}
+BF16, FP32, BFP8_B = 0, 1, 2
+TILE_BYTES = {BF16: 2048, FP32: 4096, BFP8_B: 1088}
 ELEMENT_BYTES = {BF16: 2, FP32: 4}
 NK, KN = 0, 1
 TILE = (32, 32, 16, 16)
@@ -261,6 +261,13 @@ def _major(build: Build, rng) -> None:
     build.extra_kvs[f"{ARCH}.version_major"] = (V.UINT32, 1)  # an old Pack
 
 
+def _set_major(major: int) -> Callable[[Build, np.random.Generator], None]:
+    def mutate(build: Build, rng) -> None:
+        build.extra_kvs[f"{ARCH}.version_major"] = (V.UINT32, major)
+
+    return mutate
+
+
 def _offset(build: Build, rng) -> None:
     build.d = D - 4096
 
@@ -273,6 +280,23 @@ def _code(code: int) -> Callable[[Build, np.random.Generator], None]:
     def mutate(build: Build, rng) -> None:
         i = _find(build, "norm.weight")
         build.tensors[i] = replace(build.tensors[i], format=code)
+
+    return mutate
+
+
+def _bfp8(name: str, major: int = 3) -> Callable[[Build, np.random.Generator], None]:
+    """`name` stored as bfp8_b (code 2, 1,088-B tiles; DevicePack reads no payload: random bytes) in a `major` Pack."""
+
+    def mutate(build: Build, rng) -> None:
+        build.extra_kvs[f"{ARCH}.version_major"] = (V.UINT32, major)
+        i = _find(build, name)
+        x = build.tensors[i]
+        if x.tile == ROW_MAJOR:
+            build.tensors[i] = replace(x, format=BFP8_B)
+            return
+        tiles = x.ne[1]
+        payload = rng.integers(0, 256, tiles * 1088, dtype=np.uint8).tobytes()
+        build.tensors[i] = replace(x, format=BFP8_B, payload=payload, ne=[1088, tiles])
 
     return mutate
 
@@ -306,12 +330,20 @@ def variants() -> dict[str, Variant]:
     return {
         "minor": Variant(_minor, ""),
         "arch": Variant(_arch, "general.architecture"),
-        "major": Variant(_major, f"{ARCH}.version_major: 1, this reader knows 2"),
+        "major": Variant(_major, f"{ARCH}.version_major: 1, this reader knows 2–3"),
+        "major4": Variant(_set_major(4), f"{ARCH}.version_major: 4, this reader knows 2–3"),
+        "major3": Variant(_set_major(3), ""),
+        "bfp8": Variant(_bfp8("head.weight"), ""),
+        "bfp8_major2": Variant(_bfp8("head.weight", 2), "code 2 in a version 2 Pack, expected 0 or 1"),
+        "bfp8_row_major": Variant(_bfp8("embed.weight"), "bfp8_b is tiled only"),
         "offset": Variant(_offset, str(D)),
         "alignment": Variant(lambda b, r: None, "general.alignment", after=_set_alignment_32),
         "length": Variant(_length, f"{ARCH}.tensor.format"),
         "code": Variant(_code(2), "expected 0 or 1"),
         "code3": Variant(_code(3), "expected 0 or 1"),
+        "code3_major3": Variant(
+            lambda b, r: (_set_major(3)(b, r), _code(3)(b, r)), "code 3 in a version 3 Pack, expected 0, 1 or 2"
+        ),
         "tile": Variant(_tile, "norm.weight"),
         "padded": Variant(_padded_shape, "norm.weight"),
         "size": Variant(_size, "head.weight"),

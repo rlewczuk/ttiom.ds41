@@ -31,7 +31,7 @@ Every Issue above is under `002-ENGINE/`, but the Host Pack's writer and reader 
 
 | Format | Magic | Version |
 |---|---|---|
-| Device Pack | GGUF, `general.architecture` = `ttiom-pack` | keys `ttiom-pack.version_major` = 2, `ttiom-pack.version_minor` = 0 (u32) |
+| Device Pack | GGUF, `general.architecture` = `ttiom-pack` | keys `ttiom-pack.version_major` = 2 or 3 (3 iff a tensor is `bfp8_b`, § Device Pack § Keys), `ttiom-pack.version_minor` = 0 (u32); readers know majors 2–3 |
 | Coded Pack | GGUF, `general.architecture` = `ttiom-coded` | keys `ttiom-coded.version_major` = 1, `ttiom-coded.version_minor` = 0 (u32) |
 | Host Pack | GGUF, `general.architecture` = `ttiom-host` | keys `ttiom-host.version_major` = 1, `ttiom-host.version_minor` = 0 (u32) |
 | Engram File | GGUF, `general.architecture` = `ttiom-engram` | keys `ttiom-engram.version_major` = 1, `ttiom-engram.version_minor` = 0 (u32) |
@@ -116,8 +116,9 @@ One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` 
 - **Reserved prefix `.ttiom-`.** Files whose names start with `.ttiom-` belong to tools: CONVERT's journal and temporaries, or a future tool's state. No format file will ever use the prefix. Both checks and the manifest ignore these files; the engine reads only `.ttiom-reader-calibration.json` (`docs/architecture.md` § 10.4) and ignores the rest. They are hidden from `ls`.
 - Any other file the manifest does not list is ignored too.
 - **Hyperparameters** come from the Device Pack: checkpoint files stored verbatim as string keys, which ones per Model (`ModelRules.config_keys`). DeepSeek: `config.json` and `inference/config.json` as `ttiom-pack.config.hf` and `ttiom-pack.config.inference`; the engine parses the second with nlohmann json, its field names those of `inference/model.py`'s `ModelArgs`. A Model reads only its own keys.
-- **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9). Qwen4's tokenizer (pre-tokenizer `qwen4`, written by `ttiom.convert.qwen4_tokenizer` from the checkpoint's `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`; which Model Directory file carries it is not settled yet) has the keys `tokenizer.ggml.model` = `gpt2`, `pre` = `qwen4`, `tokens` (248,320: base ids 0–248,043 as GPT-2's byte-to-unicode form of their tiktoken bytes, the 276 specials as their raw text, unnamed slots `<|reserved_token_<id>|>`), `token_type` (1 base, 3 for `special: true` and reserved slots, 4 for `special: false`: the FIM, repo and file tokens), `bos_token_id` 248,044 (`<|endoftext|>`; nothing prepends it) and `eos_token_id` 248,046 (`<|im_end|>`), and no `merges`: a pair's rank is the id of its concatenation (tiktoken's rule).
+- **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9). Qwen4's tokenizer (pre-tokenizer `qwen4`, written by `ttiom.convert.qwen4_tokenizer` from the checkpoint's `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`; carried in the Device Pack's header, § Device Pack § Qwen4-35B-A3B) has the keys `tokenizer.ggml.model` = `gpt2`, `pre` = `qwen4`, `tokens` (248,320: base ids 0–248,043 as GPT-2's byte-to-unicode form of their tiktoken bytes, the 276 specials as their raw text, unnamed slots `<|reserved_token_<id>|>`), `token_type` (1 base, 3 for `special: true` and reserved slots, 4 for `special: false`: the FIM, repo and file tokens), `bos_token_id` 248,044 (`<|endoftext|>`; nothing prepends it) and `eos_token_id` 248,046 (`<|im_end|>`), and no `merges`: a pair's rank is the id of its concatenation (tiktoken's rule).
 - **The CPU-side embedding** is the Pack tensor `embed.weight`: bf16, row-major, `[129280, 5120]`, the last tensor of the Pack.
+- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json` and `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), optionally a `usage-profile.shipped`; the Coded Pack and the Engram File come with `007-QWEN4-35B/QWEN-EXPERT-PACKS` and `QWEN-ENGRAM-FILE`. Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
 
 **Decision:** keep the embedding inside the Device Pack. *Why:* LOADER already returns it as a `PackTensor` (`ModelDir::embedding()`), it gets the Pack's per-tensor checksum and journal entry for free, and the engine opens the Pack at startup anyway. *Rejected:* a separate `embed.gguf`, one more GGUF to write, list and check, for nothing gained.
 
@@ -172,7 +173,7 @@ The header without the filler measures 149,457 B (written by gguf-py with the re
 | `general.architecture` | STRING | `ttiom-pack` |
 | `general.alignment` | UINT32 | 4096 |
 | `general.name` | STRING | `DeepSeek-V4.1-Flash-1017` |
-| `ttiom-pack.version_major` | UINT32 | 2 |
+| `ttiom-pack.version_major` | UINT32 | 3 when any tensor is `bfp8_b`, else 2 (DeepSeek's Pack, Qwen's with `--dense-bf16`): readers know 2–3, and a 2 Pack holding code 2 is refused |
 | `ttiom-pack.version_minor` | UINT32 | 0 |
 | `ttiom-pack.converter` | STRING | the converter's version, `ttiom-convert <version>+g<commit>` |
 | `ttiom-pack.config.hf` | STRING | the checkpoint's `config.json`, verbatim |
@@ -180,7 +181,7 @@ The header without the filler measures 149,457 B (written by gguf-py with the re
 | `ttiom-pack.expert.layers` | UINT32 | 40, the model's layers with Routed Experts (the Coded Pack's same-model check compares it) |
 | `ttiom-pack.expert.count` | UINT32 | 384, the model's Routed Experts per layer (compared the same way) |
 | `ttiom-pack.source.files` | ARRAY[STRING], 48 | the checkpoint shards `model-00001-of-00048.safetensors` … `model-00048-of-00048.safetensors`, in order |
-| `ttiom-pack.tensor.format` | ARRAY[UINT8], n | Tensix format: 0 = bf16, 1 = fp32 |
+| `ttiom-pack.tensor.format` | ARRAY[UINT8], n | Tensix format: 0 = bf16, 1 = fp32, 2 = `bfp8_b` (major 3 only; tile layout only) |
 | `ttiom-pack.tensor.orientation` | ARRAY[UINT8], n | 0 = `nk`, 1 = `kn` (§ Layout) |
 | `ttiom-pack.tensor.tile` | ARRAY[UINT8], 4n | tile height, tile width, face height, face width: `32, 32, 16, 16`, or `0, 0, 0, 0` for row-major |
 | `ttiom-pack.tensor.shape` | ARRAY[UINT32], 3n | logical stored shape `B, R, C` |
@@ -311,6 +312,9 @@ This is tt-metal's `TILED_NFACES` order: row-major tiles, row-major faces inside
 |---|---|---|
 | bf16 | 2048 | `t·2048 + 2m`, 2 bytes: bf16, the upper half of the fp32 |
 | fp32 | 4096 | `t·4096 + 4m`, 4 bytes: IEEE fp32 |
+| `bfp8_b` | 1088 | `t·1088 + 64 + m`, 1 byte: sign and magnitude; its face row's shared exponent at `t·1088 + 16f + fr` (§ Coded Pack § BFP8_b page layout: the same tile bytes, value, range and rounding) |
+
+In a `bfp8_b` tensor stored `kn` (every one so far) a face row runs along N: each shared exponent covers 16 consecutive outputs of one input row, the orientation `ttnn::linear` reads a BFLOAT8_B weight in. Its tiles follow the matrix's tile order as the other formats', 1,088 B each; a payload of n tiles takes `pad4096(1088·n)` bytes.
 
 - **Example**: element (40, 50) of `layers.L.attn.wq_a.weight` (bf16, `kn` [5120, 1280], Ct = 40).
   - t = 1·40 + 1 = 41, i = 8, j = 18, f = 1, fr = 8, fc = 2, m = 386.
@@ -348,6 +352,84 @@ Every tile tensor takes `pad4096(B · Rt · Ct · tb)` bytes of the file, with t
 | **Device Pack** | **16,780,263,424** |
 
 The dense values themselves are 15,352,899,008 B, the ≈ 15.35 GB of `ARCH/research/arch-planning-facts.md` § 6. The 86,760,000 B more come from padding: the 1-D tensors' tile rows (33,184,320 B), `hc_*_fn`'s N padded from 24 to 32 (52,428,800 B), and Engram's `q_weight` and `k_weight` padded from 4 rows to 32 (1,146,880 B).
+
+### Qwen4-35B-A3B
+
+Qwen's Device Pack (`ttiom.qwen4.convert.rules`, `007-QWEN4-35B/QWEN-PACKS`) follows the sections above with these differences.
+
+- **Keys:** `general.name` `Qwen4-35B-A3B`; `version_major` 3 (2 with `--dense-bf16`); `config.hf` is the checkpoint's `config.json` and there is no `config.inference`; `expert.layers` 40 and `expert.count` 256; `source.files` the checkpoint's 33 shards; after the expert keys come the `tokenizer.ggml.*` keys of § Model Directory (pre-tokenizer `qwen4`). n = 811.
+- **Order and names:** layers 0–39, inside a layer in bytewise order of the stored names, then the tail `hyper_connection_mixer.*` (3), `lm_head.weight`, `embed.weight`. A stored name is the checkpoint's without `model.language_model.`; `embed_tokens.weight` is `embed.weight`, and each hyper-connection's `input_mix_weight_down` and `block_inject_weight` are one tensor, `down_inject.weight` (below). `tensor.source` lists every checkpoint tensor a Pack tensor holds.
+- **Formats** (`ttiom.qwen4.convert.rules.FORMATS`, `QUANT-FORMATS/findings.md` § Answer): `bfp8_b` for `qsa_q`, `qsa_k`, `qsa_v`, `indexer_qk`, `gdn_z`, the Shared Expert's three, `hc_mix_up`, Engram's `key_proj` and `value_proj`, and `lm_head`; bf16 for `qsa_o`, `gdn_qkv`, `gdn_out`, `hc_mix_down` (`down_inject` takes the finer of its two classes), the router, `shared_expert_gate`, `gdn_a`, `gdn_b`, the norms, `conv1d`, `A_log`, `dt_bias` and the embedding. `ttiom-convert build --dense-bf16` stores every `bfp8_b` tensor as bf16 instead (a version 2 Pack); a resume with the other setting is refused, since the setting is part of the plan.
+- Every checkpoint tensor is BF16; `bfp8_b` and bf16 payloads hold the checkpoint's values (bf16 exactly, `bfp8_b` by `ttiom.convert.rtn` `bfp8` along the stored N).
+
+| Checkpoint tensor (without `model.language_model.`) | Stored name | Class | Checkpoint dtype and shape | Layers | Format | Layout | Stored shape | Padded | Bytes each | GGUF I8 shape |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `layers.L.attn_hyper_connection.input_mix_weight_down.weight` + `layers.L.attn_hyper_connection.block_inject_weight.weight` | `layers.L.attn_hyper_connection.down_inject.weight` | hc_mix_down | BF16 [256, 8192] | 0–39 | bf16 | tile, kn | [8,192, 384] | [8,192, 384] | 6,291,456 | [3072, 2048] |
+| `layers.L.attn_hyper_connection.hc_norm.weight` | `layers.L.attn_hyper_connection.hc_norm.weight` | norm | BF16 [8192] | 0–39 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
+| `layers.L.attn_hyper_connection.input_mix_weight_up.weight` | `layers.L.attn_hyper_connection.input_mix_weight_up.weight` | hc_mix_up | BF16 [8192, 256] | 0–39 | `bfp8_b` | tile, kn | [256, 8,192] | [256, 8,192] | 2,228,224 | [2048, 1088] |
+| `layers.L.linear_attn.A_log` | `layers.L.linear_attn.A_log` | A_log | BF16 [32] | GDN: L mod 4 ≠ 3 | bf16 | tile, nk | [1, 32] | [32, 32] | 2,048 | [1, 2048] |
+| `layers.L.linear_attn.conv1d.weight` | `layers.L.linear_attn.conv1d.weight` | conv1d | BF16 [8192, 1, 4] | GDN: L mod 4 ≠ 3 | bf16 | tile, nk | [4, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
+| `layers.L.linear_attn.dt_bias` | `layers.L.linear_attn.dt_bias` | dt_bias | BF16 [32] | GDN: L mod 4 ≠ 3 | bf16 | tile, nk | [1, 32] | [32, 32] | 2,048 | [1, 2048] |
+| `layers.L.linear_attn.in_proj_a.weight` | `layers.L.linear_attn.in_proj_a.weight` | gdn_a | BF16 [32, 2048] | GDN: L mod 4 ≠ 3 | bf16 | tile, kn | [2,048, 32] | [2,048, 32] | 131,072 | [64, 2048] |
+| `layers.L.linear_attn.in_proj_b.weight` | `layers.L.linear_attn.in_proj_b.weight` | gdn_b | BF16 [32, 2048] | GDN: L mod 4 ≠ 3 | bf16 | tile, kn | [2,048, 32] | [2,048, 32] | 131,072 | [64, 2048] |
+| `layers.L.linear_attn.in_proj_qkv.weight` | `layers.L.linear_attn.in_proj_qkv.weight` | gdn_qkv | BF16 [8192, 2048] | GDN: L mod 4 ≠ 3 | bf16 | tile, kn | [2,048, 8,192] | [2,048, 8,192] | 33,554,432 | [16384, 2048] |
+| `layers.L.linear_attn.in_proj_z.weight` | `layers.L.linear_attn.in_proj_z.weight` | gdn_z | BF16 [4096, 2048] | GDN: L mod 4 ≠ 3 | `bfp8_b` | tile, kn | [2,048, 4,096] | [2,048, 4,096] | 8,912,896 | [8192, 1088] |
+| `layers.L.linear_attn.norm.weight` | `layers.L.linear_attn.norm.weight` | norm | BF16 [128] | GDN: L mod 4 ≠ 3 | bf16 | tile, nk | [1, 128] | [32, 128] | 8,192 | [4, 2048] |
+| `layers.L.linear_attn.out_proj.weight` | `layers.L.linear_attn.out_proj.weight` | gdn_out | BF16 [2048, 4096] | GDN: L mod 4 ≠ 3 | bf16 | tile, kn | [4,096, 2,048] | [4,096, 2,048] | 16,777,216 | [8192, 2048] |
+| `layers.L.mlp.gate.weight` | `layers.L.mlp.gate.weight` | router | BF16 [256, 2048] | 0–39 | bf16 | tile, kn | [2,048, 256] | [2,048, 256] | 1,048,576 | [512, 2048] |
+| `layers.L.mlp.shared_expert.down_proj.weight` | `layers.L.mlp.shared_expert.down_proj.weight` | shared_down | BF16 [2048, 512] | 0–39 | `bfp8_b` | tile, kn | [512, 2,048] | [512, 2,048] | 1,114,112 | [1024, 1088] |
+| `layers.L.mlp.shared_expert.gate_proj.weight` | `layers.L.mlp.shared_expert.gate_proj.weight` | shared_gate | BF16 [512, 2048] | 0–39 | `bfp8_b` | tile, kn | [2,048, 512] | [2,048, 512] | 1,114,112 | [1024, 1088] |
+| `layers.L.mlp.shared_expert.up_proj.weight` | `layers.L.mlp.shared_expert.up_proj.weight` | shared_up | BF16 [512, 2048] | 0–39 | `bfp8_b` | tile, kn | [2,048, 512] | [2,048, 512] | 1,114,112 | [1024, 1088] |
+| `layers.L.mlp.shared_expert_gate.weight` | `layers.L.mlp.shared_expert_gate.weight` | shared_expert_gate | BF16 [1, 2048] | 0–39 | bf16 | tile, kn | [2,048, 1] | [2,048, 32] | 131,072 | [64, 2048] |
+| `layers.L.mlp_hyper_connection.input_mix_weight_down.weight` + `layers.L.mlp_hyper_connection.block_inject_weight.weight` | `layers.L.mlp_hyper_connection.down_inject.weight` | hc_mix_down | BF16 [256, 8192] | 0–39 | bf16 | tile, kn | [8,192, 384] | [8,192, 384] | 6,291,456 | [3072, 2048] |
+| `layers.L.mlp_hyper_connection.hc_norm.weight` | `layers.L.mlp_hyper_connection.hc_norm.weight` | norm | BF16 [8192] | 0–39 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
+| `layers.L.mlp_hyper_connection.input_mix_weight_up.weight` | `layers.L.mlp_hyper_connection.input_mix_weight_up.weight` | hc_mix_up | BF16 [8192, 256] | 0–39 | `bfp8_b` | tile, kn | [256, 8,192] | [256, 8,192] | 2,228,224 | [2048, 1088] |
+| `layers.L.ple.conv1d.weight` | `layers.L.ple.conv1d.weight` | conv1d | BF16 [8192, 1, 4] | 1 | bf16 | tile, nk | [4, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
+| `layers.L.ple.key_proj.weight` | `layers.L.ple.key_proj.weight` | engram_key | BF16 [8192, 2048] | 1 | `bfp8_b` | tile, kn | [2,048, 8,192] | [2,048, 8,192] | 17,825,792 | [16384, 1088] |
+| `layers.L.ple.norm_conv.weight` | `layers.L.ple.norm_conv.weight` | norm | BF16 [8192] | 1 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
+| `layers.L.ple.norm_key.weight` | `layers.L.ple.norm_key.weight` | norm | BF16 [8192] | 1 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
+| `layers.L.ple.norm_query.weight` | `layers.L.ple.norm_query.weight` | norm | BF16 [8192] | 1 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
+| `layers.L.ple.value_proj.weight` | `layers.L.ple.value_proj.weight` | engram_value | BF16 [2048, 2048] | 1 | `bfp8_b` | tile, kn | [2,048, 2,048] | [2,048, 2,048] | 4,456,448 | [4096, 1088] |
+| `layers.L.self_attn.indexer.index_qk_proj.weight` | `layers.L.self_attn.indexer.index_qk_proj.weight` | indexer_qk | BF16 [640, 2048] | QSA: L mod 4 = 3 | `bfp8_b` | tile, kn | [2,048, 640] | [2,048, 640] | 1,392,640 | [1280, 1088] |
+| `layers.L.self_attn.indexer.k_layernorm.weight` | `layers.L.self_attn.indexer.k_layernorm.weight` | norm | BF16 [128] | QSA: L mod 4 = 3 | bf16 | tile, nk | [1, 128] | [32, 128] | 8,192 | [4, 2048] |
+| `layers.L.self_attn.indexer.q_layernorm.weight` | `layers.L.self_attn.indexer.q_layernorm.weight` | norm | BF16 [128] | QSA: L mod 4 = 3 | bf16 | tile, nk | [1, 128] | [32, 128] | 8,192 | [4, 2048] |
+| `layers.L.self_attn.k_norm.weight` | `layers.L.self_attn.k_norm.weight` | norm | BF16 [256] | QSA: L mod 4 = 3 | bf16 | tile, nk | [1, 256] | [32, 256] | 16,384 | [8, 2048] |
+| `layers.L.self_attn.k_proj.weight` | `layers.L.self_attn.k_proj.weight` | qsa_k | BF16 [512, 2048] | QSA: L mod 4 = 3 | `bfp8_b` | tile, kn | [2,048, 512] | [2,048, 512] | 1,114,112 | [1024, 1088] |
+| `layers.L.self_attn.o_proj.weight` | `layers.L.self_attn.o_proj.weight` | qsa_o | BF16 [2048, 4096] | QSA: L mod 4 = 3 | bf16 | tile, kn | [4,096, 2,048] | [4,096, 2,048] | 16,777,216 | [8192, 2048] |
+| `layers.L.self_attn.q_norm.weight` | `layers.L.self_attn.q_norm.weight` | norm | BF16 [256] | QSA: L mod 4 = 3 | bf16 | tile, nk | [1, 256] | [32, 256] | 16,384 | [8, 2048] |
+| `layers.L.self_attn.q_proj.weight` | `layers.L.self_attn.q_proj.weight` | qsa_q | BF16 [8192, 2048] | QSA: L mod 4 = 3 | `bfp8_b` | tile, kn | [2,048, 8,192] | [2,048, 8,192] | 17,825,792 | [16384, 1088] |
+| `layers.L.self_attn.v_proj.weight` | `layers.L.self_attn.v_proj.weight` | qsa_v | BF16 [512, 2048] | QSA: L mod 4 = 3 | `bfp8_b` | tile, kn | [2,048, 512] | [2,048, 512] | 1,114,112 | [1024, 1088] |
+| `hyper_connection_mixer.hc_norm.weight` | `hyper_connection_mixer.hc_norm.weight` | norm | BF16 [8192] | — | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
+| `hyper_connection_mixer.input_mix_weight_down.weight` | `hyper_connection_mixer.input_mix_weight_down.weight` | hc_mix_down | BF16 [256, 8192] | — | bf16 | tile, kn | [8,192, 256] | [8,192, 256] | 4,194,304 | [2048, 2048] |
+| `hyper_connection_mixer.input_mix_weight_up.weight` | `hyper_connection_mixer.input_mix_weight_up.weight` | hc_mix_up | BF16 [8192, 256] | — | `bfp8_b` | tile, kn | [256, 8,192] | [256, 8,192] | 2,228,224 | [2048, 1088] |
+| `lm_head.weight` | `lm_head.weight` | lm_head | BF16 [248320, 2048] | — | `bfp8_b` | tile, kn | [2,048, 248,320] | [2,048, 248,320] | 540,344,320 | [496640, 1088] |
+| `embed_tokens.weight` | `embed.weight` | embed | BF16 [248320, 2048] | — | bf16 | row-major, nk | [248,320, 2,048] | [248,320, 2,048] | 1,017,118,720 | [248320, 4096] |
+
+`A_log` and `dt_bias` (2,048 B each) are the only payloads not a multiple of 4096: each is followed by 2,048 B of zero padding.
+
+**Stored transforms** (`ttiom.qwen4.convert.stored`, inverted by `ttiom.qwen4.convert.unpack`), applied to the checkpoint's values in HF layout before orientation and tiling:
+
+- **RoPE permutation.** HF rotates the first r = `head_dim` · `partial_rotary_factor` = 64 dims of a head as halves (`rotate_half`); the device's RoPE rotates adjacent pairs of the last r dims. With d the head width, new[j] = old[r + j] for j < d − r, new[d − r + 2i] = old[i] and new[d − r + 2i + 1] = old[i + r/2] for i < r/2. Applied per head to the output rows of `q_proj` (only the q half of each head's `[q ‖ gate]` 2d rows), `k_proj`, `index_qk_proj` (d = `indexer_head_dim`) and to `q_norm`, `k_norm`, the indexer's `q_layernorm` and `k_layernorm`. Scores q·k are unchanged; `v_proj`, `o_proj` and the gate half are not permuted.
+- **`down_inject`.** A hyper-connection's `input_mix_weight_down` [L, K] (L = 256) and `block_inject_weight` [S, K] (S = `hc_count` = 4) as one [L + 32·S, K] matrix: rows 0…L − 1 the down, row L + 32s inject row s, the rest zero. Stored `kn` [K, 384]: the inject's outputs land on tile-aligned columns 256, 288, 320, 352.
+- **`conv1d`.** `conv1d.weight` [C, 1, T] (T = 4 taps) as [T, C], one row per tap, `nk`.
+
+Checkpoint tensors not in the Pack:
+
+| Checkpoint tensors | Count | Where they go |
+|---|---|---|
+| `layers.L.mlp.experts.gate_up_proj`, `.down_proj` (L 0–39) | 80 | the Routed Experts (`QWEN-EXPERT-PACKS`); `ModelRules.coded_tensors` names them `layers.L.ffn.experts.E.w1`/`w3`/`w2.weight`, w1 and w3 the halves of `gate_up_proj[E]` |
+| `layers.1.ple.*` tables and constants | 131 | the Engram File (`QWEN-ENGRAM-FILE`) |
+| `mtp.*` | 31 | excluded: the Drafter |
+| `model.visual.*` | 333 | excluded: vision |
+
+Sizes:
+
+| Part | QUANT-FORMATS' mix (version 3) | `--dense-bf16` (version 2) |
+|---|---|---|
+| header, D | 16,777,216 (6,024,184 used) | 16,777,216 |
+| 810 dense device tensors | 3,660,218,368 | 4,859,035,648 |
+| `embed.weight` | 1,017,118,720 | 1,017,118,720 |
+| **Device Pack** | **4,694,114,304** | **5,892,931,584** |
 
 ## Coded Pack
 
@@ -963,7 +1045,7 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 
 **What each checksum covers:**
 - **The Device Pack, the Coded Pack, the Host Pack and the Engram File:** the manifest's checksum covers the header, bytes [0, D). The header holds every tensor's payload checksum, so the manifest pins every payload through it.
-  - Nothing covers the zero padding between tensors. In the current majors every Pack and Coded Pack tensor is a multiple of 4096 B and has none; the Engram File's four hash tables leave 14,528 B of padding, and every Host Pack record 2,048 B.
+  - Nothing covers the zero padding between tensors. In DeepSeek's directory every Pack and Coded Pack tensor is a multiple of 4096 B and has none (Qwen's Pack pads its `A_log` and `dt_bias`, 2,048 B each); the Engram File's four hash tables leave 14,528 B of padding, and every Host Pack record 2,048 B.
 - **The ISTA shards and the shipped Usage Profile:** the whole file.
 - **Sources:** CONVERT computes the checksum of each ISTA shard it copies, and the copy must match it. It also hashes the committed profile it copies. It does not hash the checkpoint shards: they are read by tensor ranges, never whole, and hashing the 44 it reads would add a 501 GB read.
 
@@ -1003,7 +1085,7 @@ At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has
 3. The Device Pack, the Engram File, the Coded Pack and, when the manifest lists it, the Host Pack:
    - hash bytes [0, D) and compare with the manifest;
    - parse the header: GGUF v3, the right `general.architecture` and a known major version (equal to the manifest's), `general.alignment` 4096, the data section at D, every tensor inside the file, every per-tensor array of the right length.
-   - Pack: every `tensor.format` is 0 or 1; `ttiom-pack.expert.layers` and `.count` are 40 and 384; `embed.weight` is bf16 row-major with C = 5120.
+   - Pack: every `tensor.format` is 0 or 1 in a major-2 Pack, 0, 1 or 2 in a major-3 one, and no `bfp8_b` tensor is row-major; `ttiom-pack.expert.layers` and `.count` are 40 and 384 (Qwen: 40 and 256); `embed.weight` is bf16 row-major with C = 5120 (Qwen: 2048).
    - Coded Pack:
      - tensors 0–46,079 are the expert matrices in the order and with the names of § Coded Pack, Tensor order and names;
      - each tensor's I8 shape is `[N·K / 2048, 1088]` of its `tensor.shape` `[N, K]`;

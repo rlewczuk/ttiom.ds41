@@ -71,10 +71,11 @@ if(UV_EXECUTABLE)
   # COST: ctest starts them first, before it has times of its own.
   set(pytest_host_args ${pytest_fast} -m "not device and not model and not long")
   ttiom_add_test(NAME pytest_host COMMAND ${pytest_host_args} --ignore=python/tests/convert
-                 --ignore=python/tests/deepseek --ignore=python/tests/eval --ignore=python/tests/ref
+                 --ignore=python/tests/deepseek --ignore=python/tests/qwen4/convert --ignore=python/tests/eval
+                 --ignore=python/tests/ref
                  LABEL host TIMEOUT 450 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
   ttiom_add_test(NAME pytest_host_convert COMMAND ${pytest_host_args} python/tests/convert python/tests/deepseek
-                 LABEL host TIMEOUT 450 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+                 python/tests/qwen4/convert LABEL host TIMEOUT 450 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
   foreach(dir eval ref)
     ttiom_add_test(NAME pytest_host_${dir} COMMAND ${pytest_host_args} python/tests/${dir}
                    LABEL host TIMEOUT 450 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})

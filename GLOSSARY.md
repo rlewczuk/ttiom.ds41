@@ -115,7 +115,7 @@ A weight in the form the device stores, frozen in the Device Pack or the Coded P
 _Avoid_: tensix expert
 
 **Native Form**:
-A Device Variant in a number format the Tensix hardware reads directly, bf16 or fp32.
+A Device Variant in a number format the Tensix hardware reads directly: bf16, fp32 or BFP8_b (block floating point, 16 values sharing an exponent).
 
 **Coded Form**:
 A Device Variant stored as codes and scales that the matmul kernel decodes while it computes.

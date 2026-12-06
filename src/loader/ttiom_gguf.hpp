@@ -36,7 +36,9 @@ std::string_view value_type_name(gguf::ValueType type);
 std::string describe(const std::optional<gguf::ValueInfo>& info);
 
 void check_architecture(const gguf::Reader& metadata, std::string_view arch);
-void check_major(const gguf::Reader& metadata, std::string_view arch, std::uint32_t major);
+// <arch>.version_major in oldest..newest (newest when oldest is 0); returns it.
+std::uint32_t check_major(
+    const gguf::Reader& metadata, std::string_view arch, std::uint32_t newest, std::uint32_t oldest = 0);
 // general.alignment 4096 and the data section at d.
 void check_alignment_and_offset(const gguf::Reader& metadata, std::uint64_t d);
 // Each <arch>.<name> is an ARRAY of per_tensor elements for each tensor info.

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     import numpy as np
 
-    from ttiom.convert.plan import Copy, Entry, Orientation, Plan
+    from ttiom.convert.plan import Copy, Entry, Format, Orientation, Plan
     from ttiom.convert.sources import Checkpoint
     from ttiom.convert.step import Summary
     from ttiom.convert.verify import ModelShape
@@ -26,25 +26,35 @@ class FileRole:
     name: str
     role: str  # device-pack, engram, ista-shard, usage-profile, coded-pack, host-pack
     format: str
-    major: int
+    major: int  # the newest major this reader knows
     header_bytes: int  # 0: the checksum covers the file
     minor: int = 0  # a copy's manifest version; a GGUF's comes from its header keys
     optional: bool = False  # a directory may lack it (DeepSeek's Host Pack)
+    oldest: int | None = None  # the oldest major this reader knows; None: major only
+
+    @property
+    def majors(self) -> tuple[int, int]:
+        return (self.major if self.oldest is None else self.oldest, self.major)
 
 
 @dataclasses.dataclass(frozen=True)
 class TensorClass:
     """One checkpoint tensor's destination."""
 
-    kind: str  # pack, scale (folded into its .weight's pack entry), coded, engram, excluded
+    kind: str  # pack, scale (folded into its .weight's pack entry), part, coded, engram, excluded
     orientation: "Orientation | None" = None  # pack: nk or kn
     row_major: bool = False  # pack: the embedding
     groups: int = 1  # pack: the stored matrices B the rows split into
     layer: int | None = None  # pack: the Device Pack orders layer tensors by (layer, name); None: rules.pack_tail
-    dtype: str | None = None  # pack, scale: the checkpoint dtype it must have
+    dtype: str | None = None  # pack, scale, part: the checkpoint dtype it must have
+    format: "Format | None" = None  # pack: the stored format; None: the checkpoint dtype's (bf16 or fp32)
+    name: str | None = None  # pack: the stored name; None: the checkpoint name
+    # pack: the HF-layout shape [B·N, K] (or [n]) of the values ModelRules.stored gives; None: the checkpoint's
+    shape: tuple[int, ...] | None = None
+    into: str | None = None  # part: the checkpoint name of the Pack tensor it is stored in (after its weight)
 
 
-PACK, SCALE, CODED, ENGRAM, EXCLUDED = "pack", "scale", "coded", "engram", "excluded"
+PACK, SCALE, PART, CODED, ENGRAM, EXCLUDED = "pack", "scale", "part", "coded", "engram", "excluded"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -90,6 +100,10 @@ class ModelRules(Protocol):
 
     def check_classes(self, src: Sources, classes: Mapping[str, TensorClass]) -> None:
         """PlanError for what no single tensor shows (e.g. a missing expert matrix)."""
+
+    def stored(self, src: Sources, entry: "Entry") -> "np.ndarray | None":
+        """A Pack entry's values when the rules transform its sources: fp32 [B·N, K] (or [n]) in HF's layout, the
+        class's shape, before the orientation; None: the entry's first source as it is, streamed."""
 
     def tokenizer_keys(self, src: Sources) -> list[tuple]: ...
 

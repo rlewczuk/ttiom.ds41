@@ -10,11 +10,11 @@ endif()
 set(fixtures ${CMAKE_CURRENT_BINARY_DIR}/fixtures)
 set(generate ${UV_EXECUTABLE} run --project python --frozen python -B test/loader/make_fixtures.py)
 
-# OUTPUT (here and in the next test): ~378 MiB each, a generated input in the machine-wide cache, written again only
+# OUTPUT (here and in the next test): ~517 MiB each, a generated input in the machine-wide cache, written again only
 # when the generator or ttiom's Python change. That large because the loader reads every format it must handle: the
-# Pack and Coded Pack variants of at least D (16 MiB, fixed by the format) each (~223 and ~67 MiB), the ISTA shards and
-# the Model Directory (its Coded Pack 22 MiB, its Host Pack 20 MiB). The 19 Host Pack variants are hollow (their filler
-# and records file holes): 156 KiB on disk.
+# Pack and Coded Pack variants of at least D (16 MiB, fixed by the format) each (~325 and ~67 MiB), the ISTA shards and
+# the Model Directory (its Coded Pack 22 MiB, its Host Pack 20 MiB), the two mini Qwen directories (18 MiB each). The
+# 19 Host Pack variants are hollow (their filler and records file holes): 156 KiB on disk.
 set(generator_inputs ${CMAKE_CURRENT_SOURCE_DIR}/make_fixtures.py ${CMAKE_CURRENT_SOURCE_DIR}/fixtures
     ${TTIOM_PYTHON_INPUTS})
 ttiom_add_test(NAME loader_fixtures
@@ -89,6 +89,11 @@ ttiom_add_test(NAME model_loader_modeldir
 ttiom_add_test(NAME model_loader_host_pack
                COMMAND test_loader --test-suite=model --test-case=hostpack:model*
                LABEL model NEEDS TTIOM_MODEL_DIR)
+# Qwen's real Model Directory: open and 64 tensors verified, ≤ 10 s; exits 77 while it has no manifest.json (built by
+# python/tests/qwen4/convert/test_model.py's command).
+ttiom_add_test(NAME model_loader_qwen4dir
+               COMMAND test_loader --test-suite=model --test-case=qwen4dir:*
+               LABEL model NEEDS TTIOM_QWEN4_MODEL_DIR)
 ttiom_add_test(NAME model_loader_modeldir_full
                COMMAND test_loader --test-suite=model --test-case=modeldir:*[full]
                LABEL model TIMEOUT 10800 NEEDS TTIOM_MODEL_DIR)
