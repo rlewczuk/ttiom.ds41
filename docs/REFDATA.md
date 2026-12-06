@@ -171,11 +171,11 @@ flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600
 systemd-run --user --scope --quiet --slice=ttiom-jobs.slice -p MemoryMax=150G -- \
     flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 \
     scripts/qwen4-teacher golden model --ceiling SPEC [--sets s1,l1] [--force] [--root DIR] [--checkpoint DIR]
-scripts/qwen4-teacher golden verify [--root DIR]               # SHA256SUMS and read-only modes; prints the count
+scripts/qwen4-teacher golden verify [--root DIR]               # SHA256SUMS, read-only modes, every set's ceiling report
 ```
 
-- `--ceiling SPEC` (required) is CEILING's precision as the `precision` string (`bf16`, `bf16+fp32:hc,qsa,indexer,router`), parsed by `Precision.parse`; a malformed or fp32 SPEC, or an unknown set, is a usage error (exit 2). Each set written records it as `ceiling`.
-- Before the model loads: on the default root, uncommitted changes (untracked files too) under `tools/qwen4-teacher/` or `python/src/ttiom/` exit 1 naming them; the plans are resolved against the checkpoint's `config.json` (vocabulary, eos position, layer kinds, calls; a mismatch exits 1 naming the field); existing sets are skipped (`--force` replaces one, the old set staying until the new one is complete); a set whose estimate exceeds its budget exits 1 with nothing written.
+- `--ceiling SPEC` (required) is CEILING's precision as the `precision` string (`bf16`, `bf16+fp32:hc,qsa,indexer,router`), parsed by `Precision.parse`; a malformed or fp32 SPEC, or an unknown set, is a usage error (exit 2). Each set written records it as `ceiling`, and is rerun at it for its ceiling report (§ Ceiling report below).
+- Before the model loads: on the default root, uncommitted changes (untracked files too) under `tools/qwen4-teacher/` or `python/src/ttiom/` exit 1 naming them; the plans are resolved against the checkpoint's `config.json` (vocabulary, eos position, layer kinds, calls; a mismatch exits 1 naming the field); a root whose `reports/ceiling/manifest.json` names another `ceiling` exits 1 (a new SPEC needs a new root); existing sets are skipped when their ceiling report exists too (`--force` replaces one, the old set staying until the new one is complete); a set whose estimate exceeds its budget, or whose held values exceed 4 GiB, exits 1 with nothing written.
 - The Teacher runs `configure()`d: fp32, sparse QSA, no quant or transform. Memory slice first, then the `ram` and `gpu` locks; never beside builds or other full-model jobs.
 
 ```
@@ -184,6 +184,7 @@ refdata-qwen4/
   model/<set>/          manifest.json, ids.json, prefill/L{ll}.safetensors, prefill/top.safetensors,
                         decode/{kk}/L{ll}.safetensors, decode/{kk}/top.safetensors,
                         state/{RRRRR}/L{ll}.safetensors (one per layer and R of state_at, R in 5 digits)
+  reports/ceiling/      manifest.json, <set>.json: each set's ceiling report (§ Ceiling report)
 ```
 
 - Files follow § Model sets › Layout: B dropped, one row per position from `first_pos` (`first_pos.<point>` where a point starts later), `ids.json` `{"prompt", "decode"}` with `n_decode` + 1 greedy ids (lowest id on ties). Metadata: `fixture` (`model/<set>`), `prompt`, `phase`, `step` (empty in the prefill), `start_pos`, `first_pos`, `layer` (`0`… or `top`), `precision` = `fp32`, `commit`, `source` = `teacher`. Tensors are fp32 in HF's layout (heads and dims as HF's modules hold them); `router.picks`, `engram.ids`, `ids` and `argmax` are I64, `indexer.topk` I32. State files: § State below.
@@ -211,7 +212,7 @@ The decode steps are 1-position calls on the same cache, each fed the previous a
 - `absent`: `routed.each` (HF's grouped expert kernel has no per-expert site), `indexer.q` (the indexer's q after RoPE, computed inline). `derived` (readers compute them): `router.probs` (fp32 softmax of `router.logits`), `indexer.blocks` (`indexer.topk`'s first 2,048 entries ≥ 0, divided by 4), `attn.gr.in` (the attention GR's input: `in` + `engram.out` at layer 1, `in` elsewhere).
 - The function sites are wrappers installed only while a point of them is attached (`sites.attach`), the original put back by the last handle; a forward pre-hook on the owner (`linear_attn`, `self_attn.indexer`, `self_attn`) tells the wrapper its layer. `Teacher.configure()` re-registers the QSA attention function, so attach after configuring.
 - Every set dumps the state at each call end and after decode: `state_at` = the calls' ends and n + n_decode (`s1` 64, 96, 104; `l1` 2,048, 2,496, 2,560, 2,568; `tiny` 16, 48, 51), about 70 MB per R in the real dims.
-- Tests: `tools/qwen4-teacher/tests/test_golden.py` (the tiny set through `golden model` on the CPU; `s1`/`l1` resolved against the real `config.json` and ids files, skipped without them).
+- Tests: `tools/qwen4-teacher/tests/test_golden.py` (the tiny set and its ceiling report through `golden model` on the CPU, with 1 torch thread; both ceiling modes at fp32 reproducing the capture bitwise; the committed `golden-tiny`'s currency; `s1`/`l1` resolved against the real `config.json` and ids files, skipped without them). The tiny checkpoint is `ttiom_qwen4_teacher.tiny` (seeded, byte-identical on every build).
 
 #### State
 
@@ -226,6 +227,53 @@ The decode steps are 1-position calls on the same cache, each fed the previous a
 - QSA K and V at R are the `kv` rows [0, R) of the prefill and decode files; they are not stored again.
 - `cache_layout` in the manifest holds per state point `layers`, `get`, `set` (the setter call), `shape` (`"R // 4"` for `indexer.keys`) and `dtype`; `kv` (rows [0, R) of `qsa.k` / `qsa.v`, set through `update`); `from_R` (each attribute set from R, with its rule).
 - `ttiom_qwen4_teacher.golden.restore(set_dir, R, model)` → `DynamicCache(config=model.config)`, filled through HF's setters (each state point's `set`, run by its `write` in `golden.sites.STATE`; the `kv` and GDN layers from the manifest's `cache_layout`), whose first-update branch stores the given tensor: per GDN layer `update_conv_state(gdn.conv[None], l, state_idx=0, conv_kernel_size=w)` then `update_recurrent_state(gdn.state[None], l, state_idx=0)`; at layer 1 also `update_conv_state` of `engram.conv` (state 1, w 9) and `engram.history` (state 2, w 2); per QSA layer `update(k, v, l)` with the `kv` rows as [1, 2, R, 256], then `update_compressed_states(indexer.keys[None], l, None, R, group_size=4, name="indexer", tail=indexer.tail[None])`. Last, every GDN layer's `cumulative_length_linear` is set to R: `update_conv_state` adds w, and `get_seq_length()` reads layer 0's counter, from which HF's positions and masks come. A cache rebuilt from `state/{R}` and the `kv` rows reproduces the next calls bitwise (a default test, from R = 16 of `tiny`).
+
+#### Ceiling report
+
+After a set's fp32 capture, `golden model` configures the Teacher to `--ceiling` and reruns the set's calls (decode fed `ids.json`'s ids, sparse QSA) twice, then configures it back to fp32 (`ttiom_qwen4_teacher.golden.ceiling`). Each mode measures the run's own value at every point the set holds against the set's files, before any forcing; the device bounds of TESTKIT and QWEN-STACK are set from these numbers.
+
+| Mode | Forced to the fp32 capture's value | Measures |
+|---|---|---|
+| `per-layer` | each layer's `in` (cast to the stream's dtype); `router.picks` (each `mlp.gate`'s `forward` is wrapped: it records HF's own picks and fp32 probs, then returns the held picks with weights = the own probs gathered at them, divided by their sum, cast to the logits' dtype, as `Qwen4MoeTextTopKRouter.forward`); `indexer.topk` (the `select_compression_indices` wrapper: the own result is recorded, then the held one returned) | one layer at the ceiling on the fp32 input and choices |
+| `free` | nothing | the drift of a free run |
+
+- Held values: during the fp32 capture, observers keep on the host `in` (F32), `router.picks` (I64) and, at QSA layers, `indexer.topk` (I32) of every layer and position, prompt and decode, whatever the plan's files hold; they are freed after the set's report. `Resolved.held_bytes()` estimates them from the shapes (`l1` 3.3 GiB, `s1` 0.14 GiB); a set over 4 GiB is refused before the load. Golden values are read from the staged set one file at a time.
+- Compared: every point the set's files hold at that phase, layer and row except `ids`, `engram.ids`, `argmax`, `logits` (their own section), the state files, and `in` in `per-layer`. Float points: `rel_l2` and `max_abs` (float64, over the entries finite in both) over the phase's rows; a phase spanning calls has `max_abs` the calls' maximum and `rel_l2` = √(Σ_c ‖d_c‖²) / √(Σ_c ‖g_c‖²) (`inf` when a call's golden norm is 0 and its difference is not). `indexer.scores` is compared on each row's complete blocks only, b < (p + 1) // 4 (the others zeroed on both sides; HF masks them before the selection).
+- Set points, sets modulo ties (§ Accuracy assessment › Top-k choices) of the run's own scores: `router.picks` on the own fp32 probs, ties exact; `indexer.topk` on its blocks (the first 16 entries in the tiny dims, 2,048 in the real ones, ≥ 0, divided by 4) and the own `indexer.scores` with the incomplete blocks −inf, ties within `TIE_TOL` = 1e-2; its last 3 (tail) entries must be equal, or the row is unequal and untied. `gap` is the largest relative gap over the untied rows (0 without one).
+- Logits on `logits_rows` and every decode step, from the run's own head on the capture's slices: KL(fp32 ‖ ceiling) and top-1 (lowest id on ties) per position, and the Teacher's margin per position: the golden logits' top-1 minus top-2 value in nats (float64). A position is confident when its margin is over `confident_margin` = 1 nat; `confident_top1_agreement` is the top-1 over the confident positions (the user's decision of 2026-12-06: the ceiling's top-1 is scored there only), beside the KL over all positions.
+
+`reports/ceiling/<set>.json`, strict JSON (a non-finite metric is the string `"inf"`, `"-inf"` or `"nan"`):
+
+```
+{ "format": 1, "set": "s1", "ceiling": "<SPEC>", "golden": "fp32", "qsa": "sparse",
+  "n_tokens": 96, "n_decode": 8, "calls": [[0, 64], [64, 96]], "logits_rows": <the set manifest's>,
+  "tie_tol": {"router.picks": 0.0, "indexer.topk": 0.01}, "confident_margin": 1.0,
+  "modes": {
+    "per-layer": {
+      "forced": ["in", "router.picks", "indexer.topk"], "wall_seconds": <float>,
+      "points": {<phase>: {<layer>: {<point>: <metrics>}}},
+      "logits": {<phase or "decode">: {"positions": [int], "kl": [float], "top1": [0|1], "margin": [float],
+                                       "mean_kl": f, "max_kl": f, "top1_agreement": f,
+                                       "confident": int, "confident_top1_agreement": f}}},
+    "free": { "forced": [], ... the same keys ... } } }
+```
+
+- `<phase>`: `prefill` or `decode/kk`; in `logits`, `decode` gathers every decode step. `<layer>`: `"0"`… or `"top"` (`embed`, `final.x`). `<metrics>`: `{"rows", "rel_l2", "max_abs"}` for a float point, `{"rows", "unequal", "untied", "gap"}` for `router.picks` and `indexer.topk`. An entry appears exactly where the set holds the point and the mode compares it; `positions` are absolute (a row's logits predict the next id).
+- In `per-layer`, `router.weights` is compared as the gate returns it (the own probs at the held picks), and `router.picks` on the wrapper's record of the own picks.
+- `reports/ceiling/manifest.json`: `format`, `ceiling`; `findings` (`{"issue": "007-QWEN4-35B/CEILING", "file": "findings.md", "precision": "bf16+fp32:hc,qsa,indexer,router"}`) and `matches_findings` (`ceiling` equals it); `sets` (`{set: {"file", "wall_seconds" (both modes), "held_bytes"}}`); the last run's `peak_gpu_bytes`, `peak_host_bytes`, `argv`, and the Teacher's `tool`, `checkpoint`, `versions` (with `ttiom_commit`), `load`.
+- Files: the report and the rewritten manifest are written read-only through `ttiom.refdata.write_file` and listed in `SHA256SUMS`, then the set is adopted. `reports/ceiling/` is 0555 except while a report is written (`refdata.verify` fails on a write bit under a `manifest.json`). A set counts as present only with its report: a `model/<set>/` without one is redone. `golden verify` also exits 1 when a `model/<set>/` has no `reports/ceiling/<set>.json` or no entry in the manifest.
+
+`test/data/qwen4/golden-tiny/` (`model/tiny/`, `reports/ceiling/` at `bf16`, `SHA256SUMS`; ≤ 2 MiB, committed) is TESTKIT's fixture. Its currency test (`test_the_committed_golden_tiny_is_current`) compares it with the same command run in-process on the session's tiny checkpoint: tensors bitwise, metadata but `commit`, manifests and reports without `wall_seconds`, `versions`, `argv`, `load`, `peak_*` and `checkpoint.dir`. CPU matmul bits can depend on the thread count, so both run with 1 thread. Regenerate it after a change to the capture, the metrics or the tiny checkpoint (each command in the memory slice, `systemd-run … -p MemoryMax=16G --`):
+
+```sh
+T=$(mktemp -d -p /v/data1/tmp)
+$Q python -m ttiom_qwen4_teacher.tiny $T/tiny     # $Q: § Qwen Teacher's test command; writes the tiny checkpoint
+rm -rf test/data/qwen4/golden-tiny
+TTIOM_QWEN4_TEACHER_DEVICE=cpu OMP_NUM_THREADS=1 scripts/qwen4-teacher golden model --sets tiny --ceiling bf16 \
+    --root test/data/qwen4/golden-tiny --checkpoint $T/tiny
+chmod -R u+w test/data/qwen4/golden-tiny                    # 0555 directories block git's checkout and rm
+rm -rf $T
+```
 
 ## Kernel sets
 

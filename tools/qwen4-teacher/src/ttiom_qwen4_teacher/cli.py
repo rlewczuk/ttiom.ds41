@@ -5,7 +5,7 @@
   rows --ids FILE --out DIR one rows run (model: take the ram, then the gpu lock)
   batch PLAN.json           several rows runs in one model load; a run whose manifest.json exists is skipped
   golden model --ceiling SPEC  the golden sets in refdata-qwen4/ (model: memory slice, then the ram and gpu locks)
-  golden verify             check refdata-qwen4/ against its SHA256SUMS
+  golden verify             check refdata-qwen4/ against its SHA256SUMS, and every set's ceiling report
 
 Exit codes: 0 success, 1 failure, 2 usage error (also a missing checkpoint).
 """
@@ -15,6 +15,8 @@ import json
 import os
 import sys
 from pathlib import Path
+
+import torch
 
 from ttiom_qwen4_teacher import load
 from ttiom_qwen4_teacher.precision import PARTS, Precision
@@ -119,7 +121,9 @@ def _parser() -> argparse.ArgumentParser:
     _checkpoint_option(batch)
     golden = sub.add_parser("golden", help="golden sets (docs/REFDATA.md § Qwen golden data)")
     gsub = golden.add_subparsers(dest="golden", required=True, metavar="COMMAND")
-    model = gsub.add_parser("model", help="capture the sets", description="capture the fp32 Teacher's golden sets")
+    model = gsub.add_parser(
+        "model", help="capture the sets", description="capture the fp32 Teacher's golden sets and their ceiling reports"
+    )
     model.add_argument(
         "--ceiling", type=_ceiling, required=True, metavar="SPEC", help="CEILING's precision, e.g. bf16+fp32:hc,qsa"
     )
@@ -223,13 +227,16 @@ def _load(checkpoint: Path | None):
 
 def _golden(args: argparse.Namespace) -> int:
     from ttiom_qwen4_teacher import golden
-    from ttiom_qwen4_teacher.golden import capture, plans
+    from ttiom_qwen4_teacher.golden import capture, ceiling, plans
+    from ttiom_qwen4_teacher.teacher import TOOL, usage, versions
 
     from ttiom import paths, refdata  # isort: skip
 
     root = args.root or paths.data_dir() / "refdata-qwen4"
     if args.golden == "verify":
-        print(f"{root}: {refdata.verify(root)} files verified")
+        count = refdata.verify(root)
+        ceiling.verify_reports(root)
+        print(f"{root}: {count} files verified")
         return 0
     if args.root is None:
         dirty = golden.tree_dirty()
@@ -241,8 +248,14 @@ def _golden(args: argparse.Namespace) -> int:
         raise Usage(str(e)) from e
     config = plans.text_config(checkpoint / "config.json")
     resolved = {name: plans.resolve(plans.PLANS[name], config) for name in args.sets}
+    existing = ceiling.ceiling_of(root)
+    if existing is not None and existing != args.ceiling:
+        raise ValueError(
+            f"{root}: its ceiling reports are at {existing}, not {args.ceiling}; a new ceiling needs a new root"
+        )
     for name in list(resolved):
-        if (root / "model" / name).exists() and not args.force:
+        present = (root / "model" / name).exists() and (root / ceiling.REPORTS / f"{name}.json").exists()
+        if present and not args.force:
             print(f"model/{name}: exists, skipped (--force replaces it)", flush=True)
             del resolved[name]
     if not resolved:
@@ -252,20 +265,45 @@ def _golden(args: argparse.Namespace) -> int:
         for name, r in resolved.items()
         if r.estimate_bytes() > r.plan.budget
     ]
+    over += [
+        f"model/{name}: {r.held_bytes():,} held bytes for the ceiling reruns, over {ceiling.HELD_LIMIT:,}"
+        for name, r in resolved.items()
+        if r.held_bytes() > ceiling.HELD_LIMIT
+    ]
     if over:
         raise ValueError("nothing captured:\n  " + "\n  ".join(over))
     teacher = _load(checkpoint)
+    precision = Precision.parse(args.ceiling)
     for name, r in resolved.items():
-        writer = refdata.SetWriter(f"model/{name}", root=root, source="teacher", force=args.force)
+        force = args.force or (root / "model" / name).exists()
+        writer = refdata.SetWriter(f"model/{name}", root=root, source="teacher", force=force)
+        held = ceiling.Held(r)
         try:
-            manifest = capture.capture_set(teacher, r, writer, ceiling=args.ceiling)
+            with usage() as used:
+                manifest = capture.capture_set(teacher, r, writer, ceiling=args.ceiling, held=held)
+                modes = ceiling.run_modes(teacher, r, writer.dir, held, precision)
+            cuda = teacher.device.type == "cuda"
+            run = {
+                "peak_gpu_bytes": torch.cuda.max_memory_reserved(teacher.device) if cuda else 0,
+                "peak_host_bytes": used.peak_host_bytes,
+                "argv": sys.argv,
+                "tool": TOOL,
+                "checkpoint": teacher.checkpoint_info(),
+                "versions": versions(),
+                "load": teacher.load_info,
+            }
+            report = ceiling.report(r, manifest, args.ceiling, modes)
+            wall = sum(m["wall_seconds"] for m in modes.values())
+            ceiling.write_report(root, report, wall_seconds=wall, held_bytes=held.bytes(), run=run)
             writer.finish(manifest)
         except BaseException:
             writer.abort()
             raise
+        del held  # the next set's are held anew
         print(
-            f"wrote model/{name}: {manifest['bytes']:,} bytes, {manifest['wall_seconds']} s, peak GPU"
-            f" {manifest['peak_gpu_bytes'] / 2**30:.1f} GiB, peak host {manifest['peak_host_bytes'] / 2**30:.1f} GiB",
+            f"wrote model/{name}: {manifest['bytes']:,} bytes, {manifest['wall_seconds']} s, and its ceiling report:"
+            f" {wall:.1f} s, peak GPU {run['peak_gpu_bytes'] / 2**30:.1f} GiB, peak host"
+            f" {run['peak_host_bytes'] / 2**30:.1f} GiB",
             flush=True,
         )
     return 0

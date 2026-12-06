@@ -1,0 +1,576 @@
+{
+  "set": "model/tiny",
+  "prompt": {
+    "name": "tiny",
+    "n_tokens": 48,
+    "n_decode": 3,
+    "sources": [
+      {
+        "generator": "torch.randint(0, 290, (48,), generator=torch.Generator().manual_seed(0)); [14] = 300"
+      }
+    ]
+  },
+  "calls": [
+    [
+      0,
+      16
+    ],
+    [
+      16,
+      48
+    ]
+  ],
+  "plan": [
+    {
+      "names": [
+        "core"
+      ],
+      "layers": "every",
+      "from_pos": null,
+      "phases": [
+        "prefill",
+        "decode"
+      ]
+    },
+    {
+      "names": [
+        "kv"
+      ],
+      "layers": "qsa",
+      "from_pos": null,
+      "phases": [
+        "prefill",
+        "decode"
+      ]
+    },
+    {
+      "names": [
+        "top"
+      ],
+      "layers": "every",
+      "from_pos": null,
+      "phases": [
+        "prefill",
+        "decode"
+      ]
+    },
+    {
+      "names": [
+        "all"
+      ],
+      "layers": [
+        1,
+        2,
+        3
+      ],
+      "from_pos": 40,
+      "phases": [
+        "prefill",
+        "decode"
+      ]
+    }
+  ],
+  "select": {
+    "prefill": {
+      "L00": {
+        "in": 0,
+        "attn.x": 0,
+        "attn.post": 0,
+        "attn.y": 0,
+        "mid": 0,
+        "ffn.x": 0,
+        "ffn.post": 0,
+        "router.logits": 0,
+        "router.weights": 0,
+        "router.picks": 0,
+        "shared.out": 0,
+        "shared.gate": 0,
+        "routed.out": 0,
+        "ffn.y": 0,
+        "out": 0
+      },
+      "L01": {
+        "in": 0,
+        "attn.x": 0,
+        "attn.post": 0,
+        "attn.y": 0,
+        "mid": 0,
+        "ffn.x": 0,
+        "ffn.post": 0,
+        "router.logits": 0,
+        "router.weights": 0,
+        "router.picks": 0,
+        "shared.out": 0,
+        "shared.gate": 0,
+        "routed.out": 0,
+        "ffn.y": 0,
+        "out": 0,
+        "engram.ids": 0,
+        "engram.rows": 0,
+        "engram.key": 0,
+        "engram.query": 0,
+        "engram.value": 0,
+        "engram.gated": 0,
+        "engram.conv_in": 0,
+        "engram.out": 0,
+        "attn.gr.norm": 40,
+        "attn.gr.down": 40,
+        "attn.gr.up": 40,
+        "attn.gr.inject": 40,
+        "ffn.gr.norm": 40,
+        "ffn.gr.down": 40,
+        "ffn.gr.up": 40,
+        "ffn.gr.inject": 40,
+        "gdn.qkv": 40,
+        "gdn.z": 40,
+        "gdn.a": 40,
+        "gdn.b": 40,
+        "gdn.q": 40,
+        "gdn.k": 40,
+        "gdn.v": 40,
+        "gdn.g": 40,
+        "gdn.beta": 40,
+        "gdn.core": 40,
+        "gdn.normed": 40
+      },
+      "L02": {
+        "in": 0,
+        "attn.x": 0,
+        "attn.post": 0,
+        "attn.y": 0,
+        "mid": 0,
+        "ffn.x": 0,
+        "ffn.post": 0,
+        "router.logits": 0,
+        "router.weights": 0,
+        "router.picks": 0,
+        "shared.out": 0,
+        "shared.gate": 0,
+        "routed.out": 0,
+        "ffn.y": 0,
+        "out": 0,
+        "attn.gr.norm": 40,
+        "attn.gr.down": 40,
+        "attn.gr.up": 40,
+        "attn.gr.inject": 40,
+        "ffn.gr.norm": 40,
+        "ffn.gr.down": 40,
+        "ffn.gr.up": 40,
+        "ffn.gr.inject": 40,
+        "gdn.qkv": 40,
+        "gdn.z": 40,
+        "gdn.a": 40,
+        "gdn.b": 40,
+        "gdn.q": 40,
+        "gdn.k": 40,
+        "gdn.v": 40,
+        "gdn.g": 40,
+        "gdn.beta": 40,
+        "gdn.core": 40,
+        "gdn.normed": 40
+      },
+      "L03": {
+        "in": 0,
+        "attn.x": 0,
+        "attn.post": 0,
+        "attn.y": 0,
+        "mid": 0,
+        "ffn.x": 0,
+        "ffn.post": 0,
+        "router.logits": 0,
+        "router.weights": 0,
+        "router.picks": 0,
+        "shared.out": 0,
+        "shared.gate": 0,
+        "routed.out": 0,
+        "ffn.y": 0,
+        "out": 0,
+        "attn.gr.norm": 40,
+        "attn.gr.down": 40,
+        "attn.gr.up": 40,
+        "attn.gr.inject": 40,
+        "ffn.gr.norm": 40,
+        "ffn.gr.down": 40,
+        "ffn.gr.up": 40,
+        "ffn.gr.inject": 40,
+        "qsa.q_normed": 40,
+        "qsa.k_normed": 40,
+        "qsa.q": 40,
+        "qsa.gate": 40,
+        "qsa.attn": 40,
+        "qsa.gated": 40,
+        "indexer.qk": 40,
+        "indexer.q_normed": 40,
+        "indexer.scores": 40,
+        "indexer.topk": 40,
+        "qsa.k": 0,
+        "qsa.v": 0
+      },
+      "top": {
+        "ids": 0,
+        "embed": 0,
+        "final.x": 0,
+        "logits": 0,
+        "argmax": 0
+      }
+    },
+    "decode": {
+      "L00": {
+        "in": 48,
+        "attn.x": 48,
+        "attn.post": 48,
+        "attn.y": 48,
+        "mid": 48,
+        "ffn.x": 48,
+        "ffn.post": 48,
+        "router.logits": 48,
+        "router.weights": 48,
+        "router.picks": 48,
+        "shared.out": 48,
+        "shared.gate": 48,
+        "routed.out": 48,
+        "ffn.y": 48,
+        "out": 48
+      },
+      "L01": {
+        "in": 48,
+        "attn.x": 48,
+        "attn.post": 48,
+        "attn.y": 48,
+        "mid": 48,
+        "ffn.x": 48,
+        "ffn.post": 48,
+        "router.logits": 48,
+        "router.weights": 48,
+        "router.picks": 48,
+        "shared.out": 48,
+        "shared.gate": 48,
+        "routed.out": 48,
+        "ffn.y": 48,
+        "out": 48,
+        "engram.ids": 48,
+        "engram.rows": 48,
+        "engram.key": 48,
+        "engram.query": 48,
+        "engram.value": 48,
+        "engram.gated": 48,
+        "engram.conv_in": 48,
+        "engram.out": 48,
+        "attn.gr.norm": 48,
+        "attn.gr.down": 48,
+        "attn.gr.up": 48,
+        "attn.gr.inject": 48,
+        "ffn.gr.norm": 48,
+        "ffn.gr.down": 48,
+        "ffn.gr.up": 48,
+        "ffn.gr.inject": 48,
+        "gdn.qkv": 48,
+        "gdn.z": 48,
+        "gdn.a": 48,
+        "gdn.b": 48,
+        "gdn.q": 48,
+        "gdn.k": 48,
+        "gdn.v": 48,
+        "gdn.g": 48,
+        "gdn.beta": 48,
+        "gdn.core": 48,
+        "gdn.normed": 48
+      },
+      "L02": {
+        "in": 48,
+        "attn.x": 48,
+        "attn.post": 48,
+        "attn.y": 48,
+        "mid": 48,
+        "ffn.x": 48,
+        "ffn.post": 48,
+        "router.logits": 48,
+        "router.weights": 48,
+        "router.picks": 48,
+        "shared.out": 48,
+        "shared.gate": 48,
+        "routed.out": 48,
+        "ffn.y": 48,
+        "out": 48,
+        "attn.gr.norm": 48,
+        "attn.gr.down": 48,
+        "attn.gr.up": 48,
+        "attn.gr.inject": 48,
+        "ffn.gr.norm": 48,
+        "ffn.gr.down": 48,
+        "ffn.gr.up": 48,
+        "ffn.gr.inject": 48,
+        "gdn.qkv": 48,
+        "gdn.z": 48,
+        "gdn.a": 48,
+        "gdn.b": 48,
+        "gdn.q": 48,
+        "gdn.k": 48,
+        "gdn.v": 48,
+        "gdn.g": 48,
+        "gdn.beta": 48,
+        "gdn.core": 48,
+        "gdn.normed": 48
+      },
+      "L03": {
+        "in": 48,
+        "attn.x": 48,
+        "attn.post": 48,
+        "attn.y": 48,
+        "mid": 48,
+        "ffn.x": 48,
+        "ffn.post": 48,
+        "router.logits": 48,
+        "router.weights": 48,
+        "router.picks": 48,
+        "shared.out": 48,
+        "shared.gate": 48,
+        "routed.out": 48,
+        "ffn.y": 48,
+        "out": 48,
+        "attn.gr.norm": 48,
+        "attn.gr.down": 48,
+        "attn.gr.up": 48,
+        "attn.gr.inject": 48,
+        "ffn.gr.norm": 48,
+        "ffn.gr.down": 48,
+        "ffn.gr.up": 48,
+        "ffn.gr.inject": 48,
+        "qsa.q_normed": 48,
+        "qsa.k_normed": 48,
+        "qsa.q": 48,
+        "qsa.gate": 48,
+        "qsa.attn": 48,
+        "qsa.gated": 48,
+        "indexer.qk": 48,
+        "indexer.q_normed": 48,
+        "indexer.scores": 48,
+        "indexer.topk": 48,
+        "qsa.k": 48,
+        "qsa.v": 48
+      },
+      "top": {
+        "ids": 48,
+        "embed": 48,
+        "final.x": 48,
+        "logits": 48,
+        "argmax": 48
+      }
+    }
+  },
+  "points": [
+    "in",
+    "attn.x",
+    "attn.post",
+    "attn.y",
+    "mid",
+    "ffn.x",
+    "ffn.post",
+    "router.logits",
+    "router.weights",
+    "router.picks",
+    "shared.out",
+    "shared.gate",
+    "routed.out",
+    "ffn.y",
+    "out",
+    "engram.ids",
+    "engram.rows",
+    "engram.key",
+    "engram.query",
+    "engram.value",
+    "engram.gated",
+    "engram.conv_in",
+    "engram.out",
+    "attn.gr.norm",
+    "attn.gr.down",
+    "attn.gr.up",
+    "attn.gr.inject",
+    "ffn.gr.norm",
+    "ffn.gr.down",
+    "ffn.gr.up",
+    "ffn.gr.inject",
+    "gdn.qkv",
+    "gdn.z",
+    "gdn.a",
+    "gdn.b",
+    "gdn.q",
+    "gdn.k",
+    "gdn.v",
+    "gdn.g",
+    "gdn.beta",
+    "gdn.core",
+    "gdn.normed",
+    "qsa.q_normed",
+    "qsa.k_normed",
+    "qsa.q",
+    "qsa.gate",
+    "qsa.attn",
+    "qsa.gated",
+    "indexer.qk",
+    "indexer.q_normed",
+    "indexer.scores",
+    "indexer.topk",
+    "qsa.k",
+    "qsa.v",
+    "ids",
+    "embed",
+    "final.x",
+    "logits",
+    "argmax"
+  ],
+  "logits_rows": [
+    0,
+    51
+  ],
+  "state_at": [
+    16,
+    48,
+    51
+  ],
+  "absent": {
+    "routed.each": "HF's grouped expert kernel has no per-expert site",
+    "indexer.q": "the indexer's q after RoPE: HF applies RoPE inline after q_layernorm"
+  },
+  "derived": {
+    "router.probs": "fp32 softmax of router.logits",
+    "indexer.blocks": "indexer.topk's first budget entries >= 0, divided by the compress ratio (4)",
+    "attn.gr.in": "the attention GR's input: in + engram.out at the Engram layer, in elsewhere"
+  },
+  "cache_layout": {
+    "gdn.conv": {
+      "layers": [
+        0,
+        1,
+        2
+      ],
+      "get": "get_conv_state(l, 0)",
+      "set": "update_conv_state(x[None], l, state_idx=0, conv_kernel_size=w)",
+      "shape": [
+        64,
+        4
+      ],
+      "dtype": "F32"
+    },
+    "gdn.state": {
+      "layers": [
+        0,
+        1,
+        2
+      ],
+      "get": "get_recurrent_state(l, 0)",
+      "set": "update_recurrent_state(x[None], l, state_idx=0)",
+      "shape": [
+        4,
+        8,
+        8
+      ],
+      "dtype": "F32"
+    },
+    "engram.conv": {
+      "layers": [
+        1
+      ],
+      "get": "get_conv_state(l, 1)",
+      "set": "update_conv_state(x[None], l, state_idx=1, conv_kernel_size=w)",
+      "shape": [
+        256,
+        9
+      ],
+      "dtype": "F32"
+    },
+    "engram.history": {
+      "layers": [
+        1
+      ],
+      "get": "get_conv_state(l, 2)",
+      "set": "update_conv_state(x[None], l, state_idx=2, conv_kernel_size=w)",
+      "shape": [
+        2
+      ],
+      "dtype": "I64"
+    },
+    "indexer.keys": {
+      "layers": [
+        3
+      ],
+      "get": "layers[l].compressed_states[\"indexer\"][:, : R // ratio]",
+      "set": "update_compressed_states(x[None], l, mask, R, group_size=ratio, name=\"indexer\", tail=tail[None])",
+      "shape": [
+        "R // 4",
+        16
+      ],
+      "dtype": "F32"
+    },
+    "indexer.tail": {
+      "layers": [
+        3
+      ],
+      "get": "get_compression_tail(l, \"indexer\")",
+      "set": "the tail= argument of indexer.keys' update_compressed_states",
+      "shape": [
+        4,
+        24
+      ],
+      "dtype": "F32"
+    },
+    "kv": {
+      "layers": [
+        3
+      ],
+      "from": "the rows [0, R) of the points qsa.k and qsa.v (prefill and decode files, by first_pos)",
+      "get": "layers[l].keys, layers[l].values",
+      "set": "update(k, v, l), k and v [1, kv_heads, R, head_dim]",
+      "shape": [
+        2,
+        "R",
+        16
+      ],
+      "dtype": "F32"
+    },
+    "from_R": {
+      "cumulative_length_linear": "every GDN layer's counter = R (update_conv_state adds w; get_seq_length() reads layer 0's, and HF's positions and masks come from it); set after the setters"
+    }
+  },
+  "budget": 2097152,
+  "estimate_bytes": 1572048,
+  "bytes": 1572048,
+  "ceiling": "bf16",
+  "tool": "ttiom-qwen4-teacher",
+  "checkpoint": {
+    "dir": "/v/data1/tmp/tmp.IRmHsUsrc7/tiny",
+    "config_sha256": "8868df52888f8aa52a4b929d9e56ccc8ad84e73ac86ddb5da6cff8504eb7676f",
+    "index_sha256": "1bcff43351fcb1bc6af897bb2badcd5ee6cf17d4c18844ff412fa7b420766a8a"
+  },
+  "precision": "fp32",
+  "qsa": "sparse",
+  "versions": {
+    "torch": "2.11.0+cu130",
+    "transformers": "5.26.0",
+    "cuda": "13.0",
+    "python": "3.12.12",
+    "uv_lock_sha256": "a5bc14e779849faa79a40001215857b919f4e870124762419f35edd1482c2e79",
+    "ttiom_commit": "37be882175756370253e930ad3b99fa0e48b2da6",
+    "gpu": "NVIDIA GeForce RTX 5090"
+  },
+  "load": {
+    "seconds": 0.1,
+    "peak_host_bytes": 394452992
+  },
+  "argv": [
+    "/home/rlew/tt/src/ttiom/.cswd/venv/qwen4-teacher/bin/ttiom-qwen4-teacher",
+    "golden",
+    "model",
+    "--sets",
+    "tiny",
+    "--ceiling",
+    "bf16",
+    "--root",
+    "test/data/qwen4/golden-tiny",
+    "--checkpoint",
+    "/v/data1/tmp/tmp.IRmHsUsrc7/tiny"
+  ],
+  "wall_seconds": 0.0,
+  "peak_gpu_bytes": 0,
+  "peak_host_bytes": 398147584
+}

@@ -4,6 +4,7 @@
 import dataclasses
 import functools
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -450,9 +451,20 @@ def test_uncommitted_sources_are_refused(default_root, tiny, tmp_path, monkeypat
     assert not default_root.exists()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def one_thread():
+    """Every test here runs with 1 torch thread, as the committed golden-tiny's command (OMP_NUM_THREADS=1): CPU
+    matmul bits can depend on the thread count, and the tests compare reruns with `captured` bitwise."""
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(threads)
+
+
 @pytest.fixture(scope="module")
-def captured(tiny, tmp_path_factory):
-    """`golden model --sets tiny --ceiling bf16` on the CPU into its own root, through cli.main (one load)."""
+def captured(one_thread, tiny, tmp_path_factory):
+    """`golden model --sets tiny --ceiling bf16` on the CPU into its own root, through cli.main (one load), with 1
+    torch thread."""
     from ttiom_qwen4_teacher import cli
 
     root = tmp_path_factory.mktemp("golden") / "refdata-qwen4"
@@ -494,6 +506,8 @@ FILES = [
     for s in ("L00", "L01", "L02", "L03", "top")
 ]
 STATE_FILES = [f"state/{R:05d}/L{layer:02d}.safetensors" for R in (16, 48, 51) for layer in range(4)]
+REPORT_FILES = ["reports/ceiling/manifest.json", "reports/ceiling/tiny.json"]
+N_FILES = len(FILES) + len(STATE_FILES) + 2 + len(REPORT_FILES)
 GDN_STATE = {"gdn.state", "gdn.conv"}
 STATE_POINTS = {
     0: GDN_STATE,
@@ -543,9 +557,9 @@ def test_layout(captured):
         assert p.stat().st_mode & 0o777 == (0o555 if p.is_dir() else 0o444), p
     sums = (captured / "SHA256SUMS").read_text().splitlines()
     assert sorted(line.split("  ")[1] for line in sums) == sorted(
-        f"model/tiny/{f}" for f in [*FILES, *STATE_FILES, "ids.json", "manifest.json"]
+        [f"model/tiny/{f}" for f in [*FILES, *STATE_FILES, "ids.json", "manifest.json"]] + REPORT_FILES
     )
-    assert refdata.verify(captured) == len(FILES) + len(STATE_FILES) + 2
+    assert refdata.verify(captured) == N_FILES
 
 
 def test_verify_passes_and_fails_after_a_flipped_byte(captured, tmp_path, capsys):
@@ -847,10 +861,392 @@ def test_reruns_skip_or_replace_and_a_failed_force_keeps_the_old_set(teacher, ti
     monkeypatch.setattr(cli, "_load", lambda checkpoint: teacher)
     monkeypatch.setattr(capture, "capture_set", failing)
     assert cli.main([*argv, "--force"]) == 1
-    assert _sums(root) == before and refdata.verify(root) == len(FILES) + len(STATE_FILES) + 2
+    assert _sums(root) == before and refdata.verify(root) == N_FILES
     assert (root / "model" / "tiny" / "manifest.json").stat().st_ino == old
     assert not (root / "model" / "tiny.tmp").exists()
     monkeypatch.setattr(capture, "capture_set", real)
     assert cli.main([*argv, "--force"]) == 0
-    assert refdata.verify(root) == len(FILES) + len(STATE_FILES) + 2
+    assert refdata.verify(root) == N_FILES
     assert (root / "model" / "tiny" / "manifest.json").stat().st_ino != old  # the new set's own file
+
+
+# the ceiling report
+
+
+@pytest.fixture(scope="module")
+def fp32_set(teacher, cfg, tmp_path_factory):
+    """One fp32 capture of `tiny` with its held values: (resolved, set_dir, held)."""
+    from ttiom_qwen4_teacher.golden import ceiling
+
+    resolved = plans.resolve(plans.PLANS["tiny"], cfg)
+    held = ceiling.Held(resolved)
+    root = tmp_path_factory.mktemp("fp32-set")
+    from ttiom import refdata
+
+    from ttiom_qwen4_teacher.golden import capture
+
+    writer = refdata.SetWriter("model/tiny", root=root, source="teacher")
+    try:
+        writer.finish(capture.capture_set(teacher, resolved, writer, ceiling="bf16", held=held))
+    except BaseException:
+        writer.abort()
+        raise
+    return resolved, root / "model" / "tiny", held
+
+
+def test_held_values_cover_every_position_and_equal_the_sets_rows(fp32_set, text):
+    resolved, set_dir, held = fp32_set
+    files = _files(set_dir)
+    assert held.bytes() == resolved.held_bytes()
+    widths = {"in": text["hc_count"] * text["hidden_size"], "router.picks": text["num_experts_per_tok"]}
+    widths["indexer.topk"] = text["indexer_budget"] + text["indexer_compress_ratio"] - 1
+    for layer in range(4):
+        names = ("in", "router.picks") + (("indexer.topk",) if layer == 3 else ())
+        assert resolved.held_points(layer) == names
+        for name in names:
+            t = held.rows(layer, name, 0, 51)
+            assert t.shape == (51, widths[name]) and t.dtype == sites.POINTS[name].dtype, (layer, name)
+            for first, rows in _series(files, f"L{layer:02d}", name):
+                assert torch.equal(t[first : first + rows.size(0)], rows), (layer, name, first)
+
+
+def test_l1_held_values_stay_under_4_gib():
+    from ttiom_qwen4_teacher.golden import ceiling
+
+    config = _real_config()
+    try:
+        long = plans.long_ids_file()
+    except LookupError:
+        pytest.skip("no TTIOM_DATA_DIR")
+    if not long.exists():
+        pytest.skip(f"no {long}")
+    assert plans.resolve(plans.PLANS["l1"], config).held_bytes() <= ceiling.HELD_LIMIT == 4 * 2**30
+
+
+def _float_points(mode_report):
+    for phase, layers in mode_report["points"].items():
+        for layer, pts in layers.items():
+            for name, m in pts.items():
+                yield phase, layer, name, m
+
+
+def _held_entries(resolved, mode):
+    """(phase, layer, point) where the set holds a compared point."""
+    out = set()
+    for f in resolved.files():
+        phase = "prefill" if f.phase == "prefill" else f"decode/{f.step:02d}"
+        for name in f.select:
+            if name in {"ids", "engram.ids", "argmax", "logits"} or (name == "in" and mode == "per-layer"):
+                continue
+            out.add((phase, str(f.layer), name))
+    return out
+
+
+@pytest.mark.parametrize("mode", ["per-layer", "free"])
+def test_at_fp32_both_modes_reproduce_the_capture(fp32_set, teacher, mode):
+    from ttiom_qwen4_teacher import Precision
+    from ttiom_qwen4_teacher.golden import ceiling
+
+    resolved, set_dir, held = fp32_set
+    try:
+        rep = ceiling.run_mode(teacher, resolved, set_dir, held, mode, Precision("fp32"))
+    finally:
+        teacher.configure()
+    assert rep["forced"] == (["in", "router.picks", "indexer.topk"] if mode == "per-layer" else [])
+    seen = set()
+    for phase, layer, name, m in _float_points(rep):
+        seen.add((phase, layer, name))
+        assert m["rows"] > 0, (phase, layer, name)
+        if "unequal" in m:
+            assert m["unequal"] == 0 and m["untied"] == 0 and m["gap"] == 0, (phase, layer, name, m)
+        else:
+            assert m["rel_l2"] == 0 and m["max_abs"] == 0, (phase, layer, name, m)
+    assert seen == _held_entries(resolved, mode)
+    assert rep["logits"].keys() == {"prefill", "decode/00", "decode/01", "decode/02", "decode"}
+    for key, e in rep["logits"].items():
+        assert set(e["kl"]) == {0.0} and set(e["top1"]) == {1}, key
+        assert e["confident_top1_agreement"] == 1 or e["confident"] == 0
+    assert rep["logits"]["decode"]["positions"] == [48, 49, 50]
+    assert rep["logits"]["prefill"]["positions"] == list(range(48))
+
+
+def test_per_layer_reports_the_runs_own_indexer_choices_and_uses_the_held_ones(fp32_set, teacher, cfg):
+    from ttiom_qwen4_teacher import Precision
+    from ttiom_qwen4_teacher.golden import ceiling
+
+    resolved, set_dir, held = fp32_set
+    teacher.configure()
+    forward = teacher.model.model.forward
+    perturb = sites.attach(teacher, 3, "indexer.scores", lambda v: -v)  # before the selection: other blocks
+    try:
+        rep = ceiling.run_mode(teacher, resolved, set_dir, held, "per-layer", Precision("fp32"))
+    finally:
+        perturb.remove()
+        teacher.configure()
+    for phase, layer3 in rep["points"].items():
+        topk = layer3["3"]["indexer.topk"]
+        assert topk["unequal"] > 0 and topk["untied"] > 0 and topk["gap"] > 0, (phase, topk)
+        assert layer3["3"]["qsa.attn"]["rel_l2"] == 0 and layer3["3"]["out"]["rel_l2"] == 0, phase
+    assert all("forward" not in vars(sites._module(teacher, i, "mlp.gate")) for i in range(4))
+    assert teacher.model.model.forward == forward
+    assert all(a is b for a, b in zip(_originals(), ORIGINALS, strict=True))
+
+
+def test_per_layer_feeds_each_layer_its_held_input_and_the_held_picks(fp32_set, teacher, text):
+    import copy
+
+    from ttiom_qwen4_teacher import Precision
+    from ttiom_qwen4_teacher.golden import ceiling
+
+    resolved, set_dir, held = fp32_set
+    changed = copy.copy(held)
+    changed.tensors = dict(held.tensors)
+    changed.tensors[(2, "in")] = held.tensors[(2, "in")] * 1.5 + 0.25  # not a pure scale: the norms would undo it
+    changed.tensors[(0, "router.picks")] = (held.tensors[(0, "router.picks")] + 1) % text["num_experts"]
+    try:
+        rep = ceiling.run_mode(teacher, resolved, set_dir, changed, "per-layer", Precision("fp32"))
+    finally:
+        teacher.configure()
+    for phase, layers in rep["points"].items():
+        assert all(m.get("rel_l2", 0) == 0 and m.get("unequal", 0) == 0 for m in layers["1"].values()), phase
+        assert all(m["rel_l2"] > 0 for n, m in layers["2"].items() if n != "router.picks"), phase
+        assert all(m.get("rel_l2", 0) == 0 and m.get("unequal", 0) == 0 for m in layers["3"].values()), phase
+        assert layers["0"]["router.picks"]["unequal"] == 0, phase  # the run's own picks are reported
+        assert layers["0"]["routed.out"]["rel_l2"] > 0, phase  # the held picks drove the experts
+    # the held picks in reverse order: the same experts, each with its own weight, so `routed.out` stays exact only
+    # if the weights are gathered at the held picks and paired with them
+    changed.tensors = dict(held.tensors)
+    changed.tensors[(0, "router.picks")] = held.tensors[(0, "router.picks")].flip(-1)
+    try:
+        rep = ceiling.run_mode(teacher, resolved, set_dir, changed, "per-layer", Precision("fp32"))
+    finally:
+        teacher.configure()
+    for phase, layers in rep["points"].items():
+        assert layers["0"]["router.picks"]["unequal"] == 0 and layers["0"]["routed.out"]["rel_l2"] == 0, phase
+        assert layers["0"]["router.weights"]["rel_l2"] > 0, phase  # in the held order
+
+
+REPORT_KEYS = {
+    "format", "set", "ceiling", "golden", "qsa", "n_tokens", "n_decode", "calls", "logits_rows", "tie_tol",
+    "confident_margin", "modes",
+}  # fmt: skip
+LOGITS_KEYS = {
+    "positions", "kl", "top1", "margin", "mean_kl", "max_kl", "top1_agreement", "confident",
+    "confident_top1_agreement",
+}  # fmt: skip
+
+
+FLOAT_KEYS = {"rows", "rel_l2", "max_abs"}
+SET_KEYS = {"rows", "unequal", "untied", "gap"}
+
+
+def _report(root, name="tiny.json"):
+    return json.loads((root / "reports" / "ceiling" / name).read_text())
+
+
+def test_the_ceiling_report_layout(captured, capsys):
+    from ttiom_qwen4_teacher import cli
+
+    d = captured / "reports" / "ceiling"
+    assert sorted(p.name for p in d.iterdir()) == ["manifest.json", "tiny.json"]
+    assert d.stat().st_mode & 0o777 == 0o555
+    assert all(p.stat().st_mode & 0o777 == 0o444 for p in d.iterdir())
+    rep = _report(captured)
+    assert rep.keys() == REPORT_KEYS
+    assert (rep["format"], rep["set"], rep["ceiling"], rep["golden"], rep["qsa"]) == (
+        1,
+        "tiny",
+        "bf16",
+        "fp32",
+        "sparse",
+    )
+    assert (rep["n_tokens"], rep["n_decode"], rep["calls"], rep["logits_rows"]) == (48, 3, [[0, 16], [16, 48]], [0, 51])
+    assert rep["tie_tol"] == {"router.picks": 0.0, "indexer.topk": 0.01} and rep["confident_margin"] == 1.0
+    assert list(rep["modes"]) == ["per-layer", "free"]
+    for mode, m in rep["modes"].items():
+        assert m.keys() == {"forced", "wall_seconds", "points", "logits"}, mode
+        assert m["points"].keys() == {"prefill", "decode/00", "decode/01", "decode/02"}
+        assert m["points"]["prefill"].keys() == {"0", "1", "2", "3", "top"}
+        assert m["points"]["prefill"]["top"].keys() == {"embed", "final.x"}
+        assert m["logits"].keys() == {"prefill", "decode/00", "decode/01", "decode/02", "decode"}
+        assert all(e.keys() == LOGITS_KEYS for e in m["logits"].values())
+        for phase, layer, name, metrics in _float_points(m):
+            keys = SET_KEYS if name in ("router.picks", "indexer.topk") else FLOAT_KEYS
+            assert metrics.keys() == keys, (mode, phase, layer, name)
+    assert rep["modes"]["per-layer"]["forced"] == ["in", "router.picks", "indexer.topk"]
+    assert rep["modes"]["free"]["forced"] == [] and "in" in rep["modes"]["free"]["points"]["prefill"]["2"]
+    assert "in" not in rep["modes"]["per-layer"]["points"]["prefill"]["2"]
+    manifest = json.loads((d / "manifest.json").read_text())
+    assert manifest.keys() >= {
+        "format", "ceiling", "findings", "matches_findings", "sets", "peak_gpu_bytes", "peak_host_bytes", "argv",
+        "tool", "checkpoint", "versions", "load",
+    }  # fmt: skip
+    assert manifest["findings"] == {
+        "issue": "007-QWEN4-35B/CEILING", "file": "findings.md", "precision": "bf16+fp32:hc,qsa,indexer,router",
+    }  # fmt: skip
+    assert (manifest["format"], manifest["ceiling"], manifest["matches_findings"]) == (1, "bf16", False)
+    assert manifest["sets"].keys() == {"tiny"} and manifest["sets"]["tiny"]["file"] == "tiny.json"
+    assert manifest["sets"]["tiny"]["held_bytes"] == 51 * 4 * (256 * 4 + 2 * 8) + 51 * 19 * 4
+    assert "ttiom_commit" in manifest["versions"]
+    assert cli.main(["golden", "verify", "--root", str(captured)]) == 0
+    assert f"{N_FILES} files verified" in capsys.readouterr().out
+
+
+def _writable_copy(root, out):
+    shutil.copytree(root, out)
+    for p in [out, *out.rglob("*")]:
+        p.chmod(0o755 if p.is_dir() else 0o644)
+    return out
+
+
+def test_verify_fails_on_a_set_without_its_report(captured, tmp_path, capsys):
+    from ttiom import refdata
+
+    from ttiom_qwen4_teacher import cli
+
+    copy = _writable_copy(captured, tmp_path / "copy")
+    (copy / "reports" / "ceiling" / "tiny.json").unlink()
+    sums = copy / "SHA256SUMS"
+    sums.write_text("".join(x for x in sums.read_text().splitlines(True) if "reports/ceiling/tiny.json" not in x))
+    for p in [*(copy / "model").rglob("*"), *(copy / "reports").rglob("*")]:
+        p.chmod(0o555 if p.is_dir() else 0o444)
+    for p in (copy / "model" / "tiny", copy / "reports" / "ceiling"):
+        p.chmod(0o555)
+    assert refdata.verify(copy) == N_FILES - 1  # the store itself is consistent
+    assert cli.main(["golden", "verify", "--root", str(copy)]) == 1
+    assert "reports/ceiling/tiny.json" in capsys.readouterr().err
+
+
+def test_another_ceiling_on_a_root_is_refused_before_the_load(captured, tiny, monkeypatch, capsys):
+    from ttiom_qwen4_teacher import cli
+
+    monkeypatch.setattr(cli, "_load", _no_load)
+    argv = ["golden", "model", "--sets", "tiny", "--root", str(captured), "--checkpoint", str(tiny)]
+    before = _sums(captured)
+    assert cli.main([*argv, "--ceiling", "bf16+fp32:hc"]) == 1  # checked before the skip: nothing to skip it
+    assert "bf16" in capsys.readouterr().err and _sums(captured) == before
+    assert cli.main([*argv, "--ceiling", "bf16"]) == 0  # the same ceiling: present, skipped
+    assert "skipped" in capsys.readouterr().out
+
+
+def test_a_set_without_its_report_is_redone_not_skipped(captured, teacher, tiny, tmp_path, monkeypatch, capsys):
+    from ttiom_qwen4_teacher import cli
+
+    copy = _writable_copy(captured, tmp_path / "copy")
+    report = copy / "reports" / "ceiling" / "tiny.json"
+    report.unlink()
+    sums = copy / "SHA256SUMS"
+    sums.write_text("".join(x for x in sums.read_text().splitlines(True) if "reports/ceiling/tiny.json" not in x))
+    monkeypatch.setattr(cli, "_load", lambda checkpoint: teacher)
+    argv = ["golden", "model", "--sets", "tiny", "--ceiling", "bf16", "--root", str(copy), "--checkpoint", str(tiny)]
+    try:
+        assert cli.main(argv) == 0
+    finally:
+        teacher.configure()
+    assert "skipped" not in capsys.readouterr().out
+    assert report.stat().st_mode & 0o777 == 0o444 and _report(copy).keys() == REPORT_KEYS
+    assert cli.main(["golden", "verify", "--root", str(copy)]) == 0
+    for p in [copy, *copy.rglob("*")]:
+        p.chmod(0o755 if p.is_dir() else 0o644)  # tmp_path stays removable
+
+
+def test_held_values_over_4_gib_are_refused_before_the_load(tiny, tmp_path, monkeypatch, capsys):
+    from ttiom_qwen4_teacher import cli
+
+    monkeypatch.setattr(cli, "_load", _no_load)
+    monkeypatch.setattr(plans.Resolved, "held_bytes", lambda self: 4 * 2**30 + 1)
+    root = tmp_path / "root"
+    argv = ["golden", "model", "--sets", "tiny", "--ceiling", "bf16", "--root", str(root), "--checkpoint", str(tiny)]
+    assert cli.main(argv) == 1
+    assert "held" in capsys.readouterr().err and not root.exists()
+
+
+# float points exact at bf16 by construction, with the reason, per mode
+# ((layer, point): reason) per mode
+_LOOKUPS = {
+    ("top", "embed"): "embed_tokens' lookup of the bf16 table, the same ids",
+    ("1", "engram.rows"): "the n-gram table's bf16 lookup, the same ids (the table stays bf16 at any precision)",
+}
+EXACT_AT_BF16 = {
+    "per-layer": _LOOKUPS,
+    "free": _LOOKUPS | {("0", "in"): "the embedding rows, copied into the hc streams"},
+}
+
+
+def test_at_bf16_every_float_point_differs_and_the_sets_and_logits_are_measured(captured):
+    rep = _report(captured)
+    for mode, m in rep["modes"].items():
+        zero = set()
+        for phase, layer, name, metrics in _float_points(m):
+            assert metrics["rows"] > 0, (mode, phase, layer, name)
+            if "unequal" in metrics:
+                continue
+            assert isinstance(metrics["rel_l2"], float) and math.isfinite(metrics["rel_l2"]), (mode, phase, name)
+            if metrics["rel_l2"] == 0:
+                zero.add((layer, name))
+        assert zero == set(EXACT_AT_BF16[mode]), (mode, sorted(zero))
+        sets = {(layer, n) for _, layer, n, x in _float_points(m) if "unequal" in x}
+        assert sets == {(str(i), "router.picks") for i in range(4)} | {("3", "indexer.topk")}, mode
+        for key in ("prefill", "decode"):
+            e = m["logits"][key]
+            assert math.isfinite(e["mean_kl"]) and math.isfinite(e["top1_agreement"]), (mode, key)
+
+
+def test_the_margin_is_the_golden_top1_minus_top2_and_confident_counts_over_1_nat(captured):
+    files = _files(captured / "model" / "tiny")
+    gold = torch.cat([t for _, t in _series(files, "top", "logits")])
+    two = gold.double().topk(2, dim=-1).values
+    margin = (two[:, 0] - two[:, 1]).tolist()
+    rep = _report(captured)
+    for mode, m in rep["modes"].items():
+        for key, e in m["logits"].items():
+            assert e["margin"] == [margin[p] for p in e["positions"]], (mode, key)
+            confident = [t for t, x in zip(e["top1"], e["margin"], strict=True) if x > rep["confident_margin"]]
+            assert e["confident"] == len(confident), (mode, key)
+            want = sum(confident) / len(confident) if confident else "nan"
+            assert e["confident_top1_agreement"] == want, (mode, key)
+            assert e["top1_agreement"] == sum(e["top1"]) / len(e["top1"])
+        assert m["logits"]["prefill"]["confident"] > 0, mode  # the tiny model has confident positions
+
+
+# keys of the committed fixture's manifests and reports that depend on the run, not the code (dropped recursively)
+PROVENANCE = {"wall_seconds", "versions", "argv", "load", "peak_gpu_bytes", "peak_host_bytes"}
+
+
+def _without_provenance(x):
+    if isinstance(x, dict):
+        out = {k: _without_provenance(v) for k, v in x.items() if k not in PROVENANCE}
+        if "dir" in out and "config_sha256" in out:  # checkpoint.dir
+            del out["dir"]
+        return out
+    if isinstance(x, list):
+        return [_without_provenance(v) for v in x]
+    return x
+
+
+def test_the_committed_golden_tiny_is_current(captured):
+    """test/data/qwen4/golden-tiny/ against `captured` (the same command on the session's tiny checkpoint, 1 thread).
+    Regenerate it with docs/REFDATA.md § Qwen golden data › Ceiling report's command."""
+    from safetensors import safe_open
+
+    from ttiom_qwen4_teacher import REPO
+
+    committed = REPO / "test" / "data" / "qwen4" / "golden-tiny"
+
+    def listing(root):
+        return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+
+    assert listing(committed) == listing(captured)
+    for rel in listing(captured):
+        a, b = committed / rel, captured / rel
+        if rel.endswith(".safetensors"):
+            with safe_open(a, "pt") as fa, safe_open(b, "pt") as fb:
+                assert sorted(fa.keys()) == sorted(fb.keys()), rel
+                assert all(torch.equal(fa.get_tensor(k), fb.get_tensor(k)) for k in fa.keys()), rel
+                ma, mb = fa.metadata(), fb.metadata()
+                assert ma.pop("commit") and mb.pop("commit") and ma == mb, rel
+        elif rel.endswith(".json"):
+            got, want = json.loads(b.read_text()), json.loads(a.read_text())
+            assert _without_provenance(want) == _without_provenance(got), rel
+        else:
+            assert rel == "SHA256SUMS"  # not compared: the files carry the commit

@@ -124,3 +124,16 @@ def test_the_opt_in_tests_read_their_text_at_a_fixed_revision(opt_in_text):
     """The QSA and chunking bounds' input: docs/ and src/ at conftest.TEXT_REVISION, unchanged by later commits."""
     sha = hashlib.sha256(opt_in_text.encode()).hexdigest()
     assert sha == "4778b7ada00e73e7aa118688fb63a6dd31364d044369eb7f4352d264d4a4b778"
+
+
+def _tree(d) -> dict[str, bytes]:
+    return {p.relative_to(d).as_posix(): p.read_bytes() for p in sorted(d.rglob("*")) if p.is_file()}
+
+
+def test_the_tiny_builder_writes_the_same_bytes_every_time(tiny, tmp_path):
+    from ttiom_qwen4_teacher import tiny as builder
+
+    first = _tree(tiny)  # the session's `tiny` fixture
+    assert "config.json" in first and "model.safetensors.index.json" in first
+    builder.main([str(tmp_path / "cli")])
+    assert _tree(builder.build(tmp_path / "again")) == first == _tree(tmp_path / "cli")

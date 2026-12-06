@@ -268,9 +268,10 @@ def _stem(key) -> str:
     return "top" if key == "top" else f"L{key:02d}"
 
 
-def capture_set(teacher, resolved: Resolved, writer, *, ceiling: str) -> dict:
+def capture_set(teacher, resolved: Resolved, writer, *, ceiling: str, held=None) -> dict:
     """Captures `resolved` with the fp32 Teacher into `writer` (a ttiom.refdata.SetWriter): each file when its
-    phase or step is complete, then ids.json. Returns the manifest (the caller finishes the writer with it)."""
+    phase or step is complete, then ids.json. Returns the manifest (the caller finishes the writer with it). `held`
+    (a `ceiling.Held`) is attached for the capture and keeps its values after it."""
     teacher.configure()
     files = resolved.files()
     n = resolved.n
@@ -284,6 +285,8 @@ def capture_set(teacher, resolved: Resolved, writer, *, ceiling: str) -> dict:
     argmaxes: dict[int, int] = {}
     written = 0
     try:
+        if held is not None:
+            held.attach(teacher)
         with usage() as used:
             for phase, step, start, end, hidden, cache in run_calls(teacher, resolved):
                 if rec.call != (phase, step, start, end):
@@ -307,6 +310,8 @@ def capture_set(teacher, resolved: Resolved, writer, *, ceiling: str) -> dict:
                 torch.cuda.synchronize(teacher.device)
     finally:
         rec.remove()
+        if held is not None:
+            held.remove()
     decode = [argmaxes[p] for p in range(n - 1, n + resolved.plan.n_decode)]
     writer.add_json("ids.json", {"prompt": resolved.ids, "decode": decode})
     plan = resolved.plan

@@ -256,6 +256,19 @@ class Resolved:
                 total += math.prod(STATE[p].shape(self.config, f.R)) * STATE[p].dtype.itemsize
         return total
 
+    def held_points(self, layer: int) -> tuple[str, ...]:
+        """The points the ceiling's `per-layer` run forces at `layer`, held at every position during the capture."""
+        return ("in", "router.picks") + (("indexer.topk",) if self.kinds[layer] == "qsa" else ())
+
+    def held_bytes(self) -> int:
+        """The host bytes of the held values: every position (prompt and decode) of each layer's held points."""
+        rows = self.n + self.plan.n_decode
+        return sum(
+            rows * math.prod(POINTS[p].dims(self.config)) * POINTS[p].dtype.itemsize
+            for layer in range(len(self.kinds))
+            for p in self.held_points(layer)
+        )
+
 
 def text_config(path: Path) -> dict:
     """config.json's text config."""
