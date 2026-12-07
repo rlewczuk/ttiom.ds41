@@ -1331,7 +1331,9 @@ TEST_SUITE("reader") {
             CHECK(reader.cache_drive(0) == 0);
             CHECK(reader.stats().bytes[static_cast<std::size_t>(ByteClass::cache)] == size);
         }
-        const auto s = hook.starts();
+        auto s = hook.starts();
+        // Lanes reach the hook in either order after the FIFO dequeue; the Reader promises no start order across lanes.
+        std::ranges::sort(s, {}, &Started::offset);
         REQUIRE(s.size() == 4);
         for (std::size_t i = 0; i < 4; ++i) {
             CHECK(s[i].offset == i * part);
