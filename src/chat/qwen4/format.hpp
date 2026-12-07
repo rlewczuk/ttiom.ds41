@@ -12,8 +12,10 @@
 #include "ttiom/chat/output_constraint.hpp"
 
 // Qwen4-35B-A3B's chat format (docs/MODELS.md § 6.8): its template (a port of the vendored encoding_qwen4.py),
-// tool-call output parser, sampling defaults and tool texts, as free functions.
+// tool-call output parser, sampling defaults and tool texts, as free functions, and format(), their ChatFormat.
 namespace ttiom::chat::qwen4 {
+
+const ChatFormat& format();
 
 Rendered render(const Chat& chat);  // throws RenderError
 const FormatDefaults& defaults();

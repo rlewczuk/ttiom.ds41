@@ -33,17 +33,18 @@
 #include <vector>
 
 #include "../grammar/vocab.hpp"
-#include "e2e_helpers.hpp"
+#include "constrained_helpers.hpp"
 #include "json_schema_check.hpp"
-#include "run_fixture.hpp"
 #include "ttiom/grammar/grammar.hpp"
 
 using nlohmann::json;
-using ttiom::test::server::InProcess;
-using ttiom::test::server::request;
-using ttiom::test::server::roundtrip;
 using ttiom::test::server::schema_violation;
-using ttiom::test::server::wait_healthy;
+using ttiom::test::server::e2e::Call;
+using ttiom::test::server::e2e::check_calls;
+using ttiom::test::server::e2e::Keys;
+using ttiom::test::server::e2e::Out;
+using ttiom::test::server::e2e::Req;
+using ttiom::test::server::e2e::run;
 namespace tg = ttiom::grammar;
 
 namespace {
@@ -108,22 +109,8 @@ json r_tools() {
     }
     return t;
 }
-const json* tool_params(const std::string& name) {
-    for (const auto& [n, p] : tools_abc) {
-        if (n == name) {
-            return &p;
-        }
-    }
-    return nullptr;
-}
 
 // ---- Requests ----
-
-struct Req {
-    std::string path;
-    json body;
-    int max_tokens = 0;
-};
 
 // A Chat Completions Request at temperature 1 with seed `seed`; thinking enabled or disabled.
 Req cc(int seed, bool thinking, int max_tokens, const json& extra) {
@@ -151,149 +138,6 @@ Req r(int max_tokens, const json& extra) {
 const json json_schema_cc = {
     {"response_format", {{"type", "json_schema"}, {"json_schema", {{"name", "s"}, {"schema", schema_s}}}}}};
 
-// ---- One output, as the client and the engine saw it ----
-
-struct Call {
-    std::string name;
-    std::string arguments;
-};
-
-struct Out {
-    bool r = false;  // Responses
-    int max_tokens = 0;
-    int status = 0;
-    json body;  // the response
-    std::string finish;
-    std::string content;
-    std::optional<std::string> reasoning;
-    std::vector<Call> calls;
-    std::int64_t completion_tokens = -1;
-    json generate;                   // the sent generate line
-    std::vector<int> ids;            // its token lines
-    json final;                      // its final line
-    std::set<std::string> warnings;  // the codes carrying the response id
-};
-
-void read_response(Out& o) {
-    if (o.status != 200) {
-        return;
-    }
-    if (!o.r) {
-        const json& c = o.body["choices"][0];
-        o.finish = c.value("finish_reason", "");
-        const json& m = c["message"];
-        o.content = m["content"].is_string() ? m["content"].get<std::string>() : "";
-        if (m.contains("reasoning_content") && m["reasoning_content"].is_string()) {
-            o.reasoning = m["reasoning_content"].get<std::string>();
-        }
-        for (const json& t : m.value("tool_calls", json::array())) {
-            o.calls.push_back({t["function"]["name"], t["function"]["arguments"]});
-        }
-        o.completion_tokens = o.body["usage"]["completion_tokens"];
-        return;
-    }
-    o.finish = o.body.value("status", "");
-    for (const json& item : o.body["output"]) {
-        if (item["type"] == "message") {
-            for (const json& p : item["content"]) {
-                if (p["type"] == "output_text") {
-                    o.content += p["text"].get<std::string>();
-                }
-            }
-        } else if (item["type"] == "function_call") {
-            o.calls.push_back({item["name"], item["arguments"]});
-        } else if (item["type"] == "reasoning") {
-            o.reasoning = std::string();
-            for (const json& p : item["content"]) {
-                *o.reasoning += p.value("text", "");
-            }
-        }
-    }
-    o.completion_tokens = o.body["usage"]["output_tokens"];
-}
-
-// The case's keys as engine.set entries, one fixed set for all its seeds; the defaults are the shared values (header).
-struct Keys {
-    double markup = 10;
-    double special = -30;
-    int eos_after = 1;
-    int salt = 0;
-    std::vector<std::string> sets() const {
-        return {
-            "fake.markup_logit=" + json(markup).dump(),
-            "fake.special_logit=" + json(special).dump(),
-            "fake.eos_after=" + std::to_string(eos_after),
-            "fake.salt=" + std::to_string(salt)};
-    }
-};
-
-// Sends the Requests one after another to one ttiom-server on build/ttiom --fake-backend, then pairs each with its
-// generate, token and final lines (the i-th generate is the i-th Request's: they are sequential) and its warnings.
-std::vector<Out> run(const Keys& keys, const std::vector<Req>& reqs) {
-    InProcess s(
-        {"engine.command=" + json::array({TTIOM_BIN, "--fake-backend"}).dump(), "log.traffic=all"}, keys.sets(), false);
-    wait_healthy(s.port());
-    std::vector<Out> outs;
-    for (const Req& q : reqs) {
-        Out o;
-        o.r = q.path == "/v1/responses";
-        o.max_tokens = q.max_tokens;
-        const auto resp = roundtrip(s.port(), request("POST", q.path, q.body.dump()), std::chrono::seconds(60));
-        o.status = resp.status;
-        o.body = json::parse(resp.body, nullptr, false);
-        read_response(o);
-        outs.push_back(std::move(o));
-    }
-    // The log once (InProcess::logs parses the whole buffer at each call).
-    std::vector<json> generates;
-    std::map<std::string, std::vector<int>> tokens;
-    std::map<std::string, json> finals;
-    std::multimap<std::string, std::string> warnings;  // response id → code
-    int fallbacks = 0;
-    std::istringstream in(s.log_text());
-    for (std::string line; std::getline(in, line);) {
-        const json j = json::parse(line);
-        if (j["type"] == "warning") {
-            if (j["code"] == "grammar_fallback") {
-                ++fallbacks;
-            }
-            if (j.contains("id") && j["id"].is_string()) {
-                warnings.emplace(j["id"], j["code"]);
-            }
-            continue;
-        }
-        if (j["type"] != "engine_traffic") {
-            continue;
-        }
-        const json q = json::parse(j["line"].get<std::string>(), nullptr, false);
-        if (!q.is_object()) {
-            continue;
-        }
-        const std::string t = q.value("type", "");
-        if (j["dir"] == "in" && t == "generate") {
-            generates.push_back(q);
-        } else if (j["dir"] == "out" && t == "token") {
-            tokens[q["id"]].push_back(q["token"]);
-        } else if (j["dir"] == "out" && t == "final") {
-            finals[q["id"]] = q;
-        }
-    }
-    CHECK(fallbacks == 0);
-    REQUIRE(generates.size() == outs.size());
-    for (std::size_t i = 0; i < outs.size(); ++i) {
-        Out& o = outs[i];
-        o.generate = generates[i];
-        const std::string id = o.generate["id"];
-        o.ids = tokens[id];
-        o.final = finals[id];
-        const std::string rid = o.body.is_object() ? o.body.value("id", "") : "";
-        for (auto [a, b] = warnings.equal_range(rid); a != b; ++a) {
-            o.warnings.insert(a->second);
-        }
-    }
-    return outs;
-}
-
 // ---- The per-output checks ----
 
 const tg::Vocabulary& vocabulary() {
@@ -320,28 +164,6 @@ std::optional<std::size_t> grammar_match(const std::string& grammar, const std::
     return ids.size();
 }
 
-// Every tool call: a known name, its arguments a JSON object of that tool's properties, each value valid.
-void check_calls(const Out& o) {
-    for (const Call& c : o.calls) {
-        CAPTURE(c.name);
-        CAPTURE(c.arguments);
-        const json* params = tool_params(c.name);
-        REQUIRE(params);
-        const json args = json::parse(c.arguments, nullptr, false);
-        REQUIRE(args.is_object());
-        for (const auto& [k, v] : args.items()) {
-            CAPTURE(k);
-            REQUIRE((*params)["properties"].contains(k));
-            json prop = (*params)["properties"][k];
-            if (params->contains("$defs") && prop.is_object()) {
-                prop["$defs"] = (*params)["$defs"];  // the property's $ref points into its tool's root
-            }
-            const auto why = schema_violation(prop, v);
-            CHECK_MESSAGE(!why, *why);  // NOLINT(bugprone-unchecked-optional-access): only read when set
-        }
-    }
-}
-
 const std::set<std::string> request_warnings = {
     "dsml_malformed", "tool_not_allowed", "extra_tool_call_dropped", "bad_json_parameter", "response_format_invalid"};
 
@@ -362,7 +184,7 @@ void check_output(const Out& o) {
     CHECK_MESSAGE(!bad, "token " << bad.value_or(0) << " of " << o.ids.size() << " refused");
     CHECK(o.completion_tokens == o.final.value("completion_tokens", -1));
     CHECK(o.completion_tokens <= o.max_tokens / 2);
-    check_calls(o);
+    check_calls(o, tools_abc);
 }
 
 std::int64_t largest(const std::vector<Out>& outs) {

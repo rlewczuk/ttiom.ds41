@@ -15,6 +15,7 @@
 #include "dense/model_args.hpp"
 #include "models/deepseek/dense/recipe.hpp"
 #include "models/deepseek/model.hpp"
+#include "ttiom/chat/format.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/model.hpp"
@@ -52,6 +53,14 @@ TEST_CASE("registry: an unknown name or id throws naming it and the known ones")
     CHECK(id.find("llama") != std::string::npos);
     CHECK(id.find("deepseek") != std::string::npos);
     CHECK(id.find("qwen4") != std::string::npos);
+}
+
+// docs/MODELS.md § 6.1 item 3. Here, not in test_server: the server never links libttiom.
+TEST_CASE("registry: every Model's served name has a chat format") {
+    for (const char* id : {"deepseek", "qwen4"}) {
+        CAPTURE(id);
+        CHECK(ttiom::chat::format_for(model_by_id(id).served_name()) != nullptr);
+    }
 }
 
 TEST_CASE("DeepSeek: names, limits and constants") {

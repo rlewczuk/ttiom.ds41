@@ -26,6 +26,7 @@ target_link_libraries(test_models
     PRIVATE
         ttiom_test_main
         libttiom
+        ttiom_chat
 )
 
 ttiom_add_test(NAME host_models COMMAND test_models --test-suite-exclude=pack,qwen4-codec LABEL host)

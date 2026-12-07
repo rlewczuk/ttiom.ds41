@@ -31,6 +31,14 @@ TEST_SUITE("chat_format") {
         CHECK(ttiom::chat::format_for("") == nullptr);
     }
 
+    TEST_CASE("format_for: Qwen's served name has its own format") {
+        const ttiom::chat::ChatFormat* f = ttiom::chat::format_for("qwen4-35b-a3b");
+        REQUIRE(f != nullptr);
+        CHECK(f == ttiom::chat::format_for("qwen4-35b-a3b"));
+        CHECK(f != ttiom::chat::format_for("deepseek-v4.1-flash"));
+        CHECK(f->defaults().chat.presence_penalty == 1.5);  // Qwen's model card; DeepSeek's is 0
+    }
+
     TEST_CASE("PartsBuilder splits template text on the specials it is given, the longest at a position") {
         const std::vector<std::string_view> specials{"<|a|>", "<|a|>x", "[S]"};
         PartsBuilder out(specials);
