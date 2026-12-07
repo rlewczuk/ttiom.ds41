@@ -15,7 +15,7 @@ import torch
 from ttiom.convert import build, journal, rtn, verify
 from ttiom.convert import gguf as ttgguf
 from ttiom.convert.gguf import cs_file
-from ttiom.convert.plan import PACK_D, PACK_FILE, Format
+from ttiom.convert.plan import ENGRAM_FILE, PACK_D, PACK_FILE, Format
 from ttiom.convert.sources import Checkpoint
 from ttiom.convert.step import BuildError
 from ttiom.convert.testing import write_hollow_header
@@ -74,7 +74,7 @@ def _formats(model: Path) -> list[int]:
 def test_the_build_is_qwens_version_3_and_passes_the_full_check(reference):
     manifest = json.loads((reference / "manifest.json").read_text())
     assert manifest["model"] == "Qwen4-35B-A3B"
-    assert [(f["name"], f["version"]) for f in manifest["files"]] == [(PACK_FILE, [3, 0])]
+    assert [(f["name"], f["version"]) for f in manifest["files"]] == [(PACK_FILE, [3, 0]), (ENGRAM_FILE, [2, 0])]
     assert _version(reference) == (3, 0)
     assert 2 in _formats(reference)
     verify.full_check(reference, shape=SHAPE)
@@ -136,12 +136,16 @@ def test_an_interrupted_build_resumes_to_the_same_bytes(reference, checkpoint, t
     first = 1 + max(i for i, line in enumerate(lines) if line.startswith("header "))  # the hash, the header line
     tensors = len(lines) - first
     (model / journal.NAME).write_text("".join(lines[: first + tensors // 2]))
-    journaled = {line.split()[3] for line in lines[: first + tensors // 2] if line.startswith("tensor ")}
-    with open(model / PACK_FILE, "r+b") as f:  # the unjournaled tensors' bytes as a kill leaves them: not written
-        for t in gguf.GGUFReader(reference / PACK_FILE).tensors:
-            if t.name not in journaled:
-                f.seek(int(t.data_offset))
-                f.write(bytes(int(t.n_bytes)))
+    journaled = {
+        (line.split()[1], line.split()[3]) for line in lines[: first + tensors // 2] if line.startswith("tensor ")
+    }
+    assert any(file == ENGRAM_FILE for file, _ in journaled)  # the row table is the first item
+    for file in (PACK_FILE, ENGRAM_FILE):
+        with open(model / file, "r+b") as f:  # the unjournaled tensors' bytes as a kill leaves them: not written
+            for t in gguf.GGUFReader(reference / file).tensors:
+                if (file, t.name) not in journaled:
+                    f.seek(int(t.data_offset))
+                    f.write(bytes(int(t.n_bytes)))
     summary = _build(checkpoint, model)
     assert summary.converted == tensors - tensors // 2
     assert _snapshot(model) | {"manifest.json": b""} == _snapshot(reference) | {"manifest.json": b""}

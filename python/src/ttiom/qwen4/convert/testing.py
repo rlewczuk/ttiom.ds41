@@ -36,7 +36,8 @@ class MiniShape:
     engram_layer: int = 1
     engram_shards: int = 2
     engram_rows: int = 64
-    engram_dim: int = 32
+    engram_dim: int = 128  # Qwen's RowFormat: 128 values a row
+    engram_prime: int = 7  # every head's; 16 heads of 7 rows < 2 · 64 rows: padding rows follow the buckets
 
     def __post_init__(self):
         for name in ("hidden", "intermediate"):
@@ -148,15 +149,27 @@ def tensors(s: MiniShape, vocab: int, seed: int = 0) -> dict[str, torch.Tensor]:
                 w(f"{e}norm_{n}.weight", wide)
             for i in range(s.engram_shards):
                 w(f"{e}ple_embedding.ngram_embedding.shard_{i}.weight", s.engram_rows, s.engram_dim)
+            out[f"{e}ple_embedding.ngram_embedding.shard_0.weight"][:3] = engram_edge_rows(s.engram_dim)
             out[e + "ple_embedding.layer_multipliers"] = torch.tensor([3, 5, 7], dtype=torch.int64)
-            out[e + "ple_embedding.ngram_heads_offsets"] = torch.arange(16, dtype=torch.int64) * 8
-            out[e + "ple_embedding.ngram_heads_vocab_sizes"] = torch.full((16,), 8, dtype=torch.int64)
+            out[e + "ple_embedding.ngram_heads_offsets"] = torch.arange(16, dtype=torch.int64) * s.engram_prime
+            out[e + "ple_embedding.ngram_heads_vocab_sizes"] = torch.full((16,), s.engram_prime, dtype=torch.int64)
     # stubs of the excluded parts
     w("mtp.fc_hidden.weight", h, h)
     w("mtp.layers.0.mlp.experts.down_proj", s.experts, h, s.intermediate)
     w("model.visual.blocks.0.attn.qkv.weight", 3 * h, h)
     out["model.visual.blocks.0.attn.qkv.bias"] = torch.zeros(3 * h).bfloat16()
     return out
+
+
+def engram_edge_rows(values: int) -> torch.Tensor:
+    """The first rows of the mini Engram table, bf16 [3, values]: a zero row; a row of tiny values, whose Q8_0 scale
+    is an fp16 subnormal; and a row of exact ties, every block ±127 · d and ±(k + 0.5) · d with d = 2^-8."""
+    g = torch.Generator().manual_seed(1)
+    tiny = torch.randn(values, generator=g) * 1e-4
+    k = torch.arange(30, dtype=torch.float32) % 127 + 0.5
+    block = torch.cat([torch.tensor([127.0, -127.0]), k * torch.where(torch.arange(30) % 2 == 0, 1.0, -1.0)])
+    ties = block.repeat(values // 32) / 256
+    return torch.stack([torch.zeros(values), tiny, ties]).bfloat16()
 
 
 def write_mini_checkpoint(dir: Path | str, shape: MiniShape = DEFAULT_SHAPE, seed: int = 0) -> tuple[dict, int]:

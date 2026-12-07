@@ -505,10 +505,14 @@ def _open_pack(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
 
 ENGRAM_ARCH = "ttiom-engram"
 _ROW_BYTES, _ROWS_PER_BLOCK, _BLOCK_BYTES = 264, 15, 4096
-_TABLES, _COLUMNS, _MULTIPLIERS, _ENGRAM_TENSORS = 2, 24, 4, 6
+_TABLES, _COLUMNS, _MULTIPLIERS, _ENGRAM_TENSORS = 2, 24, 4, 6  # version 1
+# § Version 2: the hash tensors after the row tables, one row per table
+_V2_HASH = ("engram_multipliers.weight", "engram_primes.weight", "engram_offsets.weight")
 
 
 def _open_engram(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
+    """Version 1 (DeepSeek's two tables of 264-B rows) or version 2 (§ Version 2: its keys give the layout)."""
+
     def key(name: str) -> str:
         return f"{ENGRAM_ARCH}.{name}"
 
@@ -534,44 +538,97 @@ def _open_engram(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
         g.fail(f"{key('version_major')} is {major}, not {_majors_text(majors)}")
     equal("general.alignment", g.alignment, 4096)
     equal(f"the data section (at the end of {key('header_pad')})", g.data_offset, ENGRAM_D)
+    if major >= 2:
+        return _open_engram_v2(g, key, equal, key_equal, tensor)
     key_equal("row_bytes", _ROW_BYTES)
     key_equal("rows_per_block", _ROWS_PER_BLOCK)
     key_equal("block_bytes", _BLOCK_BYTES)
 
-    layer_ids = g.array(key("layer_ids"), _VT.INT32).tolist()
-    num_embeddings = g.array(key("num_embeddings"), _VT.INT32).tolist()
-    equal(f"{key('layer_ids')} length", len(layer_ids), _TABLES)
-    equal(f"{key('num_embeddings')} length", len(num_embeddings), _TABLES)
-    for i, rows in enumerate(num_embeddings):
-        if rows < 1:
-            g.fail(f"{key('num_embeddings')}[{i}] is {rows}, not >= 1")
-
-    equal("the tensor count", len(g.tensors), _ENGRAM_TENSORS)
-    for i in range(_TABLES):
-        blocks = (num_embeddings[i] + _ROWS_PER_BLOCK - 1) // _ROWS_PER_BLOCK
-        tensor(i, f"layers.{layer_ids[i]}.engram.rows", _QT.I8, [_BLOCK_BYTES, blocks])
+    _engram_tables(g, key, equal, tensor, _TABLES, _ENGRAM_TENSORS - _TABLES, _ROWS_PER_BLOCK)
     token_map_ne = g.tensors[2].shape.tolist()
     vocab = token_map_ne[0] if token_map_ne else 0
     tensor(2, "engram_token_map.weight", _QT.I32, [vocab])
     tensor(3, "engram_primes.weight", _QT.I64, [_COLUMNS, _TABLES])
     tensor(4, "engram_offsets.weight", _QT.I64, [_COLUMNS, _TABLES])
     tensor(5, "engram_multipliers.weight", _QT.I64, [_MULTIPLIERS, _TABLES])
+    if (pad := g.get(key("pad_token_id"), _VT.UINT32)) >= vocab:
+        g.fail(f"{key('pad_token_id')} is {pad}, not below the token map's {vocab}")
+    return _engram_tensors(g, key, equal)
 
-    equal(f"{key('tensor.source')} length", len(g.array(key("tensor.source"), _VT.STRING)), _ENGRAM_TENSORS)
+
+def _engram_tables(g: _Gguf, key, equal, tensor, tables: int | None, others: int, rows_per_block: int) -> list[int]:
+    """Both versions' row tables: layer_ids and num_embeddings as long as each other (and `tables`, unless None), at
+    least one, every table at least one row; the tensor count (the tables, then `others`) and each row table's tensor.
+    Returns num_embeddings."""
+    layer_ids = g.array(key("layer_ids"), _VT.INT32).tolist()
+    num_embeddings = g.array(key("num_embeddings"), _VT.INT32).tolist()
+    if tables is not None:
+        equal(f"{key('layer_ids')} length", len(layer_ids), tables)
+    elif not layer_ids:
+        g.fail(f"{key('layer_ids')} is empty")
+    equal(f"{key('num_embeddings')} length", len(num_embeddings), len(layer_ids))
+    for i, rows in enumerate(num_embeddings):
+        if rows < 1:
+            g.fail(f"{key('num_embeddings')}[{i}] is {rows}, not >= 1")
+    equal("the tensor count", len(g.tensors), len(layer_ids) + others)
+    for i, (layer, rows) in enumerate(zip(layer_ids, num_embeddings, strict=True)):
+        tensor(i, f"layers.{layer}.engram.rows", _QT.I8, [_BLOCK_BYTES, (rows + rows_per_block - 1) // rows_per_block])
+    return num_embeddings
+
+
+def _engram_tensors(g: _Gguf, key, equal) -> list[_Tensor]:
+    """Both versions' per-tensor arrays, one entry per tensor (two checksum words), every source file index in
+    source.files; the tensors with their checksums."""
+    count = len(g.tensors)
+    equal(f"{key('tensor.source')} length", len(g.array(key("tensor.source"), _VT.STRING)), count)
     source_files = len(g.array(key("source.files"), _VT.STRING))
     source_file = g.array(key("tensor.source_file"), _VT.UINT16).tolist()
-    equal(f"{key('tensor.source_file')} length", len(source_file), _ENGRAM_TENSORS)
+    equal(f"{key('tensor.source_file')} length", len(source_file), count)
     for i, f in enumerate(source_file):
         if f >= source_files:
             g.fail(f"{key('tensor.source_file')}[{i}] is {f}, but {key('source.files')} has {source_files}")
     checksums = g.array(key("tensor.checksum"), _VT.UINT64).tolist()
-    equal(f"{key('tensor.checksum')} length", len(checksums), 2 * _ENGRAM_TENSORS)
-    if (pad := g.get(key("pad_token_id"), _VT.UINT32)) >= vocab:
-        g.fail(f"{key('pad_token_id')} is {pad}, not below the token map's {vocab}")
+    equal(f"{key('tensor.checksum')} length", len(checksums), 2 * count)
     return [
         _Tensor(t.name, int(t.data_offset), int(t.n_bytes), _digest(checksums[2 * i], checksums[2 * i + 1]))
         for i, t in enumerate(g.tensors)
     ]
+
+
+def _open_engram_v2(g: _Gguf, key, equal, key_equal, tensor) -> list[_Tensor]:
+    """The version-2 checks: the layout keys agree, the row tables' sizes, the hash tensors' tables, and every bucket
+    inside its table (0 <= offset, prime >= 1, offset + prime <= rows), so every row id a policy computes is in it."""
+    g.get(key("row_format"), _VT.STRING)
+    g.get(key("hash_family"), _VT.STRING)
+    row_values = g.get(key("row_values"), _VT.UINT32)
+    row_bytes = g.get(key("row_bytes"), _VT.UINT32)
+    if row_values < 1 or row_bytes < 1:
+        g.fail(f"{key('row_values')} {row_values} and {key('row_bytes')} {row_bytes}: not both >= 1")
+    key_equal("block_bytes", _BLOCK_BYTES)
+    rows_per_block = _BLOCK_BYTES // row_bytes
+    key_equal("rows_per_block", rows_per_block)
+    if rows_per_block < 1:
+        g.fail(f"{key('row_bytes')} is {row_bytes}, more than a block")
+
+    num_embeddings = _engram_tables(g, key, equal, tensor, None, len(_V2_HASH), rows_per_block)
+    n = len(num_embeddings)
+    values = {}
+    for j, name in enumerate(_V2_HASH):
+        ne = g.tensors[n + j].shape.tolist()
+        tensor(n + j, name, _QT.I64, [ne[0] if ne else 0, n])
+        values[name] = np.asarray(g.tensors[n + j].data, dtype="<i8").reshape(n, -1)
+    primes, offsets = values["engram_primes.weight"], values["engram_offsets.weight"]
+    equal("engram_offsets.weight columns", offsets.shape[1], primes.shape[1])
+    for i in range(n):
+        for c in range(primes.shape[1]):
+            o, p = int(offsets[i, c]), int(primes[i, c])
+            if o < 0 or p < 1 or o + p > num_embeddings[i]:
+                g.fail(
+                    f"engram_offsets.weight[{i}][{c}] {o} and engram_primes.weight[{i}][{c}] {p}: not 0 <= offset, "
+                    f"1 <= prime, offset + prime <= {key('num_embeddings')}[{i}] {num_embeddings[i]}",
+                    "engram_offsets.weight",
+                )
+    return _engram_tensors(g, key, equal)
 
 
 # The Coded Pack (docs/formats.md § Quick check step 3, Coded Pack bullets).

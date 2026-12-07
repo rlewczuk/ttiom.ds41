@@ -212,6 +212,14 @@ void RowReader::State::stop_all() noexcept {
 
 RowReader::RowReader(const EngramFile& file, const RowFormat& format, const Config& config) :
     state_(std::make_unique<State>(file, format)) {
+    if (file.row_format() != format.name() || file.row_values() != static_cast<std::uint32_t>(format.values()) ||
+        file.row_bytes() != format.bytes()) {
+        throw std::invalid_argument(
+            "RowReader: " + file.path().string() + " has rows " + std::string(file.row_format()) + " of " +
+            std::to_string(file.row_values()) + " values in " + std::to_string(file.row_bytes()) +
+            " B; the Model's RowFormat reads " + std::string(format.name()) + " of " + std::to_string(format.values()) +
+            " values in " + std::to_string(format.bytes()) + " B");
+    }
     if (config.decode_readers < 1 || config.batch_readers < 1) {
         throw std::invalid_argument("RowReader: decode_readers and batch_readers must be at least 1");
     }

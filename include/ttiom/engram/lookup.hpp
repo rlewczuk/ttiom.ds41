@@ -113,8 +113,8 @@ public:
     using Sink = std::variant<std::span<std::byte>, std::span<bfloat16>>;
     static constexpr int kSlots = 2;  // jobs in flight at once
 
-    // Throws std::invalid_argument for a bad CPU or a pool size < 1, std::system_error when a thread cannot start or
-    // be pinned.
+    // Throws std::invalid_argument for a file whose row_format, row_values or row_bytes differ from the RowFormat's
+    // (naming both), a bad CPU or a pool size < 1, std::system_error when a thread cannot start or be pinned.
     RowReader(const EngramFile&, const RowFormat&, const Config&);
     ~RowReader();
     RowReader(const RowReader&) = delete;
@@ -156,7 +156,8 @@ struct LookupAccess;  // src/engram/testing_lookup.hpp
 // wait(layer) returns that layer's dequantized rows. Borrows the file and the policy, which must outlive it.
 class Lookup {
 public:
-    // std::invalid_argument when the policy's layers() is not the file's layer count or exceeds RowReader::kSlots.
+    // std::invalid_argument when the policy's layers() is not the file's layer count or exceeds RowReader::kSlots, or
+    // when the file's rows are not of the policy's row_format() (RowReader's check).
     Lookup(const EngramFile&, const HashPolicy&, const Config&);
     ~Lookup();
     Lookup(const Lookup&) = delete;

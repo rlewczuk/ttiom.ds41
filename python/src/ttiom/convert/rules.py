@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     import numpy as np
 
-    from ttiom.convert.plan import Copy, Entry, Format, Orientation, Plan
+    from ttiom.convert.plan import Copy, Entry, Format, Orientation, Plan, RowLayout
     from ttiom.convert.sources import Checkpoint
     from ttiom.convert.step import Summary
     from ttiom.convert.verify import ModelShape
@@ -60,11 +60,14 @@ PACK, SCALE, PART, CODED, ENGRAM, EXCLUDED = "pack", "scale", "part", "coded", "
 @dataclasses.dataclass(frozen=True)
 class EngramPlan:
     """The Model's Engram File: its entries' fields but index and offset (docs/formats.md § Engram File), in file
-    order, the source.files they index, and its model keys (after the version and converter keys)."""
+    order, the source.files they index, its model keys (after the version and converter keys) and its row layout
+    (None: version 1, whose rows are the sources' columns joined; else version 2, each row encoded from the row
+    tables' sources concatenated along dim 0)."""
 
     specs: list[dict]
     files: list[str]
     model_kvs: list[tuple]
+    layout: "RowLayout | None" = None
 
 
 class Sources(Protocol):

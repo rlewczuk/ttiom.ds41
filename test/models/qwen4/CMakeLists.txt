@@ -18,3 +18,42 @@ target_compile_definitions(test_qwen4_testkit
 
 ttiom_add_test(NAME host_qwen4_testkit COMMAND test_qwen4_testkit LABEL host)
 ttiom_add_test(NAME host_qwen4_testkit_golden COMMAND test_qwen4_testkit_golden LABEL host NEEDS TTIOM_DATA_DIR)
+
+# QWEN-ENGRAM-FILE: Qwen's RowFormat, RowReader and Lookup on the converter-built mini engram.gguf (version 2) of
+# loader_fixtures, against the generator's rtn rows (< 1 s, writes nothing).
+if(UV_EXECUTABLE)
+  add_executable(test_qwen4_engram
+          test_engram.cpp
+  )
+  target_include_directories(test_qwen4_engram
+      PRIVATE
+          ${PROJECT_SOURCE_DIR}/src
+  )
+  target_link_libraries(test_qwen4_engram
+      PRIVATE
+          ttiom_test_main
+          libttiom
+  )
+  target_compile_definitions(test_qwen4_engram
+      PRIVATE
+          TTIOM_LOADER_FIXTURES="${PROJECT_BINARY_DIR}/test/loader/fixtures"
+  )
+  ttiom_add_test(NAME host_qwen4_engram COMMAND test_qwen4_engram --test-suite=host LABEL host)
+  set_tests_properties(host_qwen4_engram PROPERTIES FIXTURES_REQUIRED loader_fixtures)
+
+  # The real engram.gguf in $TTIOM_QWEN4_MODEL_DIR (built by python/tests/qwen4/convert/test_model.py's command):
+  # 4,096 rows (the first, the last, each shard's last, random) read by RowReader with Qwen's RowFormat equal
+  # engram_sample.py's rtn decode of the checkpoint rows. The sample reads 4,096 rows of the checkpoint and writes
+  # 1 MiB; the model case exits 77 without engram.gguf. Both a few seconds.
+  #   ctest --test-dir build -R 'model_qwen4_engram'
+  set(engram_sample ${CMAKE_CURRENT_BINARY_DIR}/engram-sample)
+  ttiom_add_test(NAME model_qwen4_engram_sample
+                 COMMAND ${UV_EXECUTABLE} run --project python --frozen python -B
+                         test/models/qwen4/engram_sample.py ${engram_sample}
+                 LABEL model WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} NEEDS TTIOM_QWEN4_CHECKPOINT_DIR)
+  set_tests_properties(model_qwen4_engram_sample PROPERTIES FIXTURES_SETUP qwen4_engram_sample)
+  ttiom_add_test(NAME model_qwen4_engram COMMAND test_qwen4_engram --test-suite=model
+                 LABEL model NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_QWEN4_CHECKPOINT_DIR)
+  set_tests_properties(model_qwen4_engram PROPERTIES FIXTURES_REQUIRED qwen4_engram_sample)
+  target_compile_definitions(test_qwen4_engram PRIVATE TTIOM_QWEN4_ENGRAM_SAMPLE="${engram_sample}")
+endif()

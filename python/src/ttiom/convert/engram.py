@@ -9,11 +9,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import gguf
 import numpy as np
+import torch
 
 from ttiom.convert import gguf as ttgguf
+from ttiom.convert import rtn
 from ttiom.convert.gguf import PIECE, Hasher, combine_pieces, cs, lohi
-from ttiom.convert.plan import BLOCK_BYTES, ENGRAM_ARCH, ENGRAM_D, ROW_BYTES, ROWS_PER_BLOCK, Entry, Plan
+from ttiom.convert.plan import BLOCK_BYTES, ENGRAM_ARCH, ENGRAM_D, ROW_BYTES, ROWS_PER_BLOCK, Entry, Plan, RowLayout
 from ttiom.convert.sources import Checkpoint
 
 if TYPE_CHECKING:
@@ -80,6 +83,54 @@ def _chunk(out: int, sources: dict[str, int], entry: Entry, checkpoint: Checkpoi
     hasher.update(buf)
 
 
+def _chunk_v2(
+    out: int, sources: dict[str, int], entry: Entry, checkpoint: Checkpoint, blocks: range, hasher, layout: RowLayout
+) -> None:
+    """_chunk for version 2: table row r is a row of the sources concatenated along dim 0, encoded in the layout's
+    row format and placed rows_per_block to a block."""
+    rpb, rb = layout.rows_per_block, layout.row_bytes
+    r0, r1 = blocks.start * rpb, min(blocks.stop * rpb, entry.rows)
+    rows = np.empty((r1 - r0, rb), np.uint8)
+    encode = getattr(rtn, layout.row_format)  # plan.ROW_FORMATS' names are rtn's: bf16 [n, values] -> uint8 [n, bytes]
+    first = 0  # the table row of the source's row 0
+    for name in entry.sources:
+        info = checkpoint.tensors[name]
+        a, b = max(r0, first), min(r1, first + info.shape[0])
+        if a < b:
+            part = checkpoint.read(name, rows=range(a - first, b - first))
+            values = torch.from_numpy(part).view(torch.bfloat16)
+            rows[a - r0 : b - r0] = encode(values).numpy()
+            width = part.shape[1]
+            os.posix_fadvise(
+                sources[info.file], info.offset + (a - first) * width, (b - a) * width, os.POSIX_FADV_DONTNEED
+            )
+        first += info.shape[0]
+    buf = np.zeros((len(blocks), BLOCK_BYTES), np.uint8)
+    slots = buf[:, : rpb * rb].reshape(len(blocks), rpb, rb)  # a view, as _chunk's
+    full, rem = divmod(r1 - r0, rpb)
+    slots[:full] = rows[: full * rpb].reshape(full, rpb, rb)
+    if rem:
+        slots[full, :rem] = rows[full * rpb :]
+    _pwrite(out, buf, entry.offset + blocks.start * BLOCK_BYTES)
+    hasher.update(buf)
+
+
+def row_layout(path: Path | str) -> RowLayout | None:
+    """The row layout of the Engram File header at path: None for version 1, else its version-2 keys'."""
+    fields = gguf.GGUFReader(path).fields
+
+    def value(key: str):
+        return fields[f"{ENGRAM_ARCH}.{key}"].contents()
+
+    if value("version_major") == 1:
+        return None
+    layout = RowLayout(value("row_format"), value("row_values"))
+    found = (value("row_bytes"), value("rows_per_block"))
+    if found != (layout.row_bytes, layout.rows_per_block):
+        raise EngramMismatch(f"{path} row_bytes, rows_per_block", (layout.row_bytes, layout.rows_per_block), found)
+    return layout
+
+
 def write_rows(
     path: Path | str,
     entry: Entry,
@@ -99,6 +150,7 @@ def write_rows(
     if chunk_blocks <= 0:
         raise ValueError(f"{entry.name}: chunk_blocks {chunk_blocks} is not positive")
     n_blocks, per_piece = entry.bytes // BLOCK_BYTES, piece // BLOCK_BYTES
+    layout = row_layout(path)
     files = {checkpoint.tensors[name].file for name in entry.sources}
     out = os.open(path, os.O_WRONLY)
     sources: dict[str, int] = {}
@@ -110,7 +162,11 @@ def write_rows(
             hasher = Hasher()
             end = min((p + 1) * per_piece, n_blocks)
             for b in range(p * per_piece, end, chunk_blocks):
-                _chunk(out, sources, entry, checkpoint, range(b, min(b + chunk_blocks, end)), hasher)
+                chunk = range(b, min(b + chunk_blocks, end))
+                if layout is None:
+                    _chunk(out, sources, entry, checkpoint, chunk, hasher)
+                else:
+                    _chunk_v2(out, sources, entry, checkpoint, chunk, hasher, layout)
             digests.append(hasher.digest())
         os.fdatasync(out)
     finally:

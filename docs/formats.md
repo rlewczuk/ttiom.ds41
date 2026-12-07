@@ -118,7 +118,7 @@ One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` 
 - **Hyperparameters** come from the Device Pack: checkpoint files stored verbatim as string keys, which ones per Model (`ModelRules.config_keys`). DeepSeek: `config.json` and `inference/config.json` as `ttiom-pack.config.hf` and `ttiom-pack.config.inference`; the engine parses the second with nlohmann json, its field names those of `inference/model.py`'s `ModelArgs`. A Model reads only its own keys.
 - **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9). Qwen4's tokenizer (pre-tokenizer `qwen4`, written by `ttiom.convert.qwen4_tokenizer` from the checkpoint's `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`; carried in the Device Pack's header, § Device Pack § Qwen4-35B-A3B) has the keys `tokenizer.ggml.model` = `gpt2`, `pre` = `qwen4`, `tokens` (248,320: base ids 0–248,043 as GPT-2's byte-to-unicode form of their tiktoken bytes, the 276 specials as their raw text, unnamed slots `<|reserved_token_<id>|>`), `token_type` (1 base, 3 for `special: true` and reserved slots, 4 for `special: false`: the FIM, repo and file tokens), `bos_token_id` 248,044 (`<|endoftext|>`; nothing prepends it) and `eos_token_id` 248,046 (`<|im_end|>`), and no `merges`: a pair's rank is the id of its concatenation (tiktoken's rule).
 - **The CPU-side embedding** is the Pack tensor `embed.weight`: bf16, row-major, `[129280, 5120]`, the last tensor of the Pack.
-- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json` and `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), optionally a `usage-profile.shipped`; the Coded Pack and the Engram File come with `007-QWEN4-35B/QWEN-EXPERT-PACKS` and `QWEN-ENGRAM-FILE`. Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
+- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json`, `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), `engram.gguf` (§ Engram File § Version 2), optionally a `usage-profile.shipped`; the Coded Pack comes with `007-QWEN4-35B/QWEN-EXPERT-PACKS`. Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
 
 **Decision:** keep the embedding inside the Device Pack. *Why:* LOADER already returns it as a `PackTensor` (`ModelDir::embedding()`), it gets the Pack's per-tensor checksum and journal entry for free, and the engine opens the Pack at startup anyway. *Rejected:* a separate `embed.gguf`, one more GGUF to write, list and check, for nothing gained.
 
@@ -903,6 +903,40 @@ The last block of layer 1's table holds 3 rows, that of layer 14's 2.
 
 Engram File = 65,536 + Σ_i ⌈rows_i / 15⌉ · 4096 + pad4096(129,280 · 4) + 3 · 4096 = 65,536 + 209,721,446,400 + 520,192 + 12,288 = **209,722,044,416 B**.
 
+### Version 2
+
+Qwen4-35B-A3B's `engram.gguf` (`ttiom.qwen4.convert.rules`, `007-QWEN4-35B/QWEN-ENGRAM-FILE`): the container above (GGUF v3, D = 65,536, alignment 4096, checksums, the header patched last), with one table of rows in a quantized row format and the hash constants as tensors. Its keys give the row layout, so the shared writer (`ttiom.convert.engram`), `verify`, LOADER's `EngramFile` and `RowReader` act on the file's version and keys, never on the Model. Version 1 is unchanged.
+
+| Key | Type | Value |
+|---|---|---|
+| `general.name` | STRING | `Qwen4-35B-A3B` |
+| `ttiom-engram.version_major`, `_minor` | UINT32 | 2, 0 |
+| `ttiom-engram.converter` | STRING | as in version 1 |
+| `ttiom-engram.layer_ids` | ARRAY[INT32] | [1]: table i serves layer `layer_ids[i]` (config `ple_layer_ids` [2], 1-based); its length is the table count |
+| `ttiom-engram.num_embeddings` | ARRAY[INT32] | [160003584] |
+| `ttiom-engram.hash_family` | STRING | `qwen4`: the policy the constants are for (its parameters are Qwen's `config.hf`) |
+| `ttiom-engram.row_values` | UINT32 | 128 (`ple_embed_dim` 2,048 / 16 heads) |
+| `ttiom-engram.row_format` | STRING | `q8_0` (QUANT-FORMATS `findings.md` § Engram rows; FAKE-QUANT's name in `ttiom.convert.rtn`) |
+| `ttiom-engram.row_bytes`, `.rows_per_block`, `.block_bytes` | UINT32 | 136, ⌊4096 / 136⌋ = 30, 4096 |
+| `ttiom-engram.source.files`, `.tensor.source`, `.tensor.source_file`, `.tensor.checksum`, `.header_pad` | | as in version 1; the row table's source joins its 128 shard names, its `source_file` is shard 0's file, and `source.files` lists the 12 files the shards and buffers are in |
+
+| # | Name | Type | GGUF `ne` | Source |
+|---|---|---|---|---|
+| 0 | `layers.1.engram.rows` | I8 | [4096, 5,333,453] | `model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight` … `shard_127` |
+| 1 | `engram_multipliers.weight` | I64 | [3, 1] | `…ple_embedding.layer_multipliers` |
+| 2 | `engram_primes.weight` | I64 | [16, 1] | `…ple_embedding.ngram_heads_vocab_sizes` |
+| 3 | `engram_offsets.weight` | I64 | [16, 1] | `…ple_embedding.ngram_heads_offsets` |
+
+- **Rows:** table row r is row r mod 1,250,028 of shard ⌊r / 1,250,028⌋, the shards in numeric order (HF's `Concatenate(dim=0)` of the 128 split parts), every row written, the padding rows past Σ primes included. Each is `ttiom.convert.rtn.q8_0` of its 128 bf16 values: 4 GGUF Q8_0 blocks, each an fp16 scale d = amax / 127 and 32 int8 round-half-away(x / d). A row decodes as int8 · d in fp32, then RNE to bf16 (`engram::dequantize_q8_0`, Qwen's `RowFormat`).
+- **Blocks:** version 1's rule with the keys' numbers: row r at D + T + ⌊r / 30⌋ · 4096 + (r mod 30) · 136; bytes 4,080 – 4,095 of every block and the slots after the last row are zero; one aligned 4 KiB read serves any row.
+- **Hash tensors:** one row per table in numpy order ((1, 3), (1, 16), (1, 16)), the checkpoint's buffers byte for byte. `offsets[h]` = Σ `primes[< h]`, so head h's rows are `offsets[h]` … `offsets[h]` + `primes[h]` − 1.
+- **Writer checks** (before the header; each names the tensor and both values): every shard BF16 of one shape [rows, 128], numbered 0 … n − 1 without a gap (`PlanError`); the buffers 1-D I64, as many offsets as primes; `offsets[h]` = Σ `primes[< h]`; `offsets[15]` + `primes[15]` ≤ rows; multipliers odd and positive (`EngramMismatch`).
+- **Reader checks** (LOADER's and `verify`'s quick check, version 2): the keys above present, `block_bytes` 4096, `rows_per_block` = ⌊4096 / `row_bytes`⌋, each table ⌈rows / `rows_per_block`⌉ · 4096 bytes, the hash tensors' second dimension the table count, and per table and column 0 ≤ offset, prime ≥ 1, offset + prime ≤ rows, so every row id a policy computes is in its table. LOADER does not interpret `row_format` or `hash_family`: `RowReader` refuses a file whose `row_format`, `row_values` or `row_bytes` differ from the Model's `RowFormat`, and Qwen's `HashPolicy` checks `hash_family`.
+
+**Example:** the last row, 160,003,583: block ⌊160,003,583 / 30⌋ = 5,333,452, slot 160,003,583 − 30 · 5,333,452 = 23; table offset 5,333,452 · 4096 + 23 · 136 = 21,845,819,392 + 3,128 = 21,845,822,520; file offset 65,536 + 21,845,822,520 = **21,845,888,056**, the row [21,845,888,056, 21,845,888,192) in the table's last block, which holds rows 160,003,560 – 160,003,583 in slots 0 – 23.
+
+**Sizes:** the table is ⌈160,003,584 / 30⌉ = 5,333,453 blocks, 21,845,823,488 B; the file 65,536 + 21,845,823,488 + 3 · 4096 = **21,845,901,312 B**. The real build (`python/tests/qwen4/convert/test_model.py`'s command) reads the 40.96 GB of shards and encodes the table as one build item.
+
 ## Usage Profile
 
 The shipped profile (`usage-profile.shipped`) and the engine's `usage-profile.learned` share one format: a 128-byte header, then one count per (layer, expert).
@@ -1099,6 +1133,7 @@ At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has
      - `block_count` equals `expert.layers`, `swiglu_clamp_exp` has `expert.layers` entries, `expert.layers` and `.count` equal the Pack's;
      - the same-model check of § Host Pack, Keys passes.
    - Engram File: the 6 tensors of § Tensors with their names, types and shapes; `row_bytes`, `rows_per_block` and `block_bytes` are 264, 15 and 4096; each table has ⌈rows / 15⌉ · 4096 bytes.
+   - Engram File version 2 (§ Version 2): its keys present; `block_bytes` 4096 and `rows_per_block` ⌊4096 / `row_bytes`⌋; the row tables then the 3 hash tensors with their names and types, each table ⌈rows / `rows_per_block`⌉ · 4096 bytes, each hash tensor one row per table; every bucket inside its table (0 ≤ offset, prime ≥ 1, offset + prime ≤ rows), read from the hash tensors (a few hundred bytes of payload).
 4. Each ISTA shard's GGUF header parses as GGUF v3.
    - Every shard: `split.count` (UINT16) = 4, `split.no` (UINT16) matching its name (0 for `-00001-of-00004` … 3 for `-00004-of-00004`), `split.tensors.count` (INT32) = 1,008.
    - Shard 1 only: `general.architecture` = `deepseek41`. Shards 2–4 have no `general.architecture` and no `deepseek41.*` key.

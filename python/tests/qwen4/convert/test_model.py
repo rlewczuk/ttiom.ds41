@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Qwen's real Model Directory in $TTIOM_QWEN4_MODEL_DIR against its checkpoint (QWEN-PACKS acceptance: the real
-build). Build it (49 s at 8 jobs on 2026-12-06, peak RSS 3.1 GB, writes 4.7 GB; under the ram lock, never beside a
-full-model job), then run the tests:
+"""Qwen's real Model Directory in $TTIOM_QWEN4_MODEL_DIR against its checkpoint (QWEN-PACKS and QWEN-ENGRAM-FILE
+acceptance: the real build). Build it (306 s at 8 jobs on 2026-12-07 with the Engram File, max RSS 3.4 GB in all,
+writes 26.5 GB; under the ram lock, never beside a full-model job; --restart when the plan changed, which rewrites the
+Pack too), then run the tests:
 
   set -a; . .cswd/machine.env; set +a
-  flock -w 600 $TTIOM_LOCK_DIR/ram.lock timeout 1800 uv run --project python ttiom-convert build --jobs 8 \\
+  systemd-run --user --scope --quiet --slice=ttiom-jobs.slice -p MemoryMax=64G -- \\
+      flock -w 600 $TTIOM_LOCK_DIR/ram.lock timeout 3600 uv run --project python ttiom-convert build --jobs 8 \\
       --checkpoint-dir $TTIOM_QWEN4_CHECKPOINT_DIR --model-dir $TTIOM_QWEN4_MODEL_DIR
-  uv run --project python pytest -m model -s python/tests/qwen4/convert/test_model.py
+  systemd-run --user --scope --quiet --slice=ttiom-jobs.slice -p MemoryMax=16G -- \\
+      uv run --project python pytest -m model -s python/tests/qwen4/convert/test_model.py
 
-Each test skips while the directory has no manifest.json; the full check reads the whole Pack (≈ 4.7 GB)."""
+Each test skips while the directory has no manifest.json; the full check reads the Pack and the Engram File
+(≈ 26.5 GB)."""
 
 import json
 from pathlib import Path
@@ -18,11 +22,12 @@ import pytest
 
 from ttiom import paths
 from ttiom.convert import qwen4_tokenizer, verify
-from ttiom.convert.plan import PACK_FILE
+from ttiom.convert.plan import ENGRAM_FILE, PACK_FILE
 
 pytestmark = [pytest.mark.model, pytest.mark.needs("TTIOM_QWEN4_CHECKPOINT_DIR", "TTIOM_QWEN4_MODEL_DIR")]
 
 PACK_BYTES = 4_694_114_304  # docs/formats.md § Device Pack § Qwen4-35B-A3B, QUANT-FORMATS' mix
+ENGRAM_BYTES = 21_845_901_312  # QWEN-ENGRAM-FILE spec § Version 2, q8_0: D + ⌈160,003,584 / 30⌉ · 4096 + 3 · 4096
 
 
 @pytest.fixture(scope="module")
@@ -37,11 +42,12 @@ def test_the_full_check_passes(model_dir):
     verify.full_check(model_dir)
 
 
-def test_the_pack_is_version_3_of_the_size_formats_md_states(model_dir):
+def test_the_pack_is_version_3_and_the_engram_file_version_2_of_the_sizes_formats_md_states(model_dir):
     manifest = json.loads((model_dir / "manifest.json").read_text())
     assert manifest["model"] == "Qwen4-35B-A3B"
-    assert [(f["name"], f["version"]) for f in manifest["files"]] == [(PACK_FILE, [3, 0])]
+    assert [(f["name"], f["version"]) for f in manifest["files"]] == [(PACK_FILE, [3, 0]), (ENGRAM_FILE, [2, 0])]
     assert (model_dir / PACK_FILE).stat().st_size == PACK_BYTES
+    assert (model_dir / ENGRAM_FILE).stat().st_size == ENGRAM_BYTES
 
 
 def test_the_tokenizer_keys_are_the_checkpoints(model_dir):

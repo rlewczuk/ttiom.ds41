@@ -3,6 +3,8 @@
 here from docs/formats.md (§ Device Pack, § Engram File), never taken from plan.py."""
 
 import copy
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -463,6 +465,17 @@ def test_mini_engram_header(mini_plan, tmp_path):
     assert f[p + "tensor.source_file"] == [0, 1, 2, 2, 2, 2]
     assert f[p + "tensor.checksum"] == [0] * 12
     assert _header_without_filler(reader, "ttiom-engram", D_ENGRAM) == mini_plan.engram_header
+
+
+# QWEN-ENGRAM-FILE's pin of DeepSeek's version-1 Engram plan, taken on the code before version 2: a change of a v1
+# entry or key moves it. Restore the plan; never re-pin.
+V1_ENGRAM_PLAN = "f907bb7442e10eb5f57e6c94f7a14d72"
+
+
+def test_the_version_1_engram_plan_is_byte_identical(mini_plan):
+    kvs = [(k, *rest) if k != "ttiom-engram.converter" else (k, rest[0], "") for k, *rest in mini_plan.engram_kvs]
+    text = json.dumps(plan_mod._jsonable({"engram": mini_plan.engram, "kvs": kvs}), sort_keys=True)
+    assert hashlib.sha256(text.encode()).hexdigest()[:32] == V1_ENGRAM_PLAN
 
 
 def test_mini_copies_sizes_and_shape(mini_plan, mini_ista, checkpoint, ista, tmp_path):

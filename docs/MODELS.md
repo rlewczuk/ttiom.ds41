@@ -398,7 +398,7 @@ Settled:
 5. **Expert forms per run:** a Coded Pack per form. `host.form` names the run's expert form for Qwen on both sides, because a Device and Host Variant hold the same numbers (`docs/adr/004-iquants.md`, "Coded Form Routed Experts are lossless"): `mxfp4` reads `coded-pack.gguf` on the device and its regions as Host Variants, `bfp8_b` reads `coded-pack-bfp8.gguf` likewise. DeepSeek keeps today's meaning (device always MXFP4; host IQ2_XS or MXFP4). The MXFP4 and BFP8_b Host Forms are Host Forms of § 10.5 (`HostForm`); BFP8_b's CPU kernel is new (`QWEN-RUNS/8BIT`).
 6. **QUANT-METHODS' code** goes into the existing `ttiom.convert.quant` module (shared, beside `rtn.py`; the module FAKE-QUANT's and QUANT-METHODS' Specs name); Qwen's rules call it for the experts' pages.
 
-Docs later: `docs/formats.md` (Model Directory per Model, Device Pack keys, Engram File version 2, `coded-pack-bfp8.gguf`), `docs/engine.md` (`host.form`).
+Docs later: `docs/formats.md` (Model Directory per Model, Device Pack keys, `coded-pack-bfp8.gguf`), `docs/engine.md` (`host.form`).
 
 ### 6.5 Session state
 
@@ -658,9 +658,9 @@ namespace ttiom::engram {  // include/ttiom/engram/policy.hpp
 class RowFormat {  // a Model's stored Engram row; const, thread-safe
 public:
     virtual ~RowFormat() = default;
-    virtual std::string_view name() const = 0;  // the Engram File's row format name: DeepSeek "e4m3"
-    virtual int values() const = 0;             // bf16 values per row: DeepSeek 256
-    virtual std::size_t bytes() const = 0;      // stored bytes per row: DeepSeek 264
+    virtual std::string_view name() const = 0;  // the Engram File's row_format: DeepSeek "e4m3", Qwen "q8_0"
+    virtual int values() const = 0;             // bf16 values per row: DeepSeek 256, Qwen 128
+    virtual std::size_t bytes() const = 0;      // stored bytes per row: DeepSeek 264, Qwen 136
     // One stored row (bytes()) → values() bf16; spans of other sizes throw std::invalid_argument.
     virtual void dequantize(std::span<const std::byte> row, std::span<bfloat16> out) const = 0;
 };
@@ -680,9 +680,14 @@ public:
 // E4M3fn values then one E8M0 scale per 32 → bf16 (value × scale in fp32, RNE; NaN codes and scale give NaN);
 // out.size() a multiple of 32, row.size() = out.size() · 33 / 32. Any Model's E4M3 rows decode through it.
 void dequantize_e4m3(std::span<const std::byte> row, std::span<bfloat16> out);
+// GGUF Q8_0 blocks (fp16 d, 32 int8) → bf16 (int8 × d in fp32, d exact with subnormals, RNE): bit-equal to
+// ttiom.convert.rtn.decode_q8_0 then .bfloat16(); row.size() = out.size() · 34 / 32. Any Model's Q8_0 rows decode
+// through it (src/engram/dequant.cpp, beside dequantize_e4m3: format codecs, not Model math).
+void dequantize_q8_0(std::span<const std::byte> row, std::span<bfloat16> out);
 // Shared, borrowing the policy: Hasher(policy), SessionHashers(policy), Lookup(file, policy, config),
 // RowReader(file, policy.row_format(), config), EngramStage(file, policy, config); EngramStage(source, width) for a
-// plain RowSource of width values per token and layer.
+// plain RowSource of width values per token and layer. RowReader (so Lookup) refuses a file whose row_format,
+// row_values or row_bytes differ from the RowFormat's name(), values() and bytes(), std::invalid_argument naming both.
 }  // namespace ttiom::engram
 
 namespace ttiom::engine {  // include/ttiom/engine/model.hpp, defined in src/models/registry.cpp
@@ -701,6 +706,24 @@ public:
 };
 class RowFormat final : public ttiom::engram::RowFormat {};  // "e4m3", 256 values in 264 B
 }
+
+namespace ttiom::models::qwen4::engram {  // src/models/qwen4/engram/
+class RowFormat final : public ttiom::engram::RowFormat {};  // "q8_0", 128 values in 136 B (dequantize_q8_0)
+}
+
+namespace ttiom {  // include/ttiom/loader/engram_file.hpp: the file's own layout, per file
+class EngramFile {
+public:
+    std::uint32_t version() const;      // 1 (DeepSeek's) or 2 (§ Version 2 of docs/formats.md § Engram File)
+    std::string_view row_format() const;  // version 1: "e4m3", 256 values, 264 B, 15 rows a block
+    std::uint32_t row_values() const;
+    std::size_t row_bytes() const;
+    std::size_t rows_per_block() const;
+    std::string_view hash_family() const;  // version 2's key ("qwen4"); "" in version 1
+    // primes, offsets, multipliers(layer): spans of their stored lengths (version 1 24, 24, 4; Qwen's 16, 16, 3);
+    // token_map() and pad_id(): version 1's, empty and 0 in version 2.
+};
+}
 ```
 
 Settled:
@@ -710,7 +733,7 @@ Settled:
 3. **Qwen's device term and its state:** a stage of Qwen's recipe: key and value projections, a gate per stream (signed square root, sigmoid), then `res += gated + silu(conv(zc_norm(gated)))`, the conv depthwise over 8,192 channels with kernel 4 and dilation 3 over the last 9 positions. That 9 × 8,192 history is per-Session state in Qwen's `SessionState` and its Restore Point (§ 6.6); the 2-id hash history is the Session's hasher, re-seeded by `restore`'s `tail`.
 4. **DeepSeek** keeps its hashing, row format and device add (the `wkv` gate with FP8 rounding), moved into its directories; its Engram File stays version 1.
 
-Docs later: `docs/architecture.md` § 3.5 (DeepSeek's) and § 11 (Qwen's), `docs/formats.md` § Engram File.
+Docs later: `docs/architecture.md` § 3.5 (DeepSeek's) and § 11 (Qwen's).
 
 ### 6.13 Perf breakdown
 

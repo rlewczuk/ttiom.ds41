@@ -41,5 +41,8 @@ public:
 // E4M3fn values then one E8M0 scale per 32 → bf16 (value × scale in fp32, RNE; NaN codes and scale give NaN);
 // out.size() a multiple of 32, row.size() = out.size() · 33 / 32, else std::invalid_argument.
 void dequantize_e4m3(std::span<const std::byte> row, std::span<bfloat16> out);
+// GGUF Q8_0 blocks, each an fp16 scale d then 32 int8 → bf16 (int8 × d in fp32, d exact, subnormals included; RNE);
+// out.size() a multiple of 32, row.size() = out.size() · 34 / 32, else std::invalid_argument.
+void dequantize_q8_0(std::span<const std::byte> row, std::span<bfloat16> out);
 
 }  // namespace ttiom::engram

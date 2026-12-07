@@ -282,8 +282,37 @@ def _entries(specs: list[dict], d: int) -> tuple[tuple[Entry, ...], int]:
 
 V = GGUFValueType
 
-# § Engram File § Rows and blocks: a row is 264 bytes, 15 rows per 4 KiB block
+# § Engram File § Rows and blocks: a row is 264 bytes, 15 rows per 4 KiB block (version 1)
 ROW_BYTES, ROWS_PER_BLOCK, BLOCK_BYTES = 264, 15, 4096
+# § Engram File § Version 2: a row format's stored bytes per 32 values, the one table of row formats. The names are
+# FAKE-QUANT's: ttiom.convert.rtn.<name> is the format's encoder (engram._chunk_v2).
+ROW_FORMATS = {"q8_0": 34}
+
+
+@dataclasses.dataclass(frozen=True)
+class RowLayout:
+    """A version-2 Engram File's rows: each row_values values stored in row_format, whole rows per 4 KiB block."""
+
+    row_format: str
+    row_values: int
+
+    def __post_init__(self):
+        if self.row_format not in ROW_FORMATS or self.row_values <= 0 or self.row_values % 32:
+            raise PlanError(
+                f"row layout: {self.row_format} rows of {self.row_values} values; the formats are "
+                f"{', '.join(ROW_FORMATS)}, the values a positive multiple of 32"
+            )
+
+    @property
+    def row_bytes(self) -> int:
+        return self.row_values // 32 * ROW_FORMATS[self.row_format]
+
+    @property
+    def rows_per_block(self) -> int:
+        return BLOCK_BYTES // self.row_bytes
+
+    def blocks(self, rows: int) -> int:
+        return -(-rows // self.rows_per_block)
 
 
 def config_kvs(rules: "ModelRules", checkpoint: Checkpoint, arch: str) -> list[tuple]:
@@ -291,17 +320,31 @@ def config_kvs(rules: "ModelRules", checkpoint: Checkpoint, arch: str) -> list[t
     return [(f"{arch}.{key}", V.STRING, checkpoint.text(file)) for key, file in rules.config_keys.items()]
 
 
-def _engram_kvs(name: str, model: list[tuple], files: list[str], engram: tuple[Entry, ...], conv: str) -> list[tuple]:
-    """§ Engram File § Keys without general.architecture, general.alignment and the filler."""
+def _engram_kvs(
+    name: str, model: list[tuple], files: list[str], engram: tuple[Entry, ...], conv: str, layout: RowLayout | None
+) -> list[tuple]:
+    """§ Engram File § Keys without general.architecture, general.alignment and the filler: version 1 without a row
+    layout, else version 2 (§ Version 2)."""
     a = ENGRAM_ARCH
+    if layout is None:
+        rows = [
+            (f"{a}.row_bytes", V.UINT32, ROW_BYTES),
+            (f"{a}.rows_per_block", V.UINT32, ROWS_PER_BLOCK),
+        ]
+    else:
+        rows = [
+            (f"{a}.row_values", V.UINT32, layout.row_values),
+            (f"{a}.row_format", V.STRING, layout.row_format),
+            (f"{a}.row_bytes", V.UINT32, layout.row_bytes),
+            (f"{a}.rows_per_block", V.UINT32, layout.rows_per_block),
+        ]
     return [
         ("general.name", V.STRING, name),
-        (f"{a}.version_major", V.UINT32, 1),
+        (f"{a}.version_major", V.UINT32, 1 if layout is None else 2),
         (f"{a}.version_minor", V.UINT32, 0),
         (f"{a}.converter", V.STRING, conv),
         *model,
-        (f"{a}.row_bytes", V.UINT32, ROW_BYTES),
-        (f"{a}.rows_per_block", V.UINT32, ROWS_PER_BLOCK),
+        *rows,
         (f"{a}.block_bytes", V.UINT32, BLOCK_BYTES),
         (f"{a}.source.files", V.ARRAY, list(files), V.STRING),
         (f"{a}.tensor.source", V.ARRAY, [",".join(e.sources) for e in engram], V.STRING),
@@ -367,7 +410,7 @@ def make_plan(rules: "ModelRules", src: "Sources", profile: Path | str | None = 
     if lists(rules, ENGRAM_FILE):
         eplan = rules.engram_plan(src)
         engram, engram_bytes = _entries(eplan.specs, ENGRAM_D)
-        engram_kvs = _engram_kvs(rules.manifest_name, eplan.model_kvs, eplan.files, engram, conv)
+        engram_kvs = _engram_kvs(rules.manifest_name, eplan.model_kvs, eplan.files, engram, conv, eplan.layout)
         engram_header = _header(ENGRAM_ARCH, ENGRAM_D, engram_kvs, engram)
     else:
         engram, engram_bytes, engram_kvs, engram_header = (), 0, [], 0

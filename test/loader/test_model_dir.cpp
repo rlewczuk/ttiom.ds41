@@ -521,7 +521,7 @@ TEST_SUITE("host") {
         for (const auto& [name, major, known] :
              {std::tuple{pack_name, 1, "2–3"},
               std::tuple{pack_name, 4, "2–3"},
-              std::tuple{engram_name, 2, "1"},
+              std::tuple{engram_name, 3, "1–2"},
               std::tuple{profile_name, 2, "1"}}) {
             CAPTURE(name);
             CAPTURE(major);
@@ -1115,7 +1115,7 @@ TEST_SUITE("host") {
         const json& q = record()["qwen4"];
         const json& s = q["shape"];
         const ModelFiles files{
-            .required = {FileRole::device_pack},
+            .required = {FileRole::device_pack, FileRole::engram},
             .optional = {FileRole::usage_profile},
             .shape = {
                 .layers = s["layers"].get<int>(),
@@ -1126,6 +1126,7 @@ TEST_SUITE("host") {
         const ModelDir dir = ModelDir::open(fixture(q["dir"].get<std::string>()), files);
         const ttiom::DevicePack& pack = dir.device_pack();
         CHECK(pack.version_major() == 3);
+        CHECK(dir.engram().version() == 2);
         const ttiom::PackTensor* t = pack.find(q["bfp8"]["tensor"].get<std::string>());
         REQUIRE(t != nullptr);
         CHECK(t->format == ttiom::TensixFormat::bfp8_b);
@@ -1278,9 +1279,10 @@ TEST_SUITE("model") {
         const ModelDir model = ModelDir::open(
             dir,
             ModelFiles{
-                .required = {FileRole::device_pack},
+                .required = {FileRole::device_pack, FileRole::engram},
                 .optional = {FileRole::usage_profile},
                 .shape = {.layers = 40, .experts = 256, .hidden = 2048, .intermediate = 512, .ista_tensors = 0}});
+        CHECK(model.engram().version() == 2);
         const auto& pack = model.device_pack();
         CHECK(pack.version_major() == 3);
         const auto tensors = pack.tensors();

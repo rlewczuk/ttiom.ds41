@@ -10,10 +10,24 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
+from gguf import GGMLQuantizationType, GGUFValueType
 
 from ttiom.convert import qwen4_tokenizer
-from ttiom.convert.plan import PROFILE_FILE, Copy, Entry, Format, Orientation, PlanError
-from ttiom.convert.rules import CODED, ENGRAM, EXCLUDED, PACK, PART, FileRole, TensorClass
+from ttiom.convert.engram import EngramMismatch
+from ttiom.convert.plan import (
+    BLOCK_BYTES,
+    ENGRAM_ARCH,
+    ENGRAM_D,
+    PROFILE_FILE,
+    Copy,
+    Entry,
+    Format,
+    Orientation,
+    Plan,
+    PlanError,
+    RowLayout,
+)
+from ttiom.convert.rules import CODED, ENGRAM, EXCLUDED, PACK, PART, EngramPlan, FileRole, TensorClass
 from ttiom.convert.sources import Checkpoint
 from ttiom.convert.verify import PACK_D, ModelShape
 from ttiom.qwen4.convert import stored as tf
@@ -97,6 +111,17 @@ TAIL = (
     "lm_head.weight",
     "embed.weight",
 )
+# The Engram File (QWEN-ENGRAM-FILE spec § Version 2): the row format is QUANT-FORMATS' (findings.md § Engram rows),
+# 128 values a row (Qwen's RowFormat); the hash constants are the checkpoint's buffers, stored in this order.
+ROW_LAYOUT = RowLayout("q8_0", 128)
+HASH_FAMILY = "qwen4"
+_SHARD = re.compile(r"ngram_embedding\.shard_(\d+)\.weight")
+# stored name -> the buffer after PREFIX layers.L.ple.ple_embedding.
+HASH_TENSORS = {
+    "engram_multipliers.weight": "layer_multipliers",
+    "engram_primes.weight": "ngram_heads_vocab_sizes",
+    "engram_offsets.weight": "ngram_heads_offsets",
+}
 _W = ("w1", "w3", "w2")  # gate, up, down: the Coded Pack's order and LOADER's names
 _LAYER = re.compile(r"layers\.(\d+)\.(.*)")
 
@@ -177,7 +202,11 @@ class QwenRules:
     model_type = "qwen4_moe"
     manifest_name = MODEL_NAME
     # docs/formats.md § Model Directory: this leaf's roles; QWEN-EXPERT-PACKS and QWEN-ENGRAM-FILE add theirs.
-    files = (FileRole("device-pack.gguf", "device-pack", "ttiom-pack", 3, PACK_D, oldest=2), _profile_role())
+    files = (
+        FileRole("device-pack.gguf", "device-pack", "ttiom-pack", 3, PACK_D, oldest=2),
+        FileRole("engram.gguf", "engram", "ttiom-engram", 2, ENGRAM_D),
+        _profile_role(),
+    )
     config_keys = {"config.hf": "config.json"}
     source_dirs: dict[str, str] = {}
     commands = ()
@@ -279,14 +308,100 @@ class QwenRules:
     def expert_pages(self, src, entry, form, budget=None):
         raise NotImplementedError("Qwen's expert pages: QWEN-EXPERT-PACKS")
 
-    def engram_plan(self, src):
-        raise NotImplementedError("Qwen's Engram File: QWEN-ENGRAM-FILE")
+    def engram_plan(self, src: Sources) -> EngramPlan:
+        """One version-2 row table per Engram layer (config ple_layer_ids, 1-based) from its shards, then the three
+        hash tensors, one row per table."""
+        ck = src.checkpoint
+        files: list[str] = []
 
-    def engram_check(self, plan, src):
-        raise NotImplementedError("Qwen's Engram File: QWEN-ENGRAM-FILE")
+        def file_index(name: str) -> int:
+            if ck.tensors[name].file not in files:
+                files.append(ck.tensors[name].file)
+            return files.index(ck.tensors[name].file)
 
-    def engram_tensor(self, src, name):
-        raise NotImplementedError("Qwen's Engram File: QWEN-ENGRAM-FILE")
+        layers = _engram_layers(src)
+        rows = []
+        for layer in layers:
+            shards = _shards(ck, layer)
+            n = sum(ck.tensors[name].shape[0] for name in shards)
+            rows.append(
+                {
+                    "name": f"layers.{layer}.engram.rows",
+                    "ggml_type": GGMLQuantizationType.I8,
+                    "ne": (BLOCK_BYTES, ROW_LAYOUT.blocks(n)),
+                    "bytes": BLOCK_BYTES * ROW_LAYOUT.blocks(n),
+                    "sources": tuple(shards),
+                    "source_file": file_index(shards[0]),
+                    "rows": n,
+                }
+            )
+            for name in shards:
+                file_index(name)
+        tables = []
+        for stored, buffer in HASH_TENSORS.items():
+            names = [_buffer(layer, buffer) for layer in layers]
+            lengths = {_check_buffer(ck, name) for name in names}
+            if len(lengths) != 1:
+                raise PlanError(f"{names[0]}: lengths {sorted(lengths)} differ between the Engram layers")
+            (length,) = lengths
+            tables.append(
+                {
+                    "name": stored,
+                    "ggml_type": GGMLQuantizationType.I64,
+                    "ne": (length, len(layers)),
+                    "bytes": 8 * length * len(layers),
+                    "sources": tuple(names),
+                    "source_file": file_index(names[0]),
+                }
+            )
+        a = ENGRAM_ARCH
+        model_kvs = [
+            (f"{a}.layer_ids", GGUFValueType.ARRAY, layers, GGUFValueType.INT32),
+            (f"{a}.num_embeddings", GGUFValueType.ARRAY, [r["rows"] for r in rows], GGUFValueType.INT32),
+            (f"{a}.hash_family", GGUFValueType.STRING, HASH_FAMILY),
+        ]
+        return EngramPlan(rows + tables, files, model_kvs, ROW_LAYOUT)
+
+    def engram_check(self, plan: Plan, src: Sources) -> None:
+        """EngramMismatch, naming the tensor and both values, for a row source that left the plan's shape, offsets
+        not as many as the primes or not their running sum, a last bucket past the table's rows, or a multiplier not
+        odd and positive."""
+        ck = src.checkpoint
+        for entry in plan.engram:
+            if entry.rows is not None:
+                for name in entry.sources:
+                    info = ck.tensors.get(name)
+                    found = None if info is None else (info.dtype, info.shape)
+                    first = ck.tensors[entry.sources[0]]
+                    if found != ("BF16", (first.shape[0], ROW_LAYOUT.row_values)):
+                        raise EngramMismatch(name, ("BF16", (first.shape[0], ROW_LAYOUT.row_values)), found)
+        for layer, entry in zip(_engram_layers(src), (e for e in plan.engram if e.rows is not None), strict=True):
+            primes, offsets, multipliers = (
+                _values(ck, _buffer(layer, b))
+                for b in ("ngram_heads_vocab_sizes", "ngram_heads_offsets", "layer_multipliers")
+            )
+            if len(offsets) != len(primes):
+                name = _buffer(layer, "ngram_heads_offsets")
+                raise EngramMismatch(f"{name} length, as ngram_heads_vocab_sizes'", len(primes), len(offsets))
+            total = 0
+            for h, (p, o) in enumerate(zip(primes, offsets, strict=True)):
+                if o != total:
+                    raise EngramMismatch(f"{_buffer(layer, 'ngram_heads_offsets')}[{h}]", total, o)
+                total += p
+            if offsets[-1] + primes[-1] > entry.rows:
+                raise EngramMismatch(
+                    f"{_buffer(layer, 'ngram_heads_offsets')}[-1] + primes[-1]",
+                    f"<= {entry.rows} rows",
+                    offsets[-1] + primes[-1],
+                )
+            for s, m in enumerate(multipliers):
+                if m <= 0 or m % 2 == 0:
+                    raise EngramMismatch(f"{_buffer(layer, 'layer_multipliers')}[{s}]", "odd and > 0", m)
+
+    def engram_tensor(self, src: Sources, name: str) -> bytes:
+        """A hash tensor: its buffers' little-endian I64 values, one row per Engram layer."""
+        buffer = HASH_TENSORS[name]
+        return b"".join(src.checkpoint.read(_buffer(layer, buffer)).tobytes() for layer in _engram_layers(src))
 
     def copies(self, src: Sources, profile: Path | str | None) -> tuple[Copy, ...]:
         """The Usage Profile when one is given (the shipped one is QWEN-RUNS/USAGE-PROFILE's)."""
@@ -299,6 +414,53 @@ class QwenRules:
 
     def finish(self, model_dir: Path, jobs: int) -> None:
         return None
+
+
+def _engram_layers(src: Sources) -> list[int]:
+    """The Engram layers' model layer ids: config ple_layer_ids is 1-based."""
+    return [i - 1 for i in src.text["ple_layer_ids"]]
+
+
+def _buffer(layer: int, buffer: str) -> str:
+    return f"{PREFIX}layers.{layer}.{_ENGRAM.removeprefix('layers.L.')}{buffer}"
+
+
+def _shards(ck: Checkpoint, layer: int) -> list[str]:
+    """The layer's row table shards in numeric order; PlanError for a gap, another dtype or another shape."""
+    stem = _buffer(layer, "")
+    found = {}
+    for name in ck.tensors:
+        if name.startswith(stem) and (m := _SHARD.fullmatch(name.removeprefix(stem))):
+            found[int(m.group(1))] = name
+    if not found:
+        raise PlanError(f"{stem}ngram_embedding.shard_0.weight: missing, but layer {layer} is in ple_layer_ids")
+    names = [found[i] if i in found else None for i in range(max(found) + 1)]
+    if None in names:
+        raise PlanError(f"{stem}ngram_embedding.shard_{names.index(None)}.weight: missing, shard {max(found)} is not")
+    shape = None
+    for name in names:
+        info = ck.tensors[name]
+        if info.dtype != "BF16":
+            raise PlanError(f"{name}: stored as {info.dtype}, expected BF16")
+        want = (shape or info.shape)[0], ROW_LAYOUT.row_values
+        if len(info.shape) != 2 or tuple(info.shape) != want:
+            raise PlanError(f"{name}: shape {list(info.shape)}, expected {list(want)}")
+        shape = shape or info.shape
+    return names
+
+
+def _check_buffer(ck: Checkpoint, name: str) -> int:
+    """A hash buffer's length; PlanError unless it is a 1-D I64 tensor."""
+    info = ck.tensors.get(name)
+    if info is None:
+        raise PlanError(f"{name}: missing")
+    if info.dtype != "I64" or len(info.shape) != 1:
+        raise PlanError(f"{name}: {info.dtype} {list(info.shape)}, expected I64 of 1 dimension")
+    return info.shape[0]
+
+
+def _values(ck: Checkpoint, name: str) -> list[int]:
+    return [int(v) for v in ck.read(name).view("<i8")]
 
 
 def read(checkpoint: Checkpoint, name: str) -> np.ndarray:
