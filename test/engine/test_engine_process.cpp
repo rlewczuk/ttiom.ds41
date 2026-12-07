@@ -1340,10 +1340,15 @@ TEST_SUITE("startup") {
         for (std::size_t k = 0; k < prompt.size(); ++k) {
             prompt[k] = 3 + 'a' + static_cast<std::int32_t>((k * 7) % 26);
         }
+        // fake.ssd_disk_gib: a 1 TiB fake disk, so the dir's limit is its max_gib, not the test disk's free space less
+        // 5% (0 on a disk over 95% full, where nothing would be flushed).
         const std::vector<std::string> args{
+            TTIOM_BIN,
             "--fake-backend",
             "--set",
             "fake.eos_after=-1",
+            "--set",
+            "fake.ssd_disk_gib=1024",
             "--set",
             "prompt_cache.ssd.dirs=" + json::array({{{"path", dir.string()}, {"max_gib", 1}}}).dump()};
         const auto gen = [](const std::string& id, const std::vector<std::int32_t>& tokens) {
@@ -1353,7 +1358,7 @@ TEST_SUITE("startup") {
         };
         std::vector<std::int32_t> follow = prompt;
         {
-            Subprocess p({TTIOM_BIN, args[0], args[1], args[2], args[3], args[4]});
+            Subprocess p(args);
             const auto deadline = Clock::now() + Subprocess::default_timeout();
             p.write(gen("a", prompt));
             REQUIRE(p.wait_line(
@@ -1383,7 +1388,7 @@ TEST_SUITE("startup") {
         }
         CHECK(end_point > 3000);  // the end-of-generation point
         follow.insert(follow.end(), {100, 101, 102});
-        Subprocess p({TTIOM_BIN, args[0], args[1], args[2], args[3], args[4]});
+        Subprocess p(args);
         const auto deadline = Clock::now() + Subprocess::default_timeout();
         p.write(gen("f", follow));
         p.close_stdin();

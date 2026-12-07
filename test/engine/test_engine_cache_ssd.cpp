@@ -128,8 +128,12 @@ std::string dirs_set(const std::vector<fs::path>& dirs) {
     return "prompt_cache.ssd.dirs=" + a.dump();
 }
 
+// A 1 TiB fake disk: each dir's limit is its max_gib, 1 GiB, not the test disk's free space less 5% (0 on a disk over
+// 95% full, where nothing would be flushed).
+const char* const big_disk = "fake.ssd_disk_gib=1024";
+
 std::vector<std::string> sets_for(const fs::path& dir, std::vector<std::string> extra = {}) {
-    std::vector<std::string> out{"fake.eos_after=-1", "fake.step_ms=0", dirs_set({dir})};
+    std::vector<std::string> out{"fake.eos_after=-1", "fake.step_ms=0", big_disk, dirs_set({dir})};
     out.insert(out.end(), extra.begin(), extra.end());
     return out;
 }
@@ -294,9 +298,7 @@ TEST_SUITE("cache_ssd") {
         "cache_ssd: a dir that cannot be created warns prompt_cache_dir_unusable; the engine serves with the rest") {
         TempDir tmp;
         std::ofstream(tmp.path / "file") << "x";
-        // A 1 TiB fake disk: the dir's limit is its max_gib, 1 GiB, not the test disk's free space less 5%.
-        Live e(
-            {"fake.eos_after=-1", "fake.ssd_disk_gib=1024", dirs_set({tmp.path / "file" / "pc", tmp.path / "good"})});
+        Live e({"fake.eos_after=-1", big_disk, dirs_set({tmp.path / "file" / "pc", tmp.path / "good"})});
         e.run(gen("a", prompt_of(1500), 4));
         const json stats = e.run({{"type", "cache.stats"}, {"id", "s"}});
         CHECK(e.close() == 0);
@@ -409,6 +411,7 @@ TEST_SUITE("cache_ssd") {
             REQUIRE(it != files.end());
             return *it;
         };
+        REQUIRE_FALSE(files.empty());  // nothing flushed (e.g. the Tier's limit 0) fails here, not in back()
         const ObjectFile end_point = files.back();  // the deepest point
         REQUIRE(end_point.point);
         struct Case {
@@ -610,7 +613,10 @@ TEST_SUITE("cache_ssd") {
                 }};
         };
         const PromptCache::SsdSettings ssd{
-            .dirs = {{.path = fs::canonical(dir), .max_bytes = 1u << 30}}, .write_bytes_per_s = 1e12};
+            .dirs = {{.path = fs::canonical(dir), .max_bytes = 1u << 30}},
+            .write_bytes_per_s = 1e12,
+            // A 1 TiB fake disk, as big_disk: the limit is max_bytes on any test disk, so flush_ssd writes the chain.
+            .space = [](const fs::path&) { return pc::FsSpace{.avail = 1ull << 40, .total = 1ull << 40}; }};
         const auto commit = [](pc::Store& s, const Ids& ids) {
             const pc::Chain c(s.ns(), ids);
             const auto R = static_cast<std::int32_t>(ids.size());
