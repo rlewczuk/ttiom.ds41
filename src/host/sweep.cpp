@@ -278,7 +278,10 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
     JobTimes times;
 
     // The all-idle time: idle counts the claim loops that found nothing claimable, changed only on their idle
-    // transitions; the loop that makes it full stamps idle_since, the first that leaves closes the interval.
+    // transitions; the loop that makes it full stamps idle_since, the first that leaves closes the interval. A loop
+    // leaves before it tries a claim and re-enters only after a scan finds nothing, so a loop that holds a unit never
+    // counts idle. The claim words are released and acquired: a loop that sees a unit claimed also sees its claimer's
+    // leave, so it cannot make idle full while that unit runs.
     alignas(64) std::atomic<int> idle{0};
     std::atomic<std::int64_t> idle_since{0};
     std::atomic<std::int64_t> starved_ns{0};
@@ -302,13 +305,21 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
         }
     }
 
-    bool try_gate_up(int worker) {
+    // Ends the claim loop's idle state, if any: before a claim attempt.
+    void leave_idle(bool& idling) {
+        if (idling) {
+            idling = false;
+            end_idle();
+        }
+    }
+
+    bool try_gate_up(int worker, bool& idling) {
         const int G = units.gate_up_units;
-        for (int a = gu_low.load(std::memory_order_relaxed); a < n_active; ++a) {
+        for (int a = gu_low.load(std::memory_order_acquire); a < n_active; ++a) {
             Expert& x = experts[static_cast<std::size_t>(a)];
-            if (x.next.load(std::memory_order_relaxed) >= G) {
+            if (x.next.load(std::memory_order_acquire) >= G) {
                 int low = a;
-                gu_low.compare_exchange_strong(low, a + 1, std::memory_order_relaxed);
+                gu_low.compare_exchange_strong(low, a + 1, std::memory_order_release, std::memory_order_relaxed);
                 continue;
             }
             // submitted first: its release follows the clear of the slot's mark, so a true mark is the new read's
@@ -318,7 +329,8 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
             if (x.landed != nullptr && !x.landed->load(std::memory_order_acquire)) {
                 continue;
             }
-            const int u = x.next.fetch_add(1, std::memory_order_relaxed);
+            leave_idle(idling);
+            const int u = x.next.fetch_add(1, std::memory_order_acq_rel);
             if (u >= G) {
                 continue;
             }
@@ -341,12 +353,12 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
         experts[static_cast<std::size_t>(w.expert_a)].submitted.store(true, std::memory_order_release);
     }
 
-    bool try_down(int worker) {
+    bool try_down(int worker, bool& idling) {
         const int G = units.gate_up_units;
         const int B = units.down_blocks;
         for (int c = 0; c < B; ++c) {
             std::atomic<std::uint32_t>& word = blocks[static_cast<std::size_t>(c)];
-            std::uint32_t w = word.load(std::memory_order_relaxed);
+            std::uint32_t w = word.load(std::memory_order_acquire);
             if ((w & 1U) != 0) {
                 continue;
             }
@@ -354,8 +366,9 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
             if (a >= n_active || experts[static_cast<std::size_t>(a)].gu_done.load(std::memory_order_acquire) < G) {
                 continue;
             }
+            leave_idle(idling);
             // acquire: the previous expert's down of this block
-            if (!word.compare_exchange_strong(w, w | 1U, std::memory_order_acquire, std::memory_order_relaxed)) {
+            if (!word.compare_exchange_strong(w, w | 1U, std::memory_order_acq_rel, std::memory_order_relaxed)) {
                 continue;
             }
             int ran = 0;
@@ -386,13 +399,8 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
         }
         bool idling = false;
         while (left.load(std::memory_order_relaxed) > 0) {
-            const bool claimed =
-                downs_first ? try_down(worker) || try_gate_up(worker) : try_gate_up(worker) || try_down(worker);
-            if (claimed) {
-                if (idling) {
-                    idling = false;
-                    end_idle();
-                }
+            if (downs_first ? try_down(worker, idling) || try_gate_up(worker, idling)
+                            : try_gate_up(worker, idling) || try_down(worker, idling)) {
                 continue;
             }
             if (!idling) {

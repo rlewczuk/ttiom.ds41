@@ -23,6 +23,7 @@
 #include "alloc_hook.hpp"
 #include "ffn_fixture.hpp"
 #include "host/iq2xs_form.hpp"
+#include "host/sweep.hpp"
 #include "host_test.hpp"
 #include "record_fixture.hpp"
 #include "sweep_harness.hpp"
@@ -492,6 +493,48 @@ TEST_SUITE("hostform") {
             }
         }
         CHECK(ms > 0.5 * waited);  // the stall waiting for the landing is counted
+    }
+
+    TEST_CASE("job times: a worker running a unit it claimed while idle is not counted idle") {
+        // One resident expert, one gate + up unit, two down blocks, two workers. The gate + up takes 20 ms, so the
+        // other worker is idle by its end; then each runs one down block: the gate + up's worker's waits until the
+        // other's has started, which takes 50 ms. Some worker runs a unit all the time, so the job is never starved;
+        // a claim loop still counted idle through its unit made both count idle for the long down.
+        struct Units {
+            std::atomic<int> gate_up_worker{-1};
+            std::atomic<bool> long_started{false};
+        } u;
+        hd::SweepUnits units;
+        units.gate_up_units = 1;
+        units.down_blocks = 2;
+        units.ctx = &u;
+        units.gate_up = [](void* ctx, int /*a*/, int /*unit*/, int worker) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            static_cast<Units*>(ctx)->gate_up_worker.store(worker);
+        };
+        units.down = [](void* ctx, int /*a*/, int /*block*/, int worker) {
+            auto& v = *static_cast<Units*>(ctx);
+            if (v.gate_up_worker.load() != worker) {
+                v.long_started.store(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                return;
+            }
+            // so the other block goes to the other worker (bounded: the other worker may be descheduled)
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!v.long_started.load() && std::chrono::steady_clock::now() < until) {
+                std::this_thread::yield();
+            }
+        };
+        ThreadPool pool(th::pool_options(2));
+        REQUIRE(pool.size() == 2);
+        hd::Sweep sweep(pool, units, 1);
+        const std::array<const std::atomic<bool>*, 1> landed{nullptr};
+        hd::SweepJob job;
+        job.n_active = 1;
+        job.landed = landed;
+        sweep.start(job);
+        CHECK(sweep.wait().starved.count() == 0);
+        CHECK(u.long_started.load());
     }
 
     TEST_CASE("start refuses each invalid WaveReads before writing y") {
