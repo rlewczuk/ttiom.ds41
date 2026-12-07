@@ -370,6 +370,11 @@ private:
 
 }  // namespace
 
+// Over 10 s at times: as the binary's first blocks() this case pays the shared open (device open, the ~1.7 GB O_DIRECT
+// read of kBlocksLayers and the top weights, upload and programs), and no smaller open keeps the bit-exact
+// sweep-vs-chunks coverage; 5.2-5.6 s quiet (2026-12-07, load 1.8-3.8, io 2.7-5.9), 5.4-7.3 s at load 37-48 with
+// 170 GB free, 10.7 s on 2026-12-06 at load 2.2 -> 9.5, io 1.0 -> 2.0, with only 2-6 GB RAM free
+// (007-QWEN4-35B/QWEN-CHAT-FORMAT/DENSE-SWEEP-OPEN-10S).
 TEST_CASE("SWEEP: open allocates W_max - 1 chunk sets of 115,712 B a row") {
     Open& o = blocks();
     CHECK(o.moe.sweep_tokens == kSweep);
