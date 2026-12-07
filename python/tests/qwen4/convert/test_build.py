@@ -151,11 +151,14 @@ def test_an_interrupted_build_resumes_to_the_same_bytes(reference, checkpoint, t
     lines = (model / journal.NAME).read_text().splitlines(keepends=True)
     first = 1 + max(i for i, line in enumerate(lines) if line.startswith("header "))  # the hash, the header line
     tensors = len(lines) - first
-    (model / journal.NAME).write_text("".join(lines[: first + tensors // 2]))
-    journaled = {
-        (line.split()[1], line.split()[3]) for line in lines[: first + tensors // 2] if line.startswith("tensor ")
-    }
-    assert any(file == ENGRAM_FILE for file, _ in journaled)  # the row table is the first item
+    # the journal is in completion order, so a kill can leave any finished subset: keep the Engram row table and the
+    # first other half, not a prefix (under load the row table can finish past the first half)
+    head, tensor_lines = lines[:first], lines[first:]
+    rows = next(line for line in tensor_lines if line.split()[3].endswith(".engram.rows"))
+    kept = [rows] + [line for line in tensor_lines if line is not rows][: tensors // 2 - 1]
+    (model / journal.NAME).write_text("".join(head + kept))
+    journaled = {(line.split()[1], line.split()[3]) for line in kept}
+    assert any(file == ENGRAM_FILE for file, _ in journaled)
     assert any(
         t.name not in {n for f, n in journaled if f == CODED} for t in gguf.GGUFReader(reference / CODED).tensors
     )
