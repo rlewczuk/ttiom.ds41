@@ -13,6 +13,9 @@
 // ~1.0-1.2 s at load 33 and up to 5.4 s while the load climbed past 24 to 50, so 20 keeps a margin of ~4x there.
 // Plain build, CPU time, 2026-11-24: quiet (load 7, io full avg60 4.5) the parse-stack steps take <= 3.9 ms of 50,
 // the 1 s builds <= 63 ms; at load 45-128 (cpu some avg10 up to 99 %; SMT and cache contention) <= 7.7 ms, <= 0.16 s.
+// An -O0 build (no __OPTIMIZE__; a build dir configured without a build type), CPU time, 2026-12-07: the 1 s builds
+// 0.88-1.33 s at load 23-34 and the parse-stack mask ~51 ms at load 11.5, against 59-66 ms and <= 3.9 ms optimized
+// (~14x), so it gets the sanitizers' 20.
 
 #include <cstdlib>
 #include <ctime>
@@ -28,9 +31,9 @@ namespace ttiom::test {
 #define TTIOM_TEST_TIME_SANITIZED 1
 #endif
 
-// 20 under ASan or TSan, 50 under a test wrapper (valgrind, ~20-50x), 1 otherwise.
+// 20 under ASan or TSan or at -O0, 50 under a test wrapper (valgrind, ~20-50x), 1 otherwise.
 inline double time_scale() {
-#if defined(TTIOM_TEST_TIME_SANITIZED)
+#if defined(TTIOM_TEST_TIME_SANITIZED) || !defined(__OPTIMIZE__)  // __OPTIMIZE__: GCC and Clang at -O1 and up
     return 20.0;
 #else
     const char* wrapper = std::getenv("TTIOM_TEST_WRAPPER");

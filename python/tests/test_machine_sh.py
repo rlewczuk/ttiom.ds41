@@ -132,7 +132,8 @@ def test_io_full60_reads_proc_pressure_io_by_default(tmp_path):
 # configure_build's ccache launcher carries ccache's settings, so a plain `cmake --build build` compiles as the
 # scripts do: one __FILE__ form per build dir, which doctest's file order relies on (0_blocks.cpp in dense_blocks).
 # It links with mold when TTIOM_MOLD (default: `command -v mold`) names one, and the launcher carries max_size when
-# the machine value TTIOM_CCACHE_SIZE is set.
+# the machine value TTIOM_CCACHE_SIZE is set. A build dir configured by hand without a build type (-O0) gets the
+# default preset's type once.
 MAIN = Path(
     subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -153,6 +154,8 @@ def cached(launcher_arg):
 
 
 LINKER_MOLD = "CMAKE_LINKER_TYPE:UNINITIALIZED=MOLD\n"
+NO_TYPE = "CMAKE_BUILD_TYPE:STRING=\n"
+RELWITHDEBINFO = "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
 
 
 def configure(tmp_path, cache=None, mold="/usr/bin/mold", env_line=""):
@@ -217,10 +220,26 @@ def test_configure_build_of_a_fresh_dir_puts_the_machines_ccache_size_in_the_lau
         ("CMAKE_CXX_COMPILER_LAUNCHER:UNINITIALIZED=ccache\n", "/usr/bin/mold", "", [LAUNCHER, MOLD]),
         (cached(LAUNCHER) + LINKER_MOLD, "/usr/bin/mold", "TTIOM_CCACHE_SIZE=30G\n", [SIZED_LAUNCHER]),
         (cached(SIZED_LAUNCHER) + LINKER_MOLD, "/usr/bin/mold", "", [LAUNCHER]),
+        (cached(LAUNCHER) + LINKER_MOLD + NO_TYPE, "/usr/bin/mold", "", [RELWITHDEBINFO]),
+        (
+            "CMAKE_CXX_COMPILER_LAUNCHER:UNINITIALIZED=ccache\n" + NO_TYPE,
+            "/usr/bin/mold",
+            "",
+            [LAUNCHER, MOLD, RELWITHDEBINFO],
+        ),
     ],
-    ids=["bare-launcher", "bare-launcher-no-mold", "no-linker-type", "both-in-one-call", "size-added", "size-removed"],
+    ids=[
+        "bare-launcher",
+        "bare-launcher-no-mold",
+        "no-linker-type",
+        "both-in-one-call",
+        "size-added",
+        "size-removed",
+        "no-build-type",
+        "all-three",
+    ],
 )
-def test_configure_build_reconfigures_an_older_launcher_or_a_missing_linker_type_once(
+def test_configure_build_reconfigures_an_older_launcher_or_a_missing_linker_or_build_type_once(
     tmp_path, cache, mold, env_line, args
 ):
     result, calls, build = configure(tmp_path, cache, mold=mold, env_line=env_line)
@@ -238,8 +257,9 @@ def test_configure_build_reconfigures_an_older_launcher_or_a_missing_linker_type
         (cached(LAUNCHER), "", ""),
         ("FOO:BOOL=ON\n", "", ""),
         (cached(LAUNCHER) + "CMAKE_LINKER_TYPE:STRING=BFD\n", "/usr/bin/mold", ""),
+        (cached(LAUNCHER) + LINKER_MOLD + "CMAKE_BUILD_TYPE:STRING=Debug\n", "/usr/bin/mold", ""),
     ],
-    ids=["wanted", "wanted-sized", "no-launcher", "no-mold", "no-launcher-no-mold", "other-linker-type"],
+    ids=["wanted", "wanted-sized", "no-launcher", "no-mold", "no-launcher-no-mold", "other-linker-type", "debug-type"],
 )
 def test_configure_build_with_the_wanted_settings_or_ones_it_does_not_own_only_builds(tmp_path, cache, mold, env_line):
     result, calls, build = configure(tmp_path, cache, mold=mold, env_line=env_line)

@@ -41,7 +41,9 @@ log_step() {
 # with mold when ${TTIOM_MOLD-$(command -v mold)} names one (the variable is a test hook; "" is
 # no mold): every libttiom change relinks ~80 test executables. A build dir with an older ccache
 # launcher, or without a linker type while mold is there, is reconfigured once (ninja then
-# recompiles all, as ccache hits, and relinks).
+# recompiles all, as ccache hits, and relinks). A build dir configured by hand without a build
+# type compiles -O0 (its timed tests flake); it gets the preset's RelWithDebInfo once. A type
+# the user chose is left alone.
 configure_build() {
     local build=$1 log=$2; shift 2
     local launcher= mold=${TTIOM_MOLD-$(command -v mold)}
@@ -63,6 +65,8 @@ configure_build() {
             changes+=(-DCMAKE_CXX_COMPILER_LAUNCHER="$launcher")
         [[ -n $mold ]] && ! grep -q '^CMAKE_LINKER_TYPE:[^=]*=.' "$build/CMakeCache.txt" &&
             changes+=(-DCMAKE_LINKER_TYPE=MOLD)
+        grep -q '^CMAKE_BUILD_TYPE:[^=]*=$' "$build/CMakeCache.txt" &&
+            changes+=(-DCMAKE_BUILD_TYPE=RelWithDebInfo)
         if [ ${#changes[@]} -gt 0 ]; then
             local cmd=(cmake -S "$top" -B "$build" "${changes[@]}")
             log_step "$log" reconfigure "${cmd[@]}"
