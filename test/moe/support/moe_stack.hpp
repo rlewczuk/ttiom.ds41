@@ -34,7 +34,7 @@ namespace ttiom::dense {
 class EmbeddingTable;  // src/dense/embedding.hpp
 }
 namespace ttiom::test::dense {
-class RefMoeHook;  // test/dense/support/ref_hooks.hpp
+class RefMoeHook;  // test/models/deepseek/support/ref_hooks.hpp
 }
 namespace ttiom::test {
 class HostPackMap;  // test/support/host_pack_map.hpp

@@ -21,13 +21,13 @@ add_executable(test_dense_model
 target_include_directories(test_dense_model
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
-        ${PROJECT_SOURCE_DIR}/test/dense
+        ${PROJECT_SOURCE_DIR}/test/models/deepseek
 )
 
 target_link_libraries(test_dense_model
     PRIVATE
-        ttiom_dense_block_checks
-        ttiom_dense_blocks_fixture
+        ttiom_deepseek_block_checks
+        ttiom_deepseek_blocks_fixture
 )
 
 # dense_sessions_model (002-ENGINE/BATCH/ROWS/MODEL-RUNS): 32 Sessions at 16,384 positions, 4 of them bitwise against

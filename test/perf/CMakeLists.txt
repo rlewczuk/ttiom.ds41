@@ -12,7 +12,7 @@ target_include_directories(test_segment_profile
 
 target_link_libraries(test_segment_profile
     PRIVATE
-        ttiom_dense_test_support
+        ttiom_deepseek_test_support
 )
 
 # The run's build type and source, for config.json; a build other than RelWithDebInfo refuses to measure.
@@ -55,7 +55,7 @@ add_executable(opbench
 target_include_directories(opbench
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
-        ${PROJECT_SOURCE_DIR}/test/dense
+        ${PROJECT_SOURCE_DIR}/test/support/deepseek
         ${PROJECT_SOURCE_DIR}/test/ops
 )
 

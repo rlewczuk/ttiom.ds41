@@ -100,7 +100,7 @@ DOCTEST_REGISTER_LISTENER("ttiom_moe_direct_model_dir", 2, CheckModelDirAtRunSta
 
 std::vector<int> layers() {
     static const std::vector<int> selected = [] {
-        std::vector<int> out{0, 1, 2, 3, 14, 20, 21, 24, 39};  // dense-fast's (test/support/dense/selection.cpp)
+        std::vector<int> out{0, 1, 2, 3, 14, 20, 21, 24, 39};  // dense-fast's (test/support/deepseek/selection.cpp)
         const char* env = std::getenv("TTIOM_MOE_DIRECT_LAYERS");
         if (env != nullptr && *env != '\0') {
             out.clear();

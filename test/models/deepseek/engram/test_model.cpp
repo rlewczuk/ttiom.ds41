@@ -117,8 +117,9 @@ Rig& rig() {
 // The bf16 bits of golden values (bf16 widened to fp32 exactly).
 std::uint16_t golden_bits(float v) { return static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(v) >> 16); }
 
-// dense-fast's rule on c1 (test/dense/model/test_dense_model.cpp's mixed(), as dense_full_c1 cuts its schedules):
-// a chunked prefill to T - 33, Rows32 to T - 1, a Score16 window straddling T, then Decode; compared from T - 33.
+// dense-fast's rule on c1 (test/models/deepseek/model/test_dense_model.cpp's mixed(), as dense_full_c1 cuts its
+// schedules): a chunked prefill to T - 33, Rows32 to T - 1, a Score16 window straddling T, then Decode; compared from
+// T - 33.
 dense::Schedule mixed(const dense::Golden& g) {
     const std::int64_t t = g.n_tokens();
     return {

@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "dense/dense_model_config.hpp"
+#include "support/deepseek/dense_model_config.hpp"
 #include "dense/layer_table.hpp"
 #include "dense/model_args.hpp"
 #include "models/deepseek/dense/recipe.hpp"

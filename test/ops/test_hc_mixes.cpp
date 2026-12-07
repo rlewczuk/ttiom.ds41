@@ -338,8 +338,8 @@ Floats golden_rows(int layer, const char* point) {
     return v;
 }
 
-// Layer 1's golden_rows, every other value × √2 to fill all 24 significand bits (as test/dense/blocks/hc.cpp's
-// full_mantissa_streams).
+// Layer 1's golden_rows, every other value × √2 to fill all 24 significand bits (as
+// test/models/deepseek/blocks/hc.cpp's full_mantissa_streams).
 Floats golden_streams(const char* point) {
     Floats v = golden_rows(1, point);
     for (std::size_t i = 0; i < v.size(); i += 2) {

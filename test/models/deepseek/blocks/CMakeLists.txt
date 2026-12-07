@@ -3,49 +3,49 @@
 # dense_blocks: the block parts' default device cases on one once-opened LayerStack (fixture.hpp), one case file
 # per part; and ttiom_dense_full_test, which builds each part's opt-in dense_<part>_full binary on the same fixture.
 
-add_library(ttiom_dense_blocks_fixture STATIC
+add_library(ttiom_deepseek_blocks_fixture STATIC
         fixture.cpp
         fixture.hpp
 )
 
-target_include_directories(ttiom_dense_blocks_fixture
+target_include_directories(ttiom_deepseek_blocks_fixture
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
 )
 
-target_link_libraries(ttiom_dense_blocks_fixture
+target_link_libraries(ttiom_deepseek_blocks_fixture
     PUBLIC
-        ttiom_dense_test_support
+        ttiom_deepseek_test_support
 )
 
 # What the block parts' checks share (block_checks.hpp): the golden runs' helpers and the trace contract's runs,
 # one per binary for every part's named case. Linked by test_dense_blocks and every binary of ttiom_dense_full_test.
-add_library(ttiom_dense_block_checks STATIC
+add_library(ttiom_deepseek_block_checks STATIC
         block_checks.cpp
         block_checks.hpp
 )
 
-target_include_directories(ttiom_dense_block_checks
+target_include_directories(ttiom_deepseek_block_checks
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
 )
 
-target_link_libraries(ttiom_dense_block_checks
+target_link_libraries(ttiom_deepseek_block_checks
     PUBLIC
-        ttiom_dense_blocks_fixture
+        ttiom_deepseek_blocks_fixture
 )
 
 # A _full binary's default layers (kFullLayers), linked into each binary of ttiom_dense_full_test as an object, so
 # its static initializer is kept.
-add_library(ttiom_dense_full_default OBJECT
+add_library(ttiom_deepseek_full_default OBJECT
         full_default.cpp
 )
 
-target_link_libraries(ttiom_dense_full_default
+target_link_libraries(ttiom_deepseek_full_default
     PUBLIC
-        ttiom_dense_blocks_fixture
+        ttiom_deepseek_blocks_fixture
 )
 
 add_executable(test_dense_blocks
@@ -73,8 +73,8 @@ target_include_directories(test_dense_blocks
 
 target_link_libraries(test_dense_blocks
     PRIVATE
-        ttiom_dense_block_checks
-        ttiom_dense_blocks_fixture
+        ttiom_deepseek_block_checks
+        ttiom_deepseek_blocks_fixture
 )
 
 # Exits 77 before any case while $TTIOM_MODEL_DIR holds no manifest.json. BLOCKS: open is the entry's one open
@@ -84,10 +84,11 @@ target_link_libraries(test_dense_blocks
 # (002-ENGINE/DENSE/INDEXER, 002-ENGINE/DENSE/COMPRESS); the other parts' cases are outside their Scope.
 ttiom_add_test(NAME dense_blocks COMMAND test_dense_blocks LABEL device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
 
-# ttiom_dense_full_test(<part> [TIMEOUT <s>] <sources>...): a part's opt-in breadth (test/dense/blocks/<part>_full.cpp).
-# Adds test_dense_<part>_full from the sources, linked with ttiom_dense_block_checks, and registers dense_<part>_full:
-# LABEL long, LOCKS device, TIMEOUT <s> (default 900), NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR. It opens kFullLayers
-# (dense-fast's 9 layers) unless its source calls configure_blocks. Each runs as its own device job of <= 7.5 minutes:
+# ttiom_dense_full_test(<part> [TIMEOUT <s>] <sources>...): a part's opt-in breadth
+# (test/models/deepseek/blocks/<part>_full.cpp). Adds test_dense_<part>_full from the sources, linked with
+# ttiom_deepseek_block_checks, and registers dense_<part>_full: LABEL long, LOCKS device, TIMEOUT <s> (default 900),
+# NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR. It opens kFullLayers (dense-fast's 9 layers) unless its source calls
+# configure_blocks. Each runs as its own device job of <= 7.5 minutes:
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^dense_<part>_full$'
 function(ttiom_dense_full_test part)
     cmake_parse_arguments(PARSE_ARGV 1 arg "" "TIMEOUT" "")
@@ -97,7 +98,8 @@ function(ttiom_dense_full_test part)
     set(target test_dense_${part}_full)
     add_executable(${target} ${arg_UNPARSED_ARGUMENTS})
     target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_link_libraries(${target} PRIVATE ttiom_dense_block_checks ttiom_dense_blocks_fixture ttiom_dense_full_default)
+    target_link_libraries(${target}
+        PRIVATE ttiom_deepseek_block_checks ttiom_deepseek_blocks_fixture ttiom_deepseek_full_default)
     ttiom_add_test(NAME dense_${part}_full COMMAND ${target} LABEL long LOCKS device TIMEOUT ${arg_TIMEOUT}
                    NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
 endfunction()

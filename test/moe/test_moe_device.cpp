@@ -54,7 +54,7 @@ const std::vector<int> kOpened{2, 3};
 
 double seconds_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
-// The exit 77 before any case opens the device (test/dense/blocks/fixture.cpp).
+// The exit 77 before any case opens the device (test/models/deepseek/blocks/fixture.cpp).
 struct CheckModelDirAtRunStart : doctest::IReporter {
     explicit CheckModelDirAtRunStart(const doctest::ContextOptions&) {}
     void report_query(const doctest::QueryData&) override {}

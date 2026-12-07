@@ -14,9 +14,9 @@ target_include_directories(ttiom_moe_testkit
         ${PROJECT_SOURCE_DIR}/src
 )
 
-# ttiom_dense_test_support: RefMoeHook (LayerForwardHook), and device(), the alloc and transients checks for users.
+# ttiom_deepseek_test_support: RefMoeHook (LayerForwardHook), and device(), the alloc and transients checks for users.
 target_link_libraries(ttiom_moe_testkit
     PUBLIC
         libttiom
-        ttiom_dense_test_support
+        ttiom_deepseek_test_support
 )

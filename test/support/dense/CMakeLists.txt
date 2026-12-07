@@ -1,17 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# ttiom::test::dense: host-only support for the dense path's tests (metrics and
-# REF's tie rule, golden readers, selections, REF's numbers). No device, no libttiom.
+# ttiom::test::dense: host-only, Model-free support for the dense path's tests (REF's metrics and tie rule,
+# HostTensor), shared by DeepSeek's (test/support/deepseek/) and Qwen's (test/support/qwen4/) testkits. No device,
+# no libttiom.
 add_library(ttiom_dense_testkit STATIC
         host_tensor.hpp
         metrics.hpp
         metrics.cpp
-        golden.hpp
-        golden.cpp
-        selection.hpp
-        selection.cpp
-        ref_report.hpp
-        ref_report.cpp
 )
 
 target_include_directories(ttiom_dense_testkit

@@ -47,6 +47,7 @@ target_include_directories(test_ops_sinkhorn
 target_link_libraries(test_ops_sinkhorn
     PRIVATE
         ttiom_dense_test_support
+        ttiom_deepseek_testkit
 )
 
 # The deal of sinkhorn_partition on several grids, host only.
@@ -78,6 +79,7 @@ target_include_directories(test_ops_hc_post
 target_link_libraries(test_ops_hc_post
     PRIVATE
         ttiom_dense_test_support
+        ttiom_deepseek_testkit
 )
 
 # scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^dense_op_hc_post_long$'
@@ -101,6 +103,7 @@ target_include_directories(test_ops_hc_mixes
 target_link_libraries(test_ops_hc_mixes
     PRIVATE
         ttiom_dense_test_support
+        ttiom_deepseek_testkit
 )
 
 # The K partition and the reducer order on several grids, host only.
@@ -130,6 +133,7 @@ target_include_directories(test_ops_hc_pre
 target_link_libraries(test_ops_hc_pre
     PRIVATE
         ttiom_dense_test_support
+        ttiom_deepseek_testkit
 )
 
 # scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^dense_op_hc_pre_long$'
@@ -151,7 +155,7 @@ target_include_directories(test_ops_index_candidates
 
 target_link_libraries(test_ops_index_candidates
     PRIVATE
-        ttiom_dense_test_support
+        ttiom_deepseek_test_support
 )
 
 # The mock: case (a compile check without the device) is left out.
@@ -170,6 +174,7 @@ target_include_directories(test_ops_block_norm
 target_link_libraries(test_ops_block_norm
     PRIVATE
         ttiom_dense_test_support
+        ttiom_deepseek_testkit
 )
 
 # The W partition and the reducer order on several grids, host only.
@@ -195,7 +200,7 @@ add_executable(test_ops_index_list
 target_include_directories(test_ops_index_list
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
-        ${PROJECT_SOURCE_DIR}/test/dense
+        ${PROJECT_SOURCE_DIR}/test/support/deepseek
 )
 
 target_link_libraries(test_ops_index_list

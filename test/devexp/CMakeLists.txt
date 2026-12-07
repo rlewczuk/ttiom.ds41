@@ -19,6 +19,7 @@ target_link_libraries(test_devexp
     PRIVATE
         ttiom_devexp_testkit
         ttiom_dense_test_support
+        ttiom_deepseek_testkit
 )
 
 ttiom_add_test(NAME host_devexp COMMAND test_devexp --test-suite=host LABEL host NEEDS TTIOM_DATA_DIR)

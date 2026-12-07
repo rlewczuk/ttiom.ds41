@@ -35,5 +35,6 @@ target_link_libraries(ttiom_device_probe PRIVATE umd::tt-umd)
 ttiom_add_test(NAME device_probe COMMAND ttiom_device_probe LABEL device)
 
 add_subdirectory(dense)
+add_subdirectory(deepseek)
 add_subdirectory(qwen4)
 add_subdirectory(devexp)

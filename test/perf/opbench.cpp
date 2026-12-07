@@ -2332,8 +2332,8 @@ std::string ttiom_commit() {
     return commit;
 }
 
-// "1-min load <l>, io full avg60 <p>", as the model benchmarks' machine_state() (test/dense/support/model_stack.hpp),
-// whose library brings doctest's main.
+// "1-min load <l>, io full avg60 <p>", as the model benchmarks' machine_state()
+// (test/models/deepseek/support/model_stack.hpp), whose library brings doctest's main.
 std::string machine_state() {
     std::string load, io;
     std::ifstream("/proc/loadavg") >> load;

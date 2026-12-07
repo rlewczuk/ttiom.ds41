@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The committed fixture that test/dense/test_dense_testkit*.cpp read: the expected values of TESTKIT's C++ metrics,
-golden readers and derived points, computed here from ttiom.ref.golden, numpy and safetensors, never by the C++.
+"""The committed fixture that test/models/deepseek/test_dense_testkit*.cpp read: the expected values of TESTKIT's C++
+metrics, golden readers and derived points, computed here from ttiom.ref.golden, numpy and safetensors, never by the
+C++.
 
 - metric.*: rel_l2, max_abs and pcc of metric_inputs(), and kl of kl_inputs(), as float64 stored as int64 bits. The
   inputs are integer formulas that both languages evaluate exactly; the C++ test writes them once more.
