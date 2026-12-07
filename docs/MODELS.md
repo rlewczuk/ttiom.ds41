@@ -392,11 +392,12 @@ class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, fou
 
 Settled:
 
-1. **File set per Model:** the table; `ModelDir::open(dir, model.files())` checks the manifest against the Model's roles and the shape in `ModelFiles`, so the ISTA shards and the Host Pack are DeepSeek's, and Qwen's tokenizer keys sit in its Device Pack header (§ 6.7). The loader keeps the role table (each role's files, manifest role, format, major, header coverage); a Model only picks roles. A required role the manifest lacks is an open error naming its file; an optional one not listed is skipped; an entry of no role in the set is a plain entry (size and checksum only). Accessors of a role the directory does not hold (`ista()`, `coded_pack()`, `engram()`, `host_pack()`) throw naming its file. `open` refuses (`std::invalid_argument`) a set without a required `device_pack`, with a role twice, or with `host_pack` but not `ista_shards` (its source check reads the shards' entries). A new role (`QWEN-EXPERT-PACKS`' BFP8_b Coded Pack) is a new `FileRole` with its row in the table.
+1. **File set per Model:** the table; `ModelDir::open(dir, model.files())` checks the manifest against the Model's roles and the shape in `ModelFiles`, so the ISTA shards and the Host Pack are DeepSeek's, and Qwen's tokenizer keys sit in its Device Pack header (§ 6.7). The loader keeps the role table (each role's files, manifest role, format, major, header coverage); a Model only picks roles. A required role the manifest lacks is an open error naming its file; an optional one not listed is skipped; an entry of no role in the set is a plain entry (size and checksum only). Accessors of a role the directory does not hold (`ista()`, `coded_pack()`, `engram()`, `host_pack()`, `coded_pack_bfp8()`) throw naming its file; `has_host_pack()` and `has_coded_pack_bfp8()` say whether an optional pack is held. `open` refuses (`std::invalid_argument`) a set without a required `device_pack`, with a role twice, or with `host_pack` but not `ista_shards` (its source check reads the shards' entries). A new role was a new `FileRole`, appended, with its row in the table: `QWEN-EXPERT-PACKS`' BFP8_b Coded Pack, `coded_pack_bfp8` (`coded-pack-bfp8.gguf`, version 2 only); `coded_pack` holds form `mxfp4` and `coded_pack_bfp8` form `bfp8_b`, checked at open against the file's `ttiom-coded.form`.
 
    ```cpp
    namespace ttiom {  // include/ttiom/loader/model_dir.hpp
-   enum class FileRole : std::uint8_t { device_pack, coded_pack, engram, usage_profile, ista_shards, host_pack };
+   enum class FileRole : std::uint8_t { device_pack, coded_pack, engram, usage_profile, ista_shards, host_pack,
+                                        coded_pack_bfp8 };
    struct ModelShape {               // no default values: each Model gives its own
        int layers, experts;
        std::uint32_t hidden, intermediate;

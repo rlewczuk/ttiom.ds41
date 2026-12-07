@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "bfp8.hpp"
 #include "loader_test.hpp"
 #include "ref_dump.hpp"
 #include "test_paths.hpp"
@@ -44,6 +45,7 @@ using ttiom::ModelShape;
 using ttiom::test::RefDump;
 using ttiom::test::loader::deepseek_files;
 using ttiom::test::loader::fixture;
+using ttiom::test::loader::qwen4_files;
 using ttiom::test::loader::record;
 using ttiom::test::loader::restore;
 using ttiom::test::loader::scratch_dir;
@@ -57,6 +59,7 @@ const std::string engram_name = "engram.gguf";
 const std::string profile_name = "usage-profile.shipped";
 const std::string coded_name = "coded-pack.gguf";
 const std::string host_name = "host-pack.gguf";
+const std::string coded_bfp8_name = "coded-pack-bfp8.gguf";
 constexpr std::uint64_t pack_d = std::uint64_t{16} * 1024 * 1024;
 constexpr std::uint64_t engram_d = std::uint64_t{64} * 1024;
 
@@ -72,6 +75,17 @@ ModelShape shape_from_record() {
         .hidden = s["hidden"].get<std::uint32_t>(),
         .intermediate = s["intermediate"].get<std::uint32_t>(),
         .ista_tensors = s["ista_tensors"].get<std::uint32_t>()};
+}
+
+// The mini Qwen shape of record["qwen4_coded"].
+ModelShape qwen4_coded_shape() {
+    const json& s = record()["qwen4_coded"]["shape"];
+    return {
+        .layers = s["layers"].get<int>(),
+        .experts = s["experts"].get<int>(),
+        .hidden = s["hidden"].get<std::uint32_t>(),
+        .intermediate = s["intermediate"].get<std::uint32_t>(),
+        .ista_tensors = 0};
 }
 
 std::filesystem::path next_copy_dir() {
@@ -522,6 +536,7 @@ TEST_SUITE("host") {
              {std::tuple{pack_name, 1, "2–3"},
               std::tuple{pack_name, 4, "2–3"},
               std::tuple{engram_name, 3, "1–2"},
+              std::tuple{coded_name, 3, "1–2"},
               std::tuple{profile_name, 2, "1"}}) {
             CAPTURE(name);
             CAPTURE(major);
@@ -1142,6 +1157,109 @@ TEST_SUITE("host") {
             CHECK(u.format == ttiom::TensixFormat::bf16);
         }
         CHECK(bf16.device_pack().find(q["bfp8"]["tensor"].get<std::string>())->bytes.size == 4 * 2048);
+    }
+
+    TEST_CASE("modeldir: qwen4 coded the mini Qwen directory with both packs opens, and every BFP8_b matrix decodes") {
+        const json& q = record()["qwen4_coded"];
+        const auto dir = fixture(q["dir"].get<std::string>());
+        const ModelDir model = ModelDir::open(dir, qwen4_files(qwen4_coded_shape()));
+        CHECK(model.coded_pack().form() == ttiom::CodedForm::mxfp4);
+        REQUIRE(model.has_coded_pack_bfp8());
+        CHECK(model.coded_pack_bfp8().form() == ttiom::CodedForm::bfp8_b);
+        for (const auto& [name, coded] :
+             {std::pair{coded_name, &model.coded_pack()}, std::pair{coded_bfp8_name, &model.coded_pack_bfp8()}}) {
+            CAPTURE(name);
+            CHECK(coded->metadata().path() == dir / name);
+            CHECK(coded->metadata().get<std::uint32_t>("ttiom-coded.version_major") == 2);
+            const json& tensors = q["packs"][name]["tensors"];
+            REQUIRE(coded->tensors().size() == tensors.size());
+            for (std::size_t i = 0; i < tensors.size(); ++i) {
+                const ttiom::CodedMatrix& t = coded->tensors()[i];
+                CAPTURE(t.name);
+                CHECK(t.name == tensors[i]["name"].get<std::string>());
+                CHECK(t.n == tensors[i]["n"].get<std::uint32_t>());
+                CHECK(t.k == tensors[i]["k"].get<std::uint32_t>());
+                CHECK(t.pages == tensors[i]["pages"].get<std::uint64_t>());
+                CHECK(t.bytes.offset == tensors[i]["offset"].get<std::uint64_t>());
+                CHECK(t.bytes.size == tensors[i]["size"].get<std::uint64_t>());
+                CHECK(t.bytes.size == t.pages * ttiom::CodedPack::page_bytes);
+                CHECK(t.checksum.hex() == tensors[i]["checksum"].get<std::string>());
+            }
+        }
+
+        // Every BFP8_b matrix, read through the ModelDir, against the generator's values from its draws.
+        std::vector<char> expected;
+        {
+            std::ifstream f(fixture(q["bfp8_decode"].get<std::string>()), std::ios::binary);
+            REQUIRE(f);
+            expected.assign(std::istreambuf_iterator<char>(f), {});
+        }
+        std::size_t at = 0;
+        ttiom::io::AlignedBuffer buf;
+        for (const ttiom::CodedMatrix& t : model.coded_pack_bfp8().tensors()) {
+            CAPTURE(t.name);
+            const auto decoded = ttiom::test::devexp::decode_bfp8_pages(
+                model.coded_pack_bfp8().read(t.bytes, buf), static_cast<int>(t.n), static_cast<int>(t.k));
+            const std::size_t bytes = decoded.data->size() * sizeof(float);
+            REQUIRE(at + bytes <= expected.size());
+            CHECK(std::memcmp(decoded.data->data(), expected.data() + at, bytes) == 0);
+            at += bytes;
+        }
+        CHECK(at == expected.size());
+
+        const Progress calls = verify(model, 4);
+        std::vector<std::string> listed;
+        for (const json& f : model.manifest()["files"]) {
+            listed.push_back(f["name"].get<std::string>());
+        }
+        CHECK(listed.size() == 4);
+        check_progress(calls, listed);
+    }
+
+    TEST_CASE("modeldir: qwen4 coded a directory without the BFP8_b pack opens, and coded_pack_bfp8() names the step") {
+        const auto dir = fixture(record()["qwen4_coded"]["no_bfp8_dir"].get<std::string>());
+        const ModelDir model = ModelDir::open(dir, qwen4_files(qwen4_coded_shape()));
+        CHECK(model.coded_pack().form() == ttiom::CodedForm::mxfp4);
+        CHECK_FALSE(model.has_coded_pack_bfp8());
+        CHECK_THROWS_WITH_AS(
+            (void)model.coded_pack_bfp8(),
+            ((dir / coded_bfp8_name).string() + ": not in manifest.json; run ttiom-convert coded-pack-bfp8").c_str(),
+            LoadError);
+        check_progress(verify(model, 4), {pack_name, engram_name, coded_name});
+    }
+
+    TEST_CASE("modeldir: qwen4 coded packs under each other's names throw naming coded-pack.gguf and the form") {
+        const auto dir = fixture(record()["qwen4_coded"]["swapped_dir"].get<std::string>());
+        require_throws_naming(
+            [&] { (void)ModelDir::open(dir, qwen4_files(qwen4_coded_shape())); },
+            {(dir / coded_name).string(), "ttiom-coded.form bfp8_b, but the manifest role coded-pack holds mxfp4"});
+    }
+
+    TEST_CASE("modeldir: qwen4 coded a BFP8_b entry of major 1 throws naming the file and major 2") {
+        // Symlinks to the fixture's files and an edited manifest: no pack copied.
+        const auto from = fixture(record()["qwen4_coded"]["dir"].get<std::string>());
+        const auto dir = scratch_dir() / "qwen4-coded-major";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        json manifest;
+        for (const auto& file : std::filesystem::directory_iterator(from)) {
+            if (file.path().filename() == "manifest.json") {
+                std::ifstream f(file.path());
+                manifest = json::parse(f);
+            } else {
+                std::filesystem::create_symlink(file.path(), dir / file.path().filename());
+            }
+        }
+        for (json& e : manifest["files"]) {
+            if (e["name"] == coded_bfp8_name) {
+                e["version"] = {1, 0};
+            }
+        }
+        std::ofstream(dir / "manifest.json") << manifest.dump(2) << "\n";
+        require_throws_naming(
+            [&] { (void)ModelDir::open(dir, qwen4_files(qwen4_coded_shape())); },
+            {"manifest.json", coded_bfp8_name, "version major 1, this reader knows 2 for ttiom-coded"});
+        std::filesystem::remove_all(dir);
     }
 
     // Last host case of the last test_loader file: no case wrote under the fixture.

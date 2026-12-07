@@ -78,12 +78,11 @@ std::string_view Model::served_name() const { return "qwen4-35b-a3b"; }
 
 std::string_view Model::manifest_name() const { return "Qwen4-35B-A3B"; }
 
-// The Usage Profile stays optional until QWEN-RUNS/USAGE-PROFILE ships it; QWEN-EXPERT-PACKS adds the BFP8_b
-// Coded Pack's role.
+// The Usage Profile stays optional until QWEN-RUNS/USAGE-PROFILE ships it.
 ModelFiles Model::files() const {
     return {
         .required = {FileRole::device_pack, FileRole::coded_pack, FileRole::engram},
-        .optional = {FileRole::usage_profile},
+        .optional = {FileRole::usage_profile, FileRole::coded_pack_bfp8},
         .shape = {
             .layers = constants_.layers,
             .experts = constants_.experts,

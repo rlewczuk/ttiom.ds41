@@ -22,6 +22,10 @@
 #include "ttiom/loader/gguf.hpp"
 #include "ttiom/loader/io.hpp"
 
+namespace ttiom {
+enum class CodedForm : std::uint8_t;
+}
+
 namespace ttiom::loader::detail {
 
 constexpr std::uint64_t pack_data_offset = 16777216;  // D of both packs, § Byte order and GGUF rules
@@ -46,6 +50,9 @@ void check_arrays(const gguf::Reader& metadata, std::string_view arch, std::span
 
 // A tensor.source_file bound: empty, or why index is not one of the count <arch>.source.files.
 std::string source_file_problem(std::uint16_t index, std::size_t count, std::string_view arch);
+
+// A Coded Pack's ttiom-coded.form value: "mxfp4" or "bfp8_b".
+std::string_view coded_form_name(CodedForm form);
 
 // A Coded Pack matrix's tensor.shape as text: "[N, K]".
 std::string nk_text(std::uint64_t n, std::uint64_t k);
