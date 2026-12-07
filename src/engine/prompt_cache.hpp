@@ -150,6 +150,9 @@ public:
         bool persist = true, fsync = false;
         double write_bytes_per_s = 256.0 * 1048576;
         std::function<prompt_cache::FsSpace(const std::filesystem::path&)> space{};  // test seam; empty: statvfs
+        // Test seam: close_ssd calls it with the open Tier unlinked from the Prefetches, just before destroying it,
+        // under the Link's mutex: it must not block.
+        std::function<void()> closing{};
     };
     void open_ssd(const SsdSettings&, std::unique_ptr<prompt_cache::ObjectReader> reads);
     bool ssd_open() const { return ssd_ != nullptr; }
@@ -256,6 +259,7 @@ private:
     std::unique_ptr<prompt_cache::ObjectReader> ssd_reads_;
     const DelayedPreadReader* fake_reads_ = nullptr;
     std::unique_ptr<prompt_cache::SsdTier> ssd_;
+    std::function<void()> ssd_closing_;
     std::shared_ptr<Prefetch::Link> link_ = std::make_shared<Prefetch::Link>();
     const KvPolicy& policy_;
     std::int32_t restore_ids_;

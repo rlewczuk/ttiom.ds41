@@ -588,7 +588,8 @@ TEST_SUITE("cache_ssd") {
     // SSD-STORE R2-1 at the PromptCache/Prefetch seam (SSD-READS R1-1): close_ssd's Tier destruction joins the writer
     // before it cancels the fetches, so a Prefetch destroyed on another thread meanwhile must wait for it; freeing
     // its Hold then would let a read completing in that window attach into freed memory. The writer is held in a
-    // write failure's warning (the tmp dir made read-only) to keep the window open.
+    // write failure's warning (the tmp dir made read-only) to keep the window open. The destroyer starts once close_ssd
+    // holds the Link (the `closing` seam), so it never cancels through the live Tier.
     TEST_CASE("cache_ssd: a Prefetch destroyed while close_ssd runs frees its Hold only after the Tier is gone") {
         namespace pc = ttiom::prompt_cache;
         using ttiom::engine::detail::Prefetch;
@@ -646,8 +647,12 @@ TEST_SUITE("cache_ssd") {
         }
         pc::test::DeferReader reads;
         reads.defer_cancel = true;
+        Gate closing;
+        closing.open();  // enter() only marks: it runs under the Link
+        PromptCache::SsdSettings ssd2 = ssd;
+        ssd2.closing = [&] { closing.enter(); };
         PromptCache second(options(), *policy);
-        second.open_ssd(ssd, std::make_unique<ForwardReader>(reads));
+        second.open_ssd(ssd2, std::make_unique<ForwardReader>(reads));
         REQUIRE(second.ssd_open());
         std::shared_ptr<Prefetch> p = second.prefetch(cat(chain, more));  // a prompt past the stored point
         REQUIRE(p != nullptr);
@@ -660,15 +665,12 @@ TEST_SUITE("cache_ssd") {
         commit(*second.store(), prompt_of(512, 3));  // its Block is written at once: the write fails
         REQUIRE(writer.wait_entered());
 
-        std::atomic<bool> closed{false}, destroyed{false}, closed_first{false};
-        std::thread closer([&] {
-            second.close_ssd();
-            closed = true;
-        });
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // close_ssd is in the writer's join
+        std::atomic<bool> writer_opened{false}, destroyed{false}, opened_first{false};
+        std::thread closer([&] { second.close_ssd(); });
+        CHECK(closing.wait_entered());  // close_ssd holds the Link, about to destroy the Tier (joining the writer)
         std::thread destroyer([&] {
             p.reset();
-            closed_first = closed.load();
+            opened_first = writer_opened.load();
             destroyed = true;
         });
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -676,8 +678,10 @@ TEST_SUITE("cache_ssd") {
         CHECK_FALSE(early);  // waits for the Tier's destruction
         if (!early) {
             reads.release();  // the reads complete into the Hold, which is still alive
+            writer_opened = true;
             writer.open();
         } else {  // freed already: let the Tier cancel the fetch first, so the reads end without touching it
+            writer_opened = true;
             writer.open();
             for (int i = 0; i < 10000; ++i) {
                 {
@@ -692,7 +696,9 @@ TEST_SUITE("cache_ssd") {
         }
         closer.join();
         destroyer.join();
-        CHECK(closed_first.load());
+        // The Tier's destruction joins the writer, which leaves only after writer.open(): a Hold freed only after the
+        // Tier is gone is freed after writer_opened was set.
+        CHECK(opened_first.load());
         fs::permissions(tmp_dir, fs::perms::owner_all);
     }
 }

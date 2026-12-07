@@ -324,6 +324,7 @@ void PromptCache::open_ssd(const SsdSettings& o, std::unique_ptr<pc::ObjectReade
         cfg.dirs.push_back({.path = d.path, .max_bytes = d.max_bytes});
     }
     ssd_reads_ = std::move(reads);
+    ssd_closing_ = o.closing;
     fake_reads_ = dynamic_cast<const DelayedPreadReader*>(ssd_reads_.get());
     try {
         ssd_ = std::make_unique<pc::SsdTier>(*store_, std::move(cfg), *ssd_reads_);
@@ -365,6 +366,9 @@ void PromptCache::close_ssd() {
         // dones take only their own mutex, and no holder of this one waits for queue_mutex or out_mutex.
         const std::lock_guard lock(link_->mutex);
         link_->tier = nullptr;
+        if (ssd_ != nullptr && ssd_closing_) {
+            ssd_closing_();
+        }
         ssd_.reset();
     }
     if (fake_reads_ == nullptr) {
