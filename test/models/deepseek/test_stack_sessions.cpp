@@ -185,6 +185,27 @@ struct Rig {
     std::unique_ptr<LayerStack> stack;
 };
 
+// Case 1's Rig, opened by its own case so that Case 1 does not carry the fixture's close and the open (or by Case 1
+// when run alone); Case 1 closes it, and so does Case 2. The Rig never moves: the stack points to its hooks.
+std::unique_ptr<Rig>& case1_slot() {
+    static std::unique_ptr<Rig> rig;
+    return rig;
+}
+
+void close_case1_rig() { case1_slot().reset(); }
+
+Rig& case1_rig() {
+    if (!case1_slot()) {
+        case1_slot() = std::make_unique<Rig>(4);
+        static const bool registered = [] {
+            before_device_close(close_case1_rig);  // its traces go before the device
+            return true;
+        }();
+        (void)registered;
+    }
+    return *case1_slot();
+}
+
 // session_state's bytes from the layout: per layer min(p, 128) ring rows; at a KV source n = ceil(p / r) compressed
 // rows and index keys, n / 32 · 32 TILE-copy rows as bf16, and at ratio 2 two fp32 state rows.
 std::size_t state_bytes(const ttiom::dense::LayerTable& table, std::int64_t p) {
@@ -248,13 +269,23 @@ TEST_SUITE("sessions") {
         CHECK(m2.logit_rows[17] == 0);
     }
 
-    // Spec § Case 1. 8.0 s at load 5.2-7.6, io full avg60 2.6-3.0 (dense_stack -R, 2026-12-07,
-    // 007-QWEN4-35B/QWEN-CHAT-FORMAT/DEVICE-TESTS-246S; 8.9 s at load 17-30): the fixture's close, the open at 4
-    // Sessions on stack_weights() (1.3 s), the plan's eager and traced passes (3.4 s) and the four alone runs (2.3 s).
-    // Before, 20.1-20.3 s in dense_sessions, which paid its own upload of the weights here (12-14 s).
+    // Case 1's setup: the fixture's close and the open at 4 Sessions on stack_weights(), with the Rig's checks. 2.3 s
+    // at load 5-12, io full avg60 1.3-3.5; 3.1 s at load 36-45, io 0.2-0.5 (2026-12-07). Run alone, it uploads them
+    // first.
+    TEST_CASE("Case 1: 4 Sessions at open on stack_weights(): the stack holds the 40 layers and the top") {
+        (void)case1_rig();
+    }
+
+    // Spec § Case 1, on the stack the case above opened: the plan's eager and traced passes (3.5 s) and the four alone
+    // runs (2.3 s). 5.8-6.0 s at load 5-12, io full avg60 1.3-3.5; 6.6-7.1 s at load 36-45, io 0.2-0.5 (2026-12-07,
+    // 007-QWEN4-35B/QWEN-GOLDEN/DENSE-SESSIONS-CASE1-27S-AT-LOAD-35). With the open in it, 8.3-8.4 s quiet and 12.4 s
+    // in a Quickcheck at load up to 39. Run alone, it opens the stack and uploads the weights first (20.9 s).
     TEST_CASE(
         "Case 1: 4 Sessions in mixed steps: traced = eager, and each Session the same bits as alone in slot 3 - s") {
-        Rig rig(4);
+        Rig& rig = case1_rig();
+        struct Close {
+            ~Close() { close_case1_rig(); }  // stepped: no later case can use it
+        } closing;
         LayerStack& stack = *rig.stack;
         const Plan plan = case1_plan(prompt_token);
         const std::vector<Step> steps = plan.steps();
@@ -313,9 +344,11 @@ TEST_SUITE("sessions") {
         std::cout << std::format("dense_sessions alone runs: {:.1f} s\n", seconds_since(t0));
     }
 
-    // Spec § Case 2. 4.3 s (the same run): the open at 32 Sessions on stack_weights() (1.5 s) and the plan twice; run
-    // alone, it uploads them first (+12.2 s). 14.8 s quiet with its own 40-layer open (13.5 s), 2026-11-14.
+    // Spec § Case 2. 4.3-4.6 s (dense_stack, 2026-12-07): the open at 32 Sessions on stack_weights() (1.5 s) and the
+    // plan twice; run alone, it uploads them first (+12.2 s). 14.8 s quiet with its own 40-layer open (13.5 s),
+    // 2026-11-14.
     TEST_CASE("Case 2: 32 Sessions: the 81 captures fit the trace region, and a step allocates nothing") {
+        close_case1_rig();  // one LayerStack at a time on the device
         Rig rig(32);
         LayerStack& stack = *rig.stack;
         ttnn::MeshDevice& dev = stack.device();
