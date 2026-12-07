@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <functional>
 #include <nlohmann/json.hpp>
 #include <numeric>
@@ -102,6 +103,18 @@ std::filesystem::path refdata_qwen4_dir() {
             dir.string() + " is not a directory: TTIOM_DATA_DIR must hold refdata-qwen4/ (docs/REFDATA.md)");
     }
     return dir;
+}
+
+bool golden_listed(const std::filesystem::path& root, std::string_view set) {
+    std::ifstream in(root / "SHA256SUMS");
+    const std::string want = "  model/" + std::string(set) + "/manifest.json";
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.size() > want.size() && line.ends_with(want)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 Golden Golden::open(std::string_view set, const std::filesystem::path& root) {

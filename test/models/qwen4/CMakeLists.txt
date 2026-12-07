@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # TESTKIT: ttiom_qwen4_testkit's own tests. host_qwen4_testkit reads the committed golden-tiny fixture; the golden
-# half reads $TTIOM_DATA_DIR/refdata-qwen4 (headers, manifests, reports and l1's indexer.topk) and exits 77 without it.
+# half reads $TTIOM_DATA_DIR/refdata-qwen4 (headers, manifests, reports and l1's indexer.topk) and exits 77 while it
+# is absent or incomplete (its SHA256SUMS lists no model/s1/ or model/l1/manifest.json yet).
 foreach(area qwen4_testkit qwen4_testkit_golden)
   add_executable(test_${area}
           test_${area}.cpp

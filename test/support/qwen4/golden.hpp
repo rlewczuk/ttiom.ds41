@@ -41,6 +41,11 @@ inline constexpr int kTop = -1;
 // require_path("TTIOM_DATA_DIR") / "refdata-qwen4"; throws std::runtime_error naming it unless it is a directory.
 std::filesystem::path refdata_qwen4_dir();
 
+// Whether <root>/SHA256SUMS lists model/<set>/manifest.json: DATA writes that line last for a set, once the set,
+// its ceiling report and its ceiling manifest entry are in place (python/src/ttiom/refdata.py SetWriter.finish).
+// Never throws: a missing root or SHA256SUMS is false.
+bool golden_listed(const std::filesystem::path& root, std::string_view set);
+
 // A golden set, <root>/model/<set>, read by absolute position 0 .. end() - 1: position p < n_tokens from prefill/
 // (row p - first_pos, first_pos.<point> where the point starts later), p >= n_tokens from decode/{p - n_tokens}/
 // (row 0). The layers and points are the files', never the constants. Files open on first use and stay open (mmap).

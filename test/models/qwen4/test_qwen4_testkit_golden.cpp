@@ -3,7 +3,8 @@
 // TESTKIT on the real Qwen golden sets ($TTIOM_DATA_DIR/refdata-qwen4, written by DATA): the sets against the
 // Epic's values, the constants against s1's files, the selections against the sets and their ceiling reports, and
 // l1's sparse indexer.topk. Reads headers, manifests, ids.json and the reports, plus l1's indexer.topk rows at the
-// QSA layers (~43 MB mapped). Exits 77 ("skipped: no <path>") while TTIOM_DATA_DIR holds no refdata-qwen4/.
+// QSA layers (~43 MB mapped). Exits 77 ("skipped: ...") while TTIOM_DATA_DIR holds no refdata-qwen4/ or DATA is
+// still writing it (its SHA256SUMS lists no model/s1/ or model/l1/manifest.json yet).
 
 #include <doctest/doctest.h>
 
@@ -35,6 +36,14 @@ const std::filesystem::path& root() {
         if (!std::filesystem::is_directory(p)) {
             std::cerr << "skipped: no " << p.string() << "\n";
             std::exit(77);
+        }
+        // DATA writes a set's line last (SetWriter.finish): skip while it is still writing s1 or l1.
+        for (const char* set : {"s1", "l1"}) {
+            if (!golden_listed(p, set)) {
+                std::cerr << "skipped: " << p.string() << " is incomplete: its SHA256SUMS lists no model/" << set
+                          << "/manifest.json\n";
+                std::exit(77);
+            }
         }
         return p;
     }();

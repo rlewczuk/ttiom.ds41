@@ -219,6 +219,14 @@ TEST_SUITE("golden") {
         CHECK(message_of([] { Golden::open("nope", kRoot); }).find("no golden set nope") != std::string::npos);
     }
 
+    TEST_CASE("golden_listed: SHA256SUMS lists the set's manifest.json") {
+        CHECK(golden_listed(kRoot, "tiny"));
+        CHECK_FALSE(golden_listed(kRoot, "l1"));
+        CHECK_FALSE(golden_listed(kRoot, "tin"));
+        CHECK_FALSE(golden_listed(kRoot / "absent", "tiny"));
+        CHECK_FALSE(golden_listed(kRoot / "model", "tiny"));
+    }
+
     TEST_CASE("state and state_index return every state point at every R") {
         int checked = 0;
         for (const auto& [point, layout] : manifest().at("cache_layout").items()) {
