@@ -104,18 +104,31 @@ def test_mxfp4s_sse_is_the_better_of_two_scales():
     assert (s_up < s_floor).any() and (s_up > s_floor).any()  # both choices happen
 
 
-def test_mxfp4s_beats_mxfp4_on_gaussian_matrices_and_pages_accept_both():
-    """16 bf16 512 × 2048 Gaussian matrices at the weights' scales (std 0.005 … 0.05, research
-    quant-error-by-format.md): mxfp4s has the lower relative RMS error on every one; coded.pages takes both."""
+@pytest.fixture
+def one_thread():
+    """Many small elementwise ops: torch's threads mostly spin in their barriers (3x the CPU time of one thread), so
+    on a loaded machine (load ~100) 16 concurrent copies of the case took 24-27 s each at 4 threads and 0.5-1.1 s at
+    one. The thread count is process-wide, so it is restored."""
+    n = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(n)
+
+
+def test_mxfp4s_beats_mxfp4_on_gaussian_matrices_and_pages_accept_both(one_thread):
+    """16 bf16 64 × 2048 Gaussian matrices at the weights' scales (std 0.005 … 0.05, research
+    quant-error-by-format.md): mxfp4s has the lower relative RMS error on every one; coded.pages takes both.
+    mxfp4s ≤ mxfp4 holds per block by construction (the search keeps the lower-SSE scale), so 4096 blocks a matrix
+    make it strict. 512 rows at 4 torch threads took 13.8 s at load 19 (threads oversubscribing a loaded CPU)."""
     for i in range(16):
-        x = gaussian((512, 2048), std=0.005 * (1 + 0.6 * i), seed=100 + i)
+        x = gaussian((64, 2048), std=0.005 * (1 + 0.6 * i), seed=100 + i)
         xf = x.float()
         rel = {f: ((rtn.fake(x, f) - xf).norm() / xf.norm()).item() for f in ("mxfp4", "mxfp4s")}
         assert rel["mxfp4s"] < rel["mxfp4"], (i, rel)
         if i % 5 == 0:
             for search in (False, True):
                 codes, scales = rtn.mxfp4(x, search=search)
-                assert coded.pages(codes.numpy(), scales.numpy()).shape == (512 * 2048 // 2048, coded.PAGE)
+                assert coded.pages(codes.numpy(), scales.numpy()).shape == (64 * 2048 // 2048, coded.PAGE)
 
 
 def test_scale_range_matches_coded():
