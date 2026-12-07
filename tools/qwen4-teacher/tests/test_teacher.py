@@ -165,3 +165,24 @@ def test_calls_continue_on_a_given_cache(teacher, make_ids):
 def test_calls_refuse_bad_ends(teacher, make_ids, ends):
     with pytest.raises(ValueError, match="ends"):
         next(teacher.calls(make_ids(16), ends))
+
+
+@pytest.mark.parametrize("chunk", [48, 7])
+def test_teacher_logits_equal_plain_hf_with_eos_and_specials_in_the_ids(teacher, tiny, make_ids, chunk):
+    """The Teacher (placement, hooks, host embedding, expert streaming, cache carry; fp32, HF's dense QSA) against a
+    plain `from_pretrained` fp32 forward of the same checkpoint in the same calls: the tiny eos (300) and the ids
+    above it, which the random ids leave out, at the start and in the middle, as a chat's control tokens are. (Same
+    calls: HF's own one-shot and chunked results differ once the QSA selection is sparse, past 19 positions here.)"""
+    from transformers import AutoModelForCausalLM, DynamicCache
+
+    ids = [301, 300, 315, *make_ids(20, seed=7), 300, 301, 319, *make_ids(22, seed=8)]
+    teacher.configure(qsa="hf")
+    ours = _logits(teacher, ids, chunk)
+    teacher.configure()
+    plain = AutoModelForCausalLM.from_pretrained(tiny, dtype=torch.float32, device_map="cpu").eval()
+    x, cache = torch.tensor([ids]), DynamicCache(config=plain.config)
+    with torch.no_grad():
+        ref = torch.cat(
+            [plain(x[:, s : s + chunk], cache=cache, use_cache=True).logits[0] for s in range(0, len(ids), chunk)]
+        )
+    torch.testing.assert_close(ours, ref.float(), rtol=1e-4, atol=1e-4)
