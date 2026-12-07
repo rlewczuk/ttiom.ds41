@@ -317,11 +317,15 @@ TEST_SUITE("host") {
         // Held in 1's first submit until all 3 are queued (else the thread can wait in 1's held read first).
         reader.hold_submits();
         // 1's 3 parts and 2's first fill the 4 staging buffers: 3 waits for a free one.
+        const auto t_apply = Clock::now();
         cache.apply(promote({promotion(1, 1, 0), promotion(2, 1, 1), promotion(3, 1, 2)}));
+        const auto t_applied = Clock::now();
         REQUIRE(reader.wait_held_submit());
         reader.release_submits();
         REQUIRE(reader.wait_submits(4));
+        const auto t_submitted = Clock::now();  // 2's first part (submit 4) is in
         std::this_thread::sleep_for(20ms);
+        const auto t_released = Clock::now();  // 3 needs a buffer freed by a wait(), which needs release()
         reader.release();
         const auto results = commit_until(cache, 3);
         REQUIRE(results.size() == 3);
@@ -332,8 +336,16 @@ TEST_SUITE("host") {
         // One part per matrix: 3 reads per Promotion.
         CHECK(second->read_ms >= 3 * 3.0f);
         CHECK(second->upload_ms >= 1.0f * static_cast<float>(writer.calls(Call::write).size()) / 3 / 2);
-        CHECK(second->queue_ms < 20.0f);             // its first part was submitted at once
-        CHECK(find(results, 3)->queue_ms >= 20.0f);  // it waited for a buffer
+        // Queue times are bounded by the test's own timestamps, not by a constant: thread wakeups under load
+        // can take longer than any fixed margin. 0.01 ms covers the float rounding of queue_ms.
+        using Ms = std::chrono::duration<double, std::milli>;
+        // 2's first part was submitted at once: before the reader was released, so before any read finished.
+        CHECK(second->queue_ms <= Ms(t_submitted - t_apply).count() + 0.01);
+        // 3 waited for a buffer: its first submit came after the release.
+        const Result* third = find(results, 3);
+        REQUIRE(third != nullptr);
+        CHECK(third->queue_ms >= Ms(t_released - t_applied).count() - 0.01);
+        CHECK(third->queue_ms >= 20.0f);
         const ExpertCacheStats stats = cache.stats();
         CHECK(stats.done == 3);
         CHECK(stats.bytes == expert_payload(1, 0) + expert_payload(1, 1) + expert_payload(1, 2));
