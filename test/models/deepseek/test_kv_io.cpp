@@ -21,6 +21,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <utility>
 #include <random>
@@ -482,65 +483,102 @@ std::vector<Bits> tail(const std::vector<Bits>& v, std::size_t n) {
 // [0, 2,048) (snapshot E), [2,048, 4,095) (snapshot O, odd, with the state; then restored in place at 4,095, which
 // keeps the state), [4,095, 6,143) (snapshot M at the
 // mid-call 5,000, from the chunk ring at 4 Sessions), then 8 decodes: the reference. Mid-call: Session 0 cut in place
-// at 5,000 and Session t restored from M continue alike; odd and even: Session t restored from O and E continues with
+// at 5,000 and Session t restored from M continue alike; odd and even: Session t restored from O and E continue with
 // the reference's logits. t is 2 at 4 Sessions; at 1 Session it is Session 0 after reset, an unrelated prompt and a
 // decode (stream 9).
+//
+// Two parts, so that the 1-Session work runs as two cases under the 10 s case threshold: restore_reference (the
+// reference and the mid-call, which cuts Session 0 in place and so needs its device state as the reference left it)
+// and restore_odd_even (only the reference's host bytes: its logits and the snapshots E and O; at 1 Session the
+// clobber overwrites Session 0 first). The reference of N is kept here until exit; restore_odd_even computes it
+// when no case did, so each case also runs alone under a filter.
 Config restore_config(int N) { return Config{.context_length = 8'192, .chunk_tokens = 2'048, .sessions = N}; }
 
-void restore_case(int N) {
+struct RestoreRef {
+    std::vector<Bits> ref;
+    Snapshot E, O, M;
+};
+std::optional<RestoreRef>& stored_ref(int N) {
+    static std::optional<RestoreRef> one, four;
+    return N == 1 ? one : four;
+}
+
+KvRingSel mid_ring(int N) { return N == 1 ? KvRingSel::own : KvRingSel::chunk; }
+int restore_target(int N) { return N == 1 ? 0 : 2; }
+// Session 0 made unrelated before a restore into it at 1 Session; no-op at 4 Sessions (the target is Session 2).
+void clobber(LayerStack& st, int N) {
+    if (N == 1) {
+        st.reset(0);
+        run(st, {{0, 0, 2'048, Mode::Prefill, 9}});
+        run(st, {{0, 2'048, 1, Mode::Decode, 9}});
+    }
+}
+
+// The reference from reset Sessions; stores it as stored_ref(N) and returns the stack, Session 0 at the reference's
+// end.
+LayerStack& restore_reference(int N) {
     LayerStack& st = stack_for(restore_config(N), Weights::blocks);
-    const KvRingSel mid_ring = N == 1 ? KvRingSel::own : KvRingSel::chunk;
-    const int target = N == 1 ? 0 : 2;
     for (int s = 0; s < N; ++s) {
         st.reset(s);
     }
-    const auto clobber = [&] {
-        if (N == 1) {
-            st.reset(0);
-            run(st, {{0, 0, 2'048, Mode::Prefill, 9}});
-            run(st, {{0, 2'048, 1, Mode::Decode, 9}});
-        }
-    };
-    auto t0 = Clock::now();
-    std::vector<Bits> ref = continue_run(st, 0, {2'048}, 0);
-    const Snapshot E = snapshot(st, 0, 2'048, KvRingSel::own);
+    const auto t0 = Clock::now();
+    RestoreRef r;
+    r.ref = continue_run(st, 0, {2'048}, 0);
+    r.E = snapshot(st, 0, 2'048, KvRingSel::own);
     for (const Bits& b : continue_run(st, 0, {4'095}, 0)) {
-        ref.push_back(b);
+        r.ref.push_back(b);
     }
-    const Snapshot O = snapshot(st, 0, 4'095, KvRingSel::own);
+    r.O = snapshot(st, 0, 4'095, KvRingSel::own);
     // In place at odd R = position(0): the state stays, so the reference goes on as uncut. Were it reset, the odd
     // restore from O (which holds the state) would not match the reference below.
     st.restore(0, 4'095, {});
     for (const Bits& b : continue_run(st, 0, {6'143}, 8)) {
-        ref.push_back(b);
+        r.ref.push_back(b);
     }
     // After the decodes: they leave the chunk ring (rule 4); at one Session they overwrite slots of positions before
     // 4,873 only.
-    const Snapshot M = snapshot(st, 0, 5'000, mid_ring);
-    REQUIRE(ref.back().size() == 129'280);
+    r.M = snapshot(st, 0, 5'000, mid_ring(N));
+    REQUIRE(r.ref.back().size() == 129'280);
+    stored_ref(N) = std::move(r);
     std::cout << "kv_io restore N=" << N << ": reference " << seconds_since(t0) << " s\n";
+    return st;
+}
 
-    t0 = Clock::now();
-    st.restore(0, 5'000, {}, mid_ring);
+// The reference, then the mid-call: Session 0 cut in place at 5,000 and Session t restored from M continue alike.
+void restore_mid_call(int N) {
+    LayerStack& st = restore_reference(N);
+    const RestoreRef& r = *stored_ref(N);
+    const auto t0 = Clock::now();
+    st.restore(0, 5'000, {}, mid_ring(N));
     CHECK(st.position(0) == 5'000);
     CHECK(st.logits().empty());  // no last step after a restore
     CHECK_THROWS_AS(st.sample(ttiom::dense::Sampling{}), std::logic_error);
     const std::vector<Bits> cut = continue_run(st, 0, {6'143}, 8);
-    clobber();
-    restore_from(st, target, M);
-    CHECK(continue_run(st, target, {6'143}, 8) == cut);
+    clobber(st, N);
+    restore_from(st, restore_target(N), r.M);
+    CHECK(continue_run(st, restore_target(N), {6'143}, 8) == cut);
     std::cout << "kv_io restore N=" << N << ": mid-call R 5000 " << seconds_since(t0) << " s\n";
+}
 
-    t0 = Clock::now();
-    clobber();
-    restore_from(st, target, O);
-    CHECK(continue_run(st, target, {6'143}, 8) == tail(ref, 9));
+// Session t restored from O and from E continues with the reference's logits.
+void restore_odd_even(int N) {
+    if (!stored_ref(N)) {
+        restore_reference(N);
+    }
+    LayerStack& st = stack_for(restore_config(N), Weights::blocks);
+    const RestoreRef& r = *stored_ref(N);
+    const int target = restore_target(N);
+
+    auto t0 = Clock::now();
+    clobber(st, N);
+    restore_from(st, target, r.O);
+    CHECK(continue_run(st, target, {6'143}, 8) == tail(r.ref, 9));
     std::cout << "kv_io restore N=" << N << ": odd R 4095 " << seconds_since(t0) << " s\n";
 
     t0 = Clock::now();
-    clobber();
-    restore_from(st, target, E);
-    CHECK(continue_run(st, target, {4'095, 6'143}, 8) == tail(ref, 10));
+    clobber(st, N);
+    restore_from(st, target, r.E);
+    CHECK(continue_run(st, target, {4'095, 6'143}, 8) == tail(r.ref, 10));
     std::cout << "kv_io restore N=" << N << ": even R 2048 " << seconds_since(t0) << " s\n";
 }
 
@@ -691,8 +729,13 @@ TEST_CASE("Open with dense_blocks' layers at 4 Sessions") {
     CHECK(testing::layer_table(st).sessions() == 4);
     CHECK(opened().blocks);
 }
-TEST_CASE("Restore at 4 Sessions") { restore_case(4); }
-TEST_CASE("Restore at 1 Session") { restore_case(1); }
+TEST_CASE("Restore at 4 Sessions") {
+    restore_mid_call(4);
+    restore_odd_even(4);
+}
+// Restore at 1 Session as two cases: each at 4-6 s under load, one case was over 10 s.
+TEST_CASE("Restore at 1 Session: reference and mid-call") { restore_mid_call(1); }
+TEST_CASE("Restore at 1 Session: odd and even") { restore_odd_even(1); }
 
 // Ring reach after every call, every layer's dense weights (KV-ROUNDTRIP question 6 (a), KV-IO § Ring reach rules 2
 // and the sweep): Session 0's chunks to 2,048 / 4,096 / 6,144 / 8,191, decode and short steps, a Prefill Sweep over

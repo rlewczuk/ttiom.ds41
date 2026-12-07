@@ -248,10 +248,11 @@ ttiom_add_test(NAME dense_rows COMMAND test_dense_rows LABEL device NEEDS TTIOM_
 # exactness. The Restore cases share one upload of dense_blocks' layers and every open one embedding table
 # (testing::OpenOptions::weights); the upload is its own case (Open with dense_blocks' layers at 4 Sessions, 3.8 s), a
 # precondition of both Restore cases rather than a check of either, so neither carries it (Restore at 4 Sessions was
-# 11.7 s with it at load 19-46). Then Restore at 4 Sessions 3.9 s (8 chunks of up to 2,048 rows and 40 decodes),
-# Restore at 1 Session 5.5 s; 15.4 s in all (a Quickcheck -R at load 1.7-10.5, io full avg60 6.7-2.7, 2026-12-07,
-# 007-QWEN4-35B/DENSE-KV-IO-RESTORE4-SLOW-UNDER-LOAD). Exit 77 while $TTIOM_MODEL_DIR holds no manifest.json. Writes
-# nothing but tt-metal's logs and kernel cache.
+# 11.7 s with it at load 19-46). Then Restore at 4 Sessions 3.9 s (8 chunks of up to 2,048 rows and 40 decodes), and
+# Restore at 1 Session as two cases (one case was 10.3 s at load 9-16): reference and mid-call 3.2 s, odd and even
+# 2.4 s; 15.3 s in all (open 3.7 s; a Quickcheck -R at load 9.4-4.5, io full avg60 1.0-1.9, 2026-12-07,
+# 007-QWEN4-35B/QWEN-EXPERT-PACKS/DENSE-KV-IO-RESTORE1-SLOW-UNDER-LOAD). Exit 77 while $TTIOM_MODEL_DIR holds no
+# manifest.json. Writes nothing but tt-metal's logs and kernel cache.
 add_executable(test_kv_io
         test_kv_io.cpp
 )
