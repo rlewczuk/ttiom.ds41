@@ -18,7 +18,7 @@
 #   opt-in. A test case over 10 s needs a one-line reason here; one over 22.5 min is
 #   model or long, with its run command in a comment (docs/TESTING_MANUAL.md
 #   § Test duration). A default test case writes ≤ 8 MiB to disk (8–64 MiB with a
-#   reason in the test), the default set ≤ 768 MiB; an opt-in test gives its bytes in
+#   reason in the test), the default set ≤ 1,024 MiB; an opt-in test gives its bytes in
 #   that comment (§ Test disk writes).
 # - TIMEOUT defaults to 180 s (host, device), 5400 s (long) or 10800 s (model), and is
 #   multiplied by TTIOM_TEST_TIMEOUT_FACTOR. The guard gets that limit. With

@@ -34,7 +34,7 @@
 # - the entries whose estimates (the lines above, taken out of their "-" line) exceed their
 #   measured bytes, by how much, when there are any: such an entry is shown and counted as 0;
 # - the run total: the entry lines less the generated inputs, tt-metal's cache and logs and the
-#   kernel compiles, plus tmpfs, flagged "OVER BUDGET" above the run budget (768 MiB).
+#   kernel compiles, plus tmpfs, flagged "OVER BUDGET" above the run budget (1,024 MiB).
 # Exit 0 either way; 64 on a usage error.
 
 set -uo pipefail
@@ -47,7 +47,7 @@ if [ ! -s "$file" ]; then
 fi
 
 awk -F'\t' -v file="$file" -v case_budget=$((8 << 20)) -v opt_in=$((64 << 20)) \
-    -v run_budget=$((768 << 20)) -v generated_budget=$((2048 << 20)) -v tt_metal_budget=$((512 << 20)) \
+    -v run_budget=$((1024 << 20)) -v generated_budget=$((2048 << 20)) -v tt_metal_budget=$((512 << 20)) \
     -v logs_budget=$((64 << 20)) '
 function mib(n) { return sprintf("%.1f", n / 1048576) }
 function line(n, rest) { return sprintf("%9s MiB  %s", mib(n), rest) }

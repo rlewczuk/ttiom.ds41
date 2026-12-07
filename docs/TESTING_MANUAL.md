@@ -11,7 +11,7 @@ Every test has exactly one ctest label:
 
 `host` and `device` are the default set. Tests are registered with `ttiom_add_test()` (`cmake/TtiomTest.cmake`), which sets the label, the timeout and the skip rules. Each area has one doctest executable `test_<area>`, built from `test/test_<area>.cpp` and registered as `<label>_<area>`.
 
-- `scripts/quickcheck`: the style check, the build, then the `host` and `device` tests, in under 7.5 minutes. It prints one summary line; the log is `build/quickcheck.log`.
+- `scripts/quickcheck`: the style check, the build, then the `host` and `device` tests, in under 10 minutes (600 s). It prints one summary line; the log is `build/quickcheck.log`.
 - `scripts/fullcheck`: the slow checks run by hand (§ Manual checks), including `full`, every test with all labels.
 
 Plain ctest, after building (the test presets `host`, `device`, `model` and `long` select the same labels, e.g. `ctest --preset host`):
@@ -58,8 +58,10 @@ Every recorded time is given with its load and I/O pressure.
 Budgets of the default set, on a quiet machine:
 
 - one ctest entry ≤ 90 s, except the `pytest_host*` entries, each the sum of its items, which count only toward the `host` budget. A TIMEOUT ends a hung test; it does not make room for a slow one, so one above the label's default needs its reason at the registration (e.g. the sanitizer builds' slowdown);
-- the Quickcheck's `host` tests ≤ 225 s (the wall time of its host phase, whose entries run in parallel, § Measuring) and its `device` tests ≤ 240 s together, so that the Quickcheck stays under 7.5 minutes while other agents load the machine. A label's budget is judged on a quiet machine only (§ Under load);
+- the Quickcheck's `host` tests ≤ 225 s (the wall time of its host phase, whose entries run in parallel, § Measuring) and its `device` tests ≤ 240 s together, so that the Quickcheck stays under 10 minutes while other agents load the machine. A label's budget is judged on a quiet machine only (§ Under load);
 - one device job (a `device-run --device` call, so also a whole `ctest -L device`) holds the device ≤ 22.5 min, preferably under 7.5. Longer device work is split into separate `device-run` jobs.
+
+The Quickcheck limit was raised from 7.5 minutes (450 s) to 10 minutes (600 s) by the user's decision of 2026-12-06, when the suite had reached ~425–453 s.
 
 ### Opt-in tests
 
@@ -88,12 +90,12 @@ set -a; . .cswd/machine.env; set +a; uv run --project python pytest -m long pyth
 - One doctest entry's cases again: `build/test/<dir>/test_<area> --duration=true` with the entry's filter (`ctest --test-dir build -N -V -R '^<name>$'` shows it), under `scripts/device-run --device --timeout 450 --` when it opens the device.
 - pytest items again: `set -a; . .cswd/machine.env; set +a; OMP_NUM_THREADS=4 uv run --project python pytest -m "not device and not model and not long" --durations=0 --durations-min=1` (the `pytest_host*` entries cap torch at 4 threads); the `device` items under `scripts/device-run --device --timeout 900 --`.
 - The `pytest_host*` entries and `pytest_long` run under `eatmydata` when it is installed, and the `pytest_host*` entries have their temp dir on tmpfs (§ Test temp files), so that another job on the temp disk does not make the tests' syncs and O_DIRECT reads slow. To match a `pytest_host*` run by hand: `TTIOM_TMP_FAST=1 eatmydata uv run …`; `pytest_long`: `eatmydata uv run …`.
-- The build phase counts toward the 7.5 minutes; only the device lock wait is left out. A rebase over widely included headers recompiles ~100 TUs and relinks ~80 test executables (~40 s quiet). The ccache is shared by every checkout (`TTIOM_CCACHE_SIZE`), and the links use mold when it is installed.
+- The build phase counts toward the 10 minutes; only the device lock wait is left out. A rebase over widely included headers recompiles ~100 TUs and relinks ~80 test executables (~40 s quiet). The ccache is shared by every checkout (`TTIOM_CCACHE_SIZE`), and the links use mold when it is installed.
 - The Quickcheck writes the load and I/O pressure at its start (first line of `build/quickcheck.log`) and at its end (its summary line); the start readings judge whether the machine was quiet, the end ones include the run's own I/O (up to ~3.3).
 
 ### Too slow means fixed now
 
-A test is too slow when it is over 10 s in the default set without a recorded reason, when an entry is over its budget, or a label on a quiet machine, when it hits its TIMEOUT, when the Quickcheck takes over 7.5 minutes, or when a device job holds the device over 22.5 minutes. Whoever finds it acts on it at once:
+A test is too slow when it is over 10 s in the default set without a recorded reason, when an entry is over its budget, or a label on a quiet machine, when it hits its TIMEOUT, when the Quickcheck takes over 10 minutes (600 s), or when a device job holds the device over 22.5 minutes. Whoever finds it acts on it at once:
 
 - in the current Issue when the test is in its scope;
 - otherwise captured as `.csw/docs/workflows/capture-issue.md` § Failing tests says, with the key `test:slow:<ctest name>[/<case>]` (the case exactly as `build/quickcheck-times.tsv` names it), or `test:slow:label:<label>` for a label over its budget, Priority `F0` when it breaks the Quickcheck limit, a TIMEOUT or the device-hold limit, else `F1`. The captured Issue makes the test faster, or opt-in with a fast default test of its crucial aspects.
@@ -120,7 +122,7 @@ Entries over a rule, each with its reason. One is not "too slow" while a quiet r
 | `batch_bench`, `batch_quality` | device hold | 1768 s, 1387 s | three engines each, one report per entry. Opt-in, ctest TIMEOUT 3600. Fast check: `python/tests/eval/test_batch.py` |
 | `engine_128k` | device hold | 1718 s | one request's ≥ 130,000-token prefill in one process; it cannot be split. Opt-in, run alone with `scripts/device-run --device --ram --timeout 21600`, only when no other device work is in flight. Fast checks: `host_engine_passkey`, `host_engine_requests`' 131,056-token case |
 
-A Quickcheck started while a bulk write or copy saturates a test disk (I/O `full avg60` ≥ 25) is outside the 7.5-minute limit and the entry budgets: it is repeated on a quiet machine.
+A Quickcheck started while a bulk write or copy saturates a test disk (I/O `full avg60` ≥ 25) is outside the 10-minute limit and the entry budgets: it is repeated on a quiet machine.
 
 ### Which language
 
@@ -144,7 +146,9 @@ Writes to the device, `TTIOM_MODEL_DIR`, `TTIOM_DATA_DIR` and committed fixtures
 | 8–64 MiB | made smaller where possible (smaller synthetic shapes; sparse files and sparse copies (`ttiom.convert.testing.copy_sparse`) where the format allows; one shared copy, a test's own directory hard-linking the shared, read-only large files and copying only the one it changes, as `convert/test_verify.py`'s `copy` and `test_model_dir.cpp`'s `ModelCopy` do; in-memory buffers). If it cannot be, it stays in the default set only with a one-line reason in the test, and only within the run budget |
 | > 64 MiB | opt-in (`long` or `model`) |
 
-**Budget of the default set:** one Quickcheck's tests write ≤ 768 MiB in all, disk and tmpfs together, not counting the categories below. A warm run writes ~716 MiB. The floor is the Pack's 16 MiB data offset, which each default test that writes a Pack header writes at least once, and the four full mini builds (~53 MiB each) of `convert/test_build.py`.
+**Budget of the default set:** one Quickcheck's tests write ≤ 1,024 MiB in all, disk and tmpfs together, not counting the categories below. A warm run writes ~802 MiB (2026-12-07; disk 218 + tmpfs 584). The floor is the Pack's 16 MiB data offset, which each default test that writes a Pack header writes at least once, and the four full mini builds (~53 MiB each) of `convert/test_build.py`.
+
+The budget was raised from 768 MiB to 1,024 MiB by the user's decision of 2026-12-06, when a warm run wrote ~767 MiB.
 
 These are counted on lines of their own, outside the cases and the run budget:
 
@@ -176,7 +180,7 @@ An entry's files are read only. Each use touches `<name>-<key>.used`; writing a 
 
 ### Too many bytes means fixed now
 
-A test writes too much when a default case is over 8 MiB without a recorded reason, over 64 MiB at all, when a default run is over 768 MiB, or when a category above is over its budget. As for time (§ Too slow means fixed now), whoever finds it fixes it in the current Issue when in its scope, otherwise captures it (`.csw/docs/workflows/capture-issue.md` § Failing tests) with the key `test:writes:<ctest name>[/<case>]` (the case as `build/quickcheck-writes.tsv` names it), `test:writes:run` for a Quickcheck over its budget, `test:writes:generated` for generated inputs, or `test:writes:<ctest name>/(tt-metal cache)` or `(tt-metal logs)` (`F1`). Priority `F0` when the case alone puts the run over 768 MiB, else `F1`. The captured Issue makes the test smaller, or opt-in with a fast default test of its crucial aspects. A case already in the scope of an open `test:writes:` Issue is named in the report, not captured again.
+A test writes too much when a default case is over 8 MiB without a recorded reason, over 64 MiB at all, when a default run is over 1,024 MiB, or when a category above is over its budget. As for time (§ Too slow means fixed now), whoever finds it fixes it in the current Issue when in its scope, otherwise captures it (`.csw/docs/workflows/capture-issue.md` § Failing tests) with the key `test:writes:<ctest name>[/<case>]` (the case as `build/quickcheck-writes.tsv` names it), `test:writes:run` for a Quickcheck over its budget, `test:writes:generated` for generated inputs, or `test:writes:<ctest name>/(tt-metal cache)` or `(tt-metal logs)` (`F1`). Priority `F0` when the case alone puts the run over 1,024 MiB, else `F1`. The captured Issue makes the test smaller, or opt-in with a fast default test of its crucial aspects. A case already in the scope of an open `test:writes:` Issue is named in the report, not captured again.
 
 Planners budget the bytes a change adds next to its time, verifiers report the cases over these thresholds, and reviewers raise them as findings (`docs/REVIEW.md` § Tests).
 

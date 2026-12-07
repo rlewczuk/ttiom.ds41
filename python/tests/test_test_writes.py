@@ -57,22 +57,22 @@ def test_reports_cases_over_8_mib_entries_generated_inputs_and_the_disk_and_tmpf
         "    200.0 MiB  gen_c  (generated)",
         "test-writes: tt-metal's kernel cache rewritten (an estimate): 25.0 MiB (budget 512 MiB per run)",
         "     25.0 MiB  device_d  (tt-metal cache)",
-        "test-writes: the tests wrote 130.0 MiB (disk 124.0 + tmpfs 6.0; budget 768 MiB)",
+        "test-writes: the tests wrote 130.0 MiB (disk 124.0 + tmpfs 6.0; budget 1024 MiB)",
     ]
 
 
-def test_a_run_over_768_mib_disk_and_tmpfs_together_is_flagged_over_budget_and_still_exits_0(tmp_path):
-    code, out = report(tmp_path, [(700 * MiB, "a", "-"), (69 * MiB, "b", "x (tmpfs)")])
+def test_a_run_over_1024_mib_disk_and_tmpfs_together_is_flagged_over_budget_and_still_exits_0(tmp_path):
+    code, out = report(tmp_path, [(956 * MiB, "a", "-"), (69 * MiB, "b", "x (tmpfs)")])
     assert code == 0
-    assert out[-1] == "test-writes: the tests wrote 769.0 MiB (disk 700.0 + tmpfs 69.0; budget 768 MiB): OVER BUDGET"
-    last = report(tmp_path, [(768 * MiB, "a", "-")])[1][-1]
-    assert last == "test-writes: the tests wrote 768.0 MiB (disk 768.0 + tmpfs 0.0; budget 768 MiB)"
+    assert out[-1] == "test-writes: the tests wrote 1025.0 MiB (disk 956.0 + tmpfs 69.0; budget 1024 MiB): OVER BUDGET"
+    last = report(tmp_path, [(1024 * MiB, "a", "-")])[1][-1]
+    assert last == "test-writes: the tests wrote 1024.0 MiB (disk 1024.0 + tmpfs 0.0; budget 1024 MiB)"
 
 
 def test_generated_inputs_over_2_gib_are_flagged_over_budget(tmp_path):
     _, out = report(tmp_path, [(2049 * MiB, "g", "-"), (2049 * MiB, "g", "(generated)")])
     assert "test-writes: generated inputs written: 2049.0 MiB (budget 2048 MiB per cold run): OVER BUDGET" in out
-    assert out[-1] == "test-writes: the tests wrote 0.0 MiB (disk 0.0 + tmpfs 0.0; budget 768 MiB)"
+    assert out[-1] == "test-writes: the tests wrote 0.0 MiB (disk 0.0 + tmpfs 0.0; budget 1024 MiB)"
 
 
 def test_a_tt_metal_cache_over_512_mib_is_flagged_over_budget_and_left_out_of_the_run(tmp_path):
@@ -81,7 +81,7 @@ def test_a_tt_metal_cache_over_512_mib_is_flagged_over_budget_and_left_out_of_th
         "test-writes: tt-metal's kernel cache rewritten (an estimate): 513.0 MiB (budget 512 MiB per run): OVER BUDGET"
         in out
     )
-    assert out[-1] == "test-writes: the tests wrote 43.0 MiB (disk 43.0 + tmpfs 0.0; budget 768 MiB)"
+    assert out[-1] == "test-writes: the tests wrote 43.0 MiB (disk 43.0 + tmpfs 0.0; budget 1024 MiB)"
     _, out = report(tmp_path, [(555 * MiB, "dev", "-"), (512 * MiB, "dev", "(tt-metal cache)")])
     assert "test-writes: tt-metal's kernel cache rewritten (an estimate): 512.0 MiB (budget 512 MiB per run)" in out
 
@@ -111,7 +111,7 @@ def test_a_device_cases_own_tt_metal_cache_line_is_neither_a_case_nor_taken_from
         "test-writes: generated inputs written: 0.0 MiB (budget 2048 MiB per cold run)",
         "test-writes: tt-metal's kernel cache rewritten (an estimate): 10.5 MiB (budget 512 MiB per run)",
         "     10.5 MiB  dev  (tt-metal cache)",
-        "test-writes: the tests wrote 1.5 MiB (disk 1.5 + tmpfs 0.0; budget 768 MiB)",
+        "test-writes: the tests wrote 1.5 MiB (disk 1.5 + tmpfs 0.0; budget 1024 MiB)",
     ]
 
 
@@ -134,7 +134,7 @@ def test_a_direct_run_without_entry_lines_counts_its_cases_and_leaves_its_genera
         "     23.0 MiB  (no ctest entry)  (2.0 MiB on tmpfs)",
         "test-writes: generated inputs written: 100.0 MiB (budget 2048 MiB per cold run)",
         "    100.0 MiB  (no ctest entry)  mini_checkpoint (generated)",
-        "test-writes: the tests wrote 23.0 MiB (disk 21.0 + tmpfs 2.0; budget 768 MiB)",
+        "test-writes: the tests wrote 23.0 MiB (disk 21.0 + tmpfs 2.0; budget 1024 MiB)",
     ]
 
 
@@ -162,7 +162,7 @@ def test_a_device_cases_kernel_compile_line_is_neither_a_case_nor_in_its_entry_n
         "      6.0 MiB  dev  (tt-metal cache)",
         "test-writes: kernel compiles' temporaries (cold compiles, already in their entries): 13.0 MiB",
         "     13.0 MiB  dev  invalid calls throw (kernel compile)",
-        "test-writes: the tests wrote 2.0 MiB (disk 2.0 + tmpfs 0.0; budget 768 MiB)",
+        "test-writes: the tests wrote 2.0 MiB (disk 2.0 + tmpfs 0.0; budget 1024 MiB)",
     ]
 
 
@@ -179,7 +179,7 @@ def test_a_case_that_writes_over_8_mib_itself_beside_a_kernel_compile_is_still_l
         f"test-writes: test cases over 8 MiB, disk and tmpfs ({tmp_path / 'writes.tsv'}):",
         "      9.0 MiB  dev  writes a lot",
     ]
-    assert out[-1] == "test-writes: the tests wrote 9.0 MiB (disk 9.0 + tmpfs 0.0; budget 768 MiB)"
+    assert out[-1] == "test-writes: the tests wrote 9.0 MiB (disk 9.0 + tmpfs 0.0; budget 1024 MiB)"
 
 
 def test_a_device_entrys_tt_metal_logs_are_neither_a_case_nor_in_its_entry_nor_in_the_run_and_listed_apart(tmp_path):
@@ -204,7 +204,7 @@ def test_a_device_entrys_tt_metal_logs_are_neither_a_case_nor_in_its_entry_nor_i
         "      2.5 MiB  dev  (tt-metal cache)",
         "test-writes: tt-metal's logs (generated/, an estimate): 5.0 MiB (budget 64 MiB per run)",
         "      5.0 MiB  dev  (tt-metal logs)",
-        "test-writes: the tests wrote 4.5 MiB (disk 4.5 + tmpfs 0.0; budget 768 MiB)",
+        "test-writes: the tests wrote 4.5 MiB (disk 4.5 + tmpfs 0.0; budget 1024 MiB)",
     ]
 
 
@@ -213,7 +213,7 @@ def test_tt_metal_logs_over_64_mib_are_flagged_over_budget(tmp_path):
     assert (
         "test-writes: tt-metal's logs (generated/, an estimate): 65.0 MiB (budget 64 MiB per run): OVER BUDGET" in out
     )
-    assert out[-1] == "test-writes: the tests wrote 5.0 MiB (disk 5.0 + tmpfs 0.0; budget 768 MiB)"
+    assert out[-1] == "test-writes: the tests wrote 5.0 MiB (disk 5.0 + tmpfs 0.0; budget 1024 MiB)"
     _, out = report(tmp_path, [(70 * MiB, "dev", "-"), (64 * MiB, "dev", "(tt-metal logs)")])
     assert "test-writes: tt-metal's logs (generated/, an estimate): 64.0 MiB (budget 64 MiB per run)" in out
 
@@ -248,6 +248,6 @@ def test_an_entry_whose_estimates_exceed_its_measured_bytes_shows_0_and_is_liste
         "test-writes: entries whose estimates (tt-metal's cache and logs, kernel compiles, generated inputs) exceed"
         " their measured bytes, shown as 0:",
         "      2.2 MiB  engine_learned",
-        "test-writes: the tests wrote 3.0 MiB (disk 3.0 + tmpfs 0.0; budget 768 MiB)",
+        "test-writes: the tests wrote 3.0 MiB (disk 3.0 + tmpfs 0.0; budget 1024 MiB)",
     ]
     assert not [line for line in out if re.search(r"(?<!\w)-\d", line)]
