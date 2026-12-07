@@ -12,6 +12,8 @@ target_sources(libttiom
         deepseek/dense/program.hpp
         deepseek/dense/recipe.cpp
         deepseek/dense/recipe.hpp
+        deepseek/dense/session_state.cpp
+        deepseek/dense/session_state.hpp
         deepseek/dense/testing.cpp
         deepseek/fake_kv.cpp
         deepseek/kv_policy.cpp

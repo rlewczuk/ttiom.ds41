@@ -9,7 +9,17 @@
 
 #include "dense/kv_state.hpp"
 #include "dense/layer_table.hpp"
-#include "ttiom/dense/layer_stack.hpp"
+
+namespace ttiom::dense {
+
+// Which ring a KV ring read takes: Session s's own, or the chunk ring (at sessions 1 the same ring). DeepSeek's
+// encoding of KvReachRule::source (KvReach returns these values): unscoped, so a source converts to it by value.
+namespace kv_ring {
+enum KvRingSel : std::uint32_t { own = 0, chunk = 1 };
+}  // namespace kv_ring
+using KvRingSel = kv_ring::KvRingSel;
+
+}  // namespace ttiom::dense
 
 // A Session's KV as plain host bytes (006-CACHE/KV-IO § Byte layout): raw device bytes, little-endian, no conversion.
 // Every copy is on CQ0 by ttnn::copy_to_host / copy_to_device with BufferRegions of whole ROW_MAJOR pages (a page is

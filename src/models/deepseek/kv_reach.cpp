@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "dense/kv_io.hpp"
+
 namespace ttiom::models::deepseek {
 
 namespace {
@@ -118,7 +120,7 @@ std::int64_t KvReach::point_reach(std::int32_t s) const {
 
 std::uint32_t KvReach::source(std::int32_t s, std::int64_t R) const {
     check(s, R);
-    return ring(s, R) == Ring::chunk ? 1 : 0;
+    return ring(s, R) == Ring::chunk ? dense::KvRingSel::chunk : dense::KvRingSel::own;
 }
 
 void KvReach::check(std::int32_t s, std::int64_t R) const {

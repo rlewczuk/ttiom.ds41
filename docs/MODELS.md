@@ -305,9 +305,11 @@ public:
     virtual const RecipeShape& shape() const = 0;
     virtual std::vector<int> engram_layers() const = 0;     // ascending; EngramHook::upload before their segment A
     virtual void load(const Context&, MemoryReport&) = 0;   // dense weights (the Engram term's with a non-empty
-                                                            // Context::engram_layers), then the Model's KV
+                                                            // Context::engram_layers), then the Model's
+                                                            // SessionState; their report entries (DeepSeek:
+                                                            // weights, kv, kv_tile)
     virtual std::unique_ptr<LayerProgram> program(ShapeEnv&) = 0;  // per shape, after load
-    // SESSION-STATE adds: virtual SessionState& state() = 0;  (§ 6.5)
+    virtual SessionState& state() = 0;                     // after load: the Model's Session state (§ 6.5)
 };
 }  // namespace ttiom::dense
 ```
@@ -328,7 +330,7 @@ Settled:
    - A helper moves into shared code only when both Models call it unchanged and it removes more than it hides; the reviewer's question is "is either Model's code harder to read because of the sharing?".
    - `SEAMS/LAYER-RECIPE` checks the split against this: if moving DeepSeek onto the recipe makes its layer harder to follow than today's `layer_stack.cpp`, the plan reports it and narrows the interface rather than adding abstractions.
 
-10. **The interface as built (`SEAMS/LAYER-RECIPE`).** `RecipeShape` holds only what shared code reads (no stream width). The program's argument is the shared `ShapeEnv` (a Model's own env, DeepSeek's `StageEnv`, refers to it), and `router(layer)` is per layer (DeepSeek's real or identity router). `engram_layers()` lets the Runtime call `EngramHook::upload`. The Runtime needs from a program, beyond the segments, the E0 and staging tensors, the chunk sets, the tables in the three forms run, sweep and capture use, and the head row of the last call. `load` fills the `MemoryReport` entries it allocates (`weights`, the KV entries); the Runtime builds `Context` before it and keeps the allocation order of open (weights, KV, shapes, sweep store, KV I/O warm-up, hooks, capture). `LayerStack::open(device, dir, config, recipe, moe, engram)` owns the recipe and destroys traces, then shapes, then the recipe; the five-argument `open` takes the recipe of the Model the manifest names (`model_for_manifest(manifest.model).open_recipe`). The checks split: the Runtime's (`chunk_tokens` a multiple of 32, `context_length` ≥ 1, `sessions`, the sweep rules, `alternates` up to experts − k) and the recipe's, at `open_recipe` before any device work (DeepSeek's: layers, experts, k and KV sources against the description, dim 5,120, the 256-row chunk rule, `context_length` up to `max_context`, `prefill.layer_skip`'s layout). Until `SESSION-STATE`, the Runtime's ring copies, KV I/O, `reset` and `restore` reach DeepSeek's layer table and KV state through one bridge (`models::deepseek::kv_bridge`).
+10. **The interface as built (`SEAMS/LAYER-RECIPE`).** `RecipeShape` holds only what shared code reads (no stream width). The program's argument is the shared `ShapeEnv` (a Model's own env, DeepSeek's `StageEnv`, refers to it), and `router(layer)` is per layer (DeepSeek's real or identity router). `engram_layers()` lets the Runtime call `EngramHook::upload`. The Runtime needs from a program, beyond the segments, the E0 and staging tensors, the chunk sets, the tables in the three forms run, sweep and capture use, and the head row of the last call. `load` fills the `MemoryReport` entries it allocates (`weights`, `kv`, `kv_tile`); the Runtime builds `Context` before it and keeps the allocation order of open (weights, KV, shapes, sweep store, KV I/O warm-up, hooks, capture). `LayerStack::open(device, dir, config, recipe, moe, engram)` owns the recipe and destroys traces, then shapes, then the recipe; the five-argument `open` takes the recipe of the Model the manifest names (`model_for_manifest(manifest.model).open_recipe`). The checks split: the Runtime's (`chunk_tokens` a multiple of 32, `context_length` ≥ 1, `sessions`, the sweep rules, `alternates` up to experts − k) and the recipe's, at `open_recipe` before any device work (DeepSeek's: layers, experts, k and KV sources against the description, dim 5,120, the 256-row chunk rule, `context_length` up to `max_context`, `prefill.layer_skip`'s layout). The Runtime reaches a Session's device state only through `state()` (§ 6.5).
 
 Docs later: `docs/architecture.md` §§ 1.5, 3 (DeepSeek's recipe), 11 (Qwen's), `docs/REFDATA.md` (points per Model).
 
@@ -425,20 +427,27 @@ Docs later: `docs/formats.md` (Model Directory per Model, Device Pack keys), `do
 - **Directories:** `include/ttiom/dense/session_state.hpp` (interface); `src/models/<model>/dense/`.
 
 ```cpp
-namespace ttiom::dense {
-class SessionState {  // a Model's per-Session device state; Step Thread only
+namespace ttiom::dense {  // include/ttiom/dense/session_state.hpp
+class SessionState {  // a Model's per-Session device state; Step Thread only; the Runtime checked session and R
 public:
     virtual ~SessionState() = default;
     virtual void reset(int session) = 0;
-    virtual void begin_call(int session, int rows) {}   // before a chunk or sweep (DeepSeek: chunk-ring copy-in)
-    virtual void end_call(int session) {}               // after it (DeepSeek: copy-out)
-    virtual std::int64_t bytes_per_session() const = 0; // MemoryReport
+    // around every call at the chunk shape (chunk step, Prefill Sweep, capture's Session 0 at 0 with 0 rows):
+    // begin_call after the tables and E0, before the first segment, at the Session's position before the call;
+    // end_call after the last segment (DeepSeek at sessions > 1: the chunk-ring copy-in and copy-out)
+    virtual void begin_call(int session, std::int64_t position, int rows) {}
+    virtual void end_call(int session) {}
+    virtual void warm() {}                              // once at open, after the sweep store, before the hooks' prepare
+    virtual bool stale(int session) const { return false; }  // write_rows since the last restore or reset
+    virtual std::size_t bytes_per_session() const = 0;  // MemoryReport::kv_session
     // KV I/O in KvPolicy's byte layout (§ 6.6)
     virtual void read_rows(int session, std::int64_t first, std::int64_t end, std::span<std::byte>) = 0;
     virtual void write_rows(int session, std::int64_t first, std::int64_t end, std::span<const std::byte>) = 0;
     // `source`: the KvReachRule's choice of where R's state is held (§ 6.6), opaque to the shared backend
     virtual void read_point(int session, std::int64_t R, std::span<std::byte>, std::uint32_t source) = 0;
-    virtual void restore(int session, std::int64_t R, std::span<const std::byte> point, std::uint32_t source) = 0;
+    // `position`: the Session's before the restore; R = 0 is reset; the point's size is checked before any change
+    virtual void restore(int session, std::int64_t R, std::int64_t position, std::span<const std::byte> point,
+                         std::uint32_t source) = 0;
 };
 }  // namespace ttiom::dense
 ```
@@ -460,6 +469,10 @@ Settled:
 1. **Layout per Model** behind `SessionState`; the Runtime allocates nothing Model-shaped itself. DeepSeek's `KvState`, `LayerTable`, `kv_io`, `ring_copy` and `KvReach` move into its directory.
 2. **Sizing.** Qwen's state per Session is 66,173,952 B (63.1 MiB) fixed plus 11,220 B per position of `context_length` (21,120 B with bf16 KV): in all 1.54 GB at 128k, 3.01 GB at 256k, 5.95 GB at 512k, 11.83 GB at 1M (the KV alone 1.47, 2.94, 5.88 and 11.77 GB). `context_length` is per Session, as for DeepSeek, so `sessions` × `context_length` × 11,220 B + `sessions` × 66.2 MB must leave the Expert Cache its share (`docs/architecture.md` § 11.2 gives the budget at one Session; 4 Sessions at 256k take 12.0 GB). The device Tier's extra sets cost the same per set.
 3. **Qwen keeps no window ring and no chunk ring:** QSA KV rows are per position for the whole context, so `begin_call`/`end_call` do nothing and the in-place reach is the position (§ 6.6).
+4. **The Runtime keeps the Sessions' positions and the call loop; the state does what a call or a restore copies.** The Runtime checks the Session (and R against [0, `context_length`) for `restore`), keeps each position (0 at reset, R at restore), drops the last step after a restore, finishes the queue after one (but at R = 0) and calls `begin_call`/`end_call` around every call at the chunk shape with the call's Session and position; the state gets the positions where its rules need them: `begin_call`'s first position (DeepSeek's ring tables), `restore`'s `position` before the restore (DeepSeek keeps its compressor slots only in place at odd R = position). `restore` checks the point's size before any change, and the Runtime changes nothing of its own until the state returned.
+5. **Stale state** (`stale`, default false): rows written by `write_rows` since the Session's last `restore` or `reset`. The Runtime refuses a step with a row of such a Session (`std::logic_error`), and DeepSeek's `read_rows`/`read_point` throw `std::logic_error` while it holds (its index keys' TILE copy is rebuilt only at `restore`).
+6. **Open order.** The recipe's `load` makes its `SessionState` and fills the `MemoryReport` entries it allocates (DeepSeek: `kv`, `kv_tile`); the Runtime then sets `kv_session` = `bytes_per_session()` and `kv_shared` = `kv_all()` − `sessions` · `kv_session`, which give `ModelInfo::prompt_cache_device_bytes`. `warm()` runs after the Prefill Sweep's store and before the hooks' `prepare`, so its transients are freed before MoE's `"auto"` budget is measured (DeepSeek: one 1-Block row read and write-back and a retile, so the first restore compiles nothing). DeepSeek's compile of the other Sessions' compressor state-slot slices stays in capture, after the hooks' `prepare`: its first `end_call` (capture's) does it, with no call of its own.
+7. **`source` is the Model's encoding.** `LayerStack::read_point` and `restore` take the `KvReachRule`'s `source` as `std::uint32_t` and pass it to the state; DeepSeek's is `dense::KvRingSel` (own 0, chunk 1, `src/dense/kv_io.hpp`), which `KvReach::source` returns.
 
 Docs later: `docs/architecture.md` § 11, `docs/engine.md` (`context_length`, `sessions` for Qwen).
 
@@ -503,7 +516,7 @@ public:
 }  // namespace ttiom::engine
 ```
 
-`Backend::kv_layout()` becomes `const KvPolicy* kv_policy() const` (nullptr: no KV I/O); `restore(s, R, tail, point)` keeps its shape, `tail` holding `ModelInfo::restore_ids` ids, the description's `ModelConstants::restore_ids` (DeepSeek 3, Qwen 2; 0 for a Model without Engram), against which the Engram `HashPolicy::history()` is checked at open. `point_reach(s)` stays a Backend virtual, and both shared backends answer it from the `KvReachRule` that `Model::reach_rule(config, sets, layer_skip_tail)` made (the device's sets are settled after its memory ledger and its skip tail at open; the fake passes `kv_sets(config)` and 0), which they drive from their calls: `fed` once per call with its rows (whether a call is a chunk or a window part is the rule's own inference, DeepSeek's rows > 32 at several sets), `restored` with or without a point. `source(s, R)` replaces the old `check` and `ring` at the backends' two uses (`read_point`, an in-place `restore`), so the backends keep their exact acceptance; `DeviceBackend` passes it to the Model's `SessionState`, which alone knows what it means, so `KvRingSel` leaves the shared interface (until `SESSION-STATE` it casts DeepSeek's value to `dense::KvRingSel`). DeepSeek's rule is `KvReach` (S = 128 + max(32, `prefill.chunk_tokens`), lag T − 128); Qwen's keeps the position (`point_reach` = position, `source` 0). The engine's cut rule (`CacheTargets::policy`, `docs/architecture.md` § 8.2.5 rule 7): marks always cut; H or Q at R inside a call cuts the call at R unless `readable(R, R + 1)`, i.e. unless a later call end can still give it; a kept segment end (`CacheTargets::keep`) cuts unless `readable(R, R + 1)` or `readable(R − 1, R + 1)`. A point after a call ending at e is read at R when `readable(R, e)`, a segment end not readable at R − 1 when that is; the lookup's in-place cut is the deepest readable one at the shared prefix or one below, its rows upload starts at a multiple of `row_align`, and `render_point` steps to u − 1 the same way. For DeepSeek that is today's rule (odd H and odd Q are cut; marks are cut for the layer skip's target as before); for Qwen every point target is cut. The Chain needs no change: its even-only keys are a storage choice, `Chain::at(r)` hashes any r.
+`Backend::kv_layout()` becomes `const KvPolicy* kv_policy() const` (nullptr: no KV I/O); `restore(s, R, tail, point)` keeps its shape, `tail` holding `ModelInfo::restore_ids` ids, the description's `ModelConstants::restore_ids` (DeepSeek 3, Qwen 2; 0 for a Model without Engram), against which the Engram `HashPolicy::history()` is checked at open. `point_reach(s)` stays a Backend virtual, and both shared backends answer it from the `KvReachRule` that `Model::reach_rule(config, sets, layer_skip_tail)` made (the device's sets are settled after its memory ledger and its skip tail at open; the fake passes `kv_sets(config)` and 0), which they drive from their calls: `fed` once per call with its rows (whether a call is a chunk or a window part is the rule's own inference, DeepSeek's rows > 32 at several sets), `restored` with or without a point. `source(s, R)` replaces the old `check` and `ring` at the backends' two uses (`read_point`, an in-place `restore`), so the backends keep their exact acceptance; `DeviceBackend` passes it to the Model's `SessionState`, which alone knows what it means, so `KvRingSel` left the shared interface: it is DeepSeek's encoding of `source` (§ 6.5 item 7). DeepSeek's rule is `KvReach` (S = 128 + max(32, `prefill.chunk_tokens`), lag T − 128); Qwen's keeps the position (`point_reach` = position, `source` 0). The engine's cut rule (`CacheTargets::policy`, `docs/architecture.md` § 8.2.5 rule 7): marks always cut; H or Q at R inside a call cuts the call at R unless `readable(R, R + 1)`, i.e. unless a later call end can still give it; a kept segment end (`CacheTargets::keep`) cuts unless `readable(R, R + 1)` or `readable(R − 1, R + 1)`. A point after a call ending at e is read at R when `readable(R, e)`, a segment end not readable at R − 1 when that is; the lookup's in-place cut is the deepest readable one at the shared prefix or one below, its rows upload starts at a multiple of `row_align`, and `render_point` steps to u − 1 the same way. For DeepSeek that is today's rule (odd H and odd Q are cut; marks are cut for the layer skip's target as before); for Qwen every point target is cut. The Chain needs no change: its even-only keys are a storage choice, `Chain::at(r)` hashes any r.
 
 **Qwen's Cache Block** (512 positions; 10 QSA layers in layer order, per layer K rows, then V rows, then the 128 pooled index keys, each as the device's raw BFP8_b tile rows, whole 32-position tile groups):
 

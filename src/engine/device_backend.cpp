@@ -583,15 +583,14 @@ public:
 
     void read_point(std::int32_t s, std::int64_t R, std::span<std::byte> out) override {
         check_session(s);
-        // The rule's source is a dense::KvRingSel until SESSION-STATE moves the ring copies behind SessionState.
-        const auto ring = static_cast<dense::KvRingSel>(reach_->source(s, R));
+        const std::uint32_t source = reach_->source(s, R);
         const std::size_t want = kv_policy_->point_bytes(R);
         if (out.size() != want) {
             throw std::invalid_argument(
                 "DeviceBackend::read_point: " + std::to_string(out.size()) + " bytes, not " + std::to_string(want));
         }
         check_written(s, "read_point");
-        stack_->read_point(s, R, out, ring);
+        stack_->read_point(s, R, out, source);
     }
 
     // docs/architecture.md § 8.2.10 Restore: every check before any change; EngramStage::seed first among the effects,
@@ -613,8 +612,7 @@ public:
                 "DeviceBackend::restore: a point of " + std::to_string(point.size()) + " bytes, not " +
                 std::to_string(kv_policy_->point_bytes(R)));
         }
-        const dense::KvRingSel from =
-            point.empty() && R != 0 ? static_cast<dense::KvRingSel>(reach_->source(s, R)) : dense::KvRingSel::own;
+        const std::uint32_t source = point.empty() && R != 0 ? reach_->source(s, R) : 0;
         last_row_.fill(-1);  // a restore ends the last step for every Session (backend.hpp)
         if (R == 0) {
             reset(s);
@@ -624,7 +622,7 @@ public:
             engram_->seed(s, R, tail);
         }
         reset_host(s);
-        stack_->restore(s, R, point, from);
+        stack_->restore(s, R, point, source);
         reach_->restored(s, R, !point.empty());
         written_[static_cast<std::size_t>(s)] = false;
     }

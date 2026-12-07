@@ -135,9 +135,6 @@ struct RowSample {  // one row of the last step to sample
     Penalties penalties = {};
 };
 
-// Which ring a KV ring read takes: Session s's own, or the chunk ring (at sessions 1 the same ring).
-enum class KvRingSel : std::uint8_t { own, chunk };
-
 class LayerRecipe;  // ttiom/dense/layer_recipe.hpp
 
 namespace detail {
@@ -176,24 +173,22 @@ public:
     int64_t position(int session) const;  // the Session's next start_pos; std::invalid_argument as reset
     int64_t position() const;             // position(0)
 
-    // A Session's KV as raw host bytes (src/dense/kv_io.hpp, 006-CACHE/KV-IO § Byte layout), between steps. Each
-    // throws std::invalid_argument for a session outside [0, sessions), rows or R past context_length, or a buffer
-    // of another size, before any copy. The caller checks reach (KvReachRule): which rows and points are exact.
-    // Rows [first, end) of every KV source; std::logic_error while the Session's TILE copy is stale (write_rows
-    // since its last restore or reset).
+    // A Session's KV as raw host bytes in the Model's KvPolicy layout (docs/MODELS.md § 6.6), between steps,
+    // through the recipe's SessionState (§ 6.5). Each throws std::invalid_argument for a session outside
+    // [0, sessions), rows or R past context_length, or a buffer of another size, before any copy. The caller checks
+    // reach (KvReachRule): which rows and points are exact. Rows [first, end) of the Session's KV; std::logic_error
+    // while the state is stale (write_rows since the Session's last restore or reset).
     void read_rows(int session, int64_t first, int64_t end, std::span<std::byte> out);
-    // Marks the Session's TILE copy stale: until restore or reset, a step with a row of it, read_rows and read_point
-    // throw std::logic_error.
+    // Marks the Session stale (SessionState::stale): until restore or reset, a step with a row of it throws
+    // std::logic_error, and so may read_rows and read_point.
     void write_rows(int session, int64_t first, int64_t end, std::span<const std::byte> in);
-    // The point at R (0 <= R <= context_length): the ring's positions R - 127 .. R - 1 from `from`, then at odd R
-    // the ratio-2 state slots. std::logic_error while stale, as read_rows.
-    void read_point(int session, int64_t R, std::span<std::byte> out, KvRingSel from);
+    // The point at R (0 <= R <= context_length), from where the KvReachRule's `source` says it is held.
+    // std::logic_error while stale, as read_rows.
+    void read_point(int session, int64_t R, std::span<std::byte> out, std::uint32_t source);
     // Resumes the Session at R (0 <= R < context_length): position(session) = R and no last step (sample throws until
-    // a row is fed); its compressor slots reset, except in place at odd R = position(session). A non-empty point
-    // (point_bytes(R)) goes into the Session's own ring (and state at odd R); an empty one restores in place, from
-    // the chunk ring's 127 positions when `from` is chunk. A stale TILE copy is rebuilt (a transient of
-    // context_length × 256 B). R = 0 is reset(session).
-    void restore(int session, int64_t R, std::span<const std::byte> point, KvRingSel from = KvRingSel::own);
+    // a row is fed). A non-empty point (point_bytes(R)) is the Session's state at R; an empty one restores in place,
+    // from where `source` says. R = 0 is reset(session).
+    void restore(int session, int64_t R, std::span<const std::byte> point, std::uint32_t source = 0);
     const MemoryReport& memory() const;  // what open allocated; the KV per Session and in all
     ttnn::MeshDevice& device();
 

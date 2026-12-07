@@ -17,6 +17,7 @@
 #include <ttnn/tensor/tensor.hpp>
 
 #include "ttiom/dense/layer_stack.hpp"
+#include "ttiom/dense/session_state.hpp"
 #include "ttiom/moe/moe_shape.hpp"
 
 namespace ttiom::dense {
@@ -136,9 +137,11 @@ public:
     virtual ~LayerRecipe() = default;
     virtual const RecipeShape& shape() const = 0;
     virtual std::vector<int> engram_layers() const = 0;  // ascending: EngramHook::upload before their segment A
-    // Once: the dense weights, then the Model's KV state; their MemoryReport entries. A recipe with an Engram term
-    // loads it only for a non-empty Context::engram_layers.
+    // Once: the dense weights, then the Model's SessionState; the MemoryReport entries it allocates (weights, kv,
+    // kv_tile; the Runtime sets kv_session and kv_shared from state()). A recipe with an Engram term loads it only
+    // for a non-empty Context::engram_layers.
     virtual void load(const Context&, MemoryReport&) = 0;
+    virtual SessionState& state() = 0;                             // after load
     virtual std::unique_ptr<LayerProgram> program(ShapeEnv&) = 0;  // per shape, after load; env outlives it
 };
 

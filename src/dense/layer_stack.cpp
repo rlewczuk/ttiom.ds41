@@ -25,20 +25,15 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "dense/embedding.hpp"
-#include "dense/kv_io.hpp"     // SESSION-STATE
-#include "dense/kv_state.hpp"  // SESSION-STATE
-#include "dense/kv_write.hpp"  // SESSION-STATE: state_slot
 #include "dense/memory_report.hpp"
 #include "dense/points.hpp"
-#include "dense/ring_copy.hpp"  // SESSION-STATE
 #include "dense/runtime.hpp"
 #include "dense/sampling.hpp"
-#include "dense/stages/attention/compressor.hpp"  // SESSION-STATE: state_slot_rows
 #include "dense/step_tables.hpp"
 #include "dense/testing.hpp"
 #include "dense/trace.hpp"
-#include "models/deepseek/dense/recipe.hpp"  // SESSION-STATE: the KV bridge
 #include "ttiom/dense/layer_recipe.hpp"
+#include "ttiom/dense/session_state.hpp"
 #include "ttiom/engine/model.hpp"
 
 namespace ttiom::dense {
@@ -126,16 +121,11 @@ struct Runtime {
     const RecipeShape& dims;              // recipe's
     std::vector<int> engram_layers;       // recipe's; Context::engram_layers only with an Engram hook
     std::shared_ptr<const EmbeddingTable> embedding;
-    std::optional<models::deepseek::KvBridge> kv;  // SESSION-STATE: the recipe's layer table and KV state, after load
     std::vector<std::unique_ptr<Shape>> shapes;
     std::optional<Context> context;
     MemoryReport report;
     PointSink* sink = nullptr;
     std::vector<std::int64_t> positions;  // per Session
-    // Per Session: write_rows since its last restore or reset, so its TILE copy of the index keys is stale.
-    std::vector<bool> tile_stale;
-    // The last chunk's or in-place restore's tables at sessions > 1, kept alive for their non-blocking writes.
-    RingCopyTables ring_tables;
     // last_step's owned spans
     std::vector<std::int32_t> last_tokens, last_sessions;
     std::vector<std::int64_t> last_positions;
@@ -150,13 +140,14 @@ struct Runtime {
     Traces traces{device, dims.moe.layers};  // last: its destructor releases the traces before any buffer goes
 
     Shape& shape(int R);
+    SessionState& state() { return recipe->state(); }
     bool engram_layer(int layer) const {
         return engram != nullptr && std::find(engram_layers.begin(), engram_layers.end(), layer) != engram_layers.end();
     }
 
     void run(const Step&);
     // A Step of more than R rows (docs/architecture.md § 3.2 Prefill Sweep), after run's begins.
-    void sweep(const Step&, Shape&, bool ring, int chunk_session);
+    void sweep(const Step&, Shape&, int call_session);
     void run_segment(Shape&, SegmentId, bool replay);
     // The host routing of the `rows` staged rows into the shape's picks, weights and alternates.
     void route_rows(Shape&, int layer, int rows);
@@ -165,13 +156,11 @@ struct Runtime {
     MoeInput moe_input(
         const Step&, Shape&, int layer, int rows, bool picked = true, int chunk = 0, int chunks = 1, int first_row = 0);
     void reset(int s);
-    void restore(int s, std::int64_t R, std::span<const std::byte> point, KvRingSel from);
+    void restore(int s, std::int64_t R, std::span<const std::byte> point, std::uint32_t source);
     void write_e0(Shape&, std::span<const std::int32_t> tokens);
     void read_staging(Shape&, int rows);
     // Device work only, hook device phases included, so TRACE can wrap them in capture and replay.
     void segment(Shape&, SegmentId);
-    void write_ring_tables(std::int64_t p, int rows);
-    void warm_kv_io();
     void capture();
 };
 
@@ -227,10 +216,10 @@ Runtime::Runtime(
         .sweep_tokens = sweep_rows(config),
         .engram_layers = engram != nullptr ? engram_layers : std::vector<int>{}});
 
-    recipe->load(*context, report);                    // the weights, then the KV state
-    kv.emplace(models::deepseek::kv_bridge(*recipe));  // SESSION-STATE
+    recipe->load(*context, report);  // the weights, then the Session state
+    report.kv_session = state().bytes_per_session();
+    report.kv_shared = report.kv_all() - (static_cast<std::size_t>(config.sessions) * report.kv_session);
     positions.assign(static_cast<std::size_t>(config.sessions), 0);
-    tile_stale.assign(static_cast<std::size_t>(config.sessions), false);
     report.activations = measure(device, [&] {
         for (int R : {kDecodeRows, config.chunk_tokens}) {
             if (shapes.empty() || shapes.back()->R != R) {
@@ -245,7 +234,7 @@ Runtime::Runtime(
         shape(config.chunk_tokens).program->add_chunk_sets((sweep_rows(config) / config.chunk_tokens) - 1);
     });
 
-    warm_kv_io();  // its transients are freed before the hooks' prepare sizes the Expert Cache
+    state().warm();  // its transients are freed before the hooks' prepare sizes the Expert Cache
 
     if (engram != nullptr) {
         report.hooks.emplace_back("engram", measure(device, [&] { engram->prepare(*context); }));
@@ -272,27 +261,15 @@ void Runtime::capture() {
         const auto start = std::chrono::steady_clock::now();
         chunk->env.rows = 0;
         chunk->env.points = nullptr;
-        // At several Sessions the chunk path of Session 0 with 0 rows: the copies with every entry skip_row and the
-        // TILE-copy view, whose shape every Session shares. The state slice's start is in its program hash, so the
-        // other Sessions' slots compile here too: no Session compiles anything at its first chunk.
+        // The chunk call of Session 0 with 0 rows, the state's begin_call and end_call included, so that no Session
+        // compiles anything at its first chunk.
         chunk->program->tables(std::span(&zero, 1));
         chunk->program->write_tables(0);
-        const bool ring = config.sessions > 1;
-        if (ring) {
-            write_ring_tables(0, 0);                      // SESSION-STATE
-            copy_into_chunk_ring(kv->layers, kv->kv, 0);  // SESSION-STATE
-        }
+        state().begin_call(0, 0, 0);
         for (const SegmentId id : segment_order(dims.moe.layers)) {
             segment(*chunk, id);
         }
-        if (ring) {
-            copy_out_of_chunk_ring(kv->layers, kv->kv, 0);  // SESSION-STATE
-            if (!kv->kv.compressor_state.empty()) {         // SESSION-STATE
-                for (int session = 1; session < config.sessions; ++session) {
-                    attn::state_slot_rows(kv->kv.compressor_state.begin()->second, state_slot(session));
-                }
-            }
-        }
+        state().end_call(0);
         tt::tt_metal::distributed::Finish(device.mesh_command_queue(0));
         const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - start;
         std::clog << "dense warm-up: chunk R=" << chunk->R << " " << std::lround(ms.count()) << " ms\n";
@@ -312,21 +289,6 @@ void Runtime::capture() {
     traces.stats().print_summary(std::clog);
 }
 
-// kv_io's programs compiled at open, so that the first restore pays none (006-CACHE/KV-ROUNDTRIP findings item 7):
-// one 1-Block row read and its write-back, and a retile of Session 0's regions, at the Session's reset state. Direct
-// kv_io calls, so no Session is marked stale.
-void Runtime::warm_kv_io() {
-    const auto start = std::chrono::steady_clock::now();
-    const std::int64_t end = std::min<std::int64_t>(512, config.context_length / 2 * 2);
-    std::vector<std::byte> rows(kv_io::rows_bytes(kv->layers, 0, end));  // SESSION-STATE
-    kv_io::read_rows(kv->layers, kv->kv, 0, 0, end, rows);               // SESSION-STATE
-    kv_io::write_rows(kv->layers, kv->kv, 0, 0, end, rows);              // SESSION-STATE
-    kv_io::retile_region(kv->layers, kv->kv, 0);                         // SESSION-STATE
-    tt::tt_metal::distributed::Finish(device.mesh_command_queue(0));
-    const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - start;
-    std::clog << "dense warm-up: kv_io " << std::lround(ms.count()) << " ms\n";
-}
-
 Shape& Runtime::shape(int R) {
     for (auto& s : shapes) {
         if (s->R == R) {
@@ -336,44 +298,19 @@ Shape& Runtime::shape(int R) {
     throw std::out_of_range("LayerStack: no shape of " + std::to_string(R) + " rows");
 }
 
-void Runtime::write_ring_tables(std::int64_t p, int rows) {
-    ring_tables = ring_copy_tables(p, rows, kv->layers.ring_slots());  // SESSION-STATE
-    write_ring_copy_tables(kv->kv, ring_tables);                       // SESSION-STATE
-}
-
 void Runtime::reset(int s) {
-    reset_session_state(kv->kv, s);  // SESSION-STATE
+    state().reset(s);
     positions[static_cast<std::size_t>(s)] = 0;
-    tile_stale[static_cast<std::size_t>(s)] = false;
 }
 
-// 006-CACHE/KV-IO/KV-DENSE § Restore; the caller has checked s, R and the point's size.
-void Runtime::restore(int s, std::int64_t R, std::span<const std::byte> point, KvRingSel from) {
+// The caller has checked s and R; the state checks the point before any change, so a refused restore changes nothing.
+void Runtime::restore(int s, std::int64_t R, std::span<const std::byte> point, std::uint32_t source) {
     const auto at = static_cast<std::size_t>(s);
+    state().restore(s, R, positions[at], point, source);
     last_shape = nullptr;
-    if (R == 0) {
-        reset(s);
-        return;
+    if (R != 0) {
+        tt::tt_metal::distributed::Finish(device.mesh_command_queue(0));
     }
-    const bool in_place = point.empty();
-    if (in_place && from == KvRingSel::chunk && config.sessions > 1) {
-        // The chunk ring's positions [R - 128, R) into the own ring of 160: the copy-out of a chunk ending at R, its
-        // programs compiled by capture(). The extra position R - 128 goes to slot (R + 32) mod 160, which no row
-        // reads before position R + 32 rewrites it.
-        write_ring_tables(R, 0);
-        copy_out_of_chunk_ring(kv->layers, kv->kv, s);  // SESSION-STATE
-    }
-    if (!(in_place && R % 2 == 1 && R == positions[at])) {
-        reset_session_state(kv->kv, s);  // SESSION-STATE
-    }
-    if (!in_place) {
-        kv_io::write_point(kv->layers, kv->kv, s, R, point);  // SESSION-STATE
-    }
-    if (tile_stale[at]) {
-        kv_io::retile_region(kv->layers, kv->kv, s);  // SESSION-STATE
-        tile_stale[at] = false;
-    }
-    tt::tt_metal::distributed::Finish(device.mesh_command_queue(0));
     positions[at] = R;
 }
 
@@ -420,8 +357,7 @@ void Runtime::run(const Step& step) {
     const std::vector<int> restarted = restarted_sessions(step);
     for (std::size_t i = 0; i < step.tokens.size(); ++i) {
         const int session = step.sessions.empty() ? 0 : step.sessions[i];
-        if (tile_stale[static_cast<std::size_t>(session)] &&
-            std::find(restarted.begin(), restarted.end(), session) == restarted.end()) {
+        if (state().stale(session) && std::find(restarted.begin(), restarted.end(), session) == restarted.end()) {
             throw std::logic_error(
                 "LayerStack::run: Session " + std::to_string(session) +
                 "'s index keys were written (write_rows) without a restore or reset since");
@@ -431,10 +367,8 @@ void Runtime::run(const Step& step) {
         reset(session);
     }
     Shape& s = shape(R);
-    // At several Sessions a chunk (one Session, check_step) runs on the chunk ring with its Session's scalars; its
-    // window KV moves in before segment A0 and back after H (docs/architecture.md § 8.2.1).
-    const bool ring = config.sessions > 1 && R != kDecodeRows;
-    const int chunk_session = !ring ? -1 : step.sessions.empty() ? 0 : step.sessions[0];
+    // A call at the chunk shape is one Session's (check_step); the state's begin_call and end_call wrap it.
+    const int call_session = R == kDecodeRows ? -1 : step.sessions.empty() ? 0 : step.sessions[0];
     perf::Breakdown* bd = config.breakdown;
     if (bd != nullptr) {
         bd->step();
@@ -454,20 +388,17 @@ void Runtime::run(const Step& step) {
 
     last_first_row = 0;
     if (rows > R) {
-        sweep(step, s, ring, chunk_session);
+        sweep(step, s, call_session);
     } else {
         {
             const perf::Scope upload(bd, perf::Part::sync);
-            if (ring) {
-                write_ring_tables(positions[static_cast<std::size_t>(chunk_session)], rows);  // SESSION-STATE
-            }
             s.program->tables(std::span(&step, 1));
             perf::count_writes(bd, perf::Write::p, s.program->write_tables(0));
             write_e0(s, step.tokens);
         }
         s.env.point("embed", -1, s.program->e0());
-        if (ring) {
-            copy_into_chunk_ring(kv->layers, kv->kv, chunk_session);  // SESSION-STATE
+        if (call_session >= 0) {
+            state().begin_call(call_session, positions[static_cast<std::size_t>(call_session)], rows);
         }
 
         // A point sink is the eager mode: its points and runs_layer are host calls inside the segments.
@@ -501,8 +432,8 @@ void Runtime::run(const Step& step) {
             run_segment(s, {.kind = SegmentId::Kind::H, .layer = dims.moe.layers}, replay);
             perf::mark(bd, dims.moe.layers - 1, perf::Event::a_next_enqueued);
         }
-        if (ring) {
-            copy_out_of_chunk_ring(kv->layers, kv->kv, chunk_session);  // SESSION-STATE
+        if (call_session >= 0) {
+            state().end_call(call_session);
         }
     }
     if (engram != nullptr) {
@@ -609,7 +540,7 @@ MoeInput Runtime::moe_input(
 // segment A, readback and route; then every chunk's segment B; then the layer's one `cold`. After layer 39 only the
 // last chunk's Cold sum and segment H. Each chunk runs on its own tensor set (§ 4.4), with the host tables, E0 rows
 // and Engram rows of its chunk step.
-void Runtime::sweep(const Step& step, Shape& s, bool ring, int chunk_session) {
+void Runtime::sweep(const Step& step, Shape& s, int call_session) {
     perf::Breakdown* bd = config.breakdown;
     const int R = s.R;
     const int n = static_cast<int>(step.tokens.size());
@@ -622,18 +553,13 @@ void Runtime::sweep(const Step& step, Shape& s, bool ring, int chunk_session) {
     }
     {
         const perf::Scope upload(bd, perf::Part::sync);
-        if (ring) {
-            write_ring_tables(positions[static_cast<std::size_t>(chunk_session)], n);  // SESSION-STATE
-        }
         chunk_steps.clear();
         for (const SweepChunk& ch : cut) {
             chunk_steps.push_back(ch.step);
         }
         s.program->tables(chunk_steps);
     }
-    if (ring) {
-        copy_into_chunk_ring(kv->layers, kv->kv, chunk_session);  // SESSION-STATE
-    }
+    state().begin_call(call_session, positions[static_cast<std::size_t>(call_session)], n);
     // Chunk 0's set and no carry copies again when the call ends, by an exception too.
     struct Unbind {
         Shape& s;
@@ -699,9 +625,7 @@ void Runtime::sweep(const Step& step, Shape& s, bool ring, int chunk_session) {
     moe.cold_sum(chunk_input(dims.moe.layers - 1, W - 1, false));
     run_segment(s, {.kind = SegmentId::Kind::H, .layer = dims.moe.layers}, false);
     perf::mark(bd, dims.moe.layers - 1, perf::Event::a_next_enqueued);
-    if (ring) {
-        copy_out_of_chunk_ring(kv->layers, kv->kv, chunk_session);  // SESSION-STATE
-    }
+    state().end_call(call_session);
     last_first_row = cut.back().first_row;
 }
 
@@ -833,40 +757,22 @@ int64_t LayerStack::position(int session) const {
 
 int64_t LayerStack::position() const { return position(0); }
 
-namespace {
-
-void check_stale(const detail::Runtime& r, int session, const char* what) {
-    if (r.tile_stale[static_cast<std::size_t>(session)]) {
-        throw std::logic_error(
-            std::string("LayerStack::") + what + ": Session " + std::to_string(session) +
-            " was written by write_rows; only write_rows, restore or reset may follow");
-    }
-}
-
-}  // namespace
-
 void LayerStack::read_rows(int session, int64_t first, int64_t end, std::span<std::byte> out) {
-    detail::Runtime& r = *runtime_;
-    check_session(session, r.config.sessions, "read_rows");
-    check_stale(r, session, "read_rows");
-    kv_io::read_rows(r.kv->layers, r.kv->kv, session, first, end, out);  // SESSION-STATE
+    check_session(session, runtime_->config.sessions, "read_rows");
+    runtime_->state().read_rows(session, first, end, out);
 }
 
 void LayerStack::write_rows(int session, int64_t first, int64_t end, std::span<const std::byte> in) {
-    detail::Runtime& r = *runtime_;
-    check_session(session, r.config.sessions, "write_rows");
-    kv_io::write_rows(r.kv->layers, r.kv->kv, session, first, end, in);  // SESSION-STATE
-    r.tile_stale[static_cast<std::size_t>(session)] = true;
+    check_session(session, runtime_->config.sessions, "write_rows");
+    runtime_->state().write_rows(session, first, end, in);
 }
 
-void LayerStack::read_point(int session, int64_t R, std::span<std::byte> out, KvRingSel from) {
-    detail::Runtime& r = *runtime_;
-    check_session(session, r.config.sessions, "read_point");
-    check_stale(r, session, "read_point");
-    kv_io::read_point(r.kv->layers, r.kv->kv, session, R, out, from);  // SESSION-STATE
+void LayerStack::read_point(int session, int64_t R, std::span<std::byte> out, std::uint32_t source) {
+    check_session(session, runtime_->config.sessions, "read_point");
+    runtime_->state().read_point(session, R, out, source);
 }
 
-void LayerStack::restore(int session, int64_t R, std::span<const std::byte> point, KvRingSel from) {
+void LayerStack::restore(int session, int64_t R, std::span<const std::byte> point, std::uint32_t source) {
     detail::Runtime& r = *runtime_;
     check_session(session, r.config.sessions, "restore");
     if (R < 0 || R >= r.config.context_length) {
@@ -874,12 +780,7 @@ void LayerStack::restore(int session, int64_t R, std::span<const std::byte> poin
             "LayerStack::restore: R " + std::to_string(R) + " is outside [0, " +
             std::to_string(r.config.context_length) + ")");
     }
-    if (!point.empty() && point.size() != kv_io::point_bytes(r.kv->layers, R)) {  // SESSION-STATE
-        throw std::invalid_argument(
-            "LayerStack::restore: a point of " + std::to_string(point.size()) + " B, not 0 or " +
-            std::to_string(kv_io::point_bytes(r.kv->layers, R)) + " B");
-    }
-    r.restore(session, R, point, from);
+    r.restore(session, R, point, source);
 }
 
 const MemoryReport& LayerStack::memory() const { return runtime_->report; }
@@ -986,7 +887,7 @@ void set_breakdown(LayerStack& stack, perf::Breakdown* bd) {
 
 void set_replay(LayerStack& stack, bool on) { Access::runtime(stack).replay_on = on; }
 
-void warm_kv_io(LayerStack& stack) { Access::runtime(stack).warm_kv_io(); }
+void warm_kv_io(LayerStack& stack) { Access::runtime(stack).state().warm(); }
 
 const TraceStats& trace_stats(const LayerStack& stack) { return Access::runtime(stack).traces.stats(); }
 const std::vector<ttnn::MeshTraceId>& trace_ids(const LayerStack& stack) { return Access::runtime(stack).traces.ids(); }

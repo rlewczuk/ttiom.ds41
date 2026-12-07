@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's layer recipe (docs/MODELS.md § 6.3): its hyperparameters, layer table, weights, stage choice and KV
-// state, under the shared LayerStack Runtime.
+// DeepSeek's layer recipe (docs/MODELS.md § 6.3): its hyperparameters, layer table, weights, stage choice and
+// Session state, under the shared LayerStack Runtime.
 
 #pragma once
 
@@ -21,6 +21,7 @@
 #include "dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "models/deepseek/dense/engram_add.hpp"
+#include "models/deepseek/dense/session_state.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
 
 namespace ttiom::models::deepseek {
@@ -42,10 +43,11 @@ public:
     std::vector<int> engram_layers() const override { return args_.engram_layer_ids; }
     void load(const dense::Context&, dense::MemoryReport&) override;
     std::unique_ptr<dense::LayerProgram> program(dense::ShapeEnv&) override;
+    dense::SessionState& state() override { return session_state(); }  // std::logic_error before load
 
     const dense::ModelArgs& args() const { return args_; }
     const dense::LayerTable& layers() const { return layers_; }
-    dense::KvState& kv() { return kv_; }
+    dense::KvState& kv() { return session_state().kv(); }  // the Session state's, after load
     const dense::Weights& weights() const { return *weights_; }
     const dense::StageChoice& choice() const { return choice_; }
     dense::testing::EngramChoice engram_choice() const { return options_.engram; }
@@ -54,6 +56,8 @@ public:
     std::map<std::string, ttnn::Tensor, std::less<>>& shared() { return shared_; }
 
 private:
+    SessionState& session_state();
+
     dense::ModelArgs args_;
     dense::RecipeShape shape_;
     dense::testing::OpenOptions options_;
@@ -61,17 +65,9 @@ private:
     std::shared_ptr<const dense::Weights> weights_;  // OpenOptions::weights, or this recipe's own
     dense::StageChoice choice_;                      // StageEnv::real of every shape
     std::optional<EngramAdd> engram_;
-    dense::KvState kv_;  // every Session's
+    std::unique_ptr<SessionState> state_;  // every Session's KV state, made by load
     // StageEnv::shared; the programs (the Runtime's shapes) go before the recipe, so it outlives them.
     std::map<std::string, ttnn::Tensor, std::less<>> shared_;
 };
-
-// Until SEAMS/SESSION-STATE: the Runtime's ring copies, KV I/O, reset and restore reach DeepSeek's layer table and
-// KV state through this one bridge (a downcast of a DeepSeek recipe), taken once after load.
-struct KvBridge {
-    const dense::LayerTable& layers;
-    dense::KvState& kv;
-};
-KvBridge kv_bridge(dense::LayerRecipe&);
 
 }  // namespace ttiom::models::deepseek

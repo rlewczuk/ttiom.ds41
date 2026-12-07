@@ -109,25 +109,21 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
         [&w = *weights_](int L) { return w.has_layer(L); },
         weights_->has_top(),
         options_.identity_stages);
-    std::size_t tile = 0;
-    const std::size_t kv_all = dense::detail::measure(
-        device, [&] { kv_ = dense::allocate_kv_state(device, layers_, ttnn::DataType::BFLOAT16, &tile); });
-    report.kv = kv_all - tile;
-    report.kv_tile = tile;
-    report.kv_session = dense::kv_session_bytes(layers_);
-    report.kv_shared = report.kv_all() - (static_cast<std::size_t>(layers_.sessions()) * report.kv_session);
+    const std::size_t kv_all =
+        dense::detail::measure(device, [&] { state_ = std::make_unique<SessionState>(device, layers_); });
+    report.kv = kv_all - state_->tile_bytes();
+    report.kv_tile = state_->tile_bytes();
+}
+
+SessionState& Recipe::session_state() {
+    if (!state_) {
+        throw std::logic_error("deepseek::Recipe: no Session state before load");
+    }
+    return *state_;
 }
 
 std::unique_ptr<dense::LayerProgram> Recipe::program(dense::ShapeEnv& env) {
     return std::make_unique<Program>(env, *this);
-}
-
-KvBridge kv_bridge(dense::LayerRecipe& recipe) {
-    auto* r = dynamic_cast<Recipe*>(&recipe);
-    if (r == nullptr) {
-        throw std::logic_error("kv_bridge: not DeepSeek's recipe");
-    }
-    return KvBridge{.layers = r->layers(), .kv = r->kv()};
 }
 
 }  // namespace ttiom::models::deepseek
