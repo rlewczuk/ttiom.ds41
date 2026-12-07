@@ -6,6 +6,8 @@
   batch PLAN.json           several rows runs in one model load; a run whose manifest.json exists is skipped
   golden model --ceiling SPEC  the golden sets in refdata-qwen4/ (model: memory slice, then the ram and gpu locks)
   golden verify             check refdata-qwen4/ against its SHA256SUMS, and every set's ceiling report
+  expert-stats              per-expert Hessians of every MoE layer over the Calibration Set (model: memory slice,
+                            then the ram and gpu locks)
 
 Exit codes: 0 success, 1 failure, 2 usage error (also a missing checkpoint).
 """
@@ -135,6 +137,16 @@ def _parser() -> argparse.ArgumentParser:
     _checkpoint_option(model)
     verify = gsub.add_parser("verify", help="check the sets against SHA256SUMS")
     _root_option(verify)
+    stats = sub.add_parser(
+        "expert-stats",
+        help="per-expert Hessians over the Calibration Set",
+        description="every MoE layer's per-expert Hessians from the fp32 Teacher over the Qwen Calibration Set "
+        "(docs/REFDATA.md § Qwen Teacher); resumes",
+    )
+    stats.add_argument("--out", type=Path, metavar="DIR", help="default: $TTIOM_DATA_DIR/expert-stats-qwen4")
+    stats.add_argument("--calibration", type=Path, metavar="DIR", help="default: $TTIOM_DATA_DIR/calibration-qwen4")
+    stats.add_argument("--tokens", type=_count, default=240_000, metavar="N", help="tokens selected (default 240000)")
+    _checkpoint_option(stats)
     return parser
 
 
@@ -309,9 +321,35 @@ def _golden(args: argparse.Namespace) -> int:
     return 0
 
 
+def _expert_stats(args: argparse.Namespace) -> int:
+    from ttiom_qwen4_teacher import expert_stats
+
+    from ttiom import paths  # isort: skip
+    from ttiom.ref.calibration import reader  # isort: skip
+
+    try:
+        checkpoint = load.checkpoint_dir(args.checkpoint)
+    except LookupError as e:
+        raise Usage(str(e)) from e
+    expert_stats.run(
+        args.out or paths.data_dir() / "expert-stats-qwen4",
+        args.calibration or reader.default_dir("qwen4"),
+        args.tokens,
+        checkpoint,
+        os.environ.get(DEVICE_ENV) or "cuda:0",
+        lambda: _load(checkpoint),
+        min_rows=expert_stats.MIN_ROWS,
+        chunk=expert_stats.CHUNK,
+        argv=sys.argv,
+    )
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     if args.command == "golden":
         return _golden(args)
+    if args.command == "expert-stats":
+        return _expert_stats(args)
     if args.command == "env":
         from ttiom_qwen4_teacher.teacher import versions
 

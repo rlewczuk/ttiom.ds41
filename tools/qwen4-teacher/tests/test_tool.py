@@ -58,6 +58,7 @@ def test_the_runner_runs_env():
     [
         ("rows", ["--ids", "--out", "--last", "--chunk", "--compute", "--fp32", "--qsa", "--quant", "--checkpoint"]),
         ("batch", ["PLAN.json", "--checkpoint"]),
+        ("expert-stats", ["--out", "--calibration", "--tokens", "--checkpoint"]),
     ],
 )
 def test_help_lists_the_options(command, options, capsys):
@@ -75,6 +76,8 @@ def test_help_lists_the_options(command, options, capsys):
         ["rows", "--ids", "i", "--out", "o", "--fp32", "hc,nope"],
         ["rows", "--ids", "i", "--out", "o", "--qsa", "dense"],
         ["rows", "--ids", "i", "--out", "o", "--last", "0"],
+        ["expert-stats", "--tokens", "0"],
+        ["expert-stats", "--min-rows", "1"],
     ],
 )
 def test_usage_errors_exit_2(argv, capsys):
@@ -94,6 +97,13 @@ def test_a_missing_checkpoint_exits_2_naming_the_variable(tmp_path, monkeypatch,
     (tmp_path / "ids.json").write_text(json.dumps({"segments": [{"name": "a", "ids": [1, 2, 3]}]}))
     assert cli.main(["rows", "--ids", str(tmp_path / "ids.json"), "--out", str(tmp_path / "out")]) == 2
     assert "TTIOM_QWEN4_CHECKPOINT_DIR" in capsys.readouterr().err
+
+
+def test_expert_stats_without_a_checkpoint_exits_2_naming_the_variable(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("TTIOM_QWEN4_CHECKPOINT_DIR", raising=False)
+    assert cli.main(["expert-stats", "--out", str(tmp_path / "out")]) == 2
+    assert "TTIOM_QWEN4_CHECKPOINT_DIR" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
 @pytest.mark.parametrize(

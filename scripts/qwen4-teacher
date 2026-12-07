@@ -13,8 +13,10 @@
 #                              [--checkpoint DIR]
 #                       | batch PLAN.json [--checkpoint DIR]
 #                       | golden model --ceiling SPEC [--sets s1,l1] [--force] [--root DIR] [--checkpoint DIR]
-#                       | golden verify [--root DIR] | --help
-#   golden model writes the golden sets to $TTIOM_DATA_DIR/refdata-qwen4 (docs/REFDATA.md § Qwen golden data).
+#                       | golden verify [--root DIR]
+#                       | expert-stats [--out DIR] [--calibration DIR] [--tokens N] [--checkpoint DIR] | --help
+#   golden model writes the golden sets to $TTIOM_DATA_DIR/refdata-qwen4 (docs/REFDATA.md § Qwen golden data);
+#   expert-stats the per-expert Hessians to $TTIOM_DATA_DIR/expert-stats-qwen4 (docs/REFDATA.md § Qwen Teacher).
 
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
