@@ -17,7 +17,7 @@ import ttiom.qwen4
 from ttiom.quality import sessions
 from ttiom.qwen4 import testing
 from ttiom.ref import calibration, cli, tokenizer
-from ttiom.ref.calibration import adapters, overlap, render, render_qwen, sample, sources
+from ttiom.ref.calibration import adapters, overlap, render, render_qwen, sample, sources, verify
 
 from .test_calibration import (
     BOS,
@@ -658,13 +658,18 @@ def _built(name):
 
 
 @pytest.mark.needs("TTIOM_DATA_DIR", "TTIOM_QWEN4_CHECKPOINT_DIR")
-def test_the_built_qwen_set_passes_check():
-    # ~9 s quiet (load 2): the stoplist's rebuild renders 400 reference sessions of <= 32,768 ids from ~580 MB of
-    # cached parquet; reads ~600 MB, writes nothing
+def test_the_built_qwen_set_matches_its_ids_and_the_production_renderer():
+    # the fast default part of the long check below (~0.3 s): the set's ids, its pins and the production renderer's
+    # provenance; a changed tokenizer, checkpoint or encoder pin means the set must be rebuilt
     root = _built("calibration-qwen4")
     cal = json.loads((root / "calibration.json").read_text())
-    assert cal["model"] == "qwen4" and np.fromfile(root / "ids.u32", dtype="<u4").max() < 248_320
-    assert calibration.check(root).problems == []
+    ids = (root / "ids.u32").read_bytes()
+    assert cal["model"] == "qwen4" and np.frombuffer(ids, dtype="<u4").max() < 248_320
+    assert hashlib.sha256(ids).hexdigest() == cal["ids_sha256"]
+    made = render_qwen.production().provenance()
+    keys = ("tokenizer_sha256", "encoder_sha256")
+    assert {k: made[k] for k in keys} == {k: cal[k] for k in keys}
+    assert verify.set_problems(cal) == []
 
 
 def _rerun(name, sources_path, scratch_name):
@@ -691,6 +696,19 @@ def _rerun(name, sources_path, scratch_name):
         assert a == b
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+# Run: uv run --project python pytest -m long python/tests/ref/test_calibration_qwen.py -k built_qwen_set_passes.
+# ~7-9 s quiet, 11-34 s under Quickcheck load, > 450 s under memory pressure (2026-12-06, REF-CALIB-QWEN-CHECK-TIMEOUT):
+# the stoplist's rebuild renders 400 reference sessions of <= 32,768 ids from ~580 MB of cached parquet; RSS 2.4 GB,
+# reads ~600 MB, writes nothing.
+@pytest.mark.long
+@pytest.mark.needs("TTIOM_DATA_DIR", "TTIOM_QWEN4_CHECKPOINT_DIR")
+def test_the_built_qwen_set_passes_check():
+    root = _built("calibration-qwen4")
+    cal = json.loads((root / "calibration.json").read_text())
+    assert cal["model"] == "qwen4" and np.fromfile(root / "ids.u32", dtype="<u4").max() < 248_320
+    assert calibration.check(root).problems == []
 
 
 # Run: uv run --project python pytest -m long python/tests/ref/test_calibration_qwen.py. CPU only, warm cache: Qwen
