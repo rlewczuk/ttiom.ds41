@@ -432,7 +432,7 @@ h = 64, d = 512, 16 queries, softmax scale 512^-0.5; `q`, `kv` bf16 standard nor
 | `teacher-code`, `-docs`, `-english`, `-multilingual`, `-agent` | the first 1,000 ids of Strata's `data/quant_quality/v1/<segment>.txt` at `46c152a1` (`/home/rlew/tt/src/ttiom.ref/Strata`), **no BOS** | 1,000 |
 
 - Tokens come from HF `tokenizers` on the checkpoint's `tokenizer.json`, with no special tokens added; BOS is id 0.
-- The DeepGEMM and Strata checkouts are pinned by their HEAD and each file's sha256; the command refuses others.
+- The DeepGEMM and Strata files are read from their pinned commits (`git show`), so the checkouts may be at any HEAD that contains them; each file's sha256 is pinned too, and the command refuses others.
 - `cs1.json` and `cs2.json` are coding-agent sessions in `encoding.py`'s test-case format (`{thinking_mode, tools, messages}`), with the tools `read_file`, `run_command` and `apply_patch`. `source` records the ttiom commit whose files the `read_file` results show, and in `modified` the files the scenario changed. Command outputs are real runs on that commit. Each session ends after a tool result, where the assistant continues.
 - Each entry is `{ids, source_files, n_tokens, logits_only}`, in the table's order. `source_files` maps each source to its sha256: `$TTIOM_CHECKPOINT_DIR/<path>`, `DeepGEMM@<sha>/<path>`, `Strata@<sha>/<path>`, or a repository path.
 - `logits_only` is true for the Teacher segments only: their capture keeps the prefill logits, with no points and no decode.

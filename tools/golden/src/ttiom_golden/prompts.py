@@ -52,16 +52,14 @@ def _checkpoint_files(*rels: str) -> dict[str, str]:
 
 
 def _pinned_file(checkout: Path, commit: str, rel: str, sha256: str) -> tuple[str, dict[str, str]]:
-    """The text of checkout/rel, after checking the checkout's HEAD and the file's sha256 against the pins."""
-    head = subprocess.run(
-        ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-    ).stdout.strip()
-    if head != commit:
-        raise ValueError(f"{checkout}: HEAD is {head}, pinned {commit}")
-    path = checkout / rel
-    data, actual = _bytes(path)
+    """The text of rel at commit in checkout (git show), after checking its sha256 against the pin."""
+    shown = subprocess.run(["git", "-C", str(checkout), "show", f"{commit}:{rel}"], capture_output=True)
+    if shown.returncode != 0:
+        raise ValueError(f"{checkout}: no {commit}:{rel} ({shown.stderr.decode(errors='replace').strip()})")
+    data = shown.stdout
+    actual = hashlib.sha256(data).hexdigest()
     if actual != sha256:
-        raise ValueError(f"{path}: sha256 {actual}, pinned {sha256}")
+        raise ValueError(f"{checkout}@{commit}/{rel}: sha256 {actual}, pinned {sha256}")
     return data.decode("utf-8"), {f"{checkout.name}@{commit}/{rel}": actual}
 
 

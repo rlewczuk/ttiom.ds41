@@ -16,8 +16,21 @@ from ttiom.ref import upstream  # isort: skip
 
 CHECKPOINT = os.environ.get("TTIOM_CHECKPOINT_DIR")
 pytestmark = pytest.mark.skipif(not CHECKPOINT, reason="needs TTIOM_CHECKPOINT_DIR")
-needs_deepgemm = pytest.mark.skipif(not prompts.DEEPGEMM.is_dir(), reason=f"needs {prompts.DEEPGEMM}")
-needs_strata = pytest.mark.skipif(not prompts.STRATA.is_dir(), reason=f"needs {prompts.STRATA}")
+
+
+def _has_commit(root: Path, commit: str) -> bool:
+    if not root.is_dir():
+        return False
+    git = ["git", "-C", str(root), "cat-file", "-e", f"{commit}^{{commit}}"]
+    return subprocess.run(git, capture_output=True).returncode == 0
+
+
+def _needs(root: Path, commit: str):
+    return pytest.mark.skipif(not _has_commit(root, commit), reason=f"needs {root} with commit {commit}")
+
+
+needs_deepgemm = _needs(prompts.DEEPGEMM, prompts.DEEPGEMM_COMMIT)
+needs_strata = _needs(prompts.STRATA, prompts.STRATA_COMMIT)
 TEACHER = ["teacher-code", "teacher-docs", "teacher-english", "teacher-multilingual", "teacher-agent"]
 
 
@@ -27,20 +40,25 @@ def _hf_ids(text: str) -> list[int]:
     return tok.encode(text, add_special_tokens=False).ids
 
 
-def _source_path(key: str) -> Path:
+def _at_pin(root: Path, commit: str, rel: str) -> bytes:
+    """rel at commit in the checkout root, whatever its HEAD and working tree."""
+    return subprocess.run(["git", "-C", str(root), "show", f"{commit}:{rel}"], check=True, capture_output=True).stdout
+
+
+def _source_bytes(key: str) -> bytes:
     if key.startswith("$TTIOM_CHECKPOINT_DIR/"):
-        return Path(CHECKPOINT) / key.removeprefix("$TTIOM_CHECKPOINT_DIR/")
+        return (Path(CHECKPOINT) / key.removeprefix("$TTIOM_CHECKPOINT_DIR/")).read_bytes()
     for root, commit in ((prompts.DEEPGEMM, prompts.DEEPGEMM_COMMIT), (prompts.STRATA, prompts.STRATA_COMMIT)):
         prefix = f"{root.name}@{commit}/"
         if key.startswith(prefix):
-            return root / key.removeprefix(prefix)
-    return REPO / key
+            return _at_pin(root, commit, key.removeprefix(prefix))
+    return (REPO / key).read_bytes()
 
 
 def _check_sources(entry: dict):
     assert entry["source_files"]
     for key, digest in entry["source_files"].items():
-        assert hashlib.sha256(_source_path(key).read_bytes()).hexdigest() == digest, key
+        assert hashlib.sha256(_source_bytes(key)).hexdigest() == digest, key
 
 
 def test_names_list_the_epic_prompts_then_the_teacher_segments():
@@ -86,7 +104,7 @@ def test_c1_refuses_a_kernel_py_off_its_upstream_pin(monkeypatch):
 def test_c2_is_bos_and_the_first_1999_tokens_of_gemm_hpp_at_the_pinned_commit():
     entry = prompts.build("c2")
 
-    text = (prompts.DEEPGEMM / "csrc" / "apis" / "gemm.hpp").read_text(encoding="utf-8")
+    text = _at_pin(prompts.DEEPGEMM, prompts.DEEPGEMM_COMMIT, "csrc/apis/gemm.hpp").decode("utf-8")
     assert entry["ids"] == [0, *_hf_ids(text)[:1999]]
     assert entry["n_tokens"] == 2000 and entry["logits_only"] is False
     assert f"DeepGEMM@{prompts.DEEPGEMM_COMMIT}/csrc/apis/gemm.hpp" in entry["source_files"]
@@ -95,7 +113,7 @@ def test_c2_is_bos_and_the_first_1999_tokens_of_gemm_hpp_at_the_pinned_commit():
 
 
 @needs_deepgemm
-def test_a_checkout_off_its_pinned_commit_is_refused(monkeypatch):
+def test_a_commit_absent_from_the_checkout_is_refused(monkeypatch):
     monkeypatch.setattr(prompts, "DEEPGEMM_COMMIT", "0" * 40)
 
     with pytest.raises(ValueError, match="0{40}"):
@@ -108,7 +126,8 @@ def test_teacher_segments_are_the_first_1000_ids_of_strata_v1_without_bos(name):
     entry = prompts.build(name)
 
     segment = name.removeprefix("teacher-")
-    text = (prompts.STRATA / "data" / "quant_quality" / "v1" / f"{segment}.txt").read_text(encoding="utf-8")
+    rel = f"data/quant_quality/v1/{segment}.txt"
+    text = _at_pin(prompts.STRATA, prompts.STRATA_COMMIT, rel).decode("utf-8")
     assert entry["ids"] == _hf_ids(text)[:1000]
     assert entry["n_tokens"] == 1000 and entry["ids"][0] != 0
     assert entry["logits_only"] is True
