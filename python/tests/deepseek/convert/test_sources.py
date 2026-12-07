@@ -22,7 +22,7 @@ from ttiom.ref.engram import EngramLayout, NgramHash
 from ttiom.ref.ista import shard_files
 from ttiom.ref.weights import CheckpointSource
 
-from ...convert.source_files import fd_count as _fd_count
+from ...convert.source_files import fds_on as _fds_on
 from ...convert.source_files import linked_copy as _linked_copy
 from ...convert.source_files import replace as _replace
 from ...convert.source_files import stored_bytes as _stored_bytes
@@ -167,16 +167,15 @@ def _maps(path) -> int:
 
 
 def test_ista_pickles_and_holds_no_fd_or_mapping(mini_ista):
-    before = _fd_count()
     fresh = Ista(mini_ista)
-    assert _fd_count() == before and _maps(mini_ista) == 0
+    assert _fds_on(mini_ista) == [] and _maps(mini_ista) == 0
     head = fresh.header_bytes(3)
     table = fresh.engram_tensor("engram_primes.weight")
-    assert _fd_count() == before and _maps(mini_ista) == 0
+    assert _fds_on(mini_ista) == [] and _maps(mini_ista) == 0
     clone = pickle.loads(pickle.dumps(fresh))
     assert (clone.header_bytes(3), clone.engram_tensor("engram_primes.weight")) == (head, table)
     assert clone.tensors == fresh.tensors and clone.engram_keys == fresh.engram_keys
-    assert _fd_count() == before
+    assert _fds_on(mini_ista) == []
 
 
 # --- the real sources (`model`): headers only, one tensor

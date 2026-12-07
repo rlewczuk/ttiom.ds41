@@ -16,7 +16,7 @@ from ttiom.deepseek.convert.sources import METADATA
 from ttiom.deepseek.convert.testing import mini_args
 from ttiom.ref.weights import config
 
-from .source_files import fd_count as _fd_count
+from .source_files import fds_on as _fds_on
 from .source_files import linked_copy as _linked_copy
 from .source_files import replace as _replace
 from .source_files import stored_bytes as _stored_bytes
@@ -198,13 +198,21 @@ def test_checkpoint_short_file_raises(mini_checkpoint, checkpoint, tmp_path):
 
 
 def test_checkpoint_pickles_and_holds_no_fd(checkpoint, mini_checkpoint):
-    before = _fd_count()
+    # Only the fds on the source's own files count: other tests' garbage (GGUFReader mmaps left in reference
+    # cycles) may be collected, closing their fds, while Checkpoint() runs.
+    shard = os.open(mini_checkpoint / checkpoint.files[0], os.O_RDONLY)
+    assert _fds_on(mini_checkpoint) == [str((mini_checkpoint / checkpoint.files[0]).resolve())]
+    os.close(shard)
+    assert _fds_on(mini_checkpoint) == []
+    unrelated = os.pipe()  # closed during the check, as a collected GGUFReader's mmap fd may be
     fresh = Checkpoint(mini_checkpoint)
-    assert _fd_count() == before
+    for fd in unrelated:
+        os.close(fd)
+    assert _fds_on(mini_checkpoint) == []
     name = "layers.1.attn.wq_b.weight"
     first = fresh.read(name, rows=range(3, 9))
-    assert _fd_count() == before
+    assert _fds_on(mini_checkpoint) == []
     clone = pickle.loads(pickle.dumps(fresh))
     np.testing.assert_array_equal(clone.read(name, rows=range(3, 9)), first)
     assert clone.tensors == fresh.tensors and clone.files == fresh.files
-    assert _fd_count() == before
+    assert _fds_on(mini_checkpoint) == []
