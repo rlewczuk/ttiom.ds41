@@ -742,10 +742,15 @@ TEST_SUITE("cache_restore") {
                 {"max_tokens", 4},
                 {"temperature", 0},
                 {"cache", {{"entry", "e"}, {"history_end", 4}, {"segments", segments}}}});
-            const Lines err = live.h->err().lines();
-            const auto diag = std::find_if(err.begin(), err.end(), [](const json& d) {
+            // The engine writes r1's diag to stderr after its final on stdout: wait for it.
+            const auto is_diag = [](const json& d) {
                 return d.at("type") == "diag" && d.value("id", "") == "r1" && d.contains("prompt_tokens");
-            });
+            };
+            REQUIRE(live.h->err().wait_for(
+                [&](const Lines& err) { return std::any_of(err.begin(), err.end(), is_diag); },
+                ttiom::test::engine::Seconds(30)));
+            const Lines err = live.h->err().lines();
+            const auto diag = std::find_if(err.begin(), err.end(), is_diag);
             REQUIRE(diag != err.end());
             const json& points = diag->at("cache").at("points");
             CAPTURE(points);
