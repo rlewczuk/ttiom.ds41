@@ -538,7 +538,8 @@ TEST_CASE("open refuses a Config DENSE does not run") {
     }
 }
 
-// 6.3 s quiet, 8.8 s with an O_DIRECT reader on the model disk (the shared open included; 2026-11-14): reads back
+// 6.1-6.4 s quiet (load 3.6, io full 4), 9.3 s at CPU load 32 (11.8 s in a Quickcheck at load 60; 2026-12-07,
+// RUNTIME-OPEN-UPLOADS-12S-AT-LOAD-60), the shared open included: reads back
 // every uploaded page (2.7 GB) without reading the Pack again;
 // the smallest set covering every tensor class.
 TEST_CASE("open uploads exactly the dense tensors of the chosen layers, pages unchanged") {
