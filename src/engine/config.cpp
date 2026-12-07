@@ -174,6 +174,7 @@ const std::vector<KeyDef>& fake_keys() {
         {"fake.markup_logit", Kind::number, nullptr, 0, int32_max, {}, false, nullptr, -30.0, 30.0},
         {"fake.cache_read_ms", Kind::integer, 0},
         {"fake.ssd_disk_gib", Kind::integer, 0},
+        {"fake.cache_arrival_first", Kind::boolean, false},
         {"fake.model", Kind::string, "deepseek"},  // a Model id (engine::model_by_id), checked in finish
     };
     return keys;

@@ -325,6 +325,7 @@ void PromptCache::open_ssd(const SsdSettings& o, std::unique_ptr<pc::ObjectReade
     }
     ssd_reads_ = std::move(reads);
     ssd_closing_ = o.closing;
+    ssd_arrival_first_ = o.arrival_first;
     fake_reads_ = dynamic_cast<const DelayedPreadReader*>(ssd_reads_.get());
     try {
         ssd_ = std::make_unique<pc::SsdTier>(*store_, std::move(cfg), *ssd_reads_);
@@ -426,6 +427,7 @@ std::shared_ptr<Prefetch> PromptCache::prefetch(std::span<const std::int32_t> id
         const std::lock_guard lock(state->mutex);
         state->result = r;
         state->done = true;
+        state->cv.notify_all();
     });
     return p;
 }
@@ -488,8 +490,14 @@ void PromptCache::load(
             }
         }
     };
+    std::optional<pc::FetchResult> admission;  // this admission's own fetch, when it made one
+    bool admission_timed_out = false;
     if (ssd_ && stored && missing(m.upload.hold) < m.upload.hold.objects().size()) {
         // The chain's objects still only on SSD; a read started at arrival is joined.
+        if (ssd_arrival_first_ && arrival != nullptr && arrival->started_) {
+            std::unique_lock lock(arrival->state_->mutex);
+            arrival->state_->cv.wait_until(lock, deadline, [&] { return arrival->state_->done; });
+        }
         struct Wait {
             std::mutex mu;
             std::condition_variable cv;
@@ -503,19 +511,24 @@ void PromptCache::load(
             w->done = true;
             w->cv.notify_all();
         });
-        bool timed_out = false;
         {
             std::unique_lock lock(w->mu);
-            timed_out = !w->cv.wait_until(lock, deadline, [&] { return w->done; });
+            admission_timed_out = !w->cv.wait_until(lock, deadline, [&] { return w->done; });
         }
-        if (timed_out) {
+        if (admission_timed_out) {
             ssd_->cancel(id);  // on return its done has run
         }
         const std::lock_guard lock(w->mu);
-        add_result(m.upload.hold, w->result, timed_out);
+        admission = std::move(w->result);
     }
+    // The arrival's result first: its reads all began before this admission's, so an object in both was first read by
+    // the arrival. One the arrival found corrupt and dropped, this admission then finds missing: the first cause
+    // stands.
     if (arrival != nullptr) {  // its reads this admission did not join end here
         add_result(arrival->hold(), arrival->finish(), false);
+    }
+    if (admission) {
+        add_result(m.upload.hold, *admission, admission_timed_out);
     }
     // The redo: the deepest match below the first held object without its payload, from what is present.
     const std::int64_t matched = m.matched_tokens;

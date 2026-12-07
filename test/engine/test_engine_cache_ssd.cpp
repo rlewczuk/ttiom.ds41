@@ -421,6 +421,12 @@ TEST_SUITE("cache_ssd") {
         };
         for (const Case& k :
              {Case{"corrupt", "corrupt", {"fake.step_ms=50"}},
+              // The arrival's read finds the bad object and drops it before the admission's own fetch starts, as a
+              // slow Step Thread does under load: the admission finds it missing, the warning still says corrupt.
+              Case{
+                  "corrupt read at arrival",
+                  "corrupt",
+                  {"fake.step_ms=50", "fake.cache_read_ms=50", "fake.cache_arrival_first=true"}},
               Case{"truncated", "corrupt", {"fake.step_ms=50"}},  // the size check: st_size != expected
               Case{"deleted", "missing", {}},
               Case{"timeout", "timeout or no room", {"step_timeout_ms=1000", "fake.cache_read_ms=2000"}}}) {
@@ -432,7 +438,7 @@ TEST_SUITE("cache_ssd") {
             const auto at = [&](const ObjectFile& o) { return d / fs::relative(o.path, dir); };
             std::optional<fs::path> gone;
             std::int64_t expected = 0;
-            if (name == "corrupt") {
+            if (name.starts_with("corrupt")) {
                 const fs::path p = at(block_at(1024));
                 std::fstream file(p, std::ios::in | std::ios::out | std::ios::binary);
                 file.seekg(5000);
@@ -452,8 +458,12 @@ TEST_SUITE("cache_ssd") {
                 expected = deepest_point(dir, end_point.position);
             }
             Live e(sets_for(d, k.extra));
-            if (name == "deleted") {  // after the startup scan, which builds the index from the names
+            // After the startup scan, which builds the index from the names; and a Request read before `ready` has no
+            // arrival reads (no Tier yet).
+            if (name == "deleted" || name == "corrupt read at arrival") {
                 REQUIRE(e.h->err().wait_for([](const Lines& err) { return !of(err, "ready").empty(); }));
+            }
+            if (name == "deleted") {
                 fs::remove(at(end_point));
             }
             e.h->send(gen("f", f, 8));

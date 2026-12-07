@@ -213,6 +213,7 @@ struct EngineState {
         ssd_write_mib_s(config.get_int("prompt_cache.ssd.write_mib_s")),
         cache_read_ms(config.fake() ? static_cast<int>(config.get_int("fake.cache_read_ms")) : 0),
         ssd_disk_gib(config.fake() ? static_cast<std::uint64_t>(config.get_int("fake.ssd_disk_gib")) : 0),
+        cache_arrival_first(config.fake() && config.get_bool("fake.cache_arrival_first")),
         in(in_),
         out(out_),
         err(err_),
@@ -249,6 +250,7 @@ struct EngineState {
     const std::int64_t ssd_write_mib_s;  // prompt_cache.ssd.write_mib_s
     const int cache_read_ms;             // fake.cache_read_ms: FakeBackend's SSD reads' delay
     const std::uint64_t ssd_disk_gib;    // fake.ssd_disk_gib: FakeBackend's SSD dirs' empty disk; 0: statvfs
+    const bool cache_arrival_first;      // fake.cache_arrival_first: SsdSettings::arrival_first
     // The cache_break dump writer, made by run() with prompt_cache (no thread without dump_dir) and reset before run()
     // returns: it drains its queue there, and run()'s Codec must outlive it. Its warnings come from its own thread.
     std::unique_ptr<CacheDump> dump;
@@ -1738,7 +1740,8 @@ int Engine::run(Backend& backend, const Codec& codec) {
                      .persist = s.ssd_persist,
                      .fsync = s.ssd_fsync,
                      .write_bytes_per_s = static_cast<double>(s.ssd_write_mib_s) * 1048576.0,
-                     .space = fake_space},
+                     .space = fake_space,
+                     .arrival_first = s.cache_arrival_first},
                     std::move(reads));
                 if (s.prompt_cache->ssd_open()) {
                     prompt_cache_ready->emplace("ssd", s.prompt_cache->ssd_ready());

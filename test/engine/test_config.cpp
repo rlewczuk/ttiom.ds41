@@ -311,6 +311,7 @@ const std::set<std::string> fake_keys = {
     "fake.markup_logit",
     "fake.cache_read_ms",
     "fake.ssd_disk_gib",
+    "fake.cache_arrival_first",
     "fake.model",
 };
 
@@ -940,6 +941,8 @@ TEST_SUITE("config") {
         CHECK(with_sets({"fake.cache_read_ms=5"}, true).get_int("fake.cache_read_ms") == 5);
         CHECK(with_sets({}, true).get_int("fake.ssd_disk_gib") == 0);
         CHECK(with_sets({"fake.ssd_disk_gib=5"}, true).get_int("fake.ssd_disk_gib") == 5);
+        CHECK_FALSE(with_sets({}, true).get_bool("fake.cache_arrival_first"));
+        CHECK(with_sets({"fake.cache_arrival_first=true"}, true).get_bool("fake.cache_arrival_first"));
         for (const char* bad :
              {"prompt_cache.ssd.dirs=/a",
               R"(prompt_cache.ssd.dirs=["/a"])",

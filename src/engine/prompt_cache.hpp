@@ -3,6 +3,7 @@
 #pragma once
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -102,6 +103,7 @@ private:
     friend class PromptCache;
     struct State {
         std::mutex mutex;
+        std::condition_variable cv;  // notified by the done
         bool done = false;
         prompt_cache::FetchResult result;
     };
@@ -153,6 +155,9 @@ public:
         // Test seam: close_ssd calls it with the open Tier unlinked from the Prefetches, just before destroying it,
         // under the Link's mutex: it must not block.
         std::function<void()> closing{};
+        // Test seam: load() waits (until its deadline) for the Request's arrival reads to end before it starts its
+        // own, the order a late admission gives.
+        bool arrival_first = false;
     };
     void open_ssd(const SsdSettings&, std::unique_ptr<prompt_cache::ObjectReader> reads);
     bool ssd_open() const { return ssd_ != nullptr; }
@@ -260,6 +265,7 @@ private:
     const DelayedPreadReader* fake_reads_ = nullptr;
     std::unique_ptr<prompt_cache::SsdTier> ssd_;
     std::function<void()> ssd_closing_;
+    bool ssd_arrival_first_ = false;  // SsdSettings::arrival_first
     std::shared_ptr<Prefetch::Link> link_ = std::make_shared<Prefetch::Link>();
     const KvPolicy& policy_;
     std::int32_t restore_ids_;
