@@ -718,8 +718,10 @@ def _open_coded(g: _Gguf, majors: tuple[int, int], form: str) -> list[_Tensor]:
     return tensors
 
 
-def _check_same_model(coded: _Gguf, pack: _Gguf, coded_sources, pack_sources, config_keys) -> None:
-    """§ Coded Pack, Keys: the Coded Pack belongs to the Device Pack's model (the Model's config keys alike)."""
+def _check_same_model(coded: _Gguf, pack: _Gguf, coded_sources, pack_sources, config_keys, manifest_name) -> None:
+    """§ Coded Pack, Keys: the Coded Pack belongs to the Device Pack's model (the Model's config keys alike), and
+    every source its entry shares by name with the Device Pack's entry (manifest_name's) has the size the Device
+    Pack's lists; a source only the Coded Pack lists (an expert-only checkpoint shard) is not compared."""
     if (a := coded.get("general.name", _VT.STRING)) != (b := pack.get("general.name", _VT.STRING)):
         coded.fail(f"general.name {a!r}, the Device Pack's is {b!r}")
     for k in config_keys:
@@ -729,13 +731,15 @@ def _check_same_model(coded: _Gguf, pack: _Gguf, coded_sources, pack_sources, co
         a, b = coded.get(f"{CODED_ARCH}.{k}", _VT.UINT32), pack.get(f"{PACK_ARCH}.{k}", _VT.UINT32)
         if a != b:
             coded.fail(f"{CODED_ARCH}.{k} {a}, the Device Pack's {PACK_ARCH}.{k} is {b}")
-    sizes = dict(pack_sources)
+    sizes: dict[str, list[int]] = {}
+    for name, size in pack_sources:
+        sizes.setdefault(name, []).append(size)
     for name, size in coded_sources:
-        if sizes.get(name) != size:
-            found = (
-                "not among the Device Pack's sources" if name not in sizes else f"the Device Pack's has {sizes[name]}"
+        if name in sizes and size not in sizes[name]:
+            coded.fail(
+                f"{manifest_name} source {name} of {size} B: the Device Pack's entry lists it at {sizes[name][0]} B; "
+                "the Coded Pack belongs to another model"
             )
-            coded.fail(f"manifest source {name} of {size} B: {found}")
 
 
 def _check_header_checksum(dir: Path, e: _Entry) -> None:
@@ -1073,7 +1077,9 @@ def _quick(dir, manifest, shape: ModelShape | None) -> _State:
             tensors[i] = _open_coded(g, f.majors, _FORM_OF_ROLE[role])
             _check_version_major(g, CODED_ARCH, e)
             pack_sources = _sources(r, parsed, pack[1], pack[0].name)
-            _check_same_model(g, opened["device-pack"], _sources(r, parsed, i, e.name), pack_sources, rules.config_keys)
+            _check_same_model(
+                g, opened["device-pack"], _sources(r, parsed, i, e.name), pack_sources, rules.config_keys, name
+            )
     shards = [entries[i] for _, i in listed.get("ista-shard", [])]
     ista = _open_ista(dir, [e.name for e in shards]) if shards else None
 

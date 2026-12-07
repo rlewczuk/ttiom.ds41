@@ -959,14 +959,30 @@ TEST_SUITE("host") {
         }
     }
 
-    TEST_CASE("modeldir: coded sources must be among the Device Pack's") {
-        const ModelCopy copy;
-        const json source = {{"name", "model-00001-of-00002.safetensors"}, {"size", 123}, {"checksum", nullptr}};
-        edit_manifest(copy, [&](json& m) { entry(m, coded_name)["sources"].push_back(source); });
-        require_throws_naming(
-            [&] { copy.open(); }, {"manifest.json", coded_name, "model-00001-of-00002.safetensors", "another model"});
-        edit_manifest(copy, [&](json& m) { entry(m, pack_name)["sources"].push_back(source); });
-        CHECK_NOTHROW(copy.open());
+    TEST_CASE("modeldir: a coded source the Device Pack lists must have its size") {
+        SUBCASE("a source only the Coded Pack lists opens") {
+            const ModelCopy copy;
+            const json source = {{"name", "model-00099-of-00099.safetensors"}, {"size", 1}, {"checksum", nullptr}};
+            edit_manifest(copy, [&](json& m) { entry(m, coded_name)["sources"].push_back(source); });
+            CHECK_NOTHROW(copy.open());
+        }
+        SUBCASE("a shared source of another size throws") {
+            const ModelCopy copy;
+            const std::string name = "model-00001-of-00002.safetensors";
+            const json source = {{"name", name}, {"size", 123}, {"checksum", nullptr}};
+            edit_manifest(copy, [&](json& m) {
+                entry(m, pack_name)["sources"].push_back(source);
+                entry(m, coded_name)["sources"].push_back({{"name", name}, {"size", 124}, {"checksum", nullptr}});
+            });
+            require_throws_naming(
+                [&] { copy.open(); },
+                {"manifest.json", coded_name, name, "of size 124", "lists it at size 123", "another model"});
+            // The Device Pack's entry also listing it at the Coded Pack's size: one of its sizes matches.
+            edit_manifest(copy, [&](json& m) {
+                entry(m, pack_name)["sources"].push_back({{"name", name}, {"size", 124}, {"checksum", nullptr}});
+            });
+            CHECK_NOTHROW(copy.open());
+        }
     }
 
     TEST_CASE("modeldir: coded verify_full throws at a flipped payload byte naming the file and the tensor") {

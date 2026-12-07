@@ -248,9 +248,26 @@ def test_tensors_beyond_the_expert_matrices_fail_the_quick_check_naming_the_file
 
 
 def test_a_coded_pack_of_another_model_fails_the_same_model_check(writable):
+    # a source both entries list, at another size in the Coded Pack's
     m = json.loads((writable / MANIFEST).read_text())
-    m["files"][-1]["sources"][0]["size"] += 1
+    source = m["files"][-1]["sources"][0]
+    pack = next(
+        s for f in m["files"] if f["role"] == "device-pack" for s in f["sources"] if s["name"] == source["name"]
+    )
+    size = source["size"]
+    source["size"] += 1
     (writable / MANIFEST).write_text(json.dumps(m))
-    with pytest.raises(verify.VerifyError, match="not among|Device Pack's has") as e:
+    with pytest.raises(verify.VerifyError, match="another model") as e:
         verify.quick_check(writable, shape=_shape())
     assert e.value.file == CODED
+    for part in (MANIFEST, source["name"], f"{size + 1} B", f"lists it at {pack['size']} B"):
+        assert part in str(e.value), part
+
+
+def test_a_coded_pack_source_the_device_pack_does_not_list_passes_the_same_model_check(writable):
+    # an expert-only checkpoint shard: only the Coded Pack reads it (docs/formats.md § Coded Pack, Keys)
+    m = json.loads((writable / MANIFEST).read_text())
+    sources = m["files"][-1]["sources"]
+    sources.append({**sources[0], "name": "model-00099-of-00099.safetensors", "size": 1})
+    (writable / MANIFEST).write_text(json.dumps(m))
+    verify.quick_check(writable, shape=_shape())

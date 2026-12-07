@@ -172,14 +172,36 @@ def engram_edge_rows(values: int) -> torch.Tensor:
     return torch.stack([torch.zeros(values), tiny, ties]).bfloat16()
 
 
-def write_mini_checkpoint(dir: Path | str, shape: MiniShape = DEFAULT_SHAPE, seed: int = 0) -> tuple[dict, int]:
+def _routed_experts_of_layer_1_on(name: str) -> bool:
+    """A Routed Experts tensor of a decoder layer >= 1 (expert_shard's third shard)."""
+    parts = name.removeprefix(PREFIX).split(".")
+    return (
+        name.startswith(PREFIX + "layers.")
+        and int(parts[1]) >= 1
+        and parts[2:] in (["mlp", "experts", "gate_up_proj"], ["mlp", "experts", "down_proj"])
+    )
+
+
+def write_mini_checkpoint(
+    dir: Path | str, shape: MiniShape = DEFAULT_SHAPE, seed: int = 0, expert_shard: bool = False
+) -> tuple[dict, int]:
     """The mini checkpoint in `dir`, in 2 shards (the layers in the second); returns the tokenizer's sha256 pins and
-    vocabulary size (pinned() takes them)."""
+    vocabulary size (pinned() takes them). expert_shard: 3 shards as Qwen's real layout has them: the non-layer
+    tensors, a mixed shard (every layer tensor but the Routed Experts of layers >= 1; layer 0's and MTP's stay), and
+    an expert-only shard the Device Pack never reads (those Routed Experts alone)."""
     root = Path(dir)
     pins, vocab = tok_testing.write_checkpoint(root, added=ADDED)
     t = tensors(shape, vocab, seed)
-    shards = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors")
-    split = [{k: v for k, v in t.items() if (".layers." in k) == (i == 1)} for i in range(2)]
+    if expert_shard:
+        shards = tuple(f"model-0000{i}-of-00003.safetensors" for i in (1, 2, 3))
+
+        def shard_of(k: str) -> int:
+            return 0 if ".layers." not in k else 2 if _routed_experts_of_layer_1_on(k) else 1
+
+        split = [{k: v for k, v in t.items() if shard_of(k) == i} for i in range(3)]
+    else:
+        shards = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors")
+        split = [{k: v for k, v in t.items() if (".layers." in k) == (i == 1)} for i in range(2)]
     weight_map = {}
     for name, part in zip(shards, split, strict=True):
         save_file(part, root / name)

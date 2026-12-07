@@ -118,8 +118,9 @@ class _Step(step.Journaled):
 
     def belongs(self, manifest: dict, rules: ModelRules) -> None:
         """The checkpoint is the directory's: general.name, the config keys and expert.layers and .count of the plan
-        equal the Device Pack's header, and each checkpoint shard the plan reads is among the Device Pack entry's
-        sources at its size. Checked before the quick check, which runs at the checkpoint's shape: a checkpoint of
+        equal the Device Pack's header, and each checkpoint shard the plan reads is listed, at its size, by the Device
+        Pack's or the Coded Pack's entry, and neither lists it at another size (an expert-only shard: only the Coded
+        Pack's lists it). Checked before the quick check, which runs at the checkpoint's shape: a checkpoint of
         another shape is refused by the key that differs."""
         pack = next(f for f in rules.files if f.role == "device-pack")
         entry = next((f for f in manifest.get("files", []) if isinstance(f, dict) and f.get("name") == pack.name), None)
@@ -140,15 +141,35 @@ class _Step(step.Journaled):
                     )
         except verify.VerifyError as e:
             self.refuse(f"{pack.name}: cannot read the Device Pack's keys: {e}", restart=False)
-        listed = {(s.get("name"), s.get("size")) for s in entry.get("sources", []) if isinstance(s, dict)}
+        coded_name = next(f.name for f in rules.files if f.role == "coded-pack")
+        coded_entry = next(
+            (f for f in manifest.get("files", []) if isinstance(f, dict) and f.get("name") == coded_name), {}
+        )
+        # (entry's file name, {source name: its sizes}); a missing Coded Pack entry lists nothing (the input check
+        # refuses it)
+        listed = []
+        for name, e in ((pack.name, entry), (coded_name, coded_entry)):
+            by_name: dict = {}
+            for s in e.get("sources", []):
+                if isinstance(s, dict):
+                    by_name.setdefault(s.get("name"), []).append(s.get("size"))
+            listed.append((name, by_name))
         sizes = {n: size for n, size, _ in self.checkpoint.stat()}
         for name in self.plan.sources:
-            if (name, sizes[name]) not in listed:
+            size = sizes[name]
+            if not any(name in by_name for _, by_name in listed):
                 self.refuse(
-                    f"{self.checkpoint_dir}: {name} of {sizes[name]} B is not among {pack.name}'s sources in "
-                    f"{MANIFEST}",
+                    f"{self.checkpoint_dir}: {name} of {size} B is listed by neither {pack.name}'s nor "
+                    f"{coded_name}'s sources in {MANIFEST}",
                     restart=False,
                 )
+            for file, by_name in listed:
+                if name in by_name and size not in by_name[name]:
+                    self.refuse(
+                        f"{self.checkpoint_dir}: {name} of {size} B, {file}'s sources in {MANIFEST} list it at "
+                        f"{by_name[name][0]} B",
+                        restart=False,
+                    )
 
     def listed_passes(self) -> bool:
         """A listed BFP8_b Coded Pack that passes the quick check: up to date. One that fails refuses, with --restart

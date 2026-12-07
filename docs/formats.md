@@ -498,11 +498,11 @@ The filler takes the other ≈ 8.6 MB, ≈ 50 % headroom.
 - `general.name` is equal in both files;
 - `config.hf` and `config.inference` are byte-equal to the Device Pack's;
 - `expert.layers` and `expert.count` are equal to the Device Pack's;
-- every source of the Coded Pack's manifest entry (name, size) appears among the Device Pack's sources with the same size.
+- every source the Coded Pack's manifest entry shares by name with the Device Pack's entry has the same size in both; a source only one of them lists is allowed (a Model's expert-only checkpoint shards, such as 9 of Qwen's 33: the Device Pack never reads them).
 
-*Why:* it catches a Coded Pack of another model, another checkpoint revision or another shard set, for the cost of a few header reads. It does not catch a checkpoint of the same shapes and sizes with other values: neither file hashes the checkpoint (§ Manifest, Sources).
+*Why:* it catches a Coded Pack of another model (`general.name`, the byte-equal config keys, the expert counts), and another checkpoint revision or shard set whenever a shard both files read changed size, for the cost of a few header reads. Shards only one file reads are not compared. It does not catch a checkpoint of the same shapes and sizes with other values: neither file hashes the checkpoint (§ Manifest, Sources).
 
-*Rejected:* the Device Pack's header checksum stored in the Coded Pack. A Device Pack rebuild, for example by a new converter, would then orphan a valid Coded Pack.
+*Rejected:* the Device Pack's header checksum stored in the Coded Pack. A Device Pack rebuild, for example by a new converter, would then orphan a valid Coded Pack. Every Coded Pack source among the Device Pack's: it can never hold for a Model with expert-only shards; listing every checkpoint shard in the Device Pack's `sources` instead would misstate what that file was built from; a per-Model exception breaks the Model-free check; requiring at least one shared shard is arbitrary (a checkpoint with all its experts in shards of their own would fail).
 
 ### Tensor order and names
 
@@ -1133,7 +1133,7 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 **Decision:** the BFP8_b Coded Pack's entry makes the manifest [1, 3], a minor version, and the entry is optional, as the Host Pack's [1, 2]. *Why:* an older reader checks the unknown entry generically, and every existing directory keeps opening; only the 8-bit runs (`host.form` `bfp8_b`) read the file. *Rejected:* [2, 0]; writing it in every `build` (34 GB the MXFP4 runs never read).
 
 **Adding the BFP8_b Coded Pack.** `ttiom-convert coded-pack-bfp8 [--model-dir DIR] [--checkpoint-dir DIR]` adds `coded-pack-bfp8.gguf` (§ Coded Pack § Version 2, form `bfp8_b`) to a finished Model Directory without rewriting another file. It is a shared step: it runs for a Model whose files list the optional `coded-pack-bfp8` role (Qwen's), and refuses any other.
-1. It reads `manifest.json` and takes the Model from its `model`; the checkpoint's `config.json` `model_type` must be the same Model's, and the checkpoint must be the directory's: `general.name`, the config keys and `expert.layers`/`.count` of its plan equal the Device Pack's header, and each checkpoint shard it reads is among the Device Pack entry's `sources` at its size. Then the quick check of the manifest without a `coded-pack-bfp8.gguf` entry.
+1. It reads `manifest.json` and takes the Model from its `model`; the checkpoint's `config.json` `model_type` must be the same Model's, and the checkpoint must be the directory's: `general.name`, the config keys and `expert.layers`/`.count` of its plan equal the Device Pack's header, and each checkpoint shard it reads is listed, at its size, by the Device Pack's or the Coded Pack's entry's `sources`, and neither lists it at another size (§ Coded Pack, Keys: an expert-only shard is listed by the Coded Pack's alone). Then the quick check of the manifest without a `coded-pack-bfp8.gguf` entry.
 2. It writes `coded-pack-bfp8.gguf`: the header first, with zero checksums, then each matrix's pages at their planned offset, with its own journal `.ttiom-coded-pack-bfp8.journal`, so an interrupted run resumes; the checksums are patched in last.
 3. It reads the manifest again, appends the entry (`role` `coded-pack-bfp8`, `format` `ttiom-coded`, `version` [2, 0], header checksum, `sources` as the Coded Pack's), sets `version` to [1, 3] and writes `.ttiom-manifest.json.tmp`.
 4. It runs the full check of the new file and the quick check of the whole directory with that file in place of `manifest.json`.

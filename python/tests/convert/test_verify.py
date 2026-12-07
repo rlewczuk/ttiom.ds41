@@ -491,9 +491,9 @@ def test_the_same_model_check_compares_only_the_models_config_keys(tmp_path):
     _keys_gguf(tmp_path / CODED, "ttiom-coded", '{"n_layers": 3}')
     pack, coded = verify._Gguf(tmp_path, PACK), verify._Gguf(tmp_path, CODED)
     sources = [("model-00001-of-00001.safetensors", 1024)]
-    verify._check_same_model(coded, pack, sources, sources, {"config.hf": "config.json"})
+    verify._check_same_model(coded, pack, sources, sources, {"config.hf": "config.json"}, "manifest.json")
     raises(
-        lambda: verify._check_same_model(coded, pack, sources, sources, RULES.config_keys),
+        lambda: verify._check_same_model(coded, pack, sources, sources, RULES.config_keys, "manifest.json"),
         CODED,
         "ttiom-coded.config.inference differs from the Device Pack's ttiom-pack.config.inference",
     )

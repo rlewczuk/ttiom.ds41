@@ -347,7 +347,8 @@ std::vector<Entry> read_entries(
 }
 
 // The Coded Pack's same-model check, its manifest part (docs/formats.md § Coded Pack, Keys):
-// every source (name, size) of its entry is among the Device Pack entry's sources.
+// every source its entry shares by name with the Device Pack's entry has a size the Device Pack's lists for that
+// name. A source only the Coded Pack lists (an expert-only checkpoint shard) is not compared.
 void check_coded_sources(const ManifestReader& r, const json& manifest, std::size_t coded, std::size_t pack) {
     const json& files = manifest["files"];
     const auto sources = [&](std::size_t i) {
@@ -366,11 +367,14 @@ void check_coded_sources(const ManifestReader& r, const json& manifest, std::siz
     const auto [where, coded_sources] = sources(coded);
     const auto pack_sources = sources(pack).second;
     for (const auto& [name, size] : coded_sources) {
-        if (std::find(pack_sources.begin(), pack_sources.end(), std::pair{name, size}) == pack_sources.end()) {
+        const auto same_name = [&](const auto& s) { return s.first == name; };
+        const auto listed = std::find_if(pack_sources.begin(), pack_sources.end(), same_name);
+        if (listed != pack_sources.end() &&
+            std::find(pack_sources.begin(), pack_sources.end(), std::pair{name, size}) == pack_sources.end()) {
             r.fail(
                 where,
-                "source " + name + " of size " + std::to_string(size) +
-                    " is not among the sources of device-pack.gguf; the Coded Pack belongs to another model");
+                "source " + name + " of size " + std::to_string(size) + ": device-pack.gguf's entry lists it at size " +
+                    std::to_string(listed->second) + "; the Coded Pack belongs to another model");
         }
     }
 }
