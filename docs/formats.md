@@ -13,7 +13,7 @@ The byte-level formats of everything in a Model Directory, of the routing trace 
 | Format | Writers | Readers |
 |---|---|---|
 | Device Pack | CONVERT | LOADER, CONVERT (`verify`) |
-| Coded Pack | CONVERT | LOADER, CONVERT (`verify`) |
+| Coded Pack | CONVERT; the BFP8_b Coded Pack: CONVERT (`coded-pack-bfp8`) | LOADER, CONVERT (`verify`) |
 | Host Pack | CONVERT (`host-pack`) | LOADER, CONVERT (`verify`) |
 | Engram File | CONVERT | LOADER, CONVERT (`verify`) |
 | ISTA shards (copied unchanged) | CONVERT (byte copy) | LOADER, CONVERT (`verify`) |
@@ -36,7 +36,7 @@ Every Issue above is under `002-ENGINE/`, but the Host Pack's writer and reader 
 | Host Pack | GGUF, `general.architecture` = `ttiom-host` | keys `ttiom-host.version_major` = 1, `ttiom-host.version_minor` = 0 (u32) |
 | Engram File | GGUF, `general.architecture` = `ttiom-engram` | keys `ttiom-engram.version_major` = 1, `ttiom-engram.version_minor` = 0 (u32) |
 | Usage Profile | bytes 0–7 = ASCII `TTIOM-UP` | u16 major at byte 8 = 1, u16 minor at byte 10 = 0 |
-| Manifest | `"format": "ttiom-manifest"` | `"version": [1, 2]` (§ Manifest) |
+| Manifest | `"format": "ttiom-manifest"` | `"version": [1, 3]` (§ Manifest; [1, 3] once it lists the BFP8_b Coded Pack, [1, 2] the Host Pack) |
 | Prompt Cache object, Entry file | bytes 0–7 = ASCII `ttiompc1`, `ttiompe1` | u32 at byte 8 = 1 |
 | Routing trace | bytes 0–7 = ASCII `TTIOM-RT` | u16 major at byte 8 = 2, u16 minor at byte 10 = 1 (REF traces: 1.0, § Step record; 2.0 before the Host tick record, § Host tick record) |
 
@@ -108,7 +108,7 @@ One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` 
 | `usage-profile.shipped` | the shipped Usage Profile | CONVERT (copy of PROFILE's committed file) | yes; whole file |
 | `usage-profile.learned` | the engine's learned counts (`plan.md` decision 6) | the engine (POLICY) | no |
 | `usage-profile.learned.tmp` | the temporary of an atomic save | the engine (POLICY) | no |
-| `.ttiom-*` | tool state, e.g. `.ttiom-convert.journal`, `.ttiom-host-pack.journal`; `.ttiom-reader-calibration.json`, the reader's calibration (schema and matching: `docs/engine.md` § Reader calibration) | tools; the calibration: `ttiom --calibrate-reader` | no |
+| `.ttiom-*` | tool state, e.g. `.ttiom-convert.journal`, `.ttiom-host-pack.journal`, `.ttiom-coded-pack-bfp8.journal`; `.ttiom-reader-calibration.json`, the reader's calibration (schema and matching: `docs/engine.md` § Reader calibration) | tools; the calibration: `ttiom --calibrate-reader` | no |
 
 - The names are fixed; readers open files by these names.
 - The ISTA shards keep their original names and bytes.
@@ -118,7 +118,7 @@ One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` 
 - **Hyperparameters** come from the Device Pack: checkpoint files stored verbatim as string keys, which ones per Model (`ModelRules.config_keys`). DeepSeek: `config.json` and `inference/config.json` as `ttiom-pack.config.hf` and `ttiom-pack.config.inference`; the engine parses the second with nlohmann json, its field names those of `inference/model.py`'s `ModelArgs`. A Model reads only its own keys.
 - **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9). Qwen4's tokenizer (pre-tokenizer `qwen4`, written by `ttiom.convert.qwen4_tokenizer` from the checkpoint's `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`; carried in the Device Pack's header, § Device Pack § Qwen4-35B-A3B) has the keys `tokenizer.ggml.model` = `gpt2`, `pre` = `qwen4`, `tokens` (248,320: base ids 0–248,043 as GPT-2's byte-to-unicode form of their tiktoken bytes, the 276 specials as their raw text, unnamed slots `<|reserved_token_<id>|>`), `token_type` (1 base, 3 for `special: true` and reserved slots, 4 for `special: false`: the FIM, repo and file tokens), `bos_token_id` 248,044 (`<|endoftext|>`; nothing prepends it) and `eos_token_id` 248,046 (`<|im_end|>`), and no `merges`: a pair's rank is the id of its concatenation (tiktoken's rule).
 - **The CPU-side embedding** is the Pack tensor `embed.weight`: bf16, row-major, `[129280, 5120]`, the last tensor of the Pack.
-- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json`, `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), `engram.gguf` (§ Engram File § Version 2), optionally a `usage-profile.shipped`, then `coded-pack.gguf` (§ Coded Pack § Version 2: MXFP4 pages by M2 from the expert statistics). Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
+- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json`, `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), `engram.gguf` (§ Engram File § Version 2), optionally a `usage-profile.shipped`, then `coded-pack.gguf` (§ Coded Pack § Version 2: MXFP4 pages by M2 from the expert statistics) and, optionally, `coded-pack-bfp8.gguf` (the same matrices as § BFP8_b page layout pages, `rtn bfp8`; added by `ttiom-convert coded-pack-bfp8`, § Manifest). Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
 
 **Decision:** keep the embedding inside the Device Pack. *Why:* LOADER already returns it as a `PackTensor` (`ModelDir::embedding()`), it gets the Pack's per-tensor checksum and journal entry for free, and the engine opens the Pack at startup anyway. *Rejected:* a separate `embed.gguf`, one more GGUF to write, list and check, for nothing gained.
 
@@ -1090,7 +1090,7 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 | `created` | UTC creation time, RFC 3339 |
 | `converter` | the converter version, as in the GGUF files' `<arch>.converter` |
 | `checksum.algorithm`, `checksum.piece_bytes` | `xxh3-128` pieced in 268,435,456-byte pieces (§ Checksum) |
-| `files[].name`, `files[].role` | the file name (§ Model Directory) and its role: `device-pack`, `coded-pack`, `host-pack`, `engram`, `ista-shard` or `usage-profile` |
+| `files[].name`, `files[].role` | the file name (§ Model Directory) and its role: `device-pack`, `coded-pack`, `coded-pack-bfp8` (Qwen's BFP8_b Coded Pack), `host-pack`, `engram`, `ista-shard` or `usage-profile` |
 | `files[].format`, `files[].version` | the file's format and its version: `ttiom-pack`, `ttiom-coded`, `ttiom-host`, `ttiom-engram` and `ttiom-usage-profile` with their [major, minor], or `gguf` with [3, 0] for the ISTA shards |
 | `files[].size` | the size in bytes |
 | `files[].checksum`, `files[].covers` | the checksum's hex form, over the whole file (`file`) or over bytes [0, `header_bytes`) (`header`) |
@@ -1130,18 +1130,29 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 
 **Decision:** a step of its own, outside `build`'s plan. *Why:* the existing directories keep their files and their plan; the step reads only the 4 shards and writes 149 GB. *Rejected:* the Host Pack in `build`'s plan, whose new plan hash would refuse every existing Model Directory until a 670 GB `--restart`; a full check of the whole directory when the Host Pack is added (a 670 GB read for files the step does not touch).
 
+**Decision:** the BFP8_b Coded Pack's entry makes the manifest [1, 3], a minor version, and the entry is optional, as the Host Pack's [1, 2]. *Why:* an older reader checks the unknown entry generically, and every existing directory keeps opening; only the 8-bit runs (`host.form` `bfp8_b`) read the file. *Rejected:* [2, 0]; writing it in every `build` (34 GB the MXFP4 runs never read).
+
+**Adding the BFP8_b Coded Pack.** `ttiom-convert coded-pack-bfp8 [--model-dir DIR] [--checkpoint-dir DIR]` adds `coded-pack-bfp8.gguf` (§ Coded Pack § Version 2, form `bfp8_b`) to a finished Model Directory without rewriting another file. It is a shared step: it runs for a Model whose files list the optional `coded-pack-bfp8` role (Qwen's), and refuses any other.
+1. It reads `manifest.json` and takes the Model from its `model`; the checkpoint's `config.json` `model_type` must be the same Model's, and the checkpoint must be the directory's: `general.name`, the config keys and `expert.layers`/`.count` of its plan equal the Device Pack's header, and each checkpoint shard it reads is among the Device Pack entry's `sources` at its size. Then the quick check of the manifest without a `coded-pack-bfp8.gguf` entry.
+2. It writes `coded-pack-bfp8.gguf`: the header first, with zero checksums, then each matrix's pages at their planned offset, with its own journal `.ttiom-coded-pack-bfp8.journal`, so an interrupted run resumes; the checksums are patched in last.
+3. It reads the manifest again, appends the entry (`role` `coded-pack-bfp8`, `format` `ttiom-coded`, `version` [2, 0], header checksum, `sources` as the Coded Pack's), sets `version` to [1, 3] and writes `.ttiom-manifest.json.tmp`.
+4. It runs the full check of the new file and the quick check of the whole directory with that file in place of `manifest.json`.
+5. It syncs the file, renames it to `manifest.json` and syncs the directory.
+
+A listed file that passes the quick check is up to date; `--restart` removes the entry (atomically), then the file and its journal. `build` does not run it, and `build --restart` deletes the file and its journal. A failure at any step leaves the old `manifest.json` in place.
+
 ### Quick check
 
 At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has (`docs/MODELS.md` § 6.4), and the numbers below are DeepSeek's shape, which the Model's `ModelFiles` gives. For DeepSeek it reads about 56 MB of headers (16 MiB each of them the Pack's, the Coded Pack's and the Host Pack's, 5.3 MB ISTA shard 1's), and no payload:
 
 1. `manifest.json` parses, `format` is `ttiom-manifest`, and its major version is 1.
 2. Every listed file exists as a regular file of the listed `size`.
-3. The Device Pack, the Engram File, the Coded Pack and, when the manifest lists it, the Host Pack:
+3. The Device Pack, the Engram File, the Coded Pack, then, when the manifest lists them, the BFP8_b Coded Pack (right after the Coded Pack, with its checks) and the Host Pack:
    - hash bytes [0, D) and compare with the manifest;
    - parse the header: GGUF v3, the right `general.architecture` and a known major version (equal to the manifest's), `general.alignment` 4096, the data section at D, every tensor inside the file, every per-tensor array of the right length.
    - Pack: every `tensor.format` is 0 or 1 in a major-2 Pack, 0, 1 or 2 in a major-3 one, and no `bfp8_b` tensor is row-major; `ttiom-pack.expert.layers` and `.count` are 40 and 384 (Qwen: 40 and 256); `embed.weight` is bf16 row-major with C = 5120 (Qwen: 2048).
    - Coded Pack:
-     - version 1 is `mxfp4`; version 2 has `ttiom-coded.form`, the role's form (`coded-pack`: `mxfp4`), and `ttiom-coded.quant` (§ Coded Pack § Version 2);
+     - version 1 is `mxfp4`; version 2 has `ttiom-coded.form`, the role's form (`coded-pack`: `mxfp4`, `coded-pack-bfp8`: `bfp8_b`), and `ttiom-coded.quant` (§ Coded Pack § Version 2);
      - tensors 0–46,079 are the expert matrices in the order and with the names of § Coded Pack, Tensor order and names;
      - each tensor's I8 shape is `[P, 1088]` of its `tensor.shape` `[N, K]`: P = N·K / 2048 for `mxfp4`, N·K / 1024 for `bfp8_b`;
      - each (layer, matrix) has one shape over its 384 experts, and each matrix's `[N, K]` is `[2304, 5120]` (`[intermediate, hidden]`) for gate and up and `[5120, 2304]` (`[hidden, intermediate]`) for down;
@@ -1166,14 +1177,14 @@ At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has
 `ttiom-convert verify` and LOADER's `ModelDir::verify_full` run it against `manifest.json`. CONVERT also runs it at the end of every build, against the manifest it is about to write: it writes `.ttiom-manifest.json.tmp`, runs the full check with that file in place of `manifest.json`, and renames it to `manifest.json` only if the check passes.
 
 1. The quick check.
-2. Every tensor of the Device Pack, the Engram File, the Coded Pack and the Host Pack: its pieced XXH3-128 equals its entry in the header's checksum array (for the Host Pack, each record's rec(L) bytes).
+2. Every tensor of the Device Pack, the Engram File, the Coded Pack, the BFP8_b Coded Pack and the Host Pack: its pieced XXH3-128 equals its entry in the header's checksum array (for the Host Pack, each record's rec(L) bytes).
 3. Every `covers: file` entry (the ISTA shards and the shipped profile): the file's pieced XXH3-128 equals the manifest's checksum.
 
 - The work is split into tasks of one tensor, or one 256 MiB piece of a larger tensor or file, run by `threads` workers with direct reads. Piece digests are combined by the pieced definition.
 - It reads 819.6 GB once (670.5 GB without the Host Pack), so its time is the SSD's read time.
 - It stops at the first mismatch and names the file, and for the ttiom GGUF files the tensor.
 - It never looks at `usage-profile.learned` or the `.ttiom-` files.
-- **Replicas.** `ttiom-convert verify --replica DIR` (repeatable) checks Replica directories (`reader.replica_dirs`, `docs/engine.md`) instead of the Model Directory's files: the quick check of the Model Directory once, then per DIR, in order: it must open and hold at least one pack the manifest lists (`coded-pack.gguf`, `host-pack.gguf`); each such pack must have the manifest's size; then step 2's items of those packs are hashed from `DIR/<name>`. A failure names `DIR/<name>` (or DIR) and the tensor, exit 1; a pass prints one `verify: ok: replica DIR: …` line per DIR. The engine checks only sizes and header checksums at startup, so run it after copying a pack.
+- **Replicas.** `ttiom-convert verify --replica DIR` (repeatable) checks Replica directories (`reader.replica_dirs`, `docs/engine.md`) instead of the Model Directory's files: the quick check of the Model Directory once, then per DIR, in order: it must open and hold at least one pack the manifest lists (`coded-pack.gguf`, `coded-pack-bfp8.gguf`, `host-pack.gguf`); each such pack must have the manifest's size; then step 2's items of those packs are hashed from `DIR/<name>`. A failure names `DIR/<name>` (or DIR) and the tensor, exit 1; a pass prints one `verify: ok: replica DIR: …` line per DIR. The engine checks only sizes and header checksums at startup, so run it after copying a pack.
 
 ## Prompt Cache files
 

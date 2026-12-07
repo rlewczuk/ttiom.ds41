@@ -5,15 +5,16 @@ import argparse
 import sys
 
 from ttiom import paths
-from ttiom.convert import build, registry, strata, verify
+from ttiom.convert import build, coded_bfp8, registry, strata, verify
 
 DEFAULT = "build"
 
 
 def commands() -> tuple:
-    """The subcommands: build, each registered Model's own (DeepSeek's host-pack), strata-profile, verify. Each module
-    has add_parser(subparsers) -> ArgumentParser and run(args) -> int."""
-    return (build, *(m for rules in registry.known() for m in rules.commands), strata, verify)
+    """The subcommands: build, coded-pack-bfp8 (shared: it runs for a Model whose files list its optional role), each
+    registered Model's own (DeepSeek's host-pack), strata-profile, verify. Each module has add_parser(subparsers) ->
+    ArgumentParser and run(args) -> int."""
+    return (build, coded_bfp8, *(m for rules in registry.known() for m in rules.commands), strata, verify)
 
 
 def main(argv: list[str] | None = None) -> int:

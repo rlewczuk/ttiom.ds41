@@ -644,6 +644,7 @@ _CODED_ARRAYS = (
 
 
 _FORM_OF_ROLE = {role: form for form, (_, role) in coded.FORMS.items()}
+_CODED_ROLES = tuple(_FORM_OF_ROLE)  # coded-pack, coded-pack-bfp8: the quick check's order
 
 
 def _open_coded(g: _Gguf, majors: tuple[int, int], form: str) -> list[_Tensor]:
@@ -1025,7 +1026,7 @@ class _State:
     manifest: dict
     entries: list[_Entry]
     tensors: dict[int, list[_Tensor]]  # entry index -> its tensors: the Packs', the Engram File's, the Host Pack's
-    packs: list[int]  # the Coded Pack's and the Host Pack's entries, the ones a Replica may hold
+    packs: list[int]  # the Coded Packs' (MXFP4, BFP8_b) and the Host Pack's entries, the ones a Replica may hold
 
 
 def _quick(dir, manifest, shape: ModelShape | None) -> _State:
@@ -1062,27 +1063,30 @@ def _quick(dir, manifest, shape: ModelShape | None) -> _State:
             tensors[i] = open_(g, f.majors)
             _check_version_major(g, arch, e)
     pack = one("device-pack")
-    if (found := one("coded-pack")) is not None:
-        f, i = found
-        e = entries[i]
-        _check_header_checksum(dir, e)
-        g = opened["coded-pack"] = _Gguf(dir, e.name)
-        tensors[i] = _open_coded(g, f.majors, _FORM_OF_ROLE["coded-pack"])
-        _check_version_major(g, CODED_ARCH, e)
-        pack_sources = _sources(r, parsed, pack[1], pack[0].name)
-        _check_same_model(g, opened["device-pack"], _sources(r, parsed, i, e.name), pack_sources, rules.config_keys)
+    # The Coded Pack, then the BFP8_b Coded Pack when listed (LOADER's order); each role's form is its own.
+    for role in _CODED_ROLES:
+        if (found := one(role)) is not None:
+            f, i = found
+            e = entries[i]
+            _check_header_checksum(dir, e)
+            g = opened[role] = _Gguf(dir, e.name)
+            tensors[i] = _open_coded(g, f.majors, _FORM_OF_ROLE[role])
+            _check_version_major(g, CODED_ARCH, e)
+            pack_sources = _sources(r, parsed, pack[1], pack[0].name)
+            _check_same_model(g, opened["device-pack"], _sources(r, parsed, i, e.name), pack_sources, rules.config_keys)
     shards = [entries[i] for _, i in listed.get("ista-shard", [])]
     ista = _open_ista(dir, [e.name for e in shards]) if shards else None
 
     _check_pack_shape(opened["device-pack"], tensors[pack[1]], shape)
-    if "coded-pack" in opened:
-        _check_coded_shape(opened["coded-pack"], tensors[one("coded-pack")[1]], shape)
+    for role in _CODED_ROLES:
+        if role in opened:
+            _check_coded_shape(opened[role], tensors[one(role)[1]], shape)
     if ista is not None:
         _check_ista_shape(ista, shape)
     if (found := one("usage-profile")) is not None:
         _check_profile(dir, entries[found[1]], shape)
     # The Host Pack last, as LOADER opens it: its checks need the shape and the shards' entries checked first.
-    packs = [found[1] for found in (one("coded-pack"),) if found is not None]
+    packs = [found[1] for found in map(one, _CODED_ROLES) if found is not None]
     if (found := one("host-pack")) is not None:
         f, i = found
         e = entries[i]

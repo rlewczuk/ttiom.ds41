@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The tests' own decoder of Coded Pack pages, written from docs/formats.md § Coded Pack, Page layout alone (never
 from ttiom.convert.coded): pages back to the checkpoint's bytes and to values, and the host emulation of the device
-path (the reader's bfp4_b tiles, tt-metal's bfp4_b unpack, then the decode's correction)."""
+path (the reader's bfp4_b tiles, tt-metal's bfp4_b unpack, then the decode's correction); and BFP8_b pages to values,
+from § BFP8_b page layout's text alone (bfp8_to_values: numpy only, nothing of tiles, rtn or coded)."""
 
 import numpy as np
 
@@ -102,3 +103,20 @@ def differing(path, checkpoint_dir, matrices, device: bool = False) -> tuple[int
     finally:
         os.close(fd)
     return len(matrices), count
+
+
+def bfp8_to_values(pages: np.ndarray, n: int, k: int) -> np.ndarray:
+    """BFP8_b pages (§ BFP8_b page layout) of W [N, K] as fp32 [N, K]: page p = tr·Ct + tc holds tile (tr, tc); the
+    exponent e of face row (f, fr) at page byte 16f + fr; element m = 256f + 16fr + fc at byte 64 + m, the sign in bit
+    7 and the magnitude q in bits 0-6; face f covers rows 16·(f // 2) + fr and columns 16·(f % 2) + fc of the tile;
+    the value is (-1)^sign · q · 2^(e - 133)."""
+    rt, ct = n // 32, k // 32
+    pages = np.asarray(pages, np.uint8).reshape(-1, PAGE)
+    if n % 32 or k % 32 or pages.shape[0] != rt * ct:
+        raise ValueError(f"{pages.shape[0]} pages for W [{n}, {k}], expected {rt * ct}")
+    e = pages[:, :64].reshape(-1, 4, 16, 1).astype(np.int32)  # page, f, fr, 1
+    b = pages[:, 64:].reshape(-1, 4, 16, 16)  # page, f, fr, fc
+    v = np.ldexp((b & 0x7F).astype(np.float32), e - 133)
+    v = np.where(b >> 7 == 1, -v, v).astype(np.float32)
+    # page (tr, tc), face (fi, fj), fr, fc -> W[32 tr + 16 fi + fr, 32 tc + 16 fj + fc]
+    return v.reshape(rt, ct, 2, 2, 16, 16).transpose(0, 2, 4, 1, 3, 5).reshape(n, k)

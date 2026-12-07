@@ -127,6 +127,7 @@ def test_deepseeks_build_refuses_the_expert_statistics(tmp_path, capsys, no_env)
 def test_the_cli_lists_each_models_commands_and_source_flags(capsys):
     assert [m.__name__ for m in cli.commands()] == [
         "ttiom.convert.build",
+        "ttiom.convert.coded_bfp8",
         "ttiom.deepseek.convert.host",
         "ttiom.convert.strata",
         "ttiom.convert.verify",

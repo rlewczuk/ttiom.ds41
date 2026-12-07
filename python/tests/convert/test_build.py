@@ -936,6 +936,7 @@ def test_help_and_the_other_subcommands_still_parse(capsys, monkeypatch):
     assert cli.main() == 0
     out = capsys.readouterr().out
     assert "build" in out and "strata" in out and "verify" in out
-    assert "coded-pack" not in out  # build writes the Coded Pack
+    assert "coded-pack-bfp8" in out  # the optional BFP8_b Coded Pack's step
+    assert "coded-pack" not in out.replace("coded-pack-bfp8", "")  # build writes the Coded Pack
     assert cli.main(["coded-pack"]) == 2  # build, which takes no positional argument
     assert cli.main(["build", "--jobs", "0"]) == 2

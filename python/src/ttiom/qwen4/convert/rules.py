@@ -13,7 +13,7 @@ import numpy as np
 import torch
 from gguf import GGMLQuantizationType, GGUFValueType
 
-from ttiom.convert import coded, quant, qwen4_tokenizer
+from ttiom.convert import coded, coded_bfp8, quant, qwen4_tokenizer
 from ttiom.convert.engram import EngramMismatch
 from ttiom.convert.plan import (
     BLOCK_BYTES,
@@ -222,7 +222,8 @@ class QwenRules:
     # the index, config.json and the tokenizer files qwen4_tokenizer.metadata reads
     metadata = (Checkpoint.INDEX, "config.json", "tiktoken.model", "tokenizer_config.json", "tokenization_qwen4.py")
     pack_tail = TAIL
-    restart_files = ()
+    # The BFP8_b Coded Pack too (ttiom-convert coded-pack-bfp8): a rebuilt checkpoint's mtimes would refuse its journal.
+    restart_files = (coded_bfp8.FILE, coded_bfp8.JOURNAL, coded_bfp8.JOURNAL + ".tmp")
 
     def open(self, checkpoint: Checkpoint, dirs: Mapping[str, Path]) -> Sources:
         """The checkpoint and, when dirs has expert-stats, the statistics (their manifest checked: PlanError)."""
