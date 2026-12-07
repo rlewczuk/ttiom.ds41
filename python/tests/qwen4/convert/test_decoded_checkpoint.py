@@ -17,12 +17,14 @@ from ttiom.convert import gguf as ttgguf
 from ttiom.convert.testing import write_hollow_header
 from ttiom.qwen4.convert import testing
 
-from ...convert import coded_decode
+from ...convert import coded_decode, forked
 from . import decoded_checkpoint as dc
 
 S = testing.DEFAULT_SHAPE
 EXPERT_SHARD = "model-00002-of-00002.safetensors"  # every layer's tensors
 OTHER_SHARD = "model-00001-of-00002.safetensors"
+
+forkserver_workers = forked.forkserver_workers("ttiom.convert.build", "ttiom.qwen4.convert.rules")
 
 
 @pytest.fixture(scope="module", autouse=True)
