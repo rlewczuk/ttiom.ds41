@@ -35,8 +35,9 @@
 # its logs against 64 MiB, the disk + tmpfs total,
 # flagged OVER BUDGET above 768 MiB) comes next.
 # Neither changes the exit code or the summary line. A device test that follows a failed one
-# probes the device and resets it when it is hung (cmake/ttiom-test-guard.sh, --probe); each such
-# reset is listed ("quickcheck: device hung after <test>; reset before <next> ...", from
+# probes the device and resets it when it is hung, and a failed one that hung it is reset and rerun
+# once (cmake/ttiom-test-guard.sh, --probe); each such reset is listed ("quickcheck: device hung
+# after <test>; reset before <next> ...", "quickcheck: device hung in <test> (...); reran: ...", from
 # <build>/quickcheck-device-events.log) before the FAIL or PASS line, without changing the exit
 # code. See AGENTS.md and docs/TESTING_MANUAL.md § Test duration, § Test disk writes.
 
@@ -76,7 +77,9 @@ show_tail() { echo "--- last $1 lines of $log ---"; tail -n "$1" "$log"; }
 # The device resets between device tests, from the guard's lines.
 show_events() {
     [ -s "$events" ] || return 0
-    sed -E 's/^ttiom-test-guard: ([^:]+): device hung after (.*) \((.*)\); (.*)$/quickcheck: device hung after \2; reset before \1 (\3; \4)/' \
+    sed -E -e 's/^ttiom-test-guard: ([^:]+): device hung after (.*) \((.*)\); (.*)$/quickcheck: device hung after \2; reset before \1 (\3; \4)/' \
+        -e 's/^ttiom-test-guard: ([^:]+): device hung in [^ ]+ \((.*)\); (reset in [0-9]+ s), (.*)$/quickcheck: device hung in \1 (\2; \3); \4/' \
+        -e 's/^ttiom-test-guard: ([^:]+): device hung in [^ ]+ \((.*)\); (.*)$/quickcheck: device hung in \1 (\2); \3/' \
         "$events" | tee -a "$log"
 }
 

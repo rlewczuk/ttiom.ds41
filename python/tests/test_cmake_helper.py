@@ -709,8 +709,9 @@ class Suspect:
             **variables,
         }
 
-    def run(self, *command, name="t", lock="device", probe=True, **variables):
-        args = [GUARD, "--name", name, "--timeout", "10"]
+    def run(self, *command, name="t", lock="device", probe=True, timeout=60, **variables):
+        # timeout=60: the guard's rerun gate counts whole seconds, so a short one could cut a quick rerun off.
+        args = [GUARD, "--name", name, "--timeout", str(timeout)]
         args += ["--lock", lock] if lock else []
         args += ["--probe", str(self.probe)] if probe else []
         return subprocess.run(
@@ -742,7 +743,8 @@ def test_a_device_entry_that_fails_leaves_the_suspect_marker_naming_it_and_one_t
     assert suspect.marker.exists() == left
     if left:
         assert suspect.marker.read_text().split("\t")[0] == "entry"
-    assert suspect.log() == []
+    # A failed entry probes the device at once (healthy here: no reset, no rerun).
+    assert suspect.log() == (["probe"] if left else [])
 
 
 @pytest.mark.parametrize("measured", [False, True], ids=["exec", "writes"])
@@ -838,6 +840,133 @@ def test_a_device_entrys_write_line_leaves_out_the_probe_and_the_reset(suspect, 
     assert written < MiB
 
 
+# A device entry that fails probes the device at once; when it is hung, the guard resets it and runs the entry once
+# more, and the rerun's status is the entry's (the board/UMD can hang at a tt-metal open).
+
+
+def flaky(suspect, fails=1, code=3, sleep=0):
+    """A command that logs "ran" and fails with `code` on its first `fails` runs (after `sleep` s), then passes."""
+    count = suspect.calls.parent / "count"
+    return [
+        "sh",
+        "-c",
+        f"n=$(($(cat {count} 2>/dev/null || echo 0) + 1)); echo $n > {count}; echo ran >> {suspect.calls}; "
+        f"sleep {sleep}; [ $n -gt {fails} ] || "
+        f"{{ if [ {code} -lt 0 ]; then ulimit -c 0; kill -KILL $$; fi; exit {code}; }}",
+    ]
+
+
+def rerun_event(name, outcome):
+    return re.compile(rf"^ttiom-test-guard: {name}: device hung in {name} \(hung: NOC0\); reset in \d+ s, {outcome}$")
+
+
+@pytest.mark.parametrize("measured", [False, True], ids=["exec", "writes"])
+@pytest.mark.parametrize("code", [3, -9], ids=["exit 3", "killed"])
+def test_a_device_entry_that_fails_on_a_hung_device_resets_it_and_reruns_once_taking_the_reruns_status(
+    suspect, tmp_path, measured, code
+):
+    variables = {"TTIOM_TEST_WRITES": str(tmp_path / "writes.tsv")} if measured else {}
+    events = tmp_path / "events"
+    result = suspect.run(*flaky(suspect, code=code), PROBE_EXIT="1", TTIOM_DEVICE_EVENTS=str(events), **variables)
+    assert result.returncode == 0, result.stderr
+    assert suspect.log() == ["ran", "probe", "reset", "ran"]
+    assert not suspect.marker.exists()
+    assert rerun_event("t", "reran: passed").match(events.read_text()), events.read_text()
+    assert any(rerun_event("t", "reran: passed").match(x) for x in result.stderr.splitlines()), result.stderr
+
+
+def test_a_rerun_that_fails_too_fails_the_entry_with_its_status_and_keeps_the_marker(suspect, tmp_path):
+    events = tmp_path / "events"
+    result = suspect.run(*flaky(suspect, fails=2), PROBE_EXIT="1", TTIOM_DEVICE_EVENTS=str(events))
+    assert result.returncode == 3
+    assert suspect.log() == ["ran", "probe", "reset", "ran"]
+    assert suspect.marker.exists()
+    assert rerun_event("t", re.escape("reran: failed (exit 3)")).match(events.read_text()), events.read_text()
+
+
+def test_a_device_entry_that_fails_on_a_healthy_device_fails_without_a_reset_or_a_rerun(suspect, tmp_path):
+    events = tmp_path / "events"
+    result = suspect.run(*flaky(suspect), TTIOM_DEVICE_EVENTS=str(events))
+    assert result.returncode == 3
+    assert suspect.log() == ["ran", "probe"]
+    assert suspect.marker.exists()
+    assert not events.exists()
+
+
+def test_a_reset_that_fails_after_a_failed_entry_keeps_its_status_and_the_marker_without_a_rerun(suspect, tmp_path):
+    events = tmp_path / "events"
+    result = suspect.run(*flaky(suspect), PROBE_EXIT="1", RESET_EXIT="1", TTIOM_DEVICE_EVENTS=str(events))
+    assert result.returncode == 3
+    assert suspect.log() == ["ran", "probe", "reset"]
+    assert suspect.marker.exists()
+    assert re.match(r"^ttiom-test-guard: t: device hung in t \(hung: NOC0\); reset failed \(.*\)$", events.read_text())
+
+
+def test_an_entry_that_began_with_a_reset_and_fails_is_not_probed_or_rerun(suspect, tmp_path):
+    suspect.marker.write_text("before\t/checkout\n")
+    result = suspect.run(*flaky(suspect), PROBE_EXIT="1")
+    assert result.returncode == 3
+    assert suspect.log() == ["probe", "reset", "ran"]
+    assert suspect.marker.read_text().split("\t")[0] == "t"
+
+
+def test_an_entry_without_time_left_for_a_rerun_within_its_timeout_is_not_rerun(suspect, tmp_path):
+    # --timeout 10: a first run of 2 s ends at ~2 s, and ~2 + 2 + 10 > 10.
+    events = tmp_path / "events"
+    result = suspect.run(*flaky(suspect, sleep=2), timeout=10, PROBE_EXIT="1", TTIOM_DEVICE_EVENTS=str(events))
+    assert result.returncode == 3
+    assert suspect.log() == ["ran", "probe", "reset"]
+    assert suspect.marker.exists()
+    assert rerun_event("t", "no time left to rerun").match(events.read_text()), events.read_text()
+
+
+def test_a_term_sent_to_the_guard_stops_the_entry_without_a_probe_or_a_rerun(suspect, tmp_path):
+    pid = tmp_path / "pid"
+    command = [GUARD, "--name", "t", "--timeout", "10", "--lock", "device", "--probe", str(suspect.probe), "--"]
+    command += ["sh", "-c", f"echo $$ > {pid}; exec sleep 30"]
+    with subprocess.Popen(command, env=clean_env(**suspect.env(PROBE_EXIT="1"))) as process:
+        deadline = time.monotonic() + 15
+        while not (pid.exists() and pid.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=15) == -signal.SIGTERM
+    assert suspect.log() == []
+    assert suspect.marker.exists()
+
+
+def test_a_term_sent_to_the_guard_during_the_reset_keeps_the_first_runs_status_without_a_rerun(suspect, tmp_path):
+    # The guard's trap runs only once the reset ends, so the stop must be checked again before the rerun.
+    events = tmp_path / "events"
+    suspect.reset.write_text(f"#!/bin/sh\necho reset >> {suspect.calls}\nsleep 2\n")
+    command = [GUARD, "--name", "t", "--timeout", "60", "--lock", "device", "--probe", str(suspect.probe), "--"]
+    command += flaky(suspect)
+    env = clean_env(**suspect.env(PROBE_EXIT="1", TTIOM_DEVICE_EVENTS=str(events)))
+    with subprocess.Popen(command, env=env) as process:
+        deadline = time.monotonic() + 15
+        while "reset" not in suspect.log() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=15) == 3
+    assert suspect.log() == ["ran", "probe", "reset"]
+    assert suspect.marker.exists()
+    assert rerun_event("t", "stopped, not rerun").match(events.read_text()), events.read_text()
+
+
+def test_a_rerun_entrys_write_line_counts_both_runs_and_leaves_out_the_probe_and_the_reset(
+    suspect, tmp_path, disk_tmp_path
+):
+    writes, junk, count = disk_tmp_path / "writes.tsv", disk_tmp_path / "junk", disk_tmp_path / "count"
+    suspect.reset.write_text(f"#!/bin/sh\nhead -c {4 * MiB} /dev/zero > {junk}; rm {junk}\n")
+    command = (
+        f"n=$(($(cat {count} 2>/dev/null || echo 0) + 1)); echo $n > {count}; "
+        f"head -c {MiB} /dev/zero > {junk}.$n; rm {junk}.$n; [ $n -gt 1 ]"
+    )
+    result = suspect.run("sh", "-c", command, PROBE_EXIT="1", TTIOM_TEST_WRITES=str(writes))
+    assert result.returncode == 0, result.stderr
+    [written] = [int(bytes_) for bytes_, name, case in rows(writes) if case == "-"]
+    assert 2 * MiB <= written < 3 * MiB
+
+
 def test_a_device_test_gets_the_probe_target_as_its_probe_and_the_next_entry_resets_after_a_failure(scratch, suspect):
     # In a real build the target is test/support's ttiom_device_probe; here an imported one names the fake probe.
     scratch.configure(
@@ -849,8 +978,29 @@ def test_a_device_test_gets_the_probe_target_as_its_probe_and_the_next_entry_res
     )
     statuses, output = scratch.run(**suspect.env(PROBE_EXIT="1"))
     assert statuses == {"device_fails": "Failed", "host_passes": "Passed", "device_passes": "Passed"}, output
-    assert suspect.log() == ["probe", "reset"]
+    # device_fails probes, resets and reruns (failing again); device_passes finds its marker.
+    assert suspect.log() == ["probe", "reset", "probe", "reset"]
+    assert "device_fails: device hung in device_fails (hung: NOC0); reset in" in output
     assert "device_passes: device hung after device_fails (hung: NOC0); reset in" in output
+    assert not suspect.marker.exists()
+
+
+def test_a_device_test_that_fails_once_on_a_hung_device_passes_on_its_rerun_through_ctest(scratch, suspect):
+    command = suspect.calls.parent / "flaky"
+    command.write_text("#!/bin/sh\n" + flaky(suspect)[2] + "\n")
+    command.chmod(0o755)
+    scratch.configure(
+        "add_executable(ttiom_device_probe IMPORTED)\n"
+        f'set_target_properties(ttiom_device_probe PROPERTIES IMPORTED_LOCATION "{suspect.probe}")\n'
+        f"ttiom_add_test(NAME device_flaky COMMAND {command} LABEL device)\n"
+    )
+    statuses, output = scratch.run(**suspect.env(PROBE_EXIT="1"))
+    assert statuses == {"device_flaky": "Passed"}, output
+    assert suspect.log() == ["ran", "probe", "reset", "ran"]
+    assert re.search(
+        r"ttiom-test-guard: device_flaky: device hung in device_flaky \(hung: NOC0\); reset in \d+ s, reran: passed",
+        output,
+    ), output
     assert not suspect.marker.exists()
 
 

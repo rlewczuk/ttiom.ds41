@@ -59,8 +59,13 @@
 # device ($TTIOM_DEVICE_RESET, limit 300 s), printing "ttiom-test-guard: TEST: device hung after
 # <prev> (<probe line>); reset in N s" to stderr and appending it to $TTIOM_DEVICE_EVENTS when
 # set; a reset that fails fails the test (exit 70) without running it. So one hang costs only the
-# test that met it, not the rest of the job. The --take-locks path drops --probe: there each
-# failing test gets device-run's own reset.
+# test that met it, not the rest of the job. A test that fails itself (not stopped by a TERM or INT
+# to the guard, and not one that began with a reset) runs PATH at once, and when the device is hung
+# (the board/UMD can hang at a tt-metal open) resets it and runs CMD once more, if the guard was not
+# told to stop meanwhile and its first run's time and 10 s still fit in --timeout; the rerun's
+# status is the test's, and the event line reads "device hung in TEST (<probe line>); reset in N s,
+# reran: passed|failed (exit S)" (or "reset failed", "stopped, not rerun", "no time left to rerun"). The --take-locks path drops --probe: there each failing test
+# gets device-run's own reset.
 
 set -u
 
@@ -164,27 +169,33 @@ if [ -n "$output" ]; then
 fi
 
 # The suspect marker (see the header): probe and reset after a failed device test, then mark this one.
-suspect=
+# probe_device sets st (0: healthy) and found (its last line); reset_device resets, printing why it failed;
+# event prints and records "ttiom-test-guard: TEST: $1".
+probe_device() {
+    found=$(timeout 30 "$probe" 2>/dev/null); st=$?
+    found=${found##*$'\n'}
+    [ $st -ne 124 ] || found="probe timed out after 30 s"
+    [ $st -eq 0 ] || found=${found:-probe exit $st}
+}
+reset_device() {
+    [ -n "${TTIOM_DEVICE_RESET:-}" ] && timeout 300 "$TTIOM_DEVICE_RESET" >&2
+}
+reset_failed="reset failed (${TTIOM_DEVICE_RESET:-TTIOM_DEVICE_RESET is not set})"
+event() {
+    echo "ttiom-test-guard: $name: $1" >&2
+    [ -z "${TTIOM_DEVICE_EVENTS:-}" ] || echo "ttiom-test-guard: $name: $1" >> "$TTIOM_DEVICE_EVENTS"
+}
+suspect= began_with_reset=
 if [ -n "$probe" ] && [ -n "${TTIOM_LOCK_DIR:-}" ] && [[ " ${locks[*]} " == *" device "* ]]; then
     suspect=$TTIOM_LOCK_DIR/device.suspect
     if [ -e "$suspect" ]; then
         IFS=$'\t' read -r prev prev_dir < "$suspect"
         [ "${prev_dir:-$PWD}" = "$PWD" ] || prev="$prev in $prev_dir"
-        found=$(timeout 30 "$probe" 2>/dev/null); st=$?
-        found=${found##*$'\n'}
-        [ $st -ne 124 ] || found="probe timed out after 30 s"
+        probe_device
         if [ $st -ne 0 ]; then
-            t0=$SECONDS
-            event() {
-                local line="ttiom-test-guard: $name: device hung after ${prev:-?} (${found:-probe exit $st}); $1"
-                echo "$line" >&2
-                [ -z "${TTIOM_DEVICE_EVENTS:-}" ] || echo "$line" >> "$TTIOM_DEVICE_EVENTS"
-            }
-            if [ -z "${TTIOM_DEVICE_RESET:-}" ] || ! timeout 300 "$TTIOM_DEVICE_RESET" >&2; then
-                event "reset failed (${TTIOM_DEVICE_RESET:-TTIOM_DEVICE_RESET is not set}); not run"
-                exit 70
-            fi
-            event "reset in $((SECONDS - t0)) s"
+            t0=$SECONDS began_with_reset=1
+            reset_device || { event "device hung after ${prev:-?} ($found); $reset_failed; not run"; exit 70; }
+            event "device hung after ${prev:-?} ($found); reset in $((SECONDS - t0)) s"
         fi
     fi
     printf '%s\t%s\n' "$name" "$PWD" > "$suspect"
@@ -237,18 +248,51 @@ if [ -n "${TTIOM_TEST_WRITES:-}" ] && [[ " ${locks[*]} " == *" device "* ]]; the
     tt_metal_logs=$(realpath -m "${TT_METAL_LOGS_PATH:-$PWD}")/generated
     export TTIOM_TEST_TT_METAL_LOGS=$tt_metal_logs
 fi
-before=$(written) child=
-trap '[ -z "$child" ] || kill -TERM "$child" 2>/dev/null' TERM
-trap '[ -z "$child" ] || kill -INT "$child" 2>/dev/null' INT
-(trap - INT QUIT; exec "${cmd[@]}") <&0 &
-child=$!
-while :; do
-    wait "$child"; status=$?
-    # A trapped signal ends wait early, with the child still running (or not yet reaped).
-    kill -0 "$child" 2>/dev/null || break
-done
+child= stopping=
+trap 'stopping=1; [ -z "$child" ] || kill -TERM "$child" 2>/dev/null' TERM
+trap 'stopping=1; [ -z "$child" ] || kill -INT "$child" 2>/dev/null' INT
+# Runs CMD as a child, adding its writes to bytes; sets status.
+bytes=0
+run_child() {
+    local before
+    before=$(written)
+    (trap - INT QUIT; exec "${cmd[@]}") <&0 &
+    child=$!
+    while :; do
+        wait "$child"; status=$?
+        # A trapped signal ends wait early, with the child still running (or not yet reaped).
+        kill -0 "$child" 2>/dev/null || break
+    done
+    child=
+    bytes=$((bytes + $(written) - before))
+}
+t0=$SECONDS
+run_child
+# A device test that failed on a hung device (see the header): reset, then run it once more. The probe and the
+# reset stay out of the write line.
+if [ -n "$suspect" ] && [ "$status" -ne 0 ] && [ "$status" -ne 77 ] && [ -z "$stopping" ] &&
+    [ -z "$began_with_reset" ]; then
+    first=$((SECONDS - t0))
+    probe_device
+    if [ $st -ne 0 ]; then
+        t0=$SECONDS
+        if ! reset_device; then
+            event "device hung in $name ($found); $reset_failed"
+        elif [ -n "$stopping" ]; then  # a TERM or INT during the probe or the reset: its trap ran only now
+            event "device hung in $name ($found); reset in $((SECONDS - t0)) s, stopped, not rerun"
+        elif [ $((SECONDS + first + 10)) -gt "${timeout:-0}" ]; then
+            event "device hung in $name ($found); reset in $((SECONDS - t0)) s, no time left to rerun"
+        else
+            reset_s=$((SECONDS - t0))
+            [ -z "$output" ] || find "$work" -mindepth 1 -delete
+            run_child
+            outcome=passed
+            [ "$status" -eq 0 ] || [ "$status" -eq 77 ] || outcome="failed (exit $status)"
+            event "device hung in $name ($found); reset in $reset_s s, reran: $outcome"
+        fi
+    fi
+fi
 if [ -n "${TTIOM_TEST_WRITES:-}" ]; then
-    bytes=$(($(written) - before))
     printf '%s\t%s\t-\n' "$bytes" "$name" >> "$TTIOM_TEST_WRITES"
     [ -z "$output" ] || printf '%s\t%s\t(generated)\n' "$bytes" "$name" >> "$TTIOM_TEST_WRITES"
     if [ -n "$tt_metal_since" ]; then
