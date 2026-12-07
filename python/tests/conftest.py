@@ -39,7 +39,8 @@ _seconds = {}
 # fixture also gets "<its case> (tmpfs)", the blocks it holds under the base temp directory and TMPDIR at the end of
 # its call (an item: before the teardown, which removes a passing test's tmp_path) or setup (a shared fixture): the
 # directories made meanwhile and the growth of those a shared fixture made. Files removed before then freed their
-# RAM and are not counted.
+# RAM and are not counted. A cache entry written there (cache_root() under a tmpfs TMPDIR, with TTIOM_TMP_DIR unset)
+# is a generated input all the same: its blocks go to its "(generated)" line, and the tmpfs lines leave it out.
 WRITES = os.environ.get("TTIOM_TEST_WRITES", "")
 _lock = threading.Lock()  # a snapshot, against fixture_writes.reap in another thread
 _measured = set()  # live children whose bytes their fixture reports (fixture_writes), left out of the snapshots
@@ -114,12 +115,13 @@ def _written_since(before: tuple[int, dict[int, int], int]) -> int:
     )
 
 
-def _nested_line(case: str, n: int) -> None:
-    """A line of its own, which the item or fixture it is made in leaves out. Under _lock, or in the main thread."""
+def _nested_line(case: str, n: int, tmpfs: int = 0) -> None:
+    """A line of its own, which the item or fixture it is made in leaves out: n bytes of write_bytes, and tmpfs bytes
+    that write_bytes did not count (a cache entry on tmpfs). Under _lock, or in the main thread."""
     global _fixture_bytes
     _fixture_bytes += n
     with open(WRITES, "a") as writes:
-        writes.write(f"{n}\t{TEST_NAME}\t{case}\n")
+        writes.write(f"{n + tmpfs}\t{TEST_NAME}\t{case}\n")
 
 
 def _tmpfs_line(case: str, n: int) -> None:
@@ -135,15 +137,28 @@ def _under(path: Path, root: Path) -> bool:
 
 
 _shared_files = set()  # (st_dev, st_ino) of the files in shared fixtures' directories: a test's hard link adds nothing
+_generated = set()  # (st_dev, st_ino) of the cache entries written on tmpfs: on their "(generated)" lines, not in _size
+
+
+def _is_generated(name) -> bool:
+    try:
+        st = os.lstat(name)
+    except FileNotFoundError:
+        return False
+    return (st.st_dev, st.st_ino) in _generated
 
 
 def _size(path: Path, shared: bool = False) -> int:
     """The bytes path's blocks take, a directory's with everything under it; symlinks are not followed. shared: path
     is a shared fixture's, whose files are remembered; otherwise a hard link to one of those adds nothing (a test's
-    link to a shared copy)."""
+    link to a shared copy). A cache entry written on tmpfs (_generated) adds nothing: its bytes are on its own line."""
+    if _generated and _is_generated(path):
+        return 0
     paths = [path]
     if path.is_dir() and not path.is_symlink():
         for top, dirs, files in os.walk(path):
+            if _generated:
+                dirs[:] = [name for name in dirs if not _is_generated(os.path.join(top, name))]
             paths += [os.path.join(top, name) for name in dirs + files]
     total = 0
     for name in paths:
@@ -426,7 +441,8 @@ def _cached_dir(name, write, inputs=(), root=None, extra="") -> Path:
     directory is written once per machine while they stay the same. root defaults to cache_root(). Each use touches
     <name>-<key>.used; writing a new entry removes the name's entries unused for CACHE_UNUSED. write gets an empty
     directory, renamed into place only once it returns, its files then read only; on an error nothing is left.
-    While TTIOM_TEST_WRITES is set, the write's bytes get a line of their own, "<name> (generated)"."""
+    While TTIOM_TEST_WRITES is set, the write's bytes get a line of their own, "<name> (generated)": on tmpfs, which
+    write_bytes leaves out, the entry's blocks, which the tmpfs lines then leave out."""
     root = Path(root) if root is not None else cache_root()
     final = root / f"{name}-{_key(name, [*PYTHON_INPUTS, *_writer_file(write), *inputs], extra)}"
     stamp = Path(f"{final}.used")
@@ -437,11 +453,18 @@ def _cached_dir(name, write, inputs=(), root=None, extra="") -> Path:
             return final
     work = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=root))
     before = _written_tree() if WRITES else None
+    on_tmpfs, generated = 0, None
     try:
         write(work)
         for path in work.rglob("*"):  # a test that writes into the cache fails, not every later run
             if path.is_file() and not path.is_symlink():
                 path.chmod(path.stat().st_mode & ~0o222)
+        if before is not None and _on_tmpfs(work):
+            with _lock:
+                on_tmpfs = _size(work, True)  # a test's hard link to its files adds nothing
+                st = work.stat()
+                generated = (st.st_dev, st.st_ino)  # the same directory once renamed
+                _generated.add(generated)
         with _cache_lock(root, fcntl.LOCK_EX):
             try:
                 work.rename(final)
@@ -453,11 +476,13 @@ def _cached_dir(name, write, inputs=(), root=None, extra="") -> Path:
             _evict(root, name, final)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
+        _generated.discard(generated)
+        on_tmpfs = 0  # removed: its RAM is free again
         raise
     finally:
-        if before is not None and (n := _written_since(before)):
+        if before is not None and (n := _written_since(before)) + on_tmpfs:
             with _lock:
-                _nested_line(f"{name} (generated)", n)
+                _nested_line(f"{name} (generated)", n, on_tmpfs)
     return final
 
 

@@ -560,3 +560,61 @@ def test_on_tmpfs_each_item_and_shared_fixture_gets_a_tmpfs_line_for_what_it_lef
     assert rows.get("test_sets_up_the_shared_fixture (tmpfs)", 0) < slack
     assert 3 * mib <= rows["background (fixture) (tmpfs)"] < 3 * mib + slack
     assert rows.get("test_waits_for_the_background_process (tmpfs)", 0) < slack
+
+
+TMPFS_GENERATING_TESTS = """
+import os
+import pytest
+
+def two_mib(out):
+    (out / "two.bin").write_bytes(b"x" * (2 << 20))
+
+@pytest.fixture(scope="session")
+def generated(cached_dir, tmp_path_factory):
+    return cached_dir("fy", two_mib, root=tmp_path_factory.mktemp("cache"))
+
+def test_writes_a_cached_input(cached_dir, tmp_path):
+    cached_dir("fx", two_mib, root=tmp_path / "cache")
+
+def test_sets_up_a_fixture_that_writes_one(generated):
+    pass
+
+def test_writes_one_into_the_default_cache(cached_dir):
+    cached_dir("fz", two_mib)
+
+def test_writes_another_into_it_once_it_is_there(cached_dir):
+    cached_dir("fw", two_mib)
+
+def test_hard_links_a_cached_file(cached_dir, tmp_path):
+    os.link(cached_dir("fw", two_mib) / "two.bin", tmp_path / "two.bin")
+"""
+
+
+def test_on_tmpfs_a_cached_dir_write_goes_to_its_generated_line_not_to_the_tmpfs_lines(
+    inner, monkeypatch, disk_tmp_path, tmpfs_tmp_path
+):
+    # write_bytes leaves out tmpfs: a cache entry written there (cache_root() under a tmpfs TMPDIR, with TTIOM_TMP_DIR
+    # unset) is a generated input all the same, not what the item or fixture that wrote it left.
+    writes = disk_tmp_path / "writes.tsv"
+    monkeypatch.setenv("TTIOM_TEST_WRITES", str(writes))
+    for name in ("TTIOM_TMP_DIR", "TTIOM_TMP_FAST"):
+        monkeypatch.delenv(name, raising=False)
+    (tmpfs_tmp_path / "tmp").mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmpfs_tmp_path / "tmp"))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    inner.makepyfile(test_generating=TMPFS_GENERATING_TESTS)
+    inner.runpytest(
+        f"--basetemp={tmpfs_tmp_path / 'base'}", "-p", "no:cacheprovider", "test_generating.py"
+    ).assert_outcomes(passed=5)
+    rows = {}
+    for line in writes.read_text().splitlines():
+        written, _, case = line.split("\t")
+        key = case.removeprefix("test_generating.py::")
+        rows[key] = rows.get(key, 0) + int(written)
+    assert (tmpfs_tmp_path / "tmp" / "ttiom-cache").is_dir()
+    mib, slack = 1 << 20, 64 * 1024
+    for name in ("fx", "fy", "fz", "fw"):
+        assert 2 * mib <= rows[f"{name} (generated)"] < 2 * mib + slack, name
+    # Neither on the tmpfs lines nor taken out of the write_bytes lines, which never counted them.
+    others = {case: n for case, n in rows.items() if not case.endswith("(generated)")}
+    assert all(abs(n) < slack for n in others.values()), others

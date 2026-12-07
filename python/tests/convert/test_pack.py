@@ -23,10 +23,11 @@ import torch
 from safetensors import safe_open
 
 from ttiom import paths
+from ttiom.convert import gguf as ttgguf
 from ttiom.convert import pack, testing
 from ttiom.convert import plan as plan_mod
 from ttiom.convert.gguf import Hasher, cs, lohi
-from ttiom.convert.plan import PACK_D, ROW_MAJOR, Entry, Format, Orientation
+from ttiom.convert.plan import PACK_ARCH, PACK_D, ROW_MAJOR, Entry, Format, Orientation
 from ttiom.convert.sources import Checkpoint
 from ttiom.convert.tiles import from_faces, from_tiles
 from ttiom.deepseek.convert import sources
@@ -118,7 +119,8 @@ def test_header_is_sparse_zeros_after_d(header, mini_plan):
 
 
 def test_patch_checksums(mini_plan, header, tmp_path):
-    path = testing.copy_sparse(header, tmp_path / "device-pack.gguf")  # its D bytes, not the sparse file's ~89 MB
+    # Its D bytes less the filler, a hole: not the sparse file's ~89 MB, nor the filler's 16 MiB (test_header_opens').
+    path = testing.hollow_copy(header, tmp_path / "device-pack.gguf", PACK_ARCH)
     digests = {e.name: cs(e.name.encode()) for e in mini_plan.pack}
     pack.patch_checksums(path, mini_plan, digests)
     got = _value(gguf.GGUFReader(path).fields[CHECKSUM_KEY])
@@ -126,7 +128,7 @@ def test_patch_checksums(mini_plan, header, tmp_path):
 
 
 def test_patch_checksums_names(mini_plan, header, tmp_path):
-    path = testing.copy_sparse(header, tmp_path / "device-pack.gguf")  # its D bytes, not the sparse file's ~89 MB
+    path = testing.hollow_copy(header, tmp_path / "device-pack.gguf", PACK_ARCH)  # as in test_patch_checksums
     digests = {e.name: bytes(16) for e in mini_plan.pack}
     missing = dict(digests)
     del missing[mini_plan.pack[3].name]
@@ -134,7 +136,7 @@ def test_patch_checksums_names(mini_plan, header, tmp_path):
         pack.patch_checksums(path, mini_plan, missing)
     with pytest.raises(ValueError, match="no.such"):
         pack.patch_checksums(path, mini_plan, {**digests, "no.such": bytes(16)})
-    assert path.read_bytes() == header.read_bytes()
+    assert filecmp.cmp(path, testing.hollow_copy(header, tmp_path / "unchanged.gguf", PACK_ARCH), shallow=False)
 
 
 # --- payload values against the oracles
@@ -374,7 +376,7 @@ RAISES = [name for name in PATCHES if name not in NEG_ZEROS]
 def bad(mini_checkpoint, mini_plan, tmp_path_factory):
     root = tmp_path_factory.mktemp("bad")
     # Symlinks into the cache (on disk; tmp_path may be on tmpfs), and a copy of its own of each shard a patch
-    # changes: a full copy wrote ~45 MB. With the header (D, 16 MiB) ~24 MiB.
+    # changes: a full copy wrote ~45 MB. With a hollow header (its filler, most of D's 16 MiB, a hole) ~8 MiB.
     shutil.copytree(mini_checkpoint, root / "checkpoint", copy_function=os.symlink)
     good = Checkpoint(mini_checkpoint)
     for file in {good.tensors[name].file for name in PATCHES}:
@@ -388,7 +390,9 @@ def bad(mini_checkpoint, mini_plan, tmp_path_factory):
             f.seek(info.offset + (row * cols + col) * itemsize)
             f.write(int(value).to_bytes(itemsize, "little"))
     path = root / "device-pack.gguf"
-    pack.write_header(path, mini_plan)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ttgguf, "write_header", testing.write_hollow_header)
+        pack.write_header(path, mini_plan)
     return Checkpoint(root / "checkpoint"), path
 
 

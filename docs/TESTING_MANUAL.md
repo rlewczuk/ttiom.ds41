@@ -132,7 +132,7 @@ Parallel agents run the Quickcheck many times an hour, and every byte a test wri
 
 **What counts:** `write_bytes` of `/proc/<pid>/io`: the bytes a test's processes dirty in the page cache. It counts subprocesses (once reaped), threads, `mmap` writes and files removed before they reach the disk; a sparse file counts only the blocks written. It does not count tmpfs, nor the workers of a killed process. A shared fixture (session, package, module, class) is a case of its own (`<file>::<fixture> (fixture)`), held to the thresholds below, and the item that sets it up is judged on its own bytes. Share such a fixture rather than copy it per test.
 
-**On tmpfs**, which `write_bytes` leaves out, the conftest also gives each pytest item and shared fixture a line `<case> (tmpfs)`: the blocks it holds under pytest's base temp directory and `TMPDIR` when its call ends or its setup ends. A case's disk and tmpfs bytes together are held to the thresholds, and the run budget counts both.
+**On tmpfs**, which `write_bytes` leaves out, the conftest also gives each pytest item and shared fixture a line `<case> (tmpfs)`: the blocks it holds under pytest's base temp directory and `TMPDIR` when its call ends or its setup ends. A case's disk and tmpfs bytes together are held to the thresholds, and the run budget counts both. A generated-input cache entry that lands on tmpfs (`TTIOM_TMP_DIR` unset, so the cache falls back to the tmpfs `TMPDIR`) is still a generated input: its blocks go to its `<name> (generated)` line, and no `(tmpfs)` line counts it, nor a hard link to its files.
 
 Writes to the device, `TTIOM_MODEL_DIR`, `TTIOM_DATA_DIR` and committed fixtures are counted separately by the Issues that write them; no default test writes to any of them.
 
