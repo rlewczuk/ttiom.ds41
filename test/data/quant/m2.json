@@ -1,0 +1,34 @@
+{
+ "qm_py": "/v/data2/tmp/qwen4-quant-methods/qm.py",
+ "qm_sha256": "b72e63642d54281285cea52775d1b5705007f2b0d2d596b4884286a4b96cbdec",
+ "torch": "2.15.0+cpu",
+ "threads": 1,
+ "damp": 1.0,
+ "seed": 20261207,
+ "cases": [
+  {
+   "name": "two_blocks",
+   "w": [
+    32,
+    256
+   ],
+   "covers": "two GPTQ blocks (the lazy cross-block update); correlated H, W with outlier columns; a planted floor-1 block"
+  },
+  {
+   "name": "partial",
+   "w": [
+    32,
+    160
+   ],
+   "covers": "a block of 128, then one of 32"
+  },
+  {
+   "name": "dead",
+   "w": [
+    64,
+    64
+   ],
+   "covers": "a dead column (row and column 5 of H zero), an all-zero 32-block of W (byte 3)"
+  }
+ ]
+}

@@ -1968,7 +1968,7 @@ Each tensor class's precision is a parameter, so CEILING's fp32 parts (`007-QWEN
 
 | Tensor class | Start | Parameter |
 |---|---|---|
-| Routed Experts | MXFP4 Coded Form, quantized from bf16 (QUANT-METHODS' method) | `host.form` `mxfp4` or `bfp8_b` (device and host) |
+| Routed Experts | MXFP4 Coded Form, quantized from bf16 by M2 (GPTQ on the MXFP4 grid, M1 scales, damping 1.0; `ttiom.convert.quant.m2`) | `host.form` `mxfp4` or `bfp8_b` (device and host) |
 | 2-D dense weights (QSA q/k/v/o, indexer qk, GDN projections, Shared Expert, GR down/up/inject, Engram key/value, head) | BFP8_b | the Device Pack's dtype per class (QUANT-FORMATS) |
 | Embedding | bf16, in host RAM | — |
 | Router gate, `shared_expert_gate`, norms (1 + w computed in fp32), `A_log`, `dt_bias`, conv weights | bf16 | the Device Pack's dtype |

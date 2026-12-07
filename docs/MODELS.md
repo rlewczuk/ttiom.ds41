@@ -334,7 +334,7 @@ Docs later: `docs/architecture.md` §§ 1.5, 3 (DeepSeek's recipe), 11 (Qwen's),
 
 ### 6.4 Weights and converter
 
-- **Shared:** the pack containers (`ttiom-pack` Device Pack, `ttiom-coded` Coded Pack, `ttiom-host` Host Pack, `ttiom-engram` Engram File) and their readers, `ModelDir`'s checks, the converter's machinery (GGUF writer, journal and resume, checksums, manifest, verify, tile layout, Coded page encoder, `ttiom.convert.rtn`'s codecs and QUANT-METHODS' chosen method, kept shared in `ttiom.convert` because a quantization method is not Model math).
+- **Shared:** the pack containers (`ttiom-pack` Device Pack, `ttiom-coded` Coded Pack, `ttiom-host` Host Pack, `ttiom-engram` Engram File) and their readers, `ModelDir`'s checks, the converter's machinery (GGUF writer, journal and resume, checksums, manifest, verify, tile layout, Coded page encoder, `ttiom.convert.rtn`'s codecs and M2 (`ttiom.convert.quant.m2`), kept shared in `ttiom.convert` because a quantization method is not Model math).
 - **Per-Model:** the file set, the tensor rule table, stored transforms, the hyperparameter key, the tokenizer and Engram sources, the expert quantization choice.
 - **Directories:** `src/loader/`, `python/src/ttiom/convert/` (shared: `rules.py` the protocol, `registry.py` the only module naming a Model, `plan`, `coded`, `engram` (the container), `build`, `verify`, `cli` over the rules); `python/src/ttiom/deepseek/convert/` (`rules.py`: the tensor rule table, exclusions, Coded and Engram rows, `wo_a` groups, file set, default profile; `sources.py`: ISTA, `MODEL_NAME`, the shard names; `engram.py`: Engram keys and hash tables; `host.py`: `host-pack`; `testing.py`: the mini sources), `python/src/ttiom/qwen4/convert/`.
 
@@ -379,7 +379,7 @@ class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, fou
 |---|---|---|
 | `manifest.json` | yes, `model` `DeepSeek-V4.1-Flash-1017` | yes, `model` `Qwen4-35B-A3B` |
 | `device-pack.gguf` | version 2: dense weights FP8 → bf16, embedding, `config.hf` + `config.inference` | version 3: dense weights per QUANT-FORMATS (BFP8_b, with `qsa_o`, `gdn_qkv`, `gdn_out`, `hc_mix_down`, the embedding, router, gates and norms bf16; version 2 all bf16 with `--dense-bf16`), embedding, `config.hf` only, the `tokenizer.ggml.*` keys |
-| `coded-pack.gguf` | MXFP4 Coded Form from the checkpoint's FP4 | MXFP4 Coded Form quantized from bf16 (QUANT-METHODS' method) |
+| `coded-pack.gguf` | MXFP4 Coded Form from the checkpoint's FP4 | MXFP4 Coded Form quantized from bf16 by M2 (GPTQ on the MXFP4 grid, M1 scales, damping 1.0; `ttiom.convert.quant.m2`) |
 | `coded-pack-bfp8.gguf` | — | optional: BFP8_b Coded Form, the 8-bit run |
 | `host-pack.gguf` | optional: IQ2_XS records | — |
 | `engram.gguf` | Engram File, version 1 | Engram File, version 2: one table of 160,003,584 rows of 128 values in the 8-bit row format of QUANT-FORMATS, Qwen's hash constants as tensors |
@@ -409,7 +409,7 @@ Settled:
 3. **Shared containers, per-Model rule tables:** the rule tables live in `ttiom.deepseek.convert` behind `ModelRules`; `ttiom-convert build` takes the Model from the checkpoint's `config.json` (`model_type`), never a flag, and refuses a missing or unknown one, or another Model's source flag, before the Model Directory is touched; `verify` holds a directory to the rules of its manifest's `model`. Qwen's stored transforms: per-head permutation of q/k projection rows and norms (rotated dims last, adjacent pairs; `docs/architecture.md` § 11.1), the HF value-head order kept (repeat_interleave, never llama.cpp's tiled order), fused `gate_up_proj` split, the GR inject at its pitch-32 layout.
 4. **Per-Model config parsing:** the Device Pack keeps each Model's hyperparameters as verbatim strings: DeepSeek's `config.inference` (read by `ModelArgs`), Qwen's `config.hf` (`text_config`, read by `Qwen4Args`). A Model reads only its own key.
 5. **Expert forms per run:** a Coded Pack per form. `host.form` names the run's expert form for Qwen on both sides, because a Device and Host Variant hold the same numbers (`docs/adr/004-iquants.md`, "Coded Form Routed Experts are lossless"): `mxfp4` reads `coded-pack.gguf` on the device and its regions as Host Variants, `bfp8_b` reads `coded-pack-bfp8.gguf` likewise. DeepSeek keeps today's meaning (device always MXFP4; host IQ2_XS or MXFP4). The MXFP4 and BFP8_b Host Forms are Host Forms of § 10.5 (`HostForm`); BFP8_b's CPU kernel is new (`QWEN-RUNS/8BIT`).
-6. **QUANT-METHODS' code** goes into the existing `ttiom.convert.quant` module (shared, beside `rtn.py`; the module FAKE-QUANT's and QUANT-METHODS' Specs name); Qwen's rules call it for the experts' pages.
+6. **QUANT-METHODS' method, M2,** is ported into the existing `ttiom.convert.quant` module (shared, beside `rtn.py`; the module FAKE-QUANT's and QUANT-METHODS' Specs name) as `m2` and `METHOD` (`"m2 damp=1.0"`): CPU torch, bit-equal to QUANT-METHODS' `qm.py` at one torch thread (the committed fixture `test/data/quant/`), the caller setting the thread count; Qwen's rules call it for the experts' pages.
 
 Docs later: `docs/formats.md` (Model Directory per Model, Device Pack keys, `coded-pack-bfp8.gguf`), `docs/engine.md` (`host.form`).
 
