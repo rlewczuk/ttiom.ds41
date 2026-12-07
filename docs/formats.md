@@ -631,6 +631,8 @@ Version 2.0 is Qwen's, for both of its Coded Packs; DeepSeek's stays version 1.0
 | expert regions, 30,720 matrices | 17,112,760,320 = 10,240 × 1,671,168 | 34,225,520,640 = 10,240 × 3,342,336 |
 | **file** | **17,129,537,536** | **34,242,297,856** |
 
+Measured on Qwen's real directory (REAL-BUILD, 2026-12-07, other workers' load 8–20): `build` with `coded-pack.gguf` (M2 from `$TTIOM_DATA_DIR/expert-stats-qwen4`) 34:49 at 16 jobs, the Pack and Engram File included, 6.3 GB RSS in all, reading 337 GB and writing 43.6 GB; `coded-pack-bfp8` 6:17 at 8 jobs with the checkpoint warm, 2.9 GB RSS, writing 34.2 GB; the full check of all four files 1:07 (77.9 GB).
+
 **Decision:** the form is a file key of a new major version. *Why:* a second page layout is a new enumeration value a reader must understand (§ Magic and version); one key per file, since a file holds one form. *Rejected:* a minor version, which an older reader would accept and misread.
 
 ### BFP8_b page layout

@@ -1145,15 +1145,12 @@ TEST_SUITE("host") {
     TEST_CASE("modeldir: the converter's mini Qwen directories open with the roles of Qwen's rules") {
         const json& q = record()["qwen4"];
         const json& s = q["shape"];
-        const ModelFiles files{
-            .required = {FileRole::device_pack, FileRole::engram},
-            .optional = {FileRole::usage_profile},
-            .shape = {
-                .layers = s["layers"].get<int>(),
-                .experts = s["experts"].get<int>(),
-                .hidden = s["hidden"].get<std::uint32_t>(),
-                .intermediate = s["intermediate"].get<std::uint32_t>(),
-                .ista_tensors = 0}};
+        const ModelFiles files = qwen4_files(
+            {.layers = s["layers"].get<int>(),
+             .experts = s["experts"].get<int>(),
+             .hidden = s["hidden"].get<std::uint32_t>(),
+             .intermediate = s["intermediate"].get<std::uint32_t>(),
+             .ista_tensors = 0});
         const ModelDir dir = ModelDir::open(fixture(q["dir"].get<std::string>()), files);
         const ttiom::DevicePack& pack = dir.device_pack();
         CHECK(pack.version_major() == 3);
@@ -1173,6 +1170,37 @@ TEST_SUITE("host") {
             CHECK(u.format == ttiom::TensixFormat::bf16);
         }
         CHECK(bf16.device_pack().find(q["bfp8"]["tensor"].get<std::string>())->bytes.size == 4 * 2048);
+
+        // Both Coded Packs, written by the converter; the BFP8_b pack only in qwen4-model.
+        for (const ttiom::CodedPack* coded : {&dir.coded_pack(), &bf16.coded_pack()}) {
+            CHECK(coded->form() == ttiom::CodedForm::mxfp4);
+            CHECK(coded->metadata().get<std::uint32_t>("ttiom-coded.version_major") == 2);
+        }
+        CHECK_FALSE(bf16.has_coded_pack_bfp8());
+        REQUIRE(dir.has_coded_pack_bfp8());
+        const ttiom::CodedPack& bfp8 = dir.coded_pack_bfp8();
+        CHECK(bfp8.form() == ttiom::CodedForm::bfp8_b);
+        CHECK(bfp8.metadata().get<std::uint32_t>("ttiom-coded.version_major") == 2);
+        CHECK(bfp8.tensors().size() == 48);  // 4 layers x 4 experts x w1, w3, w2
+
+        // One matrix read through the ModelDir against rtn's bfp8 of the checkpoint's values.
+        const json& m = q["coded_bfp8"];
+        const ttiom::CodedMatrix* t8 = bfp8.find(m["tensor"].get<std::string>());
+        REQUIRE(t8 != nullptr);
+        const int n = m["rows"].get<int>();
+        const int k = m["cols"].get<int>();
+        CHECK(t8->n == static_cast<std::uint32_t>(n));
+        CHECK(t8->k == static_cast<std::uint32_t>(k));
+        std::vector<char> expected;
+        {
+            std::ifstream f(fixture(m["decode"].get<std::string>()), std::ios::binary);
+            REQUIRE(f);
+            expected.assign(std::istreambuf_iterator<char>(f), {});
+        }
+        ttiom::io::AlignedBuffer buf;
+        const auto decoded = ttiom::test::devexp::decode_bfp8_pages(bfp8.read(t8->bytes, buf), n, k);
+        REQUIRE(decoded.data->size() * sizeof(float) == expected.size());
+        CHECK(std::memcmp(decoded.data->data(), expected.data(), expected.size()) == 0);
     }
 
     TEST_CASE("modeldir: qwen4 coded the mini Qwen directory with both packs opens, and every BFP8_b matrix decodes") {
@@ -1403,19 +1431,14 @@ TEST_SUITE("model") {
 
 // On Qwen's real Model Directory ($TTIOM_QWEN4_MODEL_DIR, ttiom-convert build of $TTIOM_QWEN4_CHECKPOINT_DIR).
 TEST_SUITE("model") {
-    TEST_CASE("qwen4dir: the real Qwen directory opens with its rules' roles and its Pack verifies 64 tensors") {
+    TEST_CASE("qwen4dir: the real Qwen directory opens with its rules' roles, and 64 matrices of each pack verify") {
         const auto dir = ttiom::test::require_path("TTIOM_QWEN4_MODEL_DIR");
         if (!std::filesystem::exists(dir / "manifest.json")) {
             std::cerr << "skipped: no " << (dir / "manifest.json").string()
                       << "; ttiom-convert build writes it (python/tests/qwen4/convert/test_model.py)\n";
             std::exit(77);
         }
-        const ModelDir model = ModelDir::open(
-            dir,
-            ModelFiles{
-                .required = {FileRole::device_pack, FileRole::engram},
-                .optional = {FileRole::usage_profile},
-                .shape = {.layers = 40, .experts = 256, .hidden = 2048, .intermediate = 512, .ista_tensors = 0}});
+        const ModelDir model = ModelDir::open(dir, ttiom::engine::model_by_id("qwen4").files());
         CHECK(model.engram().version() == 2);
         const auto& pack = model.device_pack();
         CHECK(pack.version_major() == 3);
@@ -1426,6 +1449,22 @@ TEST_SUITE("model") {
             const auto& t = tensors[tensor_of(rng)];
             CAPTURE(t.name);
             CHECK(pack.verify(t));
+        }
+        REQUIRE(model.has_coded_pack_bfp8());
+        for (const auto& [coded, form] :
+             {std::pair{&model.coded_pack(), ttiom::CodedForm::mxfp4},
+              std::pair{&model.coded_pack_bfp8(), ttiom::CodedForm::bfp8_b}}) {
+            CAPTURE(coded->metadata().path());
+            CHECK(coded->form() == form);
+            CHECK(coded->metadata().get<std::uint32_t>("ttiom-coded.version_major") == 2);
+            const auto matrices = coded->tensors();
+            CHECK(matrices.size() == 40 * 256 * 3);
+            std::uniform_int_distribution<std::size_t> matrix_of(0, matrices.size() - 1);
+            for (int i = 0; i < 64; ++i) {
+                const auto& t = matrices[matrix_of(rng)];
+                CAPTURE(t.name);
+                CHECK(coded->verify(t));
+            }
         }
     }
 }
