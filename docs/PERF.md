@@ -1382,7 +1382,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 - **decode-1 passes in the 60–100 µs band (94.3 µs); its bounding term is the combine after the gather-bound pieces.** Profiled split (`TT_METAL_DEVICE_PROFILER`, `--reps 1`, eager, on the batched-poll build of the next item, device span 90.2 µs; zones inflate it): list window 1.0–3.7 µs; q gather 3.9–15.7 µs (BRISC, 8 µs mean); pieces 3.7 → 56 µs (K gather on NCRISC 9.1 µs mean per chunk, V gather on BRISC 9.5 µs, S phase 27–36 µs, p · V and partial 10–16 µs), i.e. **≈ 52 µs of gather-bound piece**; the combine 48 → 82 µs: 17 partials per head in 3 levels (F = 3), a node ≈ 9.5 µs on the TRISCs, of which the folds (≈ 3.35 µs each on TRISC0, 1 or 2 a node) are most, the poll 1.3 µs mean (most of it waiting for a child still computing; 7.6 µs max) and the 16 KiB pull 0.50 µs; **≈ 26 µs**; out write 76–86 µs, **≈ 10 µs** (2 tiles per head through stage copies). n128 (one piece, no combine) is 61.6 µs: the floor of one gather-bound piece plus the fixed cost.
 - **The combine's hand-off levers (measured on decode-1 and pad-32, the same quiet session, two alternating rounds of three builds):** the kernels before them (`ff32e3fc`) 95.0 / 94.6 µs (pad-32 50.1 / 50.1); the unit-start probes of a row in one batched read instead of a serial 4-B list read and barrier per probe (root, finish and each child of every node) 94.1 / 94.0 µs, kept; that plus polling all of a node's pending children in one batch of reads (one barrier a round, not one per child) 94.6 / 94.6 µs, slower, dropped; pad-32 unchanged (49.9–50.1) in all. **A push hand-off was not built:** the profile bounds its gain at the poll's detection after the child's publication (one L1 round trip, < 1 µs) plus the 0.5 µs pull per level, ≈ 4 µs over 3 levels at most, while the fold (≈ 3.35 µs per child) and the children's own pieces dominate the combine; and push needs per-child landing flags in the parent's L1 that are fresh at every launch, which tt-metal resets only for its 16 semaphores (other ops' bytes stay in CB space between launches), so it needs a ready hand-shake per parent that costs the round trip it saves.
-- **pad-32 (50.0 µs) is launch-bound:** the device span of a traced call's kernels is 12.0 µs: firmware to kernel start 0.6–0.9 µs, the list window 0.9–3.5 µs (2.0 µs mean, NCRISC), then until 11.5 µs role 1's setup and the +0 out rows of the 64 (row, KV head)s (BRISC kernels 8.9 µs mean, no unit, no node); the rest of the 50 µs is the dispatch of a 110-core program with its runtime arguments and CB configuration (the earlier record's ≈ 79 µs fixed cost per core is now ≈ 11 µs).
+- **pad-32 (50.0 µs) is launch-bound:** the device span of a traced call's kernels is 12.0 µs: firmware to kernel start 0.6–0.9 µs, the list window 0.9–3.5 µs (2.0 µs mean, NCRISC), then until 11.5 µs role 1's setup and the +0 out rows of the 64 (row, KV head)s (BRISC kernels 8.9 µs mean, no unit, no node); the rest of the 50 µs is the dispatch of a 110-core program with its runtime arguments and CB configuration (the earlier record's ≈ 79 µs fixed cost per core is now ≈ 11 µs); since § Merged core ranges for the program (`007-QWEN4-35B/QSA-ATTENTION-CORE-RANGES`) pad-32 is 13.0 µs.
 - **decode-32 and prefill-2048** are bound by the gather under all 110 cores (the shared DRAM read count); prefill-2048 is 2.6 × faster than before from the one-read gather and no cross-core combine.
 - **P stays 128, F becomes 3:** both the fastest on decode-1; prefill-2048 is within 1.3 % across P.
 - Changes that did not help (kept out): state-based q/out NoC calls (same speed as the generic ones), separate 64 + 320 B reads of BFP8_b faces 2–3 (+3 µs against one whole-tile read), a fold without copy reinit (within noise).
@@ -1415,6 +1415,32 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 - **The bound per case.** prefill-2048: the per-core piece pipeline: each of the three RISC groups is busy 5–7 ms, but a piece's K gather → S → V gather → p · V hand-off serializes them, about 2 × the busiest; the gather itself is bound by the NoC read count (17 reads a staged item: 16 face rows and the exponent block), not by bytes. bf16 prefill (10.8 ms) has no exponent work. decode-1 and decode-32: the DRAM gather and the combine as in the DECODE record (staging is off at u = 0); decode-1 gained 6 µs from the rows-0..7 compute. pad-32: launch-bound as before.
 - Not done (compute is not the bound): S's second pack, hoisting the fold's L-op inits, the chain accumulators in compute CBs. Not tried: multicasting the window and the go signal (the prefix is 0.8 % of the call), the lists in L1.
 - The watcher (`scripts/fullcheck watcher`): the qsa_attention device suite and the staged long cases pass with no `Watcher detected`; the staged gather's `#pragma GCC unroll 8` is off under `WATCHER_ENABLED` (with it the program is 1,168 B over the 70,656-B kernel config buffer; without the unroll prefill is 15.2 ms). `op_gdn_step_device` (80 B over, not this Issue's kernels) and `host_engine_cache_ssd` (the disk's free bytes) fail in the same run, independent of this change.
+
+#### Merged core ranges for the program (`007-QWEN4-35B/QSA-ATTENTION-CORE-RANGES`)
+
+The program's CBs, semaphores and kernels had a `CoreRangeSet` of one-core ranges (one a core of its `min(grid, slots)` cores); now `num_cores_to_corerangeset(cores, grid, column-major)`: the full columns plus one partial column, one `CoreRange` on the whole grid, as in § mxfp4_matmul's record of `007-QWEN4-35B/OP-LAUNCH-CORE-RANGES`; runtime args, core numbering and the `xy` table unchanged. 2026-12-07, before: ttiom `a1b327a122` (the base), after: this change on that base (opbench reported `474210ae23`, a branch commit before rebase), one `device-run` session each, ≈ 6 min apart, tt-metal `0.81.0~dev20261013+1143.670c211f1e` RelWithDebInfo, `qsa_attention/*` (27 benches, warm kernel cache) in 35.9 / 37.0 s; before load 4.74 → 3.30, io full avg60 3.51 → 1.99; after load 11.08 → 6.73, io full avg60 0.48 → 0.26. µs per call (median, traced); every check `ok`, the same rel L2 as before.
+
+| case | BFP8_b K/V | bf16 K/V |
+|---|---|---|
+| **`pad-32`** | **50.1 → 13.0** | **50.2 → 12.9** |
+| **`decode-1`** | **88.6 → 86.1** | **80.1 → 77.6** |
+| `decode-1-bfp8-fp32q` | 88.6 → 85.7 | |
+| `decode-1-bfp8-n128` | 56.8 → 54.5 | |
+| `decode-32` | 1,256.5 → 1,254.8 | 1,049.9 → 1,047.4 |
+| `prefill-2048` | 13,754 → 13,688 | 10,742 → 10,694 |
+| `prefill-2048-bfp8-stage0` / `-stage1` | 68,504 → 68,463 / 48,453 → 48,394 | |
+
+| P | 32 | 64 | 96 | 128 | 160 | 192 | 256 |
+|---|---|---|---|---|---|---|---|
+| `decode-1-bfp8-p<P>` µs | 133.0 → 130.8 | 117.3 → 114.6 | 111.7 → 109.0 | 88.3 → 86.4 | 92.9 → 90.3 | 123.2 → 121.0 | 116.3 → 113.2 |
+| `prefill-2048-bfp8-p<P>` ms | | 16.32 → 16.29 | | 13.73 → 13.70 | | | 13.55 → 13.51 |
+
+| F | 2 | 3 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| `decode-1-bfp8-f<F>` µs | 91.3 → 88.8 | 89.9 → 86.3 | 95.2 → 92.5 | 101.8 → 99.1 | 127.5 → 124.9 |
+
+- **pad-32 is now kernel-bound (13.0 µs):** the 110-core dispatch was ≈ 37 µs of its 50 µs; what is left is about the traced kernels' device span of the DECODE record (12.0 µs: list window, role 1's setup and the +0 out rows).
+- **decode-1 gains only ≈ 2.5 µs (88.6 → 86.1 bfp8):** its kernels run longer than the launch, so in a trace the dispatch already overlapped the call before it; its bound stays the gather-bound pieces and the combine of the DECODE record. Every other case is faster: 1.7–3.6 µs a call at decode, 0.06–0.5 % at prefill; none slower.
 
 ### gdn_step (`007-QWEN4-35B/OP-GDN-STEP/BENCH`)
 

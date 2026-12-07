@@ -22,6 +22,7 @@
 #include <tt-metalium/host_api.hpp>
 #include <tt-metalium/program_descriptors.hpp>
 #include <tt-metalium/tensor_accessor_args.hpp>
+#include <tt-metalium/work_split.hpp>
 #include <ttnn/device_operation.hpp>
 #include <ttnn/tensor/tensor_utils.hpp>
 
@@ -217,15 +218,17 @@ struct QsaAttentionDeviceOperation {
                 plan_of(args.q, args.k, args.list, attrs.piece, attrs.fan_in, attrs.stage_slots, kSlotsResolved);
             auto* dev = args.q.device();
             const std::uint32_t cores = p.part.cores;
-            std::vector<CoreRange> ranges;
             std::vector<std::uint32_t> xy;
             for (std::uint32_t i = 0; i < cores; ++i) {
-                const CoreCoord c{p.part.core_x(i), p.part.core_y(i)};
-                ranges.emplace_back(c, c);
-                const CoreCoord v = dev->worker_core_from_logical_core(c);
+                const CoreCoord v = dev->worker_core_from_logical_core({p.part.core_x(i), p.part.core_y(i)});
                 xy.push_back(static_cast<std::uint32_t>(v.x) | (static_cast<std::uint32_t>(v.y) << 16));
             }
-            const CoreRangeSet all(ranges);
+            // Cores 0 .. cores-1 column-major (QsaPartition::core_x/core_y: x = i / grid_y, y = i % grid_y) as merged
+            // ranges: the full columns plus one partial column, one CoreRange on the whole grid. CB, semaphore and
+            // kernel configs then go out as multicasts, not one unicast a core (OP-LAUNCH-CORE-RANGES). Runtime args
+            // and xy stay per core.
+            const CoreRangeSet all =
+                num_cores_to_corerangeset(cores, dev->compute_with_storage_grid_size(), /*row_wise=*/false);
 
             ProgramDescriptor desc;
             for (const CbSize& c : cb_sizes(p)) {
