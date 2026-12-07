@@ -209,9 +209,9 @@ def test_the_written_trace_reads_back_per_document_in_batch_order_split_at_the_d
         x[:5] for x in expected
     ]
     assert {kind for kind, *_ in records} == {"step"} and {h["flags"] for _, h, *_ in records} == {0}
-    for (_, h, experts, weights, on_device), (_, s, e, _, layer) in zip(records, expected, strict=True):
+    for (_, h, experts, weights, on_device, rows), (_, s, e, _, layer) in zip(records, expected, strict=True):
         d = SESSIONS.index(h["session"])
-        assert on_device is None
+        assert on_device is None and rows is None
         assert _same(np.asarray(experts), routes[f"batch/{d}/{layer}/picks"][s:e].astype("<i2"))
         assert _same(np.asarray(weights), routes[f"batch/{d}/{layer}/weights"][s:e].astype("<f4"))
 
