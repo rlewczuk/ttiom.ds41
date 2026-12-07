@@ -31,6 +31,9 @@ public:
     std::vector<std::pair<std::string, std::uint16_t>> bound() const;  // scheme, real port
     // Listeners closed, idle connections closed; a running handler goes on and its connection closes after it.
     void stop_accepting();
+    // After stop_accepting(): until no connection is inside a handler (its request read, its response not yet
+    // written), or `until`. A connection waiting for a request or in its close procedure does not count.
+    void wait_handlers(Deadline until);
     void close_all();  // stop_accepting(), interrupt() every connection, join every thread
 
     struct Impl;

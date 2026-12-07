@@ -44,8 +44,10 @@ double ms_since(Clock::time_point t) { return std::chrono::duration<double, std:
 
 std::string script(const json& s) { return "fake.script=" + s.dump(); }
 
-std::string post(const std::string& prompt) {
-    const std::string b = json{{"prompt", prompt}}.dump();
+std::string post(const std::string& prompt, const json& extra = json::object()) {
+    json body{{"prompt", prompt}};
+    body.update(extra);
+    const std::string b = body.dump();
     return "POST /test/generate HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: " +
            std::to_string(b.size()) + "\r\n\r\n" + b;
 }
@@ -129,6 +131,22 @@ TEST_SUITE("run") {
             CHECK(shutdown[0]["queued"] == 0);
             CHECK(shutdown[1]["phase"] == "cancel");
             CHECK(shutdown[1]["cancelled"] == 0);
+        }
+        SUBCASE("a response still being written when the grace ends is delivered") {
+            // The Request finishes within the grace, so the grace ends at once, but its handler writes the response
+            // 300 ms later: shutdown must not cut the connection under it (the scheduler's done ≠ response written).
+            InProcess s({"server.shutdown_grace_s=1"}, {script(rules)});
+            wait_healthy(s.port());
+            TestClient c(s.port());
+            c.send(post("short", {{"write_delay_ms", 300}}));
+            s.wait_sent("generate");
+            s.signals().raise(SIGTERM);
+            const auto r = c.read_response();
+            CHECK(r.status == 200);
+            CHECK(r.complete);
+            const auto [code, at] = s.wait_exit();
+            CHECK(code == 0);
+            CHECK(s.sent("cancel").empty());
         }
         SUBCASE("a Request longer than the grace: one cancel and engine_restarting at the grace") {
             InProcess s({"server.shutdown_grace_s=0.5"}, {script(rules)});

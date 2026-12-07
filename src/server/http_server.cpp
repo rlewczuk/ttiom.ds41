@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cerrno>
@@ -55,6 +56,7 @@ struct Server::Impl {
         std::thread thread;
         Transport* transport = nullptr;
         bool idle = false;
+        bool handling = false;  // a request's head is read and serve_one has not returned
     };
 
     Impl(Log& l, HttpSettings s, Router r) : log(l), settings(std::move(s)), router(std::move(r)) {}
@@ -79,6 +81,7 @@ struct Server::Impl {
     bool register_transport(std::uint64_t id, Transport* t);
     void unregister_transport(std::uint64_t id);
     bool set_idle(std::uint64_t id, bool idle);  // false: stopping, close instead of waiting
+    void set_handling(std::uint64_t id, bool handling);
 
     Log& log;
     HttpSettings settings;
@@ -312,6 +315,16 @@ bool Connection::serve_one(Clock::time_point header_deadline, bool& drain) {
         }
     }
     const Clock::time_point headers_done = Clock::now();
+    struct Handling {  // Server::wait_handlers() waits for this request until serve_one returns
+        Server::Impl& s;
+        std::uint64_t id;
+        Handling(Server::Impl& server, std::uint64_t conn) : s(server), id(conn) { s.set_handling(id, true); }
+        Handling(const Handling&) = delete;
+        Handling& operator=(const Handling&) = delete;
+        Handling(Handling&&) = delete;
+        Handling& operator=(Handling&&) = delete;
+        ~Handling() { s.set_handling(id, false); }
+    } const handling(s_, id_);
     http::Head head;
     const http::HeadError err =
         http::parse_head(std::string_view(buf_).substr(scan.begin, scan.end - scan.begin), head);
@@ -532,6 +545,14 @@ bool Server::Impl::set_idle(std::uint64_t id, bool idle) {
     }
     conns[id].idle = idle;
     return true;
+}
+
+void Server::Impl::set_handling(std::uint64_t id, bool handling) {
+    const std::lock_guard<std::mutex> lock(mutex);
+    conns[id].handling = handling;
+    if (!handling) {
+        ended.notify_all();
+    }
 }
 
 void Server::Impl::access_line(
@@ -791,6 +812,13 @@ void Server::stop_accepting() {
             slot.transport->interrupt();
         }
     }
+}
+
+void Server::wait_handlers(Deadline until) {
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    impl_->ended.wait_until(lock, until, [&] {
+        return std::none_of(impl_->conns.begin(), impl_->conns.end(), [](const auto& c) { return c.second.handling; });
+    });
 }
 
 void Server::close_all() {

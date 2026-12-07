@@ -6,12 +6,15 @@
 // text, "stream": bool}. Streaming: from HeadersDue on, one SSE data line per RequestEvent, {"event", "ms" (since the
 // handler got the Request), …}, Counted's held until the headers; the first token calls output_started(). An ending
 // event before the headers is a plain response: a final 200 {"final": finish_reason}, a Failure error_for's (400
-// context_length_exceeded for that kind). Non-streaming: through HeldResponse, the final as {"final": …}.
+// context_length_exceeded for that kind). Non-streaming: through HeldResponse, the final as {"final": …}; an optional
+// "write_delay_ms" sleeps that long after the final or Failure arrives, before the response is written (a handler
+// that has its terminal event but has not yet written it).
 
 #include <atomic>
 #include <chrono>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -80,6 +83,7 @@ inline void add_scheduler_test_route(
         const bool stream = body.value("stream", false);
         srv::Handle h = scheduler.submit(g, {stream, &r, &r.access()});
         if (!stream) {
+            const std::chrono::milliseconds write_delay{body.value("write_delay_ms", 0)};
             srv::HeldResponse held(r);
             for (;;) {
                 const srv::RequestEvent e = h.next();
@@ -89,9 +93,11 @@ inline void add_scheduler_test_route(
                 } else if (std::holds_alternative<srv::KeepaliveDue>(e)) {
                     ok = held.on_keepalive_due();
                 } else if (const auto* f = std::get_if<ttiom::protocol::FinalEvent>(&e)) {
+                    std::this_thread::sleep_for(write_delay);
                     held.finish(final_json(*f));
                     return;
                 } else if (const auto* x = std::get_if<srv::Failure>(&e)) {
+                    std::this_thread::sleep_for(write_delay);
                     if (x->kind == srv::Failure::Kind::context_length_exceeded && !r.headers_sent()) {
                         send_failure(r, *x);
                     } else {

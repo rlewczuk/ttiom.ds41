@@ -192,4 +192,47 @@ TEST_SUITE("http") {
         f.server().close_all();
         CHECK(seconds_since(t0) < slack_s(1.0));
     }
+
+    TEST_CASE("http: stop: wait_handlers() lets a running handler write its response, up to its deadline") {
+        SUBCASE("a handler that ends: wait_handlers() returns then, and close_all() after it cuts nothing") {
+            Probe probe;
+            Fixture f(test_settings(), [&](srv::Router& r) {
+                r.add("GET", "/slow", [&probe](const srv::Request&, srv::Response& w) {
+                    probe.enter(w);
+                    std::this_thread::sleep_for(milliseconds(300));
+                    w.send(200, "text/plain", "written");
+                });
+            });
+            TestClient c(f.port());
+            REQUIRE(c.send("GET /slow HTTP/1.1\r\n\r\n"));
+            REQUIRE(probe.wait_entered());
+            f.server().stop_accepting();
+            const auto t0 = Clock::now();
+            f.server().wait_handlers(Clock::now() + slack(seconds(5)));
+            CHECK(seconds_since(t0) < slack_s(2.0));
+            f.server().close_all();
+            const auto r = c.read_response();
+            CHECK(r.status == 200);
+            CHECK(r.complete);
+            CHECK(r.body == "written");
+        }
+        SUBCASE("a handler that waits on: wait_handlers() returns at its deadline; close_all() as before") {
+            Probe probe;
+            Fixture f(test_settings(), [&](srv::Router& r) { add_wait_route(r, probe); });
+            TestClient c(f.port());
+            REQUIRE(c.send("GET /wait HTTP/1.1\r\n\r\n"));
+            REQUIRE(probe.wait_entered());
+            f.server().stop_accepting();
+            const auto t0 = Clock::now();
+            f.server().wait_handlers(Clock::now() + milliseconds(200));
+            const double waited = seconds_since(t0);
+            CHECK(waited >= 0.19);
+            CHECK(waited < slack_s(1.0));
+            CHECK_FALSE(probe.result.has_value());
+            const auto t1 = Clock::now();
+            f.server().close_all();
+            CHECK(seconds_since(t1) < slack_s(1.0));
+            CHECK(probe.result == srv::Wake::gone);
+        }
+    }
 }

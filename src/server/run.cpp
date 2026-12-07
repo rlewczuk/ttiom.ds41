@@ -28,7 +28,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr ms signal_poll{100};  // how often the signal thread also looks at the engine's `failed`
+constexpr ms signal_poll{100};                     // how often the signal thread also looks at the engine's `failed`
+constexpr std::chrono::seconds response_drain{1};  // after the grace: the most the running handlers get to write
 
 class BlockedSignals : public SignalSource {
 public:
@@ -167,7 +168,11 @@ int run(const Config& config, Log& log, SignalSource& signals, const RunHooks& h
     }
     const std::size_t cancelled = scheduler->fail_all();
     log.write(Level::info, {{"type", "shutdown"}, {"phase", "cancel"}, {"cancelled", cancelled}});
+    // Every Request has its terminal event now, but a handler may not have written it yet: let the running handlers
+    // finish their responses (bounded) before close_all() interrupts every connection. The engine stops meanwhile.
+    const auto respond_until = Clock::now() + response_drain;
     supervisor.stop();
+    server->wait_handlers(respond_until);
     server->close_all();
     while (const auto s = signals.wait(ms{0})) {  // later signals: logged only
         log_signal(*s);
