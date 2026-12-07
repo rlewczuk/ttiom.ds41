@@ -212,6 +212,7 @@ struct EngineState {
         ssd_fsync(config.get_bool("prompt_cache.ssd.fsync")),
         ssd_write_mib_s(config.get_int("prompt_cache.ssd.write_mib_s")),
         cache_read_ms(config.fake() ? static_cast<int>(config.get_int("fake.cache_read_ms")) : 0),
+        ssd_disk_gib(config.fake() ? static_cast<std::uint64_t>(config.get_int("fake.ssd_disk_gib")) : 0),
         in(in_),
         out(out_),
         err(err_),
@@ -247,6 +248,7 @@ struct EngineState {
     const bool ssd_persist, ssd_fsync;   // prompt_cache.ssd.persist, .fsync
     const std::int64_t ssd_write_mib_s;  // prompt_cache.ssd.write_mib_s
     const int cache_read_ms;             // fake.cache_read_ms: FakeBackend's SSD reads' delay
+    const std::uint64_t ssd_disk_gib;    // fake.ssd_disk_gib: FakeBackend's SSD dirs' empty disk; 0: statvfs
     // The cache_break dump writer, made by run() with prompt_cache (no thread without dump_dir) and reset before run()
     // returns: it drains its queue there, and run()'s Codec must outlive it. Its warnings come from its own thread.
     std::unique_ptr<CacheDump> dump;
@@ -1725,11 +1727,18 @@ int Engine::run(Backend& backend, const Codec& codec) {
                 } else {
                     reads = std::make_unique<DelayedPreadReader>(s.cache_read_ms, s.aux_cpus);
                 }
+                std::function<prompt_cache::FsSpace(const std::filesystem::path&)> fake_space;  // empty: statvfs
+                if (s.ssd_disk_gib > 0) {
+                    fake_space = [b = s.ssd_disk_gib << 30](const std::filesystem::path&) {
+                        return prompt_cache::FsSpace{.avail = b, .total = b};
+                    };
+                }
                 s.prompt_cache->open_ssd(
                     {.dirs = info.prompt_cache_ssd_dirs,
                      .persist = s.ssd_persist,
                      .fsync = s.ssd_fsync,
-                     .write_bytes_per_s = static_cast<double>(s.ssd_write_mib_s) * 1048576.0},
+                     .write_bytes_per_s = static_cast<double>(s.ssd_write_mib_s) * 1048576.0,
+                     .space = fake_space},
                     std::move(reads));
                 if (s.prompt_cache->ssd_open()) {
                     prompt_cache_ready->emplace("ssd", s.prompt_cache->ssd_ready());

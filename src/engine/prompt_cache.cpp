@@ -318,6 +318,7 @@ void PromptCache::open_ssd(const SsdSettings& o, std::unique_ptr<pc::ObjectReade
         .fsync = o.fsync,
         .write_bytes_per_s = o.write_bytes_per_s,
         .writer_cpus = cpus_,
+        .space = o.space,
         .warn = warn_};
     for (const PromptCacheDir& d : o.dirs) {
         cfg.dirs.push_back({.path = d.path, .max_bytes = d.max_bytes});

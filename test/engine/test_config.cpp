@@ -310,6 +310,7 @@ const std::set<std::string> fake_keys = {
     "fake.special_logit",
     "fake.markup_logit",
     "fake.cache_read_ms",
+    "fake.ssd_disk_gib",
     "fake.model",
 };
 
@@ -937,6 +938,8 @@ TEST_SUITE("config") {
         CHECK(dirs[1].max_gib == 2.0);
         CHECK(with_sets({"prompt_cache.ssd.write_mib_s=1"}).get_int("prompt_cache.ssd.write_mib_s") == 1);
         CHECK(with_sets({"fake.cache_read_ms=5"}, true).get_int("fake.cache_read_ms") == 5);
+        CHECK(with_sets({}, true).get_int("fake.ssd_disk_gib") == 0);
+        CHECK(with_sets({"fake.ssd_disk_gib=5"}, true).get_int("fake.ssd_disk_gib") == 5);
         for (const char* bad :
              {"prompt_cache.ssd.dirs=/a",
               R"(prompt_cache.ssd.dirs=["/a"])",
@@ -960,6 +963,7 @@ TEST_SUITE("config") {
             }),
             "prompt_cache.ssd.dirs");
         CHECK(set_error("fake.cache_read_ms=-1", true).key() == "fake.cache_read_ms");
+        CHECK(set_error("fake.ssd_disk_gib=-1", true).key() == "fake.ssd_disk_gib");
     }
 
     TEST_CASE("prompt_cache.device.sessions: default 0; 0-31; sessions + it <= 32 names both keys; kv_sets") {

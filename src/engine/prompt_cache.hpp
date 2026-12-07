@@ -149,6 +149,7 @@ public:
         std::vector<PromptCacheDir> dirs;
         bool persist = true, fsync = false;
         double write_bytes_per_s = 256.0 * 1048576;
+        std::function<prompt_cache::FsSpace(const std::filesystem::path&)> space{};  // test seam; empty: statvfs
     };
     void open_ssd(const SsdSettings&, std::unique_ptr<prompt_cache::ObjectReader> reads);
     bool ssd_open() const { return ssd_ != nullptr; }
