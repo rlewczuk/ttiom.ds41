@@ -1105,6 +1105,34 @@ Slot list: one layer's three scan calls with the device mask, rewritten before e
 - Every n is within the 30 µs bound. The separate calls sum to 159.2, 242.9, 654.6 µs (n 1, 2, 8; one trace of the three is faster at n = 1). Against the prototype's per-matrix times (gate / up / down 50.3 / 50.3 / 50.0, 74.9 / 74.9 / 69.4, 197.9 / 200.3 / 252.3, 443.7 / 443.8 / 618.5), gate and up are level and down is slower at n 1 and 2 (58.4, 88.5), level at 8 and 20 (261.4, 610.5); the cause is not isolated (no tuning here).
 - The whole table (281 benches, the family included) in 25.2 s right after, in the same session.
 
+#### One core range for the program (`007-QWEN4-35B/OP-LAUNCH-CORE-RANGES`)
+
+The program's CBs, semaphores and kernels had a `CoreRangeSet` of 110 one-core ranges, so tt-metal sent every core's config as its own unicast on every launch and trace replay; now they have the whole grid as one `CoreRange` (as `gdn_step` since `007-QWEN4-35B/OP-GDN-STEP-SPEED`), the per-core runtime args unchanged. 2026-12-07, before: ttiom `d2dfe253e8` (the base), after: this change on that base (opbench reported `a9a391ef8b`, a branch commit before rebase), one `device-run` session each, ≈ 8 min apart, tt-metal `0.81.0~dev20261013+1143.670c211f1e` RelWithDebInfo, `mxfp4_matmul/* bfp8_slot_matmul/*` (69 benches, warm kernel cache); before load 10.45 → 12.81, io full avg60 0.00 → 0.00; after load 2.09 → 4.30, io full avg60 3.94 → 3.23 (a first after run that ended at load 36.5 gave the same numbers within 0.6 µs but is not the record). µs per call (median); every check within its bound, the same as before.
+
+| scan, n of 20 | gate | up | down |
+|---|---|---|---|
+| 1 | 50.5 → 45.1 | 50.4 → 45.2 | 58.4 → 56.1 |
+| 2 | 77.2 → 74.8 | 77.1 → 74.8 | 88.5 → 86.3 |
+| 8 | 196.5 → 194.5 | 196.5 → 194.3 | 261.3 → 259.1 |
+| 20 | 434.0 → 431.7 | 432.7 → 431.6 | 610.4 → 606.9 |
+
+| grouped, Mg × groups | gate | up | down |
+|---|---|---|---|
+| 32 × 1 | 50.3 → 41.9 | 50.2 → 41.9 | 49.9 → 37.0 |
+| 32 × 8 | 300.1 → 297.4 | 299.7 → 297.4 | 247.9 → 246.7 |
+| 64 × 1 | 57.9 → 55.4 | 57.8 → 55.5 | 50.4 → 46.3 |
+| 64 × 8 | 402.8 → 399.5 | 401.7 → 399.5 | 311.0 → 307.5 |
+| 128 × 1 | 84.8 → 82.7 | 85.0 → 82.7 | 61.9 → 59.7 |
+| 128 × 8 | 607.5 → 606.5 | 606.9 → 606.0 | 404.4 → 403.3 |
+
+| slot list, n of 20 | `bl-slotlist-n<n>` |
+|---|---|
+| 1 | 146.5 → 143.8 |
+| 2 | 236.2 → 233.6 |
+| 8 | 647.5 → 646.1 |
+
+- Every case is faster: ≈ 1–3.5 µs a call where the kernels run long, and 4–13 µs at the short calls (n = 1: 45.1, 45.2, 56.1; grouped Mg 32 × 1: 41.9, 41.9, 37.0). In a trace a launch's dispatch overlaps the call before it, so the ≈ 40 µs saved shows only where it bounded the call; at these shapes the kernels' own time (≈ 37–45 µs) mostly did.
+
 ### bfp8_slot_matmul (`007-QWEN4-35B/OP-BFP8-SLOT-MATMUL`)
 
 2026-12-05, ttiom `ca436908` (the Issue branch's opbench commit), tt-metal `0.81.0~dev20261013+1143.670c211f1e` RelWithDebInfo; `bfp8_slot_matmul/*` (36 benches) in 4.1 s, warm kernel cache; load 5.97 → 5.97, io full avg60 4.36 → 4.08. µs per call (median), GB/s of the active slots' pages (BFP8_b: N·K / 1024 pages, MXFP4: N·K / 2048, 1,088 B each), and the ratio of the two page rates. Every check within its bound: rel L2 ≈ 9.5e-4 bf16 out, ≈ 2.5e-4 fp32 out (bfp8; random bf16 x), ≈ 5.0e-4 and 7.1e-5 (mx twins; FP8 x).
@@ -1130,7 +1158,34 @@ Slot list: one layer's three scan calls with the device mask, rewritten before e
 | `down-grouped-mg128-g1` | 48.9 | 22.8 | 48.8 | 11.4 | 2.00 |
 | `down-grouped-mg128-g8` | 88.9 | 100.3 | 91.9 | 48.5 | 2.07 |
 
-- Every decode (scan) case reads its pages at ≥ 1.37 × `mxfp4_matmul`'s rate (the 0.8 × floor of the Spec): at n 1 and 8 both ops take about the same time per call, a fixed ≈ 50 µs (gate) or 65–77 µs (down) for twice the bytes; only gate at n = 64 takes longer than its twin (210 vs 145 µs; gate has 16 output tile columns, down 64, over 110 cores). No tuning here.
+- Every decode (scan) case reads its pages at ≥ 1.37 × `mxfp4_matmul`'s rate (the 0.8 × floor of the Spec): at n 1 and 8 both ops take about the same time per call, a fixed ≈ 50 µs (gate) or 65–77 µs (down) for twice the bytes (the gate's ≈ 50 µs was the launch: 19–45 µs since § One core range below); only gate at n = 64 takes longer than its twin (210 vs 145 µs; gate has 16 output tile columns, down 64, over 110 cores). No tuning here.
+
+#### One core range for the program (`007-QWEN4-35B/OP-LAUNCH-CORE-RANGES`)
+
+The same change as § mxfp4_matmul's record of this Issue, in `bfp8_slot_matmul`'s factory. 2026-12-07, before: ttiom `d2dfe253e8` (the base), after: this change on that base (opbench reported `a9a391ef8b`, a branch commit before rebase), one `device-run` session each, ≈ 8 min apart, tt-metal `0.81.0~dev20261013+1143.670c211f1e` RelWithDebInfo, `mxfp4_matmul/* bfp8_slot_matmul/*` (69 benches, warm kernel cache); before load 10.45 → 12.81, io full avg60 0.00 → 0.00; after load 2.09 → 4.30, io full avg60 3.94 → 3.23 (a first after run that ended at load 36.5 gave the same numbers within 0.6 µs but is not the record). µs per call (median); every check within its bound, the same as before.
+
+| case | bfp8 µs | mx µs |
+|---|---|---|
+| `gate-scan-n1` | 49.8 → 19.0 | 49.0 → 20.6 |
+| `gate-scan-n8` | 50.9 → 39.5 | 50.4 → 45.1 |
+| `gate-scan-n64` | 210.7 → 208.2 | 144.9 → 143.0 |
+| `gate-grouped-mg32-g1` | 50.9 → 17.5 | 48.8 → 18.7 |
+| `gate-grouped-mg32-g8` | 96.9 → 94.7 | 116.4 → 113.9 |
+| `gate-grouped-mg64-g1` | 51.1 → 24.7 | 49.1 → 24.4 |
+| `gate-grouped-mg64-g8` | 132.1 → 129.7 | 150.8 → 148.4 |
+| `gate-grouped-mg128-g1` | 50.2 → 35.1 | 49.8 → 34.8 |
+| `gate-grouped-mg128-g8` | 208.7 → 206.3 | 227.8 → 225.2 |
+| `down-scan-n1` | 65.8 → 63.3 | 65.3 → 62.9 |
+| `down-scan-n8` | 76.9 → 74.5 | 73.0 → 70.7 |
+| `down-scan-n64` | 407.0 → 404.7 | 411.1 → 408.9 |
+| `down-grouped-mg32-g1` | 48.5 → 10.7 | 48.4 → 9.8 |
+| `down-grouped-mg32-g8` | 56.6 → 54.2 | 56.4 → 54.1 |
+| `down-grouped-mg64-g1` | 48.6 → 13.6 | 48.5 → 12.4 |
+| `down-grouped-mg64-g8` | 72.2 → 69.8 | 67.9 → 65.5 |
+| `down-grouped-mg128-g1` | 48.9 → 19.5 | 48.7 → 17.3 |
+| `down-grouped-mg128-g8` | 88.6 → 86.7 | 92.0 → 89.5 |
+
+- The fixed ≈ 50 µs a call was the launch: the short calls now take 10–35 µs (down grouped Mg 32 × 1: 48.5 → 10.7; gate scan n = 1: 49.8 → 19.0) and gate scan n = 8 39.5 (bfp8) / 45.1 (mx). Calls whose kernels run longer than the launch gain ≈ 2–2.5 µs (the dispatch overlaps the call before it in a trace). Down at scan n 1 and 8 (63.3, 74.5) is kernel-bound, not launch-bound.
 
 ### The indexer over the valid rows (`002-ENGINE/PERF/DECODE-OPS/INDEXER-LENGTH`)
 

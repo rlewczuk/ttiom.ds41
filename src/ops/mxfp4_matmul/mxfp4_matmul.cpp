@@ -114,14 +114,14 @@ struct Mxfp4MatmulDeviceOperation {
             auto* dev = args.x.device();
             const CoreCoord grid = dev->compute_with_storage_grid_size();
             std::vector<std::pair<std::uint32_t, std::uint32_t>> coords;
-            std::vector<CoreRange> ranges;
             for (std::uint32_t i = 0; i < p.cores; ++i) {
                 const CoreCoord v = dev->worker_core_from_logical_core(core_at(i, grid));
                 coords.emplace_back(static_cast<std::uint32_t>(v.x), static_cast<std::uint32_t>(v.y));
-                ranges.emplace_back(core_at(i, grid), core_at(i, grid));
             }
             const detail::Mxfp4Rect rect = detail::mxfp4_mcast_rect(coords, static_cast<std::uint32_t>(grid.y));
-            const CoreRangeSet all(ranges);
+            // Every core of the grid (p.cores) as one range: CB, semaphore and kernel configs go out as one
+            // multicast, not one unicast a core (launch ≈ 48 → 6 µs on gdn_step). Runtime args stay per core.
+            const CoreRangeSet all(CoreRange({0, 0}, {grid.x - 1, grid.y - 1}));
             const Cbs bytes = cb_bytes(p);
 
             ProgramDescriptor desc;
