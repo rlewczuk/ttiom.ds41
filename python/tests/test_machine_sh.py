@@ -21,7 +21,8 @@ def source(tmp_path, env_line, tmpdir=None, then='printf %s "${TMPDIR-unset}"', 
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("TTIOM_", "CCACHE_")) and k not in ("TMPDIR", "OMPI_MCA_btl_sm_backing_directory")
+        if not k.startswith(("TTIOM_", "CCACHE_"))
+        and k not in ("TMPDIR", "OMPI_MCA_btl_sm_backing_directory", "CMAKE_BUILD_PARALLEL_LEVEL")
     }
     env["TTIOM_ENV"] = str(env_file)
     if tmpdir is not None:
@@ -133,7 +134,7 @@ def test_io_full60_reads_proc_pressure_io_by_default(tmp_path):
 # scripts do: one __FILE__ form per build dir, which doctest's file order relies on (0_blocks.cpp in dense_blocks).
 # It links with mold when TTIOM_MOLD (default: `command -v mold`) names one, and the launcher carries max_size when
 # the machine value TTIOM_CCACHE_SIZE is set. A build dir configured by hand without a build type (-O0) gets the
-# default preset's type once.
+# default preset's type once. It builds with an explicit job count, CMAKE_BUILD_PARALLEL_LEVEL or else nproc.
 MAIN = Path(
     subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -158,14 +159,15 @@ NO_TYPE = "CMAKE_BUILD_TYPE:STRING=\n"
 RELWITHDEBINFO = "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
 
 
-def configure(tmp_path, cache=None, mold="/usr/bin/mold", env_line=""):
-    """Runs configure_build with a fake cmake and ccache first on PATH and TTIOM_MOLD=mold ("" for no mold);
-    returns (result, cmake's argument lines, the build dir)."""
+def configure(tmp_path, cache=None, mold="/usr/bin/mold", env_line="", jobs=None):
+    """Runs configure_build with a fake cmake, ccache and nproc (prints 7) first on PATH, TTIOM_MOLD=mold ("" for
+    no mold) and CMAKE_BUILD_PARALLEL_LEVEL=jobs when given; returns (result, cmake's argument lines, the build dir)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "cmake-calls"
     (bin_dir / "cmake").write_text(f'#!/bin/sh\nprintf "%s|" "$@" >> {calls}\necho >> {calls}\n')
     (bin_dir / "ccache").write_text("#!/bin/sh\n")
+    (bin_dir / "nproc").write_text("#!/bin/sh\necho 7\n")
     for f in bin_dir.iterdir():
         f.chmod(0o755)
     build = tmp_path / "build"
@@ -176,7 +178,8 @@ def configure(tmp_path, cache=None, mold="/usr/bin/mold", env_line=""):
         tmp_path,
         env_line,
         then=f"configure_build {build} {tmp_path / 'log'} -DX=1",
-        extra_env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "TTIOM_MOLD": mold},
+        extra_env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "TTIOM_MOLD": mold}
+        | ({} if jobs is None else {"CMAKE_BUILD_PARALLEL_LEVEL": jobs}),
     )
     lines = calls.read_text().splitlines() if calls.exists() else []
     return result, [line.rstrip("|").split("|") for line in lines], build
@@ -187,7 +190,7 @@ def test_configure_build_of_a_fresh_dir_sets_the_launcher_with_ccaches_settings_
     assert result.returncode == 0, result.stderr
     assert calls == [
         ["-S", str(ROOT), "--preset", "default", "-B", str(build), LAUNCHER, MOLD, "-DX=1"],
-        ["--build", str(build), "--parallel"],
+        ["--build", str(build), "--parallel", "7"],
     ]
 
 
@@ -196,7 +199,7 @@ def test_configure_build_of_a_fresh_dir_without_mold_keeps_the_default_linker(tm
     assert result.returncode == 0, result.stderr
     assert calls == [
         ["-S", str(ROOT), "--preset", "default", "-B", str(build), LAUNCHER, "-DX=1"],
-        ["--build", str(build), "--parallel"],
+        ["--build", str(build), "--parallel", "7"],
     ]
 
 
@@ -244,7 +247,7 @@ def test_configure_build_reconfigures_an_older_launcher_or_a_missing_linker_or_b
 ):
     result, calls, build = configure(tmp_path, cache, mold=mold, env_line=env_line)
     assert result.returncode == 0, result.stderr
-    assert calls == [["-S", str(ROOT), "-B", str(build), *args], ["--build", str(build), "--parallel"]]
+    assert calls == [["-S", str(ROOT), "-B", str(build), *args], ["--build", str(build), "--parallel", "7"]]
     assert "reconfigure" in (tmp_path / "log").read_text()
 
 
@@ -264,7 +267,16 @@ def test_configure_build_reconfigures_an_older_launcher_or_a_missing_linker_or_b
 def test_configure_build_with_the_wanted_settings_or_ones_it_does_not_own_only_builds(tmp_path, cache, mold, env_line):
     result, calls, build = configure(tmp_path, cache, mold=mold, env_line=env_line)
     assert result.returncode == 0, result.stderr
-    assert calls == [["--build", str(build), "--parallel"]]
+    assert calls == [["--build", str(build), "--parallel", "7"]]
+
+
+@pytest.mark.parametrize("jobs, expected", [(None, "7"), ("3", "3")], ids=["nproc", "env"])
+def test_configure_build_passes_cmake_build_parallel_level_or_nproc_as_the_job_count(tmp_path, jobs, expected):
+    result, calls, build = configure(tmp_path, cached(LAUNCHER) + LINKER_MOLD, jobs=jobs)
+    assert result.returncode == 0, result.stderr
+    assert calls[-1] == ["--build", str(build), "--parallel", expected]
+    build_line = next(line for line in (tmp_path / "log").read_text().splitlines() if " build:" in line)
+    assert build_line.endswith(f"--parallel {expected}")
 
 
 def test_machine_sh_does_not_export_ccaches_settings(tmp_path):

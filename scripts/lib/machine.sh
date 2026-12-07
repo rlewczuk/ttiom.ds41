@@ -43,7 +43,9 @@ log_step() {
 # launcher, or without a linker type while mold is there, is reconfigured once (ninja then
 # recompiles all, as ccache hits, and relinks). A build dir configured by hand without a build
 # type compiles -O0 (its timed tests flake); it gets the preset's RelWithDebInfo once. A type
-# the user chose is left alone.
+# the user chose is left alone. It builds with --parallel ${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}:
+# CMake 4 ignores the variable under a bare --parallel, which runs an unbounded make -j on a
+# Makefiles build dir.
 configure_build() {
     local build=$1 log=$2; shift 2
     local launcher= mold=${TTIOM_MOLD-$(command -v mold)}
@@ -73,8 +75,9 @@ configure_build() {
             "${cmd[@]}" >> "$log" 2>&1 || return 1
         fi
     fi
-    log_step "$log" build cmake --build "$build" --parallel
-    cmake --build "$build" --parallel >> "$log" 2>&1
+    local jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}
+    log_step "$log" build cmake --build "$build" --parallel "$jobs"
+    cmake --build "$build" --parallel "$jobs" >> "$log" 2>&1
 }
 
 
