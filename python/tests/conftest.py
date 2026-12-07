@@ -12,6 +12,10 @@ import threading
 import time
 from pathlib import Path
 
+# numpy madvises arrays >= 4 MiB MADV_HUGEPAGE; with THP defrag=madvise each huge-page fault then compacts memory
+# synchronously, 30-80 s per test under memory pressure (CONVERT-PACK-TESTS-SLOW). Before numpy's import; inherited.
+os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
+
 import pytest
 
 from ttiom import paths

@@ -149,10 +149,29 @@ def _write_result(out: Path, base: Path) -> None:
     host.host_pack(model, 2)
 
 
+def _result_root(cached_dir, coded_base: Path, write=_write_result) -> Path:
+    # Keyed by coded-base's entry too: its writer is in conftest.py, outside this key, and its manifest's "created"
+    # differs per write, so a host-result of an earlier coded-base fails test_other_files_are_unchanged_...
+    extra = f"{SHAPE!r} {plan.converter()} {coded_base.name}"
+    return cached_dir("host-result", lambda out: write(out, coded_base), extra=extra)
+
+
 # ~16.5 MiB: the step's Host Pack at coded-base's shape, D most of it, written in full; once per machine.
 @pytest.fixture(scope="module")
 def result_root(cached_dir, coded_base) -> Path:
-    return cached_dir("host-result", lambda out: _write_result(out, coded_base), extra=f"{SHAPE!r} {plan.converter()}")
+    return _result_root(cached_dir, coded_base)
+
+
+def test_a_new_coded_base_gets_its_own_host_result(cached_dir, tmp_path):
+    def cache(*args, **kwargs):
+        return cached_dir(*args, **kwargs, root=tmp_path / "cache")
+
+    def write(out, base):
+        (out / "base").write_text(base.name)
+
+    first = _result_root(cache, tmp_path / "coded-base-1", write)
+    assert _result_root(cache, tmp_path / "coded-base-1", write) == first
+    assert _result_root(cache, tmp_path / "coded-base-2", write) != first
 
 
 @pytest.fixture(scope="module")
