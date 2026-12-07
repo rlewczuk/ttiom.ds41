@@ -563,17 +563,22 @@ public:
     void begin(const Step&) override { ++c_.count["engram.begin"]; }
     void end(const Step&) override { ++c_.count["engram.end"]; }
     void upload(const Step&, int) override { ++c_.count["engram.upload"]; }
-    void add(int, ttnn::Tensor&) override { ++c_.count["engram.add"]; }
+    // Opened with EngramChoice::none: no tensor read.
+    const ttnn::Tensor& rows(int, int) override {
+        ++c_.count["engram.rows"];
+        return none_;
+    }
 
 private:
     Calls& c_;
+    ttnn::Tensor none_;
 };
 
 // One step's phase calls (RUNTIME spec § Run); the Engram layers are 1 and 14.
 const std::map<std::string, int> kStepCalls{
     {"engram.begin", 1},
     {"engram.upload", 2},
-    {"engram.add", 2},
+    {"engram.rows", 2},
     {"engram.end", 1},
     {"moe.begin", 1},
     {"moe.route", kLayers},
@@ -602,7 +607,8 @@ Shared& shared() {
             Config{.context_length = 4'096, .chunk_tokens = 2'048},
             s->moe,
             &s->engram,
-            testing::OpenOptions{.weight_layers = std::vector<int>{}, .top_weights = false});
+            testing::OpenOptions{
+                .weight_layers = std::vector<int>{}, .top_weights = false, .engram = testing::EngramChoice::none});
         shared_state = std::move(s);
         before_device_close([] { shared_state.reset(); });  // its traces go before the device
     }

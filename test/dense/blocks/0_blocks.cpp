@@ -75,7 +75,7 @@ void fill_junk(Blocks& b, float value) {
 
 bool has_device_phase(const CallLog& log) {
     return std::any_of(log.calls.begin(), log.calls.end(), [](const HookCall& c) {
-        return c.phase == HookPhase::Hot || c.phase == HookPhase::Combine || c.phase == HookPhase::Add;
+        return c.phase == HookPhase::Hot || c.phase == HookPhase::Combine || c.phase == HookPhase::Rows;
     });
 }
 

@@ -33,6 +33,9 @@ struct Context {  // given to hooks once, after the dense weights are uploaded
     // The most rows of a run(): Config::sweep_tokens resolved, chunk_tokens without sweeps (docs/architecture.md
     // § 3.2 Prefill Sweep). A sweep has up to sweep_tokens / chunk_tokens chunks.
     int sweep_tokens = chunk_tokens;
+    // The recipe's engram_layers() when the stack has an Engram hook, else empty: where the hook stages rows and the
+    // recipe adds its Engram term.
+    std::vector<int> engram_layers = {};
 };
 
 class Hook {
@@ -93,9 +96,10 @@ public:
     // Sweep's chunk (docs/architecture.md § 3.2); upload_rows. Not virtual, so a hook overriding only
     // upload(step, layer) hides no overload.
     void upload(const Step& step, int layer, int first_row, int rows) { upload_rows(step, layer, first_row, rows); }
-    // device, before block `layer` (1 or 14): streams += gate · value, in place.
-    // `streams` is [1,1,R,4*5120] fp32 TILE, stream s in columns s*5120 .. s*5120+5119.
-    virtual void add(int layer, ttnn::Tensor& streams) = 0;
+    // Device phase, before block `layer` (one of Context::engram_layers): the layer's staging for the R-row shape,
+    // the tensor upload last wrote ([1,1,R,width] bf16 ROW_MAJOR for EngramStage), which the recipe's Engram term
+    // reads. The same tensor at every call for a (layer, R): traces bake its address.
+    virtual const ttnn::Tensor& rows(int layer, int R) = 0;
 
 protected:
     // The default: upload(step, layer) for the whole Step, std::logic_error for any other range.

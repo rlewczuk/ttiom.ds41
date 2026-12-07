@@ -4,9 +4,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
 
 #include <tracy/Tracy.hpp>
 #include <ttnn/operations/data_movement/copy/copy.hpp>
+#include <ttnn/operations/eltwise/binary/binary.hpp>
 
 #include "dense/embedding.hpp"
 #include "dense/kv_write.hpp"
@@ -62,7 +66,11 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
         .real = recipe.choice(),
         .shared = recipe.shared(),
         .shape = shape},
-    stages_(real_stages(env_), identity_stages(env_), recipe.choice()) {}
+    stages_(real_stages(env_), identity_stages(env_), recipe.choice()) {
+    if (EngramAdd* engram = recipe.engram()) {
+        engram->allocate(shape.R);
+    }
+}
 
 // A chunk at several Sessions (one Session, check_step) runs relative to its Session (docs/architecture.md
 // § 8.2.3); every other step's writes are v1's or carry absolute targets.
@@ -123,6 +131,31 @@ void Program::ffn_post(int layer, dense::SegmentHooks& hooks) {
     env_.point("out", layer, b_.streams);
 }
 
+void Program::engram(int layer, dense::SegmentHooks& hooks) {
+    const ttnn::Tensor* rows = hooks.engram_rows(layer);
+    if (rows == nullptr) {
+        return;
+    }
+    env_.point("engram.in", layer, b_.streams);
+    ZoneScopedN("ttiom.stage.engram");
+    switch (recipe_.engram_choice()) {
+        case dense::testing::EngramChoice::wkv: {
+            EngramAdd* add = recipe_.engram();
+            if (add == nullptr) {  // Recipe::load saw no Context::engram_layers, yet the hooks gave rows
+                throw std::logic_error(
+                    "Program::engram: rows for layer " + std::to_string(layer) +
+                    " but the recipe has no Engram add (Context::engram_layers empty)");
+            }
+            add->add(layer, *rows, b_.streams);
+            break;
+        }
+        case dense::testing::EngramChoice::delta:
+            ttnn::add(b_.streams, *rows, std::nullopt, std::nullopt, b_.streams);
+            break;
+        case dense::testing::EngramChoice::none: break;
+    }
+}
+
 void Program::segment_a(int layer, dense::SegmentHooks& hooks) {
     if (layer == 0) {
         {
@@ -133,7 +166,7 @@ void Program::segment_a(int layer, dense::SegmentHooks& hooks) {
         ffn_post(layer - 1, hooks);
     }
     if (engram_layer(layer)) {
-        hooks.engram_add(layer, b_.streams);
+        engram(layer, hooks);
     }
     env_.point("in", layer, b_.streams);
     if (runs(layer)) {

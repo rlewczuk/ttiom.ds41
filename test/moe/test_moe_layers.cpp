@@ -273,7 +273,8 @@ PlacementRun run_placement(int layer, const std::vector<int>& experts) {
         ttiom::dense::Config{.context_length = kContext, .chunk_tokens = kChunk},
         rec,
         &engram,
-        testing::OpenOptions{.weight_layers = std::vector<int>{layer}, .top_weights = true});
+        testing::OpenOptions{
+            .weight_layers = std::vector<int>{layer}, .top_weights = true, .engram = testing::EngramChoice::delta});
     run.open_s = seconds_since(t0);
     const auto t1 = Clock::now();
     step.load_initial_experts(true);

@@ -100,6 +100,9 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
                        ? options_.weights
                        : std::make_shared<const dense::Weights>(
                              device, ctx.model_dir.device_pack(), options_.weight_layers, options_.top_weights);
+        if (!ctx.engram_layers.empty() && options_.engram == dense::testing::EngramChoice::wkv) {
+            engram_.emplace(ctx, args_, ctx.engram_layers);
+        }
     });
     choice_ = dense::choose_stages(
         args_.n_layers,

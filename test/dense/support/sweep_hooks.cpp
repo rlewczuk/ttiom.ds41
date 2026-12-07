@@ -76,7 +76,7 @@ std::vector<SweepCall> expected_sweep_calls(int n, int R) {
                 device("combine", L - 1, 0);
             }
             if (is_engram_layer(L)) {
-                out.push_back({'E', "add", L, 0, 1, 0, -1});
+                out.push_back({'E', "rows", L, 0, 1, 0, -1});
             }
             host("route", L, 0);
             device("hot", L, 0);
@@ -94,7 +94,7 @@ std::vector<SweepCall> expected_sweep_calls(int n, int R) {
                 device("combine", L - 1, c);
             }
             if (is_engram_layer(L)) {
-                out.push_back({'E', "add", L, 0, 1, 0, -1});
+                out.push_back({'E', "rows", L, 0, 1, 0, -1});
             }
             host("route", L, c);
         }
@@ -246,11 +246,11 @@ void SweepEngramHook::write(const Step& step, int layer, int first_row, int rows
     write_rows(delta_.at(shape_of(step.tokens.size(), chunk_tokens_)), keep_, std::move(host));
 }
 
-void SweepEngramHook::add(int layer, ttnn::Tensor& streams) {
+const ttnn::Tensor& SweepEngramHook::rows(int layer, int R) {
     if (log != nullptr) {
-        log->push_back({'E', "add", layer, 0, 1, 0, -1});
+        log->push_back({'E', "rows", layer, 0, 1, 0, -1});
     }
-    ttnn::add(streams, delta_.at(streams.logical_shape()[-2]).tensor, std::nullopt, std::nullopt, streams);
+    return delta_.at(static_cast<std::uint32_t>(R)).tensor;
 }
 
 }  // namespace ttiom::test::dense

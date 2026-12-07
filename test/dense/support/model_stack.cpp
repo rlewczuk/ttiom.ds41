@@ -9,6 +9,7 @@
 #include <iostream>
 #include <utility>
 
+#include "dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
 #include "ttiom/engine/model.hpp"
@@ -42,26 +43,29 @@ std::string machine_state() {
 
 namespace {
 
-// The real Engram stage over DeepSeek's policy, opened into `engram` (the policy into `policy`), or the zero hook.
+// The real Engram stage over DeepSeek's policy, opened into `engram` (the policy into `policy`).
 ttiom::dense::EngramHook* engram_hook(
     const ttiom::ModelDir& dir,
-    bool zero,
     std::unique_ptr<ttiom::engram::HashPolicy>& policy,
-    std::optional<ttiom::engram::EngramStage>& engram,
-    ZeroEngramHook& zeros) {
-    if (zero) {
-        return &zeros;
-    }
+    std::optional<ttiom::engram::EngramStage>& engram) {
     policy = ttiom::engine::model_by_id("deepseek").engram_policy(dir);
     return &engram.emplace(dir.engram(), *policy, ttiom::engram::Config{});
 }
 
 }  // namespace
 
+// The zero hook's rows are a zero delta: the testing open with EngramChoice::delta.
 ModelStack::ModelStack(
     const ttiom::ModelDir& dir, std::unique_ptr<ZeroMoeHook> moe_, const ttiom::dense::Config& config, bool zero) :
     moe(std::move(moe_)),
-    stack(ttiom::dense::LayerStack::open(
-        device(), dir, config, *moe, engram_hook(dir, zero, engram_policy, engram, zero_engram))) {}
+    stack(
+        zero ? ttiom::dense::testing::open(
+                   device(),
+                   dir,
+                   config,
+                   *moe,
+                   &zero_engram,
+                   ttiom::dense::testing::OpenOptions{.engram = ttiom::dense::testing::EngramChoice::delta})
+             : ttiom::dense::LayerStack::open(device(), dir, config, *moe, engram_hook(dir, engram_policy, engram))) {}
 
 }  // namespace ttiom::test::dense

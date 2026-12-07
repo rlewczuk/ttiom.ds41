@@ -38,9 +38,9 @@
 #include "dense/testing.hpp"
 #include "drivers.hpp"
 #include "engram/lookup_source.hpp"
-#include "engram/testing.hpp"
 #include "engram/testing_lookup.hpp"
 #include "fixture.hpp"
+#include "models/deepseek/dense/engram_testing.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
 #include "reads_only_source.hpp"
 #include "repeat_source.hpp"
@@ -118,7 +118,8 @@ void check_chunk_add(Engram& e, const Step& step, long long step_peak) {
         CAPTURE(layer);
         e.stage.begin(step);
         e.stage.upload(step, layer);
-        const AddAllocations a = add_allocations(device, [&] { e.stage.add(layer, streams); });
+        const AddAllocations a =
+            add_allocations(device, [&] { e.add.add(layer, e.stage.rows(layer, static_cast<int>(R)), streams); });
         std::string ops;
         for (const std::string& op : a.ops) {
             ops += "\n  " + op;
@@ -212,7 +213,7 @@ TEST_SUITE("engram") {
         const std::vector<Step> steps = dense::to_steps(c->s2, schedule, c->ref_moe.chunk_tokens());
         reset_pre_mix(c->stack);
         const auto extra = [&] {
-            const ttiom::engram::testing::Buffers b = ttiom::engram::testing::buffers(c->stage, 32);
+            const ttiom::models::deepseek::testing::Buffers b = ttiom::models::deepseek::testing::buffers(c->add, 32);
             return dense::Snapshot{
                 {"engram kv", dense::raw_bytes(b.kv.at(0))}, {"engram gate", dense::raw_bytes(b.gate.at(0))}};
         };
@@ -265,7 +266,7 @@ TEST_SUITE("engram") {
                 const std::vector<float> before = t.to_vector<float>();
                 c->stage.begin(step);
                 c->stage.upload(step, layer);
-                c->stage.add(layer, t);
+                c->add.add(layer, c->stage.rows(layer, static_cast<int>(R)), t);
                 const std::vector<float> after = t.to_vector<float>();
                 if (rows != 20) {
                     continue;
@@ -299,7 +300,7 @@ TEST_SUITE("engram") {
             .logits = ttiom::dense::Logits::None};
         const int R = c->ref_moe.chunk_tokens();
         constexpr std::size_t kRow = 6'144;
-        const ttnn::Tensor& staging = ttiom::engram::detail::Access::state(c->stage).shape(R).staging.at(1);
+        const ttnn::Tensor& staging = c->stage.rows(1, R);
         const auto staged = [&] {
             std::vector<bfloat16> v(60 * kRow);
             ttnn::copy_to_host(
@@ -370,9 +371,10 @@ TEST_SUITE("engram") {
                 ttnn::Tensor t = ttnn::Tensor::from_vector(std::move(all), spec, &device);
                 c->stage.begin(step);
                 c->stage.upload(step, layer);
-                c->stage.add(layer, t);
+                c->add.add(layer, c->stage.rows(layer, static_cast<int>(R)), t);
                 const std::vector<float> out = t.to_vector<float>();
-                const ttiom::engram::testing::Readout gates = ttiom::engram::testing::read(c->stage, R, R);
+                const ttiom::models::deepseek::testing::Readout gates =
+                    ttiom::models::deepseek::testing::read(c->add, R, R);
                 std::string differ;
                 for (std::uint32_t r = 1; r < R; ++r) {
                     bool same = true;

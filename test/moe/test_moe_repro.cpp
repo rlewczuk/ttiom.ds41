@@ -421,7 +421,7 @@ void run_fast(const Config& c, Digest& digest) {
         ttiom::dense::Config{.context_length = kContext, .chunk_tokens = kChunk},
         hook,
         &engram,
-        testing::OpenOptions{.weight_layers = layers, .top_weights = true});
+        testing::OpenOptions{.weight_layers = layers, .top_weights = true, .engram = testing::EngramChoice::delta});
     const double open_s = seconds_since(t0);
     const Load report = load(step);
 

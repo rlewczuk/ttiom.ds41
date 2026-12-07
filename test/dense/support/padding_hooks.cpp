@@ -60,11 +60,15 @@ PaddingEngramHook::PaddingEngramHook(CallLog& log, ttiom::dense::EngramHook& inn
 void PaddingEngramHook::prepare(const Context& ctx) {
     RecordingEngramHook::prepare(ctx);
     junk_ = per_shape(ctx, kHc * kDim);
+    own_ = per_shape(ctx, kHc * kDim);
 }
 
-void PaddingEngramHook::add(int layer, ttnn::Tensor& streams) {
-    RecordingEngramHook::add(layer, streams);
-    ttnn::add(streams, junk_of(junk_, streams.logical_shape()[-2]), std::nullopt, std::nullopt, streams);
+const ttnn::Tensor& PaddingEngramHook::rows(int layer, int R) {
+    const ttnn::Tensor& inner = RecordingEngramHook::rows(layer, R);
+    const auto r = static_cast<std::uint32_t>(R);
+    ttnn::Tensor& own = junk_of(own_, r);
+    ttnn::add(inner, junk_of(junk_, r), std::nullopt, std::nullopt, own);
+    return own;
 }
 
 ttnn::Tensor& PaddingEngramHook::junk(int R) { return junk_of(junk_, static_cast<std::uint32_t>(R)); }

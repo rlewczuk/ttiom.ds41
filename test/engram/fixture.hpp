@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // engram_device's shared state (ADD spec § Tests): one LayerStack per binary, opened on the first engram() with the
-// weights of layers {1, 14} only, an EngramStage over a SwitchSource (GoldenSource by default) as its Engram hook,
+// weights of layers {1, 14} only, an EngramStage over a SwitchSource (GoldenSource by default) as its Engram hook
+// (DeepSeek's recipe adds its Engram term, EngramAdd, on the hook's rows),
 // and a StampMoeHook over a PaddingMoeHook over RefMoeHook as its MoE hook. Every case starts with an EngramCase,
 // which hands the stack back in its default state; no case closes or reopens the stack.
 
@@ -14,6 +15,7 @@
 #include "stamp_moe_hook.hpp"
 #include "switch_source.hpp"
 #include "transients.hpp"
+#include "models/deepseek/dense/engram_add.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 #include "ttiom/engram/engram.hpp"
 
@@ -27,7 +29,8 @@ struct Engram {
     StampMoeHook& stamp;  // the MoE hook open got
     GoldenSource& golden_rows;
     SwitchSource& source;
-    ttiom::engram::EngramStage& stage;  // the Engram hook open got
+    ttiom::engram::EngramStage& stage;        // the Engram hook open got
+    ttiom::models::deepseek::EngramAdd& add;  // the recipe's Engram term over stage.rows
     const ttiom::test::dense::Golden& s2;
     const ttiom::test::dense::Golden& c1;
     const ttiom::test::dense::AllocationLog& allocations;  // every allocation since before the open

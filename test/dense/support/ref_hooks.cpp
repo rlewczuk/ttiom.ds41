@@ -97,7 +97,7 @@ const char* phase_name(HookPhase p) {
         case HookPhase::Prepare: return "Prepare";
         case HookPhase::Begin: return "Begin";
         case HookPhase::Upload: return "Upload";
-        case HookPhase::Add: return "Add";
+        case HookPhase::Rows: return "Rows";
         case HookPhase::Route: return "Route";
         case HookPhase::Hot: return "Hot";
         case HookPhase::Cold: return "Cold";
@@ -248,9 +248,7 @@ void RefEngramHook::upload_rows(const Step& step, int layer, int first_row, int 
         engram_contribution(g, layer, step.start_pos + first_row, rows).data);
 }
 
-void RefEngramHook::add(int, ttnn::Tensor& streams) {
-    ttnn::add(streams, delta_.at(streams.logical_shape()[-2]).tensor, std::nullopt, std::nullopt, streams);
-}
+const ttnn::Tensor& RefEngramHook::rows(int, int R) { return delta_.at(static_cast<std::uint32_t>(R)).tensor; }
 
 RecordingMoeHook::RecordingMoeHook(CallLog& log, ttiom::dense::MoeHook* inner) : log_(log), inner_(inner) {}
 
@@ -347,18 +345,20 @@ void RecordingEngramHook::upload_rows(const Step& step, int layer, int first_row
     }
 }
 
-void RecordingEngramHook::add(int layer, ttnn::Tensor& streams) {
-    log_.calls.push_back(device_call('E', HookPhase::Add, layer, rows_of(streams), {info(streams)}));
-    if (inner_ != nullptr) {
-        inner_->add(layer, streams);
+const ttnn::Tensor& RecordingEngramHook::rows(int layer, int R) {
+    if (inner_ == nullptr) {
+        throw std::logic_error("RecordingEngramHook::rows: no inner hook");
     }
+    const ttnn::Tensor& t = inner_->rows(layer, R);
+    log_.calls.push_back(device_call('E', HookPhase::Rows, layer, R, {info(t)}));
+    return t;
 }
 
 std::vector<HookCall> expected_calls(const Step& step, int R, bool engram, bool device_phases) {
     const int rows = static_cast<int>(step.tokens.size());
     const TensorInfo x_fp8 = tile(R, kDim, ttnn::DataType::BFLOAT16);
     const TensorInfo out = tile(R, kDim, ttnn::DataType::FLOAT32);
-    const TensorInfo streams = tile(R, kHc * kDim, ttnn::DataType::FLOAT32);
+    const TensorInfo delta = tile(R, kHc * kDim, ttnn::DataType::FLOAT32);  // the inner hook's rows: a delta
     const auto engram_at = [&](int layer) { return engram && is_engram_layer(layer); };
     std::vector<HookCall> calls;
     if (engram) {
@@ -373,7 +373,7 @@ std::vector<HookCall> expected_calls(const Step& step, int R, bool engram, bool 
             calls.push_back(device_call('M', HookPhase::Combine, layer - 1, R, {x_fp8, out}));
         }
         if (device_phases && engram_at(layer)) {
-            calls.push_back(device_call('E', HookPhase::Add, layer, R, {streams}));
+            calls.push_back(device_call('E', HookPhase::Rows, layer, R, {delta}));
         }
         calls.push_back(moe_host_call(HookPhase::Route, layer, rows, kPicks, static_cast<std::size_t>(rows) * kDim));
         if (device_phases) {

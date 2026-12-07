@@ -45,6 +45,7 @@
 #include "dense/kv_write.hpp"
 #include "dense/layer_table.hpp"
 #include "dense/memory_report.hpp"
+#include "dense/runtime.hpp"
 #include "dense/stages/compute_config.hpp"
 #include "dense/step_tables.hpp"
 #include "dense/hc.hpp"
@@ -52,6 +53,7 @@
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
+#include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 #include "ttiom/engine/model.hpp"
 #include "ttiom/loader/device_pack.hpp"
@@ -82,7 +84,6 @@ namespace {
 constexpr int kLayers = 40;
 constexpr int kDim = 5120;
 constexpr int kVocab = 129'280;
-constexpr std::uint32_t kStreamsWidth = 4 * kDim;
 const std::vector<int> kWeightLayers{0, 2, 20, 24};
 const std::set<int> kEngramLayers{1, 14};  // the config's engram_layer_ids
 
@@ -296,11 +297,12 @@ struct Recorder {
         calls.push_back(layer < 0 ? name : name + " " + std::to_string(layer));
     }
     // The R a device phase's tensor t must have.
-    int shape(const ttnn::Tensor& t) {
+    int shape(const ttnn::Tensor& t) { return shape(static_cast<int>(t.logical_shape()[2])); }
+    // The R a device phase given R = r must have.
+    int shape(int r) {
         if (R != 0) {
             return R;
         }
-        const auto r = static_cast<int>(t.logical_shape()[2]);
         if (open_R.empty() || open_R.back() != r) {
             open_R.push_back(r);
         }
@@ -392,9 +394,11 @@ public:
     void begin(const Step&) override { r_.add("engram.begin"); }
     void end(const Step&) override { r_.add("engram.end"); }
     void upload(const Step&, int layer) override { r_.add("engram.upload", layer); }
-    void add(int layer, ttnn::Tensor& streams) override {
-        r_.add("engram.add", layer);
-        check_role(streams, r_.shape(streams), kStreamsWidth, ttnn::DataType::FLOAT32, ttnn::Layout::TILE);
+    // Opened with EngramChoice::none: the recipe takes the rows and adds nothing.
+    const ttnn::Tensor& rows(int layer, int R) override {
+        r_.add("engram.rows", layer);
+        CHECK(R == r_.shape(R));
+        return buffer;
     }
 
     std::unique_ptr<Context> context;
@@ -425,7 +429,7 @@ std::vector<std::string> expected_calls(bool engram, int skip_source = -1) {
             add("moe.combine", L - 1);
         }
         if (at_engram) {
-            add("engram.add", L);
+            add("engram.rows", L);
         }
         if (L == skip_source) {
             break;
@@ -470,7 +474,11 @@ Shared& shared() {
                 Config{.context_length = 4'096, .chunk_tokens = 2'048, .layer_skip = true},
                 s->moe,
                 &s->engram,
-                testing::OpenOptions{.weight_layers = kWeightLayers, .top_weights = true, .identity_stages = true});
+                testing::OpenOptions{
+                    .weight_layers = kWeightLayers,
+                    .top_weights = true,
+                    .identity_stages = true,
+                    .engram = testing::EngramChoice::none});
         } catch (...) {
             std::clog.rdbuf(old);
             throw;
@@ -719,6 +727,24 @@ TEST_CASE("The memory report at open: every class, weights, the default uploads'
     // programs: their kernel binaries take about 352 KiB of DRAM. A role buffer allocated there ([1, 1, 32, 5120]
     // bf16, 320 KiB) would take from what docs/architecture.md § 4.3 leaves to the MoE hook.
     CHECK(s.allocated_after_open - s.moe.allocated_at_prepare < std::size_t{512} << 10);
+}
+
+TEST_CASE("engram_rows: the hook's rows at an Engram layer, nullptr without a hook, a throw at any other layer") {
+    Shared& s = shared();
+    const Config config{.context_length = 4'096, .chunk_tokens = 2'048};
+    ttiom::dense::ShapeEnv env{.device = device(), .R = 32, .config = config};
+    ttiom::dense::LayerProgram& program = ttiom::dense::detail::program(*s.stack, 32);
+    const std::vector<int> layers{1, 14};
+    ttiom::dense::SegmentHooks without(s.moe, nullptr, env, program, layers);
+    CHECK(without.engram_rows(1) == nullptr);
+    CHECK_THROWS_AS(without.engram_rows(2), std::logic_error);
+    ttiom::dense::SegmentHooks with(s.moe, &s.engram, env, program, layers);
+    s.recorder.R = 32;
+    s.recorder.calls.clear();
+    CHECK(with.engram_rows(14) == &s.engram.buffer);
+    CHECK_THROWS_AS(with.engram_rows(2), std::logic_error);
+    CHECK(s.recorder.calls == std::vector<std::string>{"engram.rows 14"});
+    s.recorder.calls.clear();
 }
 
 TEST_CASE("The hook contract with identity stages: call order and data over six steps") {

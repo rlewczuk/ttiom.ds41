@@ -16,10 +16,20 @@
 #include <tt-metalium/tilize_utils.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
-#include "engram/stage.hpp"
+#include "models/deepseek/dense/engram_add.hpp"
+#include "ttiom/dense/layer_stack.hpp"
 
-// EngramStage's buffers for ENGRAM's tests only: in eager mode, or after a replay.
-namespace ttiom::engram::testing {
+// DeepSeek's Engram add's buffers for ENGRAM's tests only: in eager mode, or after a replay.
+namespace ttiom::models::deepseek::testing {
+
+struct Access {
+    static const EngramAdd::Shape& shape(const EngramAdd& a, int R) { return a.shape(R); }
+    static std::function<void(int, int)>& on_add(EngramAdd& a) { return a.on_add_; }
+};
+
+// The stack's DeepSeek Engram add (src/models/deepseek/dense/testing.cpp): std::logic_error when its recipe is not
+// DeepSeek's or has none (no Engram hook, or a testing EngramChoice other than wkv).
+EngramAdd& engram_add(ttiom::dense::LayerStack&);
 
 struct Buffers {
     // The last add's key ‖ value, bf16 TILE, its columns in parts: one [1,1,32,25600] at R = 32, two [1,1,R,12800]
@@ -27,8 +37,8 @@ struct Buffers {
     const std::vector<ttnn::Tensor>& kv;
     const std::vector<ttnn::Tensor>& gate;  // its gates by tile row b: [1,4,32,1] fp32 TILE, tile j stream j's
 };
-inline Buffers buffers(const EngramStage& stage, int R) {
-    const detail::Shape& s = detail::Access::state(stage).shape(R);
+inline Buffers buffers(const EngramAdd& add, int R) {
+    const auto& s = Access::shape(add, R);
     return {s.kv, s.gate};
 }
 
@@ -65,10 +75,10 @@ std::vector<T> first_rows(const ttnn::Tensor& t, int rows) {
 
 }  // namespace detail_read
 
-inline Readout read(const EngramStage& stage, int R, int rows) {
-    const Buffers b = buffers(stage, R);
+inline Readout read(const EngramAdd& add, int R, int rows) {
+    const Buffers b = buffers(add, R);
     if (rows < 0 || rows > R) {
-        throw std::out_of_range("engram::testing::read: rows outside [0, R]");
+        throw std::out_of_range("deepseek::testing::read: rows outside [0, R]");
     }
     constexpr std::size_t kKey = std::size_t{4} * 5120, kKv = std::size_t{5} * 5120;
     std::vector<std::vector<bfloat16>> parts;
@@ -100,8 +110,6 @@ inline Readout read(const EngramStage& stage, int R, int rows) {
 
 // Called at the end of each add with its layer and R (empty: none). add throws std::logic_error while it is set and
 // a trace is being captured.
-inline void on_add(EngramStage& stage, std::function<void(int layer, int R)> f) {
-    detail::Access::state(stage).on_add = std::move(f);
-}
+inline void on_add(EngramAdd& add, std::function<void(int layer, int R)> f) { Access::on_add(add) = std::move(f); }
 
-}  // namespace ttiom::engram::testing
+}  // namespace ttiom::models::deepseek::testing

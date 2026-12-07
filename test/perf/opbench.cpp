@@ -417,7 +417,8 @@ void add_weight_matmuls(Table& t) {
              2.0 * 6144 * 25600,
              [engram, chunks](ttnn::MeshDevice& d) { return weight_ds(d, engram, 2, chunks, R); }});
     }
-    // engram/stage.cpp's wkv: the table's 2 chunks at 2 readers; a prefill block unshards each chunk.
+    // models/deepseek/dense/engram_add.cpp's wkv: the table's 2 chunks at 2 readers; a prefill block unshards each
+    // chunk.
     t.push_back(
         {"engram_wkv/prefill-today",
          2,

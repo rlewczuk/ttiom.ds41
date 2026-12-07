@@ -6,7 +6,8 @@
 //   SweepMoeHook: route keeps a hash of each x row by (layer, Session, position) and the row's Cold part, 0.125 · x,
 //   per chunk; hot typecasts x_fp8 into the chunk's Hot sum; cold (a chunk step) or cold_sum (a sweep's chunk) writes
 //   the Cold rows into the Cold sum; combine: out = Hot sum + Cold sum.
-//   SweepEngramHook: upload writes a delta of each row's (layer, position) for its rows; add: streams += delta.
+//   SweepEngramHook: upload writes a delta of each row's (layer, position) for its rows; rows: that delta, which the
+//   recipe adds to the streams (EngramChoice::delta).
 
 #pragma once
 
@@ -28,7 +29,7 @@ namespace ttiom::test::dense {
 
 struct SweepCall {
     char hook;          // 'M' or 'E'
-    std::string phase;  // begin, route, hot, cold, cold_sum, combine, end; upload (whole Step), upload_rows, add
+    std::string phase;  // begin, route, hot, cold, cold_sum, combine, end; upload (whole Step), upload_rows, rows
     int layer = -1;
     int chunk = 0, chunks = 1, first_row = 0;
     int rows = -1;  // host phases: MoeInput::rows or the uploaded rows; -1 for device phases and begin/end
@@ -75,7 +76,7 @@ public:
     void begin(const ttiom::dense::Step&) override;
     void end(const ttiom::dense::Step&) override;
     void upload(const ttiom::dense::Step&, int layer) override;
-    void add(int layer, ttnn::Tensor& streams) override;
+    const ttnn::Tensor& rows(int layer, int R) override;
 
     std::vector<SweepCall>* log = nullptr;  // where the calls go (the MoE hook's, for one order); null: none
 

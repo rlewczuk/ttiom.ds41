@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The DeepSeek part of src/dense/testing.hpp: open over DeepSeek's recipe with test options, and the accessors of
-// its recipe's and programs' internals.
+// its recipe's and programs' internals, and models::deepseek::testing::engram_add.
 
 #include <functional>
 #include <map>
@@ -12,6 +12,7 @@
 
 #include "dense/runtime.hpp"
 #include "dense/testing.hpp"
+#include "models/deepseek/dense/engram_testing.hpp"
 #include "models/deepseek/dense/program.hpp"
 #include "models/deepseek/dense/recipe.hpp"
 #include "models/deepseek/model.hpp"
@@ -71,3 +72,15 @@ const std::map<std::string, ttnn::Tensor, std::less<>>& shared(LayerStack& stack
 const Weights& weights(const LayerStack& stack) { return deepseek(stack).weights(); }
 
 }  // namespace ttiom::dense::testing
+
+namespace ttiom::models::deepseek::testing {
+
+EngramAdd& engram_add(dense::LayerStack& stack) {
+    auto* r = dynamic_cast<Recipe*>(&dense::detail::recipe(stack));
+    if (r == nullptr || r->engram() == nullptr) {
+        throw std::logic_error("deepseek::testing::engram_add: the stack has no DeepSeek Engram add");
+    }
+    return *r->engram();
+}
+
+}  // namespace ttiom::models::deepseek::testing

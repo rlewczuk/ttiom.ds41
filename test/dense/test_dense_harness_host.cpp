@@ -195,7 +195,7 @@ TEST_CASE("expected_calls: a Decode step in the Spec's order, with Engram and de
     const Step decode{
         .mode = Mode::Decode, .tokens = std::span(kTokens).first(1), .start_pos = 5, .logits = Logits::None};
     const auto calls = expected_calls(decode, 32, true, true);
-    // Begin E, Begin M; block 0: Route, Hot, Cold; block 1: Upload E 1, Combine 0, Add E 1, Route 1 ...
+    // Begin E, Begin M; block 0: Route, Hot, Cold; block 1: Upload E 1, Combine 0, Rows E 1, Route 1 ...
     const std::vector<std::tuple<char, HookPhase, int>> first8{
         {'E', HookPhase::Begin, -1},
         {'M', HookPhase::Begin, -1},
@@ -204,7 +204,7 @@ TEST_CASE("expected_calls: a Decode step in the Spec's order, with Engram and de
         {'M', HookPhase::Cold, 0},
         {'E', HookPhase::Upload, 1},
         {'M', HookPhase::Combine, 0},
-        {'E', HookPhase::Add, 1},
+        {'E', HookPhase::Rows, 1},
     };
     REQUIRE(calls.size() >= first8.size());
     for (std::size_t i = 0; i < first8.size(); ++i) {
@@ -216,7 +216,7 @@ TEST_CASE("expected_calls: a Decode step in the Spec's order, with Engram and de
     const std::map<std::pair<char, HookPhase>, int> want{
         {{'E', HookPhase::Begin}, 1},
         {{'E', HookPhase::Upload}, 2},
-        {{'E', HookPhase::Add}, 2},
+        {{'E', HookPhase::Rows}, 2},
         {{'E', HookPhase::End}, 1},
         {{'M', HookPhase::Begin}, 1},
         {{'M', HookPhase::Route}, 40},

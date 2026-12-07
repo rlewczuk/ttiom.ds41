@@ -175,7 +175,8 @@ struct Rig {
     Rig() {
         (void)model_dir();
         const auto t0 = std::chrono::steady_clock::now();
-        stack = testing::open(device(), model_dir(), kConfig, moe, &engram, {});
+        stack = testing::open(
+            device(), model_dir(), kConfig, moe, &engram, testing::OpenOptions{.engram = testing::EngramChoice::delta});
         std::cout << std::format("dense_sessions_model open: {:.1f} s\n", seconds_since(t0));
         stack->memory().print(std::cout);
     }

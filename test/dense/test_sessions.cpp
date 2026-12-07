@@ -169,7 +169,8 @@ std::shared_ptr<const ttiom::dense::EmbeddingTable> embedding() {
 struct Rig {
     explicit Rig(int sessions) {
         (void)model_dir();  // the Model Directory (or the skip) before the device
-        const testing::OpenOptions options{.embedding = embedding(), .weights = shared_weights()};
+        const testing::OpenOptions options{
+            .engram = testing::EngramChoice::delta, .embedding = embedding(), .weights = shared_weights()};
         const auto t0 = std::chrono::steady_clock::now();
         stack = testing::open(device(), model_dir(), config(sessions), moe, &engram, options);
         std::cout << std::format(

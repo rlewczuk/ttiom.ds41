@@ -38,14 +38,18 @@ private:
 class PaddingEngramHook : public RecordingEngramHook {
 public:
     PaddingEngramHook(CallLog&, ttiom::dense::EngramHook& inner);
-    void prepare(const ttiom::dense::Context&) override;  // also a zero fp32 TILE [1,1,R,4*5120] junk per shape
-    void add(int layer, ttnn::Tensor& streams) override;  // inner.add, then streams += junk(R), in place
+    // Also a zero fp32 TILE [1,1,R,4*5120] junk and its own rows per shape.
+    void prepare(const ttiom::dense::Context&) override;
+    // Recorded (the inner hook's rows), then own(R) = inner.rows + junk(R), at the device phase: the inner hook's
+    // delta with junk in its padding rows (junk is zero in valid rows, so they keep the inner delta's bits).
+    const ttnn::Tensor& rows(int layer, int R) override;
 
     ttnn::Tensor& junk(int R);
     void clear();
 
 private:
     std::map<std::uint32_t, HostRows> junk_;
+    std::map<std::uint32_t, HostRows> own_;
 };
 
 }  // namespace ttiom::test::dense

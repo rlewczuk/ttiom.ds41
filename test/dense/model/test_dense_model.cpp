@@ -64,7 +64,8 @@ std::deque<Golden> opened(const std::string& set) {
 struct Rig {
     Rig(const std::string& first_set, const ttiom::dense::Config& config) :
         golden(opened(first_set)),
-        stack(testing::open(device(), model_dir(), config, moe, &engram, testing::OpenOptions{})),
+        stack(testing::open(
+            device(), model_dir(), config, moe, &engram, testing::OpenOptions{.engram = testing::EngramChoice::delta})),
         blocks{
             .stack = *stack,
             .log = log,

@@ -81,7 +81,7 @@ constexpr int kVocab = 129'280;
 constexpr int kDecodeRows = 32;
 constexpr int kChunk = 128;
 const std::set<int> kEngramLayers{1, 14};  // the config's engram_layer_ids
-const std::set<std::string> kDevicePhases{"moe.combine", "moe.hot", "engram.add"};
+const std::set<std::string> kDevicePhases{"moe.combine", "moe.hot", "engram.rows"};
 
 // $TTIOM_MODEL_DIR, opened once, or exit 77 (ctest's skip) while it holds no manifest.json.
 const ModelDir& model_dir() {
@@ -231,9 +231,10 @@ public:
         log_.add("engram.upload", layer, R);
         host_write(delta.at(R), delta_host, pattern(step, layer, R, 4 * kDim));
     }
-    void add(int layer, ttnn::Tensor& streams) override {
-        log_.add("engram.add", layer, rows_of(streams));
-        ttnn::add(streams, delta.at(rows_of(streams)), std::nullopt, std::nullopt, streams);
+    // Opened with EngramChoice::delta: the recipe adds the delta to the streams.
+    const ttnn::Tensor& rows(int layer, int R) override {
+        log_.add("engram.rows", layer, R);
+        return delta.at(R);
     }
 
     std::map<int, ttnn::Tensor> delta;  // [1,1,R,4·5120] fp32 TILE, by R
@@ -243,7 +244,7 @@ private:
     std::optional<ttnn::Tensor> delta_host;
 };
 
-// The device phases a segment calls (docs/architecture.md § 6.1): A_L combine of L−1 and Engram add at 1, 14;
+// The device phases a segment calls (docs/architecture.md § 6.1): A_L combine of L−1 and Engram rows at 1, 14;
 // B_L hot; H combine of 39.
 std::vector<std::pair<std::string, int>> device_phases(SegmentId id) {
     std::vector<std::pair<std::string, int>> c;
@@ -253,7 +254,7 @@ std::vector<std::pair<std::string, int>> device_phases(SegmentId id) {
                 c.emplace_back("moe.combine", id.layer - 1);
             }
             if (kEngramLayers.contains(id.layer)) {
-                c.emplace_back("engram.add", id.layer);
+                c.emplace_back("engram.rows", id.layer);
             }
             break;
         case SegmentId::Kind::B: c.emplace_back("moe.hot", id.layer); break;
@@ -293,7 +294,8 @@ Shared& shared() {
                 Config{.context_length = 1'024, .chunk_tokens = kChunk},
                 s->moe,
                 &s->engram,
-                testing::OpenOptions{.weight_layers = std::vector<int>{}, .top_weights = false});
+                testing::OpenOptions{
+                    .weight_layers = std::vector<int>{}, .top_weights = false, .engram = testing::EngramChoice::delta});
         } catch (...) {
             std::clog.rdbuf(old);
             throw;

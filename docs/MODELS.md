@@ -245,9 +245,19 @@ Docs later: `docs/engine.md` (startup), `docs/architecture.md` § 10.8 (ledger c
 
 - **Shared Runtime** (`dense::LayerStack`): device and shapes (32 rows, the chunk), Traced Segments and their capture and replay, the run loop and the Prefill Sweep's layer-major loop, the order of hook phases (§ 1.5 of `docs/architecture.md`), the staging readback (L1), head mechanism and sampling (`sampling.cpp`), the embedding gather, `Buffers`' binding, the `dram_sharded` mechanism, `Weights` by name, `Context`, points for golden tests.
 - **Per-Model layer recipe:** the stages, what each segment enqueues, where the Engram add runs, the Model's step tables, buffers, weight name table and `SessionState`.
-- **Directories:** `src/dense/`, `include/ttiom/dense/` (shared); `src/models/deepseek/dense/` (today's `stages/`, `hc.*`, `layer_table.*`, `kv_*`, `ring_copy.*`, `step_tables.*`, `model_args.*`, the `dram_sharded` name table, the Engram add of `src/engram/stage.cpp`); `src/models/qwen4/dense/`.
+- **Directories:** `src/dense/`, `include/ttiom/dense/` (shared); `src/models/deepseek/dense/` (today's `stages/`, `hc.*`, `layer_table.*`, `kv_*`, `ring_copy.*`, `step_tables.*`, `model_args.*`, the `dram_sharded` name table; already there: `recipe.*`, `program.*`, `engram_add.*`, DeepSeek's Engram term); `src/models/qwen4/dense/`.
 
 ```cpp
+namespace ttiom::dense {  // include/ttiom/dense/layer_stack.hpp
+struct Context { /* … */ std::vector<int> engram_layers; };  // the recipe's engram_layers() with an Engram hook, else none
+class EngramHook : public Hook {  // host phases begin, upload (both overloads), upload_rows, end
+public:
+    // Device phase: the layer's staging for the R-row shape, the tensor upload last wrote ([1,1,R,width] bf16
+    // ROW_MAJOR for EngramStage). The same tensor at every call for a (layer, R): traces bake its address.
+    virtual const ttnn::Tensor& rows(int layer, int R) = 0;
+};
+}  // namespace ttiom::dense
+
 namespace ttiom::dense {  // include/ttiom/dense/layer_recipe.hpp
 struct RecipeShape {          // what the shared Runtime and DeviceBackend size by, parsed once from the Device Pack
     moe::MoeShape moe;        // layers (= Backbone layers, 40 / 40), experts (= the staging's router columns,
@@ -266,7 +276,9 @@ class SegmentHooks {          // device phases a program calls inside its segmen
 public:
     void moe_combine(int layer, ttnn::Tensor& out);   // MoeHook::combine of `layer` into out (fp32 [R, dim])
     void moe_hot(int layer);                          // MoeHook::hot of `layer` on the program's moe_x()
-    void engram_add(int layer, ttnn::Tensor& streams);  // until ENGRAM-STAGE: EngramHook::add; then engram_rows
+    // EngramHook::rows(layer, R) of the segment's shape; nullptr without an Engram hook (a pointer, since tests open
+    // stacks without one); std::logic_error for a layer outside the recipe's engram_layers().
+    const ttnn::Tensor* engram_rows(int layer);
 };
 class LayerProgram {          // one shape's stages; device phases only enqueue (no host I/O, no allocation)
 public:
@@ -275,7 +287,7 @@ public:
                                                             // 0 rows (capture); kept for their non-blocking writes
     virtual std::size_t write_tables(int chunk) = 0;        // chunk c's changed tables; the writes (perf::Write::p)
     virtual int head_row() const = 0;                       // the last chunk's head row (R if none)
-    virtual void segment_a(int layer, SegmentHooks&) = 0;   // layer−1's FFN tail, Engram add, layer up to staging
+    virtual void segment_a(int layer, SegmentHooks&) = 0;   // layer−1's FFN tail, Engram term, layer up to staging
     virtual void segment_b(int layer, SegmentHooks&) = 0;   // Shared Expert, then hooks.moe_hot(layer)
     virtual void segment_h(SegmentHooks&) = 0;              // the last layer's FFN tail, final mix, head
     virtual RouterStage& router(int layer) = 0;             // host pick from the L1 readback
@@ -291,8 +303,9 @@ class LayerRecipe {           // one per LayerStack, which owns it: a Model's la
 public:
     virtual ~LayerRecipe() = default;
     virtual const RecipeShape& shape() const = 0;
-    virtual std::vector<int> engram_layers() const = 0;     // EngramHook::upload before these layers' segment A
-    virtual void load(const Context&, MemoryReport&) = 0;   // dense weights, then the Model's KV; their report entries
+    virtual std::vector<int> engram_layers() const = 0;     // ascending; EngramHook::upload before their segment A
+    virtual void load(const Context&, MemoryReport&) = 0;   // dense weights (the Engram term's with a non-empty
+                                                            // Context::engram_layers), then the Model's KV
     virtual std::unique_ptr<LayerProgram> program(ShapeEnv&) = 0;  // per shape, after load
     // SESSION-STATE adds: virtual SessionState& state() = 0;  (§ 6.5)
 };
@@ -650,7 +663,7 @@ Docs later: `docs/EXPERT-PLACEMENT.md` (Qwen's tiers and defaults), `docs/archit
 ### 6.12 Engram
 
 - **Shared host machinery:** `engram::Lookup`, `RowReader` and its pools, the page-cache hints, the Host Memory Cap's Engram allowance (sized by the Model's ledger constants), `SessionHashers` (one hasher per Session, `seed(R, tail)`), and the `EngramHook`'s host phases (`begin` hashes the step's tokens and issues every Engram layer's reads; `upload` waits for a layer's rows and writes them into the staging tensor).
-- **Per-Model:** the `HashPolicy` (which rows a token reads), the `RowFormat` (row values, bytes, dequantization), the Engram layers (`LayerRecipe::engram_layers`), and the device term, a recipe stage (§ 6.3).
+- **Per-Model:** the `HashPolicy` (which rows a token reads), the `RowFormat` (row values, bytes, dequantization), the Engram layers (`LayerRecipe::engram_layers`), and the device term, a recipe stage (§ 6.3) on `SegmentHooks::engram_rows`: DeepSeek's `EngramAdd` in `src/models/deepseek/dense/engram_add.cpp`, owned by its recipe (weights loaded with the dense ones, per-shape buffers with each program).
 - **Directories:** `src/engram/`, `include/ttiom/engram/` (shared); `src/models/<model>/engram/` (policy and row format), `src/models/<model>/dense/` (the device term).
 
 ```cpp
@@ -731,7 +744,7 @@ Settled:
 1. **Shared vs per-Model:** as above. The shared machinery holds no Model constant: the tables, columns, row values and bytes are `HashPolicy::layers()`, `columns()`, `RowFormat::values()`, `bytes()` (DeepSeek 2, 24, 256, 264), the staging width `columns() · values()` (DeepSeek 6,144), and the n-gram multipliers are DeepSeek's `HashTables`'. The `Hasher` keeps a Session's last `history()` raw ids and calls `rows` per token and layer; DeepSeek's `rows` maps them through its token map. The Engram File's `ttiom-engram.version_major` (`EngramFile::version()`) gives the row format and hash family (§ 6.4); each Model's policy names the versions it reads (DeepSeek: 1).
 2. **Qwen's hashing:** raw token ids (no token map); heads 0–7 bigram, 8–15 trigram: `(t0·m0 ⊕ t1·m1 [⊕ t2·m2]) mod prime_h + offset_h` with the checkpoint's multipliers, primes and offsets. Before the sequence start the context is 248044; an EOS (248044) among a token's predecessors replaces it and every older one by 248044, and a token's own EOS does not cut its context. The references disagreed on that last point (`research/deepseek-qwen-overlap.md` § 3); HF's `Qwen4MoeTextNGramEmbedding._shift_right_ignore_eos` decides, and agrees with tt-llama.cpp and Strata. The Engram runs before layer index 1's attention read (HF: `layer_idx + 1 in ple_layer_ids`, `ple_layer_ids` [2] being 1-based).
 3. **Qwen's device term and its state:** a stage of Qwen's recipe: key and value projections, a gate per stream (signed square root, sigmoid), then `res += gated + silu(conv(zc_norm(gated)))`, the conv depthwise over 8,192 channels with kernel 4 and dilation 3 over the last 9 positions. That 9 × 8,192 history is per-Session state in Qwen's `SessionState` and its Restore Point (§ 6.6); the 2-id hash history is the Session's hasher, re-seeded by `restore`'s `tail`.
-4. **DeepSeek** keeps its hashing, row format and device add (the `wkv` gate with FP8 rounding), moved into its directories; its Engram File stays version 1.
+4. **DeepSeek** keeps its hashing, row format and device add (the `wkv` gate with FP8 rounding), moved into its directories (the add: `SEAMS/ENGRAM-STAGE`); its Engram File stays version 1. Its tests stand in for the add with `dense::testing::OpenOptions::engram` (`EngramChoice`: `wkv`, the real add; `delta`, the hook's rows added as a `[1,1,R,4·5120]` fp32 delta; `none`), as for the identity stages.
 
 Docs later: `docs/architecture.md` § 3.5 (DeepSeek's) and § 11 (Qwen's).
 

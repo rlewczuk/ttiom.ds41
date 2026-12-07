@@ -25,12 +25,13 @@ inline constexpr double kInRelL2 = 3e-3;
 void check_device_add(
     Engram&, const ttiom::test::dense::Golden& set, int layer, const ttiom::test::dense::Schedule& schedule);
 
-// What check_device_add needs of a stack whose Engram hook is `stage`, over any RowSource.
+// What check_device_add needs of a stack whose Engram hook is an EngramStage over any RowSource, and whose recipe's
+// Engram term is `add`.
 struct AddRig {
     ttiom::dense::LayerStack& stack;
     ttiom::test::dense::RefMoeHook& ref_moe;
     ttiom::test::dense::RefEngramHook& ref_engram;  // spare, for PerLayer
-    ttiom::engram::EngramStage& stage;
+    ttiom::models::deepseek::EngramAdd& add;
     std::function<std::pair<std::int64_t, int>()> last_step;       // the current step's first position and rows
     std::function<void(const ttiom::dense::Step&)> before_step{};  // PerLayer::before_step, optional
 };

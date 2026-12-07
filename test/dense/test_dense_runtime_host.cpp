@@ -198,7 +198,10 @@ struct PlainMoe : ttiom::dense::MoeHook {
 struct PlainEngram : ttiom::dense::EngramHook {
     std::vector<std::pair<std::size_t, int>> uploads;  // (Step rows, layer)
     void upload(const ttiom::dense::Step& step, int layer) override { uploads.emplace_back(step.tokens.size(), layer); }
-    void add(int, ttnn::Tensor&) override {}
+    const ttnn::Tensor& rows(int, int) override {
+        static const ttnn::Tensor kNone;
+        return kNone;
+    }
 };
 
 }  // namespace

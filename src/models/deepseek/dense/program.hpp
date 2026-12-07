@@ -50,10 +50,12 @@ private:
     // (docs/architecture.md § 4.4 Carry layers): an identity layer or one the point sink skips.
     bool carry(int layer) const;
     bool engram_layer(int layer) const;
+    // The Engram term on hooks.engram_rows(layer) by the recipe's EngramChoice; nothing without an Engram hook.
+    void engram(int layer, dense::SegmentHooks&);
     void ffn_post(int layer, dense::SegmentHooks&);  // layer's FFN tail, in segment A of the next layer or H
 
     const dense::ShapeEnv& shape_;
-    const Recipe& recipe_;
+    Recipe& recipe_;
     int last_;  // the last layer
     dense::Buffers b_;
     dense::StepTables tables_;

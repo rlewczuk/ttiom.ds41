@@ -5,6 +5,9 @@
 target_sources(libttiom
     PRIVATE
         registry.cpp
+        deepseek/dense/engram_add.cpp
+        deepseek/dense/engram_add.hpp
+        deepseek/dense/engram_testing.hpp
         deepseek/dense/program.cpp
         deepseek/dense/program.hpp
         deepseek/dense/recipe.cpp

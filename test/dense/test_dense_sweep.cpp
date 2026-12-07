@@ -99,6 +99,7 @@ std::unique_ptr<Open> open_stack(int sessions, testing::OpenOptions options) {
     auto o = std::make_unique<Open>();
     o->engram.log = &o->moe.calls;
     options.embedding = embedding();
+    options.engram = testing::EngramChoice::delta;  // SweepEngramHook's rows are a delta
     o->stack = testing::open(
         device(),
         model_dir(),

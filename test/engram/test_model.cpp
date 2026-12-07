@@ -27,6 +27,7 @@
 #include "dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"
+#include "models/deepseek/dense/engram_testing.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
 #include "padding_hooks.hpp"
 #include "ref_hooks.hpp"
@@ -240,7 +241,7 @@ TEST_SUITE("engram_model") {
                             .stack = *r.stack,
                             .ref_moe = r.ref_moe,
                             .ref_engram = r.ref_engram,
-                            .stage = r.stage,
+                            .add = ttiom::models::deepseek::testing::engram_add(*r.stack),
                             .last_step = [&] { return std::pair{r.stamp.last_start(), r.stamp.last_rows()}; },
                             .before_step =
                                 [&](const Step& step) {

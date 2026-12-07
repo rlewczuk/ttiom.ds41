@@ -118,7 +118,6 @@ add_library(libttiom STATIC
         src/engram/row_reader.cpp
         src/engram/stage.cpp
         src/engram/stage.hpp
-        src/engram/testing.hpp
         src/engram/testing_lookup.hpp
 )
 

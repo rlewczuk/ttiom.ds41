@@ -22,7 +22,7 @@
 #include "dense/embedding.hpp"
 #include "dense/testing.hpp"
 #include "device_fixture.hpp"
-#include "engram/testing.hpp"
+#include "models/deepseek/dense/engram_testing.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
 #include "test_paths.hpp"
 #include "ttiom/engine/model.hpp"
@@ -74,6 +74,7 @@ struct Opened {
             .golden_rows = golden_rows,
             .source = source,
             .stage = stage,
+            .add = ttiom::models::deepseek::testing::engram_add(*stack),
             .s2 = s2,
             .c1 = c1,
             .allocations = *log_alloc} {
@@ -164,7 +165,7 @@ EngramCase::~EngramCase() {
         testing::set_point_sink(e.stack, nullptr);
         e.ref_moe.only_layers(std::nullopt);
         e.moe.clear();
-        ttiom::engram::testing::on_add(e.stage, {});
+        ttiom::models::deepseek::testing::on_add(e.add, {});
         e.source.set(e.golden_rows);
         e.stack.reset();
     } catch (const std::exception& ex) {

@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "drivers.hpp"
-#include "engram/testing.hpp"
+#include "models/deepseek/dense/engram_testing.hpp"
 #include "metrics.hpp"
 
 namespace ttiom::test::engram {
@@ -58,7 +58,7 @@ void check_device_add(Engram& e, const Golden& g, int layer, const Schedule& sch
             .stack = e.stack,
             .ref_moe = e.ref_moe,
             .ref_engram = e.ref_engram,
-            .stage = e.stage,
+            .add = e.add,
             .last_step = [&] { return std::pair{e.golden_rows.start(), e.golden_rows.rows()}; }},
         g,
         layer,
@@ -70,12 +70,12 @@ void check_device_add(const AddRig& e, const Golden& g, int layer, const Schedul
     // Each add at `layer` (eager: PerLayer's point sink), read before the next step overwrites the buffers.
     std::vector<std::int64_t> positions;
     std::vector<float> key, value, gate;
-    ttiom::engram::testing::on_add(e.stage, [&](int l, int R) {
+    ttiom::models::deepseek::testing::on_add(e.add, [&](int l, int R) {
         if (l != layer) {
             return;
         }
         const auto [start, rows] = e.last_step();
-        const ttiom::engram::testing::Readout r = ttiom::engram::testing::read(e.stage, R, rows);
+        const ttiom::models::deepseek::testing::Readout r = ttiom::models::deepseek::testing::read(e.add, R, rows);
         for (int i = 0; i < r.rows; ++i) {
             positions.push_back(start + i);
         }
@@ -89,7 +89,7 @@ void check_device_add(const AddRig& e, const Golden& g, int layer, const Schedul
     }
     const std::vector<ttiom::test::dense::ProbeKey> keys{{layer, "in"}};
     const ttiom::test::dense::ProbeMap probes = ttiom::test::dense::collect(run, schedule, keys);
-    ttiom::engram::testing::on_add(e.stage, {});
+    ttiom::models::deepseek::testing::on_add(e.add, {});
     const ttiom::test::dense::Probe& in = probes.at({layer, "in"});
     REQUIRE(in.positions == positions);
 

@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "dense/stages/stage.hpp"
 #include "dense/testing.hpp"
 #include "dense/weights.hpp"
+#include "models/deepseek/dense/engram_add.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
 
 namespace ttiom::models::deepseek {
@@ -46,6 +48,9 @@ public:
     dense::KvState& kv() { return kv_; }
     const dense::Weights& weights() const { return *weights_; }
     const dense::StageChoice& choice() const { return choice_; }
+    dense::testing::EngramChoice engram_choice() const { return options_.engram; }
+    // The Engram term under EngramChoice::wkv with an Engram hook (load's Context::engram_layers), else null.
+    EngramAdd* engram() { return engram_ ? &*engram_ : nullptr; }
     std::map<std::string, ttnn::Tensor, std::less<>>& shared() { return shared_; }
 
 private:
@@ -55,7 +60,8 @@ private:
     dense::LayerTable layers_;
     std::shared_ptr<const dense::Weights> weights_;  // OpenOptions::weights, or this recipe's own
     dense::StageChoice choice_;                      // StageEnv::real of every shape
-    dense::KvState kv_;                              // every Session's
+    std::optional<EngramAdd> engram_;
+    dense::KvState kv_;  // every Session's
     // StageEnv::shared; the programs (the Runtime's shapes) go before the recipe, so it outlives them.
     std::map<std::string, ttnn::Tensor, std::less<>> shared_;
 };

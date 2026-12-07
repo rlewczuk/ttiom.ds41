@@ -65,7 +65,11 @@ struct Opened {
             c.config,
             moe,
             &engram,
-            testing::OpenOptions{.weight_layers = layers, .top_weights = true, .embedding = std::move(table)})),
+            testing::OpenOptions{
+                .weight_layers = layers,
+                .top_weights = true,
+                .engram = testing::EngramChoice::delta,
+                .embedding = std::move(table)})),
         blocks{
             .stack = *stack,
             .log = log,

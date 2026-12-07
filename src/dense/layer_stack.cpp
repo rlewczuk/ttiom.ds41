@@ -69,12 +69,13 @@ struct Shape {
         LayerRecipe& recipe,
         MoeHook& moe,
         EngramHook* engram,
+        const std::vector<int>& engram_layers,
         int R,
         int alternates_per_row) :
         R(R),
         env{.device = device, .R = R, .config = config},
         program(recipe.program(env)),
-        hooks(moe, engram, env, *program),
+        hooks(moe, engram, env, *program, engram_layers),
         row_bytes(static_cast<std::size_t>(recipe.shape().moe.dim) * 2),
         staging_width(static_cast<std::size_t>((recipe.shape().moe.dim / 2) + recipe.shape().moe.experts)),
         e0_host(R * row_bytes),
@@ -123,7 +124,7 @@ struct Runtime {
     EngramHook* engram;
     std::unique_ptr<LayerRecipe> recipe;  // before shapes: their programs refer into it
     const RecipeShape& dims;              // recipe's
-    std::vector<int> engram_layers;
+    std::vector<int> engram_layers;       // recipe's; Context::engram_layers only with an Engram hook
     std::shared_ptr<const EmbeddingTable> embedding;
     std::optional<models::deepseek::KvBridge> kv;  // SESSION-STATE: the recipe's layer table and KV state, after load
     std::vector<std::unique_ptr<Shape>> shapes;
@@ -223,7 +224,8 @@ Runtime::Runtime(
                 }
                 return upload_sharded(device, pack, *t);
             },
-        .sweep_tokens = sweep_rows(config)});
+        .sweep_tokens = sweep_rows(config),
+        .engram_layers = engram != nullptr ? engram_layers : std::vector<int>{}});
 
     recipe->load(*context, report);                    // the weights, then the KV state
     kv.emplace(models::deepseek::kv_bridge(*recipe));  // SESSION-STATE
@@ -232,7 +234,8 @@ Runtime::Runtime(
     report.activations = measure(device, [&] {
         for (int R : {kDecodeRows, config.chunk_tokens}) {
             if (shapes.empty() || shapes.back()->R != R) {
-                shapes.push_back(std::make_unique<Shape>(device, config, *recipe, moe, engram, R, config.alternates));
+                shapes.push_back(
+                    std::make_unique<Shape>(device, config, *recipe, moe, engram, engram_layers, R, config.alternates));
             }
         }
     });
@@ -958,13 +961,11 @@ void SegmentHooks::moe_hot(int layer) {
     moe_.hot(MoeDeviceInput{.layer = layer, .x = program_.moe_x(), .chunk = env_.chunk});
 }
 
-void SegmentHooks::engram_add(int layer, ttnn::Tensor& streams) {
-    if (engram_ == nullptr) {
-        return;
+const ttnn::Tensor* SegmentHooks::engram_rows(int layer) {
+    if (std::find(engram_layers_.begin(), engram_layers_.end(), layer) == engram_layers_.end()) {
+        throw std::logic_error("SegmentHooks::engram_rows: layer " + std::to_string(layer) + " is no Engram layer");
     }
-    env_.point("engram.in", layer, streams);
-    ZoneScopedN("ttiom.stage.engram");
-    engram_->add(layer, streams);
+    return engram_ == nullptr ? nullptr : &engram_->rows(layer, env_.R);
 }
 
 namespace testing {

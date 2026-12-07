@@ -90,7 +90,8 @@ Shared& shared() {
             Config{.context_length = 4'096, .chunk_tokens = 2'048},
             s->rec_moe,
             &s->rec_engram,
-            testing::OpenOptions{.weight_layers = std::vector<int>{}, .top_weights = false});
+            testing::OpenOptions{
+                .weight_layers = std::vector<int>{}, .top_weights = false, .engram = testing::EngramChoice::delta});
         s->open_calls = s->log.calls;
         s->log.calls.clear();
         shared_state = std::move(s);
@@ -183,11 +184,11 @@ TEST_CASE("Recording: Prefill 100, Prefill 20, Score 16 and Decode 1 on s2 make 
         CHECK(combine.tensors[1].shape == ttnn::Shape({1, 1, R, 5'120}));
         CHECK(combine.tensors[1].dtype == ttnn::DataType::FLOAT32);
         CHECK(combine.tensors[1].layout == ttnn::Layout::TILE);
-        const HookCall add = find(HookPhase::Add);
-        REQUIRE(add.tensors.size() == 1);
-        CHECK(add.tensors[0].shape == ttnn::Shape({1, 1, R, 20'480}));
-        CHECK(add.tensors[0].dtype == ttnn::DataType::FLOAT32);
-        CHECK(add.tensors[0].layout == ttnn::Layout::TILE);
+        const HookCall rows = find(HookPhase::Rows);  // RefEngramHook's delta
+        REQUIRE(rows.tensors.size() == 1);
+        CHECK(rows.tensors[0].shape == ttnn::Shape({1, 1, R, 20'480}));
+        CHECK(rows.tensors[0].dtype == ttnn::DataType::FLOAT32);
+        CHECK(rows.tensors[0].layout == ttnn::Layout::TILE);
         const HookCall route = find(HookPhase::Route);
         CHECK(route.rows == p.rows);
         CHECK(route.k == 6);

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -26,10 +27,16 @@
 // recipe (open, check_open and the accessors of its recipe and programs), src/models/deepseek/dense/testing.cpp.
 namespace ttiom::dense::testing {
 
+// The recipe's Engram term at an Engram layer, for test Engram hooks (docs/MODELS.md § 6.3 item 2): wkv the real add
+// on EngramHook::rows; delta streams += rows, rows a [1,1,R,4*5120] fp32 TILE delta; none nothing (rows is still
+// taken). delta and none load no wkv and allocate nothing.
+enum class EngramChoice : std::uint8_t { wkv, delta, none };
+
 struct OpenOptions {
-    std::optional<std::vector<int>> weight_layers;              // default: all
-    bool top_weights = true;                                    // head.weight, norm.weight
-    bool identity_stages = false;                               // true: every stage identity, weights or not
+    std::optional<std::vector<int>> weight_layers;  // default: all
+    bool top_weights = true;                        // head.weight, norm.weight
+    bool identity_stages = false;                   // true: every stage identity, weights or not
+    EngramChoice engram = EngramChoice::wkv;
     std::shared_ptr<const EmbeddingTable> embedding = nullptr;  // null: open reads embed.weight itself
     // Null: open uploads weight_layers and top_weights. Otherwise open uses these, uploaded on the same device and
     // released before it closes; weight_layers and top_weights are then unused, and MemoryReport::weights counts what

@@ -2,7 +2,7 @@
 //
 // Hooks for runs that need no Routed Experts' or Engram values (dense_128k, dense_sessions; ENGINE and MOE may reuse
 // them): device phases only, host phases do nothing. ZeroMoeHook's combine copies a preallocated zero tensor into
-// `out`; ZeroEngramHook's add adds one to the streams in place (one op, as a real hook's).
+// `out`; ZeroEngramHook's rows are a preallocated zero delta (EngramChoice::delta adds it, one op).
 
 #pragma once
 
@@ -38,9 +38,7 @@ class ZeroEngramHook : public ttiom::dense::EngramHook {
 public:
     void prepare(const ttiom::dense::Context& ctx) override { zeros_ = per_shape(ctx, kHc * kDim); }
     void upload(const ttiom::dense::Step&, int) override {}
-    void add(int, ttnn::Tensor& streams) override {
-        ttnn::add(streams, zeros_.at(streams.logical_shape()[-2]).tensor, std::nullopt, std::nullopt, streams);
-    }
+    const ttnn::Tensor& rows(int, int R) override { return zeros_.at(static_cast<std::uint32_t>(R)).tensor; }
 
 private:
     std::map<std::uint32_t, HostRows> zeros_;  // fp32 TILE [1,1,R,4*5120] zeros, R = decode_rows and chunk_tokens

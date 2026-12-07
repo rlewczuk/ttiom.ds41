@@ -58,7 +58,7 @@ public:
     void hot(const ttiom::dense::MoeDeviceInput&) override {}
     // While set, cold writes only these layers; at the others `routed` keeps what it holds, so their routed.out is
     // not golden. Suits a driver whose other layers' stages are skipped and unprobed. nullopt (the default): every
-    // layer. RefEngramHook has none: its add runs at layers 1 and 14 whichever layers run.
+    // layer. RefEngramHook has none: its delta is added at layers 1 and 14 whichever layers run.
     void only_layers(std::optional<std::set<int>>);
     const std::optional<std::set<int>>& only_layers() const { return only_; }
     // Writes `routed`: valid row r = routed_out(layer, start_pos + r), padding 0. In a Prefill Sweep (chunks > 1)
@@ -88,14 +88,15 @@ private:
     RefMoeHook& moe_;
 };
 
-// The Engram from a golden set: adds engram_contribution to whatever streams arrive, as a perfect Engram would.
+// The Engram from a golden set: rows are engram_contribution, which the recipe adds to whatever streams arrive
+// (EngramChoice::delta), as a perfect Engram would.
 class RefEngramHook : public ttiom::dense::EngramHook {
 public:
     void use(const Golden&);
     void prepare(const ttiom::dense::Context&) override;  // fp32 TILE [1,1,R,4*5120] `delta` per shape, zero-filled
     // Writes `delta`: engram_contribution of the valid rows, padding 0.
     void upload(const ttiom::dense::Step&, int layer) override;
-    void add(int layer, ttnn::Tensor& streams) override;  // ttnn::add(streams, delta, output = streams)
+    const ttnn::Tensor& rows(int layer, int R) override;  // `delta` of R
 
 protected:
     // A sweep's chunk: `delta` of R, engram_contribution of the Step's rows first_row .. first_row + rows − 1.
@@ -112,13 +113,13 @@ private:
 HostTensor<float> engram_contribution(const Golden&, int layer, std::int64_t first, std::int64_t count);
 
 // NOLINTNEXTLINE(performance-enum-size): the Spec's declaration
-enum class HookPhase { Prepare, Begin, Upload, Add, Route, Hot, Cold, Combine, End, ColdSum, UploadRows };
+enum class HookPhase { Prepare, Begin, Upload, Rows, Route, Hot, Cold, Combine, End, ColdSum, UploadRows };
 struct TensorInfo {
     ttnn::Shape shape;
     ttnn::DataType dtype;
     ttnn::Layout layout;
 };
-// Host phases (Begin, End, Upload, Route, Cold) record rows; device phases (Hot, Combine, Add) R and tensors;
+// Host phases (Begin, End, Upload, Route, Cold) record rows; device phases (Hot, Combine, Rows) R and tensors;
 // Prepare only hook and phase.
 struct HookCall {
     char hook;  // 'M' or 'E'
@@ -128,7 +129,7 @@ struct HookCall {
     int R = -1;      // device phases: rows of the tensors passed
     int k = -1;      // Route, Cold: MoeInput's sizes (x_host in elements)
     std::size_t picks = 0, weights = 0, x_host = 0;
-    std::vector<TensorInfo> tensors{};  // device phases: x_fp8 then out, or streams
+    std::vector<TensorInfo> tensors{};  // device phases: x_fp8 then out, or the rows returned
 };
 struct CallLog {
     std::vector<HookCall> calls;
@@ -159,7 +160,8 @@ public:
     void begin(const ttiom::dense::Step&) override;
     void end(const ttiom::dense::Step&) override;
     void upload(const ttiom::dense::Step&, int layer) override;
-    void add(int layer, ttnn::Tensor& streams) override;
+    // inner's rows, recorded with their tensor; std::logic_error without an inner hook.
+    const ttnn::Tensor& rows(int layer, int R) override;
 
 protected:
     void upload_rows(const ttiom::dense::Step&, int layer, int first_row, int rows) override;  // recorded, forwarded
