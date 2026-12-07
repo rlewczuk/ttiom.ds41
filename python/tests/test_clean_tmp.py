@@ -3,6 +3,7 @@
 file, from outside both checkouts."""
 
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -190,3 +191,65 @@ def test_only_the_test_tmp_dir_set_removes_that_one(repo, fast):
 def test_refuses_the_main_checkout_under_the_test_tmp_dir_too(repo, fast):
     assert repo.run(repo.main).returncode == 64
     assert sorted(p.name for p in fast.iterdir()) == ["gone", "main", "wt-a"]
+
+
+# Write-once refdata sets (ttiom.refdata: files 0444, directories 0555) in test temp dirs: rm -rf alone cannot
+# unlink inside a 0555 directory. clean-tmp gives the owner write permission back on its own directories, never
+# through a symlink.
+def test_removes_write_once_refdata_sets(repo, fast):
+    import torch
+
+    from ttiom.refdata import write_set
+
+    for base in (repo.tmp, fast):
+        root = base / "wt-a" / "pytest-of-u" / "pytest-0" / "golden0" / "refdata"
+        write_set(
+            "model/tiny/s", {"a": ({"x": torch.zeros(2)}, {}), "d/b": ({"x": torch.ones(2)}, {})},
+            {"set": "model/tiny/s"}, root=root, source="test",
+        )  # fmt: skip
+        assert not os.access(root / "model" / "tiny" / "s" / "d", os.W_OK)
+    result = repo.run(repo.worktree)
+    assert result.returncode == 0, result.stderr
+    assert left(repo) == ["gone", "main"]
+    assert sorted(p.name for p in fast.iterdir()) == ["gone", "main"]
+
+
+def read_only_tree(path):
+    path.mkdir()
+    (path / "f").write_text("x")
+    (path / "f").chmod(0o444)
+    path.chmod(0o555)
+
+
+@pytest.fixture
+def outside(tmp_path):
+    """A read-only directory outside the temp dirs (as the real refdata-qwen4 is); writable again at teardown so
+    tmp_path's cleanup works."""
+    outside = tmp_path / "outside"
+    read_only_tree(outside)
+    yield outside
+    outside.chmod(0o755)
+
+
+def assert_untouched(outside):
+    assert outside.stat().st_mode & 0o777 == 0o555
+    assert (outside / "f").stat().st_mode & 0o777 == 0o444
+
+
+def test_never_chmods_through_a_symlink_inside(repo, outside):
+    inside = repo.tmp / "wt-a" / "pytest-of-u" / "pytest-0"
+    (inside / "link").symlink_to(outside)
+    read_only_tree(inside / "own")  # forces the chmod pass to run in this tree
+    result = repo.run(repo.worktree)
+    assert result.returncode == 0, result.stderr
+    assert left(repo) == ["gone", "main"]
+    assert_untouched(outside)
+
+
+def test_never_chmods_through_a_symlinked_checkout_entry(repo, outside):
+    shutil.rmtree(repo.tmp / "wt-a")
+    (repo.tmp / "wt-a").symlink_to(outside)
+    result = repo.run(repo.worktree)
+    assert result.returncode == 0, result.stderr
+    assert left(repo) == ["gone", "main"]
+    assert_untouched(outside)
