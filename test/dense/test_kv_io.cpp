@@ -485,8 +485,10 @@ std::vector<Bits> tail(const std::vector<Bits>& v, std::size_t n) {
 // at 5,000 and Session t restored from M continue alike; odd and even: Session t restored from O and E continues with
 // the reference's logits. t is 2 at 4 Sessions; at 1 Session it is Session 0 after reset, an unrelated prompt and a
 // decode (stream 9).
+Config restore_config(int N) { return Config{.context_length = 8'192, .chunk_tokens = 2'048, .sessions = N}; }
+
 void restore_case(int N) {
-    LayerStack& st = stack_for(Config{.context_length = 8'192, .chunk_tokens = 2'048, .sessions = N}, Weights::blocks);
+    LayerStack& st = stack_for(restore_config(N), Weights::blocks);
     const KvRingSel mid_ring = N == 1 ? KvRingSel::own : KvRingSel::chunk;
     const int target = N == 1 ? 0 : 2;
     for (int s = 0; s < N; ++s) {
@@ -683,6 +685,12 @@ TEST_CASE("Warm-up and transients") { warm_case(); }
 TEST_CASE("Bytes at 1 Session") { bytes_case(1); }
 TEST_CASE("Bounds at 1 Session") { bounds_case(1); }
 TEST_CASE("Stale TILE at 1 Session") { stale_case(1); }
+// Holds the shared upload of dense_blocks' layers and the 4-Session open, so that neither Restore case carries it.
+TEST_CASE("Open with dense_blocks' layers at 4 Sessions") {
+    LayerStack& st = stack_for(restore_config(4), Weights::blocks);
+    CHECK(testing::layer_table(st).sessions() == 4);
+    CHECK(opened().blocks);
+}
 TEST_CASE("Restore at 4 Sessions") { restore_case(4); }
 TEST_CASE("Restore at 1 Session") { restore_case(1); }
 

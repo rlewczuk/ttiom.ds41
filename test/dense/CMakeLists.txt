@@ -489,10 +489,12 @@ ttiom_add_test(NAME dense_sessions COMMAND test_dense_sessions LABEL device TIME
 # dense_kv_io: on identity stages (context 8,192, chunk 2,048, 1 and 4 Sessions) the byte round trip, the TILE copy
 # rebuilt at restore, the bounds checks and the stale TILE mark; on dense_blocks' layers with zero MoE the restore
 # exactness. The Restore cases share one upload of dense_blocks' layers and every open one embedding table
-# (testing::OpenOptions::weights): Restore at 4 Sessions 7.6 s with that upload (3.7 s), then 8 chunks of up to 2,048
-# rows and 40 decodes (3.9-5.1 s); Restore at 1 Session 5.5 s; 15.4 s in all (a Quickcheck at load 1.5-4.5, io full
-# avg60 4.4-8.0, 2026-11-28, 006-CACHE/DEVICE-TESTS-241S; 21.5-30 s before, an upload per case). Exit 77 while
-# $TTIOM_MODEL_DIR holds no manifest.json. Writes nothing but tt-metal's logs and kernel cache.
+# (testing::OpenOptions::weights); the upload is its own case (Open with dense_blocks' layers at 4 Sessions, 3.8 s), a
+# precondition of both Restore cases rather than a check of either, so neither carries it (Restore at 4 Sessions was
+# 11.7 s with it at load 19-46). Then Restore at 4 Sessions 3.9 s (8 chunks of up to 2,048 rows and 40 decodes),
+# Restore at 1 Session 5.5 s; 15.4 s in all (a Quickcheck -R at load 1.7-10.5, io full avg60 6.7-2.7, 2026-12-07,
+# 007-QWEN4-35B/DENSE-KV-IO-RESTORE4-SLOW-UNDER-LOAD). Exit 77 while $TTIOM_MODEL_DIR holds no manifest.json. Writes
+# nothing but tt-metal's logs and kernel cache.
 add_executable(test_kv_io
         test_kv_io.cpp
 )
