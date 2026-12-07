@@ -6,6 +6,7 @@
 // activations dequantized from the same Q8_K blocks the kernels see, sums in fp64.
 
 #include <cstddef>
+#include <span>
 #include <vector>
 
 namespace ttiom::test::host {
@@ -40,6 +41,23 @@ void oracle_matmul_f64(
     int n_rows,
     const double* x,
     double* out);
+
+// The arguments of one oracle_matmul_f64 call.
+struct OracleMatmulF64 {
+    int type;
+    const void* weights;
+    std::size_t row_bytes;
+    int k_blocks;
+    int c0;
+    int c1;
+    int n_rows;
+    const double* x;
+    double* out;
+};
+
+// Several of them over one set of threads, with the bits of separate calls: a batch of small
+// matmuls (an FFN's experts) pays one thread spawn and one join, not one per matmul.
+void oracle_matmul_f64(std::span<const OracleMatmulF64> calls);
 
 // ‖got − want‖ / ‖want‖ over n values.
 double rel_l2(const float* got, const double* want, std::size_t n);

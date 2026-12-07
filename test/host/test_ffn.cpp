@@ -77,10 +77,11 @@ TEST_SUITE("ffn") {
         }
     }
 
-    // ~3.3 s quiet (load 14-16), 5.5 s at load ~22-29 (7.0 s before the oracle's block claiming), ~21 s at load
-    // 60-80 and 43.7 s once at load ~22 with io full avg60 ~12; the fp64 oracle is ~2/3 of it, the engine's kernels
-    // ~0.5 s; no faster version keeps its coverage, the only multi-expert check at every row count 1-64 with the
-    // clamps active (002-ENGINE/SLOW-UNDER-LOAD-REASONS, 003-SERVER/HOSTEXP-FFN-BATCH-512-43S-AT-LOAD-22).
+    // ~2.7 s quiet (load ~7), 7.0 s on 4 CPUs (taskset -c 0-3) since the oracle's one thread set per stage
+    // (4.8-5.9 s and 9.2 s before); earlier ~21 s at load 60-80 and 43.7 s once at load ~22 with io full avg60 ~12;
+    // no faster version keeps its coverage, the only multi-expert check at every row count 1-64 with the clamps
+    // active (002-ENGINE/SLOW-UNDER-LOAD-REASONS, 003-SERVER/HOSTEXP-FFN-BATCH-512-43S-AT-LOAD-22,
+    // 007-QWEN4-35B/QWEN-EXPERT-PACKS/HOSTEXP-FFN-260-ROWS-14S-AT-LOAD-72).
     TEST_CASE("batch: 512 rows over 64 experts match the fp64 oracle, with the clamps active") {
         ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512);
         for (int layer = 0; layer < 4; ++layer) {
@@ -90,9 +91,10 @@ TEST_SUITE("ffn") {
 }
 
 TEST_SUITE("ffn") {
-    // ~1.6 s quiet (load 5-9), up to 5.2 s at load ~25-36 before the faster oracle; no faster version keeps its
-    // coverage, phase 2's second window on all 4 layers (002-ENGINE/SLOW-UNDER-LOAD-REASONS,
-    // 002-ENGINE/FFN-260-ROWS-UNDER-LOAD).
+    // ~1.2 s quiet (load ~7), 3.4 s on 4 CPUs (taskset -c 0-3); 14.1 s at load ~72 and 6.2 s on 4 CPUs before the
+    // oracle's one thread set per stage (it spawned 32 threads per matmul); no faster version keeps its coverage,
+    // phase 2's second window on all 4 layers (002-ENGINE/FFN-260-ROWS-UNDER-LOAD,
+    // 007-QWEN4-35B/QWEN-EXPERT-PACKS/HOSTEXP-FFN-260-ROWS-14S-AT-LOAD-72).
     TEST_CASE("an expert with 260 rows (two windows) matches the fp64 oracle") {
         ColdExpertFfn ffn(th::SyntheticModel::get().source(), th::deepseek_shape, test_pool(), 512);
         for (int layer = 0; layer < 4; ++layer) {

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <numeric>
 #include <thread>
+#include <utility>
 
 #include "host/kernels.hpp"
 #include "meta_gguf.hpp"
@@ -227,81 +228,104 @@ OracleFfn oracle_ffn(int layer, const Batch& batch) {
     std::size_t gate_over = 0;
     std::size_t up_over = 0;
     std::size_t values = 0;
+    // In stages, so that each stage's matmuls over all experts share one set of threads.
+    struct Expert {
+        int e;
+        std::vector<const ttiom::host::ColdPick*> mine;
+        std::vector<double> xd, g, u, hd64, ye;
+    };
+    std::vector<Expert> experts;
     std::vector<std::byte> q(hidden / hd::qk_k * hd::q8k_block_bytes);
     for (int e = 0; e < n_experts; ++e) {
-        std::vector<const ttiom::host::ColdPick*> mine;
+        Expert x{e, {}, {}, {}, {}, {}, {}};
         for (const auto& p : batch.picks) {
             if (p.expert == e) {
-                mine.push_back(&p);
+                x.mine.push_back(&p);
             }
         }
-        if (mine.empty()) {
+        if (x.mine.empty()) {
             continue;
         }
-        std::sort(mine.begin(), mine.end(), [](auto* a, auto* b) { return a->row < b->row; });
-        const int n = static_cast<int>(mine.size());
-        std::vector<double> xd(static_cast<std::size_t>(n) * hidden);
-        for (int i = 0; i < n; ++i) {
-            hd::quantize_q8k(
-                batch.x.data() + static_cast<std::size_t>(mine[static_cast<std::size_t>(i)]->row) * hidden,
-                q.data(),
-                hidden);
-            dequantize_q8k(q.data(), hidden / hd::qk_k, xd.data() + static_cast<std::size_t>(i) * hidden);
+        std::sort(x.mine.begin(), x.mine.end(), [](auto* a, auto* b) { return a->row < b->row; });
+        const auto n = x.mine.size();
+        x.xd.resize(n * hidden);
+        for (std::size_t i = 0; i < n; ++i) {
+            hd::quantize_q8k(batch.x.data() + static_cast<std::size_t>(x.mine[i]->row) * hidden, q.data(), hidden);
+            dequantize_q8k(q.data(), hidden / hd::qk_k, x.xd.data() + i * hidden);
         }
-        std::vector<double> g(static_cast<std::size_t>(n) * inter);
-        std::vector<double> u(g.size());
-        oracle_matmul_f64(
-            static_cast<int>(gate.type),
-            gate_data + static_cast<std::size_t>(e) * gate.slice_size,
-            gate.slice_size / inter,
-            hidden / hd::qk_k,
-            0,
-            inter,
-            n,
-            xd.data(),
-            g.data());
-        oracle_matmul_f64(
-            static_cast<int>(up.type),
-            up_data + static_cast<std::size_t>(e) * up.slice_size,
-            up.slice_size / inter,
-            hidden / hd::qk_k,
-            0,
-            inter,
-            n,
-            xd.data(),
-            u.data());
-        std::vector<double> hd64(static_cast<std::size_t>(n) * inter);
-        std::vector<float> h32(inter);
-        std::vector<std::byte> hq(inter / hd::qk_k * hd::q8k_block_bytes);
-        for (int i = 0; i < n; ++i) {
-            const double w = mine[static_cast<std::size_t>(i)]->weight;
+        x.g.resize(n * inter);
+        x.u.resize(n * inter);
+        experts.push_back(std::move(x));
+    }
+    std::vector<OracleMatmulF64> calls;
+    for (auto& x : experts) {
+        const int n = static_cast<int>(x.mine.size());
+        const auto e = static_cast<std::size_t>(x.e);
+        calls.push_back(
+            {static_cast<int>(gate.type),
+             gate_data + e * gate.slice_size,
+             gate.slice_size / inter,
+             hidden / hd::qk_k,
+             0,
+             inter,
+             n,
+             x.xd.data(),
+             x.g.data()});
+        calls.push_back(
+            {static_cast<int>(up.type),
+             up_data + e * up.slice_size,
+             up.slice_size / inter,
+             hidden / hd::qk_k,
+             0,
+             inter,
+             n,
+             x.xd.data(),
+             x.u.data()});
+    }
+    oracle_matmul_f64(calls);
+    std::vector<float> h32(inter);
+    std::vector<std::byte> hq(inter / hd::qk_k * hd::q8k_block_bytes);
+    for (auto& x : experts) {
+        const auto n = x.mine.size();
+        x.hd64.resize(n * inter);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double w = x.mine[i]->weight;
             for (int j = 0; j < inter; ++j) {
-                const std::size_t idx = static_cast<std::size_t>(i) * inter + static_cast<std::size_t>(j);
-                gate_over += g[idx] > limit ? 1 : 0;
-                up_over += std::abs(u[idx]) > limit ? 1 : 0;
+                const std::size_t idx = i * inter + static_cast<std::size_t>(j);
+                gate_over += x.g[idx] > limit ? 1 : 0;
+                up_over += std::abs(x.u[idx]) > limit ? 1 : 0;
                 ++values;
-                const double gj = std::min(g[idx], limit);
-                const double uj = std::clamp(u[idx], -limit, limit);
+                const double gj = std::min(x.g[idx], limit);
+                const double uj = std::clamp(x.u[idx], -limit, limit);
                 h32[static_cast<std::size_t>(j)] = static_cast<float>(w * (gj / (1.0 + std::exp(-gj)) * uj));
             }
             hd::quantize_q8k(h32.data(), hq.data(), inter);
-            dequantize_q8k(hq.data(), inter / hd::qk_k, hd64.data() + static_cast<std::size_t>(i) * inter);
+            dequantize_q8k(hq.data(), inter / hd::qk_k, x.hd64.data() + i * inter);
         }
-        std::vector<double> ye(static_cast<std::size_t>(n) * hidden);
-        oracle_matmul_f64(
-            static_cast<int>(down.type),
-            down_data + static_cast<std::size_t>(e) * down.slice_size,
-            down.slice_size / hidden,
-            inter / hd::qk_k,
-            0,
-            hidden,
-            n,
-            hd64.data(),
-            ye.data());
-        for (int i = 0; i < n; ++i) {
-            double* y = out.y.data() + static_cast<std::size_t>(mine[static_cast<std::size_t>(i)]->row) * hidden;
+        x.xd = {};
+        x.g = {};
+        x.u = {};
+        x.ye.resize(n * hidden);
+    }
+    calls.clear();
+    for (auto& x : experts) {
+        calls.push_back(
+            {static_cast<int>(down.type),
+             down_data + static_cast<std::size_t>(x.e) * down.slice_size,
+             down.slice_size / hidden,
+             inter / hd::qk_k,
+             0,
+             hidden,
+             static_cast<int>(x.mine.size()),
+             x.hd64.data(),
+             x.ye.data()});
+    }
+    oracle_matmul_f64(calls);
+    for (const auto& x : experts) {  // in expert order, as the sums of y always were
+        for (std::size_t i = 0; i < x.mine.size(); ++i) {
+            double* y = out.y.data() + static_cast<std::size_t>(x.mine[i]->row) * hidden;
             for (int c = 0; c < hidden; ++c) {
-                y[c] += ye[static_cast<std::size_t>(i) * hidden + static_cast<std::size_t>(c)];
+                y[c] += x.ye[i * hidden + static_cast<std::size_t>(c)];
             }
         }
     }
