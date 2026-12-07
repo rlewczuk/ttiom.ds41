@@ -13,6 +13,7 @@
 #include <thread>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -582,10 +583,21 @@ TEST_SUITE("render_check") {
                     ids[r] = s.sent("generate").back()["id"];
                     wait_checks(s, ids.size());
                 }
-                // The last check's record is written after its answer.
+                // Each check's record is written on its own request's thread after its answer, in no
+                // order across requests: wait for every record asserted below.
+                const auto failed_of = [&s] {
+                    std::vector<json> r;
+                    for (const json& w : s.logs("warning")) {
+                        if (w["code"] == "render_check_failed") {
+                            r.push_back(w);
+                        }
+                    }
+                    return r;
+                };
                 const auto deadline = ttiom::test::server::Clock::now() + ttiom::test::server::slack(5s);
-                while (s.logs("warning").empty()) {
-                    REQUIRE(ttiom::test::server::Clock::now() < deadline);
+                while (s.logs("render_check_stale").size() < 2 || failed_of().empty() ||
+                       (mode != "off" && s.logs("render_mismatch").empty())) {
+                    REQUIRE_MESSAGE(ttiom::test::server::Clock::now() < deadline, s.log_text());
                     std::this_thread::sleep_for(2ms);
                 }
                 const auto mismatches = s.logs("render_mismatch");
@@ -611,14 +623,10 @@ TEST_SUITE("render_check") {
                 }
                 const auto stales = s.logs("render_check_stale");
                 REQUIRE(stales.size() == 2);
-                CHECK(stales[0]["id"] == ids["stale-reply"]);
-                CHECK(stales[1]["id"] == ids["gone-reply"]);
-                std::vector<json> failed;
-                for (const json& w : s.logs("warning")) {
-                    if (w["code"] == "render_check_failed") {
-                        failed.push_back(w);
-                    }
-                }
+                CHECK(
+                    std::set<std::string>{stales[0]["id"], stales[1]["id"]} ==
+                    std::set<std::string>{ids["stale-reply"], ids["gone-reply"]});
+                const auto failed = failed_of();
                 REQUIRE(failed.size() == 1);
                 CHECK(failed[0]["id"] == ids["bad-reply"]);
                 CHECK(failed[0]["reason"] == "bad_request");
