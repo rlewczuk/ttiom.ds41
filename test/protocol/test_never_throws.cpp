@@ -3,6 +3,7 @@
 // parse() and parse_event() never throw: on every prefix of every golden and doc line, on random strings, and on
 // deeply nested JSON.
 
+#include <algorithm>
 #include <cstddef>
 #include <nlohmann/json.hpp>
 #include <random>
@@ -35,15 +36,28 @@ std::vector<std::string> sample_lines() {
     return lines;
 }
 
-}  // namespace
+// The every-prefix sweep is quadratic in line length (3 s quiet, 16.5 s at load 73; 98% on the few doc lines over
+// 1 KiB), so it runs as four cases: the lines sorted by length, dealt round-robin, so the parts cost about the same.
+constexpr std::size_t prefix_parts = 4;
 
-TEST_CASE("no exception on any prefix of a golden or doc line") {
-    for (const std::string& line : sample_lines()) {
+void check_every_prefix(std::size_t part) {
+    std::vector<std::string> lines = sample_lines();
+    std::stable_sort(
+        lines.begin(), lines.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+    for (std::size_t i = part; i < lines.size(); i += prefix_parts) {
+        const std::string& line = lines[i];
         for (std::size_t n = 0; n <= line.size(); ++n) {
             parse_all_ways(std::string_view(line).substr(0, n));
         }
     }
 }
+
+}  // namespace
+
+TEST_CASE("no exception on any prefix of a golden or doc line (part 1 of 4)") { check_every_prefix(0); }
+TEST_CASE("no exception on any prefix of a golden or doc line (part 2 of 4)") { check_every_prefix(1); }
+TEST_CASE("no exception on any prefix of a golden or doc line (part 3 of 4)") { check_every_prefix(2); }
+TEST_CASE("no exception on any prefix of a golden or doc line (part 4 of 4)") { check_every_prefix(3); }
 
 TEST_CASE("no exception on 10,000 random strings") {
     std::mt19937 rng(20261120);
