@@ -3,7 +3,8 @@
 // dense_stack: STACK's default cases (002-ENGINE/DENSE/STACK spec § Default cases) on the fixture's stack opened at all
 // 40 layers with Config{} (context 131,072), every stage real, on the golden set s2 (T 200, D 204). Expected values
 // are the golden points and REF's reports (per-layer, forced), the trace contract (replayed = eager, bitwise) and the
-// Epic's hook contract; the padding run is compared with its own zero-junk run.
+// Epic's hook contract; the padding run is compared with its own zero-junk run. The stack opens on stack_weights(),
+// which the sessions cases (test_stack_sessions.cpp, after these in file order) open their own stacks on.
 
 #include <doctest/doctest.h>
 
@@ -24,21 +25,23 @@ namespace {
 constexpr std::int64_t kChunk = 150;  // the padded chunk of allocation and hooks and padding
 
 [[maybe_unused]] const bool configured = [] {
-    configure_stack();
+    configure_blocks({.layers = stack_layers(), .config = ttiom::dense::Config{}, .weights = stack_weights});
     return true;
 }();
 
 }  // namespace
 
 TEST_SUITE("stack") {
-    // The entry's one open: 40 layers of dense weights, the embedding, the chunk warm-up and the 81 captures with
-    // every stage real (23.2 s quiet, 243 s at io full avg60 40–48 during a 289 GB write to the Model Directory disk,
+    // The entry's first open: the upload of stack_weights() (40 layers of dense weights, shared with the sessions
+    // cases), the embedding, the chunk warm-up and the 81 captures with every stage real (14.6 s quiet 2026-12-07;
+    // earlier 23.2 s quiet, and 243 s at io full avg60 40–48 during a 289 GB write to the Model Directory disk,
     // 004-IQUANTS/QUICKCHECK-SLOW-UNDER-CODED-PACK-IO; the entry's recorded exception at its registration).
     TEST_CASE("STACK: open") {
         const auto start = std::chrono::steady_clock::now();
         StackCase c;
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
         check_open(*c, took.count());
+        CHECK(&testing::weights(c->stack) == stack_weights().get());
     }
 
     // forced and per-layer at 0 and 20 run in dense_stack_full only (plan.md Decision 10).

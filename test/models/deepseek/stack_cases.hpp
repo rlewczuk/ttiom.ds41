@@ -29,8 +29,14 @@ std::vector<int> stack_layers();  // 0 .. 39
 // l1-inject L39 decode, rounded up to 2 digits (plan.md Decisions 9 and 12; docs/REFDATA.md § Device bounds).
 inline constexpr double kBlockOutBound = 8.8e-2;
 
-// configure_blocks({stack_layers(), Config{}}): STACK's open, from a binary's static initializer.
+// configure_blocks({stack_layers(), Config{}}): STACK's open with its own upload, from a binary's static initializer
+// (dense_stack_full).
 void configure_stack();
+
+// All 40 layers' weights and the top, uploaded on the device() on first use (printing the time) and released before it
+// closes: dense_stack's one upload, which the fixture's stack (BlocksConfig::weights) and the sessions cases' stacks
+// open on, so no case order holds two uploads (007-QWEN4-35B/QWEN-CHAT-FORMAT/DEVICE-TESTS-246S).
+std::shared_ptr<const ttiom::dense::Weights> stack_weights();
 
 // RAII, at the top of every STACK case: a BlocksCase, with the AllocationLog installed on the fixture's device before
 // the first blocks(), so the log sees every allocation of the open (plan.md Decision 4).

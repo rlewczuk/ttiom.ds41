@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -31,6 +32,7 @@
 #include "block_checks.hpp"
 #include "dense/eager_mode.hpp"
 #include "dense/testing.hpp"
+#include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "ref_report.hpp"
 #include "replay_check.hpp"
@@ -73,6 +75,20 @@ std::vector<int> stack_layers() {
 }
 
 void configure_stack() { configure_blocks(BlocksConfig{.layers = stack_layers(), .config = ttiom::dense::Config{}}); }
+
+std::shared_ptr<const ttiom::dense::Weights> stack_weights() {
+    static std::shared_ptr<const ttiom::dense::Weights> weights = [] {
+        static const ttiom::ModelDir dir = ttiom::ModelDir::open(
+            ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
+        const auto t0 = std::chrono::steady_clock::now();
+        auto w = std::make_shared<const ttiom::dense::Weights>(device(), dir.device_pack(), std::nullopt, true);
+        const std::chrono::duration<double> took = std::chrono::steady_clock::now() - t0;
+        std::clog << std::format("dense_stack weights (40 layers, every case): {:.1f} s\n", took.count());
+        before_device_close([] { weights.reset(); });
+        return w;
+    }();
+    return weights;
+}
 
 StackCase::StackCase() : log_(AllocationLog::install(device())) {}
 

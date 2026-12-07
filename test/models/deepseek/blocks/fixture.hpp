@@ -2,11 +2,13 @@
 //
 // The shared state of dense_blocks and the dense_<part>_full binaries (BLOCKS-ENTRY spec § Interfaces): one
 // LayerStack per binary, opened on the first blocks() with the Padding hooks over the golden hooks and the s2 and c1
-// sets. Every case starts with a BlocksCase, which hands the stack back in its default state; no case closes or
-// reopens the stack.
+// sets. Every case starts with a BlocksCase, which hands the stack back in its default state; only close_blocks closes
+// the stack, for a binary that opens other stacks (dense_stack's sessions cases).
 
 #pragma once
 
+#include <functional>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -14,6 +16,10 @@
 #include "padding_hooks.hpp"
 #include "ref_hooks.hpp"
 #include "ttiom/dense/layer_stack.hpp"
+
+namespace ttiom::dense {
+class Weights;
+}  // namespace ttiom::dense
 
 namespace ttiom::test::dense {
 
@@ -23,6 +29,10 @@ inline const std::vector<int> kFullLayers{0, 1, 2, 3, 14, 20, 21, 24, 39};  // d
 struct BlocksConfig {
     std::vector<int> layers = kBlocksLayers;  // weights uploaded; head.weight and norm.weight always
     ttiom::dense::Config config{4096, 2048};
+    // Null: the open uploads `layers` and the top. Otherwise blocks() opens on what it returns
+    // (testing::OpenOptions::weights), which must hold `layers` and the top; MemoryReport::weights is then 0. Called
+    // before the open allocates anything, so the weights stay the first allocation.
+    std::function<std::shared_ptr<const ttiom::dense::Weights>()> weights{};
 };
 
 // A _full binary's choice, from its main or a static initializer; before the first blocks(), else std::logic_error.
@@ -47,12 +57,17 @@ struct Blocks {
     std::span<const int> layers;
 };
 
-// Opened on the first call, once per binary, printing its time; the log is empty after it. The binary exits 77
-// before any case while $TTIOM_MODEL_DIR holds no manifest.json.
+// Opened on the first call (and the first after close_blocks), printing its time; the log is empty after it. The
+// binary exits 77 before any case while $TTIOM_MODEL_DIR holds no manifest.json.
 Blocks& blocks();
 
 // Whether blocks() has opened the stack yet (BLOCKS: open's check that it runs first).
 bool blocks_opened();
+
+// Closes the stack blocks() opened (its traces, buffers and hooks), if any; the provider's weights live on. A later
+// blocks() opens it again. For a binary whose other cases open stacks of their own (dense_stack's sessions cases).
+// Never call it while a BlocksCase is alive: its Blocks& would dangle.
+void close_blocks();
 
 // RAII: construct at the top of every case. The destructor restores the stack's default state: set_eager(nullptr),
 // set_replay(true), set_point_sink(nullptr), ref_moe.only_layers(std::nullopt), moe.clear(), engram.clear(), the log

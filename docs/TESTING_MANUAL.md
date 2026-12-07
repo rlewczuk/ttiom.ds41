@@ -112,8 +112,7 @@ Entries over a rule, each with its reason. One is not "too slow" while a quiet r
 | Entry | Over | Recorded time | Why, and its fast default check |
 |---|---|---|---|
 | `dense_blocks` | the ×2 rule (two parts' cases, ≤ 90 s) | 71.6 s (× 2 = 143 s) | each case is one path the parts' Specs keep (chunks after open, the indexer's real top-512, golden and synthetic candidates, the HEAD cases). More recent runs: 25.1 s |
-| `dense_stack` | the ×2 rule | 107 s (× 2 = 214 s) | every eager step of the 40 layers takes ~3 s and the open uploads all layers; `forced` and `per-layer` at 0 and 20 run only in `dense_stack_full`. More recent quiet Quickcheck runs: 24.4 s |
-| `dense_sessions` | case over 10 s | ≈ 20 s; the entry ≈ 24 s | the opens at 4 and 32 Sessions are two configurations and each check needs the whole stack; the cases share the uploaded weights. TIMEOUT 300 |
+| `dense_stack` | the ×2 rule | 107 s (× 2 = 214 s) | every eager step of the 40 layers takes ~3 s and the open uploads all layers; `forced` and `per-layer` at 0 and 20 run only in `dense_stack_full`. It also runs the sessions cases (4 and 32 Sessions, SESSIONS-TEST) on the same upload. Quiet runs: 37.9 s (load 5-8) |
 | `batch_repro` | device hold | 1820 s | three engines in sequence, one Epic criterion per entry. Opt-in, run with `scripts/device-run --device --ram --timeout 21600`. Fast check: `host_engine_batch`'s repro body |
 | `batch_repro_capped` | device hold | 1355 s | four engines at a 64 GB cap, 32 Sessions and streamed chunks at minimum shape. Opt-in, same command. Fast check: `host_engine_batch`'s "batch_repro_capped's body on the fake" |
 | `batch_bench`, `batch_quality` | device hold | 1768 s, 1387 s | three engines each, one report per entry. Opt-in, ctest TIMEOUT 3600. Fast check: `python/tests/eval/test_batch.py` |

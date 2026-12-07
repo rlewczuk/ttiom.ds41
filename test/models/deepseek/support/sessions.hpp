@@ -2,7 +2,7 @@
 //
 // Plans of steps over several Sessions and their runs "alone" (docs/architecture.md § 8.2.4, 8.2.7 row 4): a Plan of
 // mixed steps and resets, the same plan restricted to one Session in another slot, a run recording each Session's
-// logits rows, and a Session's state rows as a Snapshot. Shared by dense_sessions and the model runs.
+// logits rows, and a Session's state rows as a Snapshot. Shared by dense_stack's sessions cases and the model runs.
 
 #pragma once
 

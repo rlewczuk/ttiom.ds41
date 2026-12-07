@@ -69,7 +69,8 @@ struct Opened {
                 .weight_layers = layers,
                 .top_weights = true,
                 .engram = testing::EngramChoice::delta,
-                .embedding = std::move(table)})),
+                .embedding = std::move(table),
+                .weights = c.weights ? c.weights() : nullptr})),
         blocks{
             .stack = *stack,
             .log = log,
@@ -149,12 +150,18 @@ Blocks& blocks() {
         std::clog << "dense_blocks open: " << took.count() << " s\n";
         o->log.calls.clear();
         opened() = std::move(o);
-        before_device_close([] { opened().reset(); });  // its traces go before the device
+        static const bool registered = [] {
+            before_device_close([] { opened().reset(); });  // its traces go before the device
+            return true;
+        }();
+        (void)registered;
     }
     return opened()->blocks;
 }
 
 bool blocks_opened() { return opened() != nullptr; }
+
+void close_blocks() { opened().reset(); }
 
 BlocksCase::BlocksCase() : blocks_(blocks()) {}
 

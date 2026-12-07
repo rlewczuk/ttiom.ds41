@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Hooks for runs that need no Routed Experts' or Engram values (dense_128k, dense_sessions; ENGINE and MOE may reuse
-// them): device phases only, host phases do nothing. ZeroMoeHook's combine copies a preallocated zero tensor into
-// `out`; ZeroEngramHook's rows are a preallocated zero delta (EngramChoice::delta adds it, one op).
+// Hooks for runs that need no Routed Experts' or Engram values (dense_128k, dense_stack's sessions cases; ENGINE and
+// MOE may reuse them): device phases only, host phases do nothing. ZeroMoeHook's combine copies a preallocated zero
+// tensor into `out`; ZeroEngramHook's rows are a preallocated zero delta (EngramChoice::delta adds it, one op).
 
 #pragma once
 

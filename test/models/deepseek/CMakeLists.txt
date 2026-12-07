@@ -174,7 +174,13 @@ ttiom_add_test(NAME dense_harness COMMAND test_dense_harness LABEL device TIMEOU
 
 # STACK: the 40-layer stack end to end on BLOCKS-ENTRY's fixture, opened at every layer with Config{}; its checks
 # (stack_cases.hpp) are shared with dense_stack_full. Exits 77 before any case while $TTIOM_MODEL_DIR holds no
-# manifest.json. STACK: open is the entry's one open (40 layers of weights and the 81 captures).
+# manifest.json. STACK: open is the fixture's open (the 40 layers' upload, stack_weights(), and the 81 captures).
+# Then the sessions cases (BATCH/ROWS/SESSIONS-TEST, test_stack_sessions.cpp, suite "sessions"): the fixture's stack
+# closed, a stack of their own at 4 Sessions (each Session's logits and state rows bitwise those alone in another slot;
+# traced = eager) and at 32 (the trace region, no allocation in a step), on the same upload, so the binary uploads the
+# weights once in any case order. 37.9 s quiet (load 5.2-7.6, io full avg60 2.6-3.0, 2026-12-07; 40.8 s at load
+# 17-30), against 25.7 s + 25.2 s when dense_sessions was an entry of its own with a second upload
+# (007-QWEN4-35B/QWEN-CHAT-FORMAT/DEVICE-TESTS-246S).
 # Recorded exception (docs/TESTING_MANUAL.md § Recorded exceptions): 107 s quiet (load 0.4-1.0), x 2 = 214 s over the
 # Epic's 90 s and Decision 10's 45 s target: the 40-layer upload and open's chunk warm-up (open 23.2 s), which the
 # trace measurement needs, and every eager step at 40 layers (~3 s each: replay = eager 30.7 s, hooks and padding
@@ -182,6 +188,7 @@ ttiom_add_test(NAME dense_harness COMMAND test_dense_harness LABEL device TIMEOU
 # its cases are those plan.md Decision 10 keeps. TIMEOUT 300 holds it under load.
 add_executable(test_dense_stack
         test_stack.cpp
+        test_stack_sessions.cpp
         stack_cases.cpp
         stack_cases.hpp
 )
@@ -234,30 +241,6 @@ target_link_libraries(test_dense_rows
 )
 
 ttiom_add_test(NAME dense_rows COMMAND test_dense_rows LABEL device NEEDS TTIOM_MODEL_DIR)
-
-# SESSIONS-TEST (BATCH/ROWS): the 40-layer stack, every stage real, zero MoE and Engram under the Padding hooks, at 4
-# Sessions (each Session's logits and state rows bitwise those alone in another slot; traced = eager) and at 32 (the
-# trace region, no allocation in a step); a host case checks the plans first. Exits 77 while $TTIOM_MODEL_DIR holds no
-# manifest.json. 24.4 s (a Quickcheck at load 1.5-4.5, io full avg60 4.4-8.0, 2026-11-28, 006-CACHE/DEVICE-TESTS-241S;
-# 24.6 s at load 10-13.5; docs/TESTING_MANUAL.md § Recorded exceptions): the two cases (4 and 32 Sessions are two
-# configurations) open their own stacks on one shared upload of the 40 layers' weights and one embedding table
-# (testing::OpenOptions::weights); case 1 is over 10 s, 20.1 s with that upload (13.9 s), its eager pass and alone runs;
-# case 2 4.3 s. 33.9-37.1 s before, with an upload per case. TIMEOUT 300 holds it under load.
-add_executable(test_dense_sessions
-        test_sessions.cpp
-)
-
-target_include_directories(test_dense_sessions
-    PRIVATE
-        ${PROJECT_SOURCE_DIR}/src
-)
-
-target_link_libraries(test_dense_sessions
-    PRIVATE
-        ttiom_deepseek_test_support
-)
-
-ttiom_add_test(NAME dense_sessions COMMAND test_dense_sessions LABEL device TIMEOUT 300 NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
 
 # KV-DENSE (006-CACHE/KV-IO): LayerStack's read_rows, write_rows, read_point and restore over src/dense/kv_io.
 # dense_kv_io: on identity stages (context 8,192, chunk 2,048, 1 and 4 Sessions) the byte round trip, the TILE copy
