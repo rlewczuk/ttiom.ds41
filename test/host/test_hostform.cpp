@@ -537,6 +537,77 @@ TEST_SUITE("hostform") {
         CHECK(u.long_started.load());
     }
 
+    // AllIdle's accounting driven single-threaded with chosen times: each case is one interleaving of the claim loops'
+    // enter, stamp, leave and close (a Sweep cannot force the ns-wide windows between them).
+    TEST_CASE("all-idle: an interval counts from its stamp to its close") {
+        hd::AllIdle idle;
+        idle.reset(3);
+        CHECK(idle.enter() == 0);
+        CHECK(idle.enter() == 0);
+        const std::uint32_t t = idle.enter();
+        REQUIRE(t != 0);
+        idle.stamp(t, 1000);
+        CHECK(idle.leave() == t);
+        idle.close(t, 1500);
+        CHECK(idle.leave() == 0);
+        CHECK(idle.leave() == 0);
+        CHECK(idle.starved_ns() == 500);
+    }
+
+    // Loop A leaves an interval before its filler B has stamped it; B's late stamp must not open the next interval,
+    // which A fills and B closes before A stamps (SWEEP-STALE-IDLE-SINCE: counted 4000 before the tag).
+    TEST_CASE("all-idle: a stamp written after its interval closed is not counted later") {
+        hd::AllIdle idle;
+        idle.reset(2);
+        CHECK(idle.enter() == 0);               // A
+        const std::uint32_t t1 = idle.enter();  // B fills
+        REQUIRE(t1 != 0);
+        CHECK(idle.leave() == t1);  // A closes, B has not stamped
+        idle.close(t1, 2000);
+        idle.stamp(t1, 1000);                   // B's late stamp
+        const std::uint32_t t2 = idle.enter();  // A fills again
+        REQUIRE(t2 != 0);
+        CHECK(t2 != t1);
+        CHECK(idle.leave() == t2);  // B closes before A stamps
+        idle.close(t2, 5000);
+        CHECK(idle.starved_ns() == 0);
+
+        // A's stamp of t2 is late too; the next interval still counts exactly.
+        idle.stamp(t2, 5100);
+        const std::uint32_t t3 = idle.enter();  // B fills: A is still idle
+        REQUIRE(t3 != 0);
+        idle.stamp(t3, 6000);
+        CHECK(idle.leave() == t3);
+        idle.close(t3, 6250);
+        CHECK(idle.starved_ns() == 250);
+    }
+
+    // The closer reads its clock before its exchange; the filler's stamp lands in between, later than that clock
+    // (review R1-1: counted 2^40 - 5 ns, 18.3 min, before the forward-only check).
+    TEST_CASE("all-idle: a stamp later than its closer's clock counts nothing") {
+        hd::AllIdle idle;
+        idle.reset(2);
+        CHECK(idle.enter() == 0);              // M
+        const std::uint32_t t = idle.enter();  // L fills
+        REQUIRE(t != 0);
+        CHECK(idle.leave() == t);  // M closes and reads its clock: 100
+        idle.stamp(t, 105);        // L stamps after M's clock read
+        idle.close(t, 100);        // M exchanges L's stamp
+        CHECK(idle.starved_ns() == 0);
+    }
+
+    TEST_CASE("all-idle: an interval across a 2^40 ns boundary of the clock counts its length") {
+        hd::AllIdle idle;
+        idle.reset(1);
+        constexpr std::int64_t boundary = std::int64_t{7} << 40;
+        const std::uint32_t t = idle.enter();
+        REQUIRE(t != 0);
+        idle.stamp(t, boundary - 300);
+        CHECK(idle.leave() == t);
+        idle.close(t, boundary + 200);
+        CHECK(idle.starved_ns() == 500);
+    }
+
     TEST_CASE("start refuses each invalid WaveReads before writing y") {
         const th::Batch b = six_experts_batch();
         const int layer = 0;

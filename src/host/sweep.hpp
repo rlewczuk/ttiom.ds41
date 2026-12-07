@@ -136,6 +136,75 @@ private:
     Scratch slot_weight_;    // float, max_picks
 };
 
+// The all-idle time of a Sweep job: the time all of its claim loops found nothing claimable. A loop enters when a scan
+// finds nothing and leaves before it tries a claim or at its end. The loop whose entry makes the count full (enter
+// returns the interval's tag) stamps the interval with the clock; the first that leaves it (leave returns the same tag)
+// closes it. The caller reads the clock only for stamp and close.
+//
+// The stamp is a separate store after the fill, so its loop can be descheduled between them while the interval closes
+// unstamped (counting nothing) and the count fills again. So a stamp carries its interval: the tag is the filler's
+// entry number (the count word's high 32 bits; no loop enters while the count is full, so the first leave reads the
+// same), and close counts a stamp only when it carries its own tag, else just clears it. The closer reads its clock
+// before its exchange, so its own interval's stamp can be later than that clock: close counts only a forward
+// difference (under 2^39 ns, 9 min), else nothing, as for a close before the stamp. The miscount left in practice is
+// an under-count: a stamper late past its interval's close and the next fill overwrites that next interval's fresh
+// stamp, which then counts nothing. Tags compare mod 2^24: a stamper late across 2^24 idle entries of the other loops
+// could still be counted from its stale time (and a stamp packing to 0, at a tag ≡ 0 mod 2^24 and a clock ≡ 0 mod
+// 2^40, is not counted); neither happens within a job. Tag 0 is "none": the entry counter would wrap to it only after
+// 2^32 idle entries in one job.
+class AllIdle {
+public:
+    // Before the job's loops start.
+    void reset(int loops) {
+        loops_ = static_cast<std::uint32_t>(loops);
+        count_.store(0, std::memory_order_relaxed);
+        since_.store(0, std::memory_order_relaxed);
+        starved_.store(0, std::memory_order_relaxed);
+    }
+    // The tag when this entry made the count full, else 0.
+    std::uint32_t enter() {
+        const std::uint64_t old = count_.fetch_add(entry, std::memory_order_acq_rel);
+        return static_cast<std::uint32_t>(old) + 1 == loops_ ? static_cast<std::uint32_t>(old >> 32) + 1 : 0;
+    }
+    void stamp(std::uint32_t tag, std::int64_t now) {
+        since_.store(stamp_tag(tag) | (static_cast<std::uint64_t>(now) & time_mask), std::memory_order_relaxed);
+    }
+    // The tag when this leave closed an interval, else 0.
+    std::uint32_t leave() {
+        const std::uint64_t old = count_.fetch_sub(1, std::memory_order_acq_rel);
+        return static_cast<std::uint32_t>(old) == loops_ ? static_cast<std::uint32_t>(old >> 32) : 0;
+    }
+    // 0: not stamped yet, the interval is that short; another tag: a late stamp of an earlier interval; a stamp later
+    // than now: stamped after the closer's clock read, the interval is that short too.
+    void close(std::uint32_t tag, std::int64_t now) {
+        const std::uint64_t s = since_.exchange(0, std::memory_order_relaxed);
+        if (s != 0 && (s & ~time_mask) == stamp_tag(tag)) {
+            const std::uint64_t d = (static_cast<std::uint64_t>(now) - s) & time_mask;
+            if (d < forward) {
+                starved_.fetch_add(static_cast<std::int64_t>(d), std::memory_order_relaxed);
+            }
+        }
+    }
+    // After the job's loops end.
+    std::int64_t starved_ns() const { return starved_.load(std::memory_order_relaxed); }
+
+private:
+    static constexpr std::uint64_t entry = (std::uint64_t{1} << 32) + 1;  // one idle loop, one entry
+    // A stamp: the tag's low 24 bits, then the clock modulo 2^40 ns. A difference from it under 2^39 ns (9 min, an
+    // interval's exact limit) is forward, the rest is a stamp later than the closer's clock.
+    static constexpr int time_bits = 40;
+    static constexpr std::uint64_t time_mask = (std::uint64_t{1} << time_bits) - 1;
+    static constexpr std::uint64_t forward = std::uint64_t{1} << (time_bits - 1);
+    static std::uint64_t stamp_tag(std::uint32_t tag) {
+        return static_cast<std::uint64_t>(tag & 0xFFFFFFU) << time_bits;
+    }
+
+    alignas(64) std::atomic<std::uint64_t> count_{0};  // low 32 bits: idle loops; high 32: idle entries of the job
+    std::uint32_t loops_ = 0;
+    std::atomic<std::uint64_t> since_{0};
+    std::atomic<std::int64_t> starved_{0};
+};
+
 class Sweep {
 public:
     // max_active: the most active experts a job has. Allocates all of its state here.

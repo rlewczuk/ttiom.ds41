@@ -277,14 +277,10 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
     bool in_flight = false;
     JobTimes times;
 
-    // The all-idle time: idle counts the claim loops that found nothing claimable, changed only on their idle
-    // transitions; the loop that makes it full stamps idle_since, the first that leaves closes the interval. A loop
-    // leaves before it tries a claim and re-enters only after a scan finds nothing, so a loop that holds a unit never
-    // counts idle. The claim words are released and acquired: a loop that sees a unit claimed also sees its claimer's
-    // leave, so it cannot make idle full while that unit runs.
-    alignas(64) std::atomic<int> idle{0};
-    std::atomic<std::int64_t> idle_since{0};
-    std::atomic<std::int64_t> starved_ns{0};
+    // The all-idle time (AllIdle): a loop leaves before it tries a claim and re-enters only after a scan finds
+    // nothing, so a loop that holds a unit never counts idle. The claim words are released and acquired: a loop that
+    // sees a unit claimed also sees its claimer's leave, so it cannot make the count full while that unit runs.
+    AllIdle idle;
     bool downs_first = false;  // a chunk step's job with waves: downs free slots first (docs/architecture.md § 10.5)
 
     alignas(64) std::atomic<int> gu_low{0};  // no expert below has a gate + up unit left to claim
@@ -405,8 +401,8 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
             }
             if (!idling) {
                 idling = true;
-                if (idle.fetch_add(1, std::memory_order_acq_rel) + 1 == pool.size()) {
-                    idle_since.store(now_ticks(), std::memory_order_relaxed);
+                if (const std::uint32_t tag = idle.enter(); tag != 0) {
+                    idle.stamp(tag, now_ticks());
                 }
             }
             __builtin_ia32_pause();
@@ -416,11 +412,8 @@ struct Sweep::State {  // NOLINT(clang-analyzer-optin.performance.Padding): atom
         }
     }
     void end_idle() {
-        if (idle.fetch_sub(1, std::memory_order_acq_rel) == pool.size()) {
-            // 0: the loop that made it full has not stamped yet; the interval is that short.
-            if (const std::int64_t t = idle_since.exchange(0, std::memory_order_relaxed); t != 0) {
-                starved_ns.fetch_add(now_ticks() - t, std::memory_order_relaxed);
-            }
+        if (const std::uint32_t tag = idle.leave(); tag != 0) {
+            idle.close(tag, now_ticks());
         }
     }
 
@@ -475,9 +468,7 @@ void Sweep::start(const SweepJob& job) {
         s.blocks[static_cast<std::size_t>(c)].store(0, std::memory_order_relaxed);
     }
     s.downs_first = job.hook.downs_first && !job.waves.empty();
-    s.idle.store(0, std::memory_order_relaxed);
-    s.idle_since.store(0, std::memory_order_relaxed);
-    s.starved_ns.store(0, std::memory_order_relaxed);
+    s.idle.reset(s.pool.size());
     s.gu_low.store(0, std::memory_order_relaxed);
     s.left.store(job.n_active * (G + B), std::memory_order_relaxed);
     s.resident_left.store(s.marks ? resident + s.resident_prefix * B : 0, std::memory_order_relaxed);
@@ -500,7 +491,7 @@ JobTimes Sweep::wait() {
             s.times.resident_done = at(s.resident_ns.load(std::memory_order_relaxed));
         }
         s.times.starved = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::duration(s.starved_ns.load(std::memory_order_relaxed)));
+            std::chrono::steady_clock::duration(s.idle.starved_ns()));
     }
     return s.times;
 }
