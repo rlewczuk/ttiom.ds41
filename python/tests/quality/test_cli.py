@@ -10,7 +10,10 @@ from ttiom.quality.rows import Row, read_rows, write_rows
 
 from .conftest import assert_matches_oracle, synthetic
 
-HEADER = f"{'run':40s} {'segment':13s} {'pos':>5s} {'top1':>7s} {'KL':>8s} {'KL p99':>8s} {'PPL':>7s} {'PPL ref':>7s}"
+HEADER = (
+    f"{'run':40s} {'segment':13s} {'pos':>5s} {'top1':>7s} {'conf top1':>9s} {'KL':>8s} "
+    f"{'KL p99':>8s} {'PPL':>7s} {'PPL ref':>7s}"
+)
 
 
 @pytest.fixture(scope="module")
@@ -28,7 +31,7 @@ def test_compare_prints_strata_s_table(files, capsys):
     lines = capsys.readouterr().out.splitlines()
     assert lines[:2] == [f"reference: {files / 'teacher.tsv'}", HEADER]
     assert [line.split()[:2] for line in lines[2:]] == [["run.tsv", "all"], ["same.tsv", "all"]]
-    assert lines[3].split()[2:6] == ["600", "100.00%", "0.00000", "0.0000"]
+    assert lines[3].split()[2:7] == ["600", "100.00%", "100.00%", "0.00000", "0.0000"]
 
 
 def test_compare_segments_and_json(files, capsys, oracle):
@@ -37,11 +40,13 @@ def test_compare_segments_and_json(files, capsys, oracle):
     assert cli.main(argv) == 0
     lines = capsys.readouterr().out.splitlines()
     assert [line.split()[1] for line in lines[2:]] == ["code", "docs", "english", "all"]
-    assert lines[2].split()[5] == "nan"  # no kl_p99 per segment
+    assert lines[2].split()[6] == "nan"  # no kl_p99 per segment
     result = json.loads(out.read_text())
     assert list(result) == [str(files / "run.tsv")]
     want = oracle.compare(oracle.read_run(str(files / "teacher.tsv")), oracle.read_run(str(files / "run.tsv")))
-    assert_matches_oracle(result[str(files / "run.tsv")], want)
+    assert_matches_oracle(result[str(files / "run.tsv")], want)  # plus confident and top1_confident
+    a = result[str(files / "run.tsv")]["all"]
+    assert lines[-1].split()[4] == f"{100 * a['top1_confident']:.2f}%"
 
 
 def test_target_mismatch_exits_1_naming_segment_and_position(files, tmp_path, capsys):

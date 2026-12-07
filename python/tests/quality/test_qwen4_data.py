@@ -10,6 +10,8 @@ import pytest
 from ttiom import paths
 from ttiom.quality import ids, sessions
 from ttiom.quality.ids import TEXTS_DIR
+from ttiom.quality.paired import pair
+from ttiom.quality.rows import read_rows
 
 TARGET = 262_144
 IM_END, NL = 248046, 198
@@ -108,3 +110,27 @@ def test_the_set_rows():
 def test_the_long_rows():
     d = _rows_dir("long")
     check_rows(d, d / "long.ids.json", {"long": manifest()["result"]["tokens"] - 1})
+
+
+CEILING = TEXTS_DIR / "qwen4-ceiling.json"
+
+
+@pytest.mark.needs("TTIOM_DATA_DIR")
+@pytest.mark.parametrize("kind", ["set", "long"])
+def test_the_ceiling_rows_match_their_manifest(kind):
+    d = _rows_dir(f"ceiling/{kind}")
+    want = json.loads(CEILING.read_text())[kind]
+    m = json.loads((d / "manifest.json").read_text())
+    assert (m["precision"], m["ids_sha256"], m["last"]) == (want["precision"], want["ids_sha256"], want["last"])
+    assert want["precision"] == "bf16+fp32:hc,qsa,indexer,router"
+    assert _sha(d / "teacher.tsv") == want["teacher_tsv_sha256"]
+
+
+@pytest.mark.needs("TTIOM_DATA_DIR")
+def test_pair_reproduces_quant_methods_set_ceil():
+    """QUANT-METHODS' set-ceil row: the ceiling's own level and interval against the Teacher, to the printed digits."""
+    teacher = read_rows(_rows_dir("set") / "teacher.tsv")
+    p = pair(teacher, read_rows(_rows_dir("ceiling/set") / "teacher.tsv"), None)
+    level = {k: [round(100 * (1 + p[k][x]), 2) for x in ("delta", "lo", "hi")] for k in ("top1", "top1_confident")}
+    assert level == {"top1": [94.23, 93.24, 95.20], "top1_confident": [99.49, 99.10, 99.80]}
+    assert [round(p["kl"][x], 4) for x in ("delta", "lo", "hi")] == [0.0381, 0.0244, 0.0545]

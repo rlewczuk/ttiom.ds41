@@ -148,6 +148,8 @@ What Qwen's quality is measured on (CEILING, QUANT-*, CALIB, QWEN-RUNS read it):
 | `$TTIOM_DATA_DIR/teacher-qwen4/sources/` | the pinned parquet (194 MB) |
 | `$TTIOM_DATA_DIR/teacher-qwen4/long/` | `long.ids.json` (one segment `long`), `long.txt` (for reading only: never re-tokenize it), and their Teacher rows |
 | `$TTIOM_DATA_DIR/teacher-qwen4/set/` | the Teacher rows of `qwen4.ids.json` |
+| `$TTIOM_DATA_DIR/teacher-qwen4/ceiling/{set,long}/` | CEILING's four-part ceiling rows, copied unchanged from its runs `set-r3-four` and `long-r3-four`: precision `bf16+fp32:hc,qsa,indexer,router` (bf16 compute, fp32 for hc, qsa, indexer and router); long with `--last 2048`. The quantized target is paired against them (`ttiom-eval quality --baseline`, docs/PERF.md § Quality fields) |
+| `data/teacher/qwen4-ceiling.json` | per `set` and `long`: the source run, `precision`, `ids_sha256` and `last` from its manifest, and `teacher_tsv_sha256` |
 
 The long sample (`ttiom.quality.sessions`) chains the kept trajectories of one repository, rendered by Qwen's shipped encoder (`ttiom.qwen4.encoder()`, the vendored `encoding_qwen4.py`) with ids from its segments: repositories in `visit_order(seed, "repo", …)`, the first whose chained session, cut after the first assistant message reaching 262,144 ids, has tool results as its largest category (≥ 40 %) and tool results plus calls ≥ 50 %. It is getmoto/moto: 263,604 ids, 10 trajectories, tool results 53.5 %, calls 13.2 %, reasoning 24.9 %; its last 2,048 positions are reasoning (1,947), a tool call (73) and content.
 
@@ -158,12 +160,19 @@ flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 1200
     scripts/qwen4-teacher rows --ids data/teacher/qwen4.ids.json --out $TTIOM_DATA_DIR/teacher-qwen4/set
 flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 \
     scripts/qwen4-teacher rows --ids $TTIOM_DATA_DIR/teacher-qwen4/long/long.ids.json --out $TTIOM_DATA_DIR/teacher-qwen4/long
+# the ceiling rows (regenerate only if lost; then record the new sha256 in data/teacher/qwen4-ceiling.json)
+systemd-run --user --scope --slice=ttiom-jobs.slice -p MemoryMax=150G -- flock -w 600 .cswd/locks/ram.lock \
+    flock -w 600 .cswd/locks/gpu.lock timeout 2400 scripts/qwen4-teacher rows --ids data/teacher/qwen4.ids.json \
+    --out $TTIOM_DATA_DIR/teacher-qwen4/ceiling/set --compute bf16 --fp32 hc,qsa,indexer,router
+systemd-run --user --scope --slice=ttiom-jobs.slice -p MemoryMax=150G -- flock -w 600 .cswd/locks/ram.lock \
+    flock -w 600 .cswd/locks/gpu.lock timeout 3600 scripts/qwen4-teacher rows --ids $TTIOM_DATA_DIR/teacher-qwen4/long/long.ids.json \
+    --out $TTIOM_DATA_DIR/teacher-qwen4/ceiling/long --last 2048 --compute bf16 --fp32 hc,qsa,indexer,router
 ```
 
 - Both are fp32 rows for every position (no `--last`), one at a time, never beside a build, the Quickcheck or another full-model job (≤ 110 GB host). Budgets: set ≤ 20 min, long ≤ 60 min (measured below).
 - `ttiom-eval quality` (QWEN-RUNS) reads them through `--ids` and `--teacher`: `data/teacher/qwen4.ids.json` with `set/teacher.tsv`; `long/long.ids.json` with `long/teacher.tsv`, scoring the last 2,048 positions.
 - Measured (2026-12-06, fp32, chunk 2,048, quiet machine): set 2 min 12 s wall (load 100 s, rows 21 s), peak host 103.0 GiB; long 16 min 43 s wall (load 99 s, rows 890 s), peak host 105.1 GiB, GPU 27.5 GiB, `teacher.tsv` 273 MB. Teacher ppl / top-1: code 1.95 / 85.5 %, docs 8.90 / 51.2 %, english 5.41 / 56.2 %, multilingual 3.03 / 76.3 %, agent 35.5 / 56.3 %; long sample, last 2,048 positions 2.65 / 69.9 %, whole 126 / 46.3 % (reasoning 2.64, tool calls 1.13, but system, user and tool-result text in the hundreds to thousands: the Teacher degrades on chat-template prose from the first tokens on, with HF's dense attention too).
-- Tests: `python/tests/quality/test_qwen4_data.py` (the manifest; the built files where present), `python/tests/qwen4/test_shipped.py` (opt-in `model`: the shipped transformers tokenizer gives the same ids).
+- Tests: `python/tests/quality/test_qwen4_data.py` (the manifests; the built files where present; the ceiling copies' sha256, and `pair` reproducing QUANT-METHODS' `set-ceil` row: top-1 94.23 [93.24, 95.20] %, conf. top-1 99.49 [99.10, 99.80] %, KL 0.0381 [0.0244, 0.0545]), `python/tests/qwen4/test_shipped.py` (opt-in `model`: the shipped transformers tokenizer gives the same ids).
 
 ### Qwen golden data
 

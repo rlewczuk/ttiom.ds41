@@ -14,6 +14,7 @@ from ttiom.eval.scoring import score_segments
 from ttiom.quality import cli as quality_cli
 from ttiom.quality import ids
 from ttiom.quality.metrics import compare
+from ttiom.quality.paired import pair
 from ttiom.quality.rows import read_rows, write_rows
 
 CONFIGS = {
@@ -21,7 +22,8 @@ CONFIGS = {
     "cpu-repro": (("reproducible", True), ("cache.budget_mib", 0)),  # Epic plan decision 12
 }
 STRATA_KL = 0.107  # Strata's KL on the same set, shown for information
-KEYS = ("positions", "kl", "top1", "ppl", "ppl_teacher", "nll", "nll_teacher")
+KEYS = ("positions", "kl", "top1", "ppl", "ppl_teacher", "nll", "nll_teacher", "top1_confident", "confident")
+PAIRED = (("Δconf. top-1", "top1_confident"), ("Δtop-1", "top1"), ("ΔKL", "kl"))
 
 
 def configs_arg(text: str) -> tuple[str, ...]:
@@ -44,6 +46,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=configs_arg,
         default=tuple(CONFIGS),
         help=f"the configurations to run, in this order: {', '.join(CONFIGS)} (default all)",
+    )
+    parser.add_argument(
+        "--baseline",
+        metavar="DIR",
+        type=Path,
+        help="rows (DIR/teacher.tsv) to pair each config with: run - baseline with 95 %% block-bootstrap intervals",
     )
 
 
@@ -77,18 +85,30 @@ def _compare_text(teacher: Path, rows: Path) -> str:
     return text.getvalue()
 
 
+def _interval(v: dict, scale: float, digits: int, unit: str = "") -> str:
+    return f"{scale * v['delta']:+.{digits}f} [{scale * v['lo']:+.{digits}f}, {scale * v['hi']:+.{digits}f}]{unit}"
+
+
 def _table(configs: list[dict]) -> list[str]:
-    lines = [
-        "| config | KL | KL p99 | top-1 | PPL | PPL Teacher | NLL | NLL Teacher | skipped |",
-        "|---|---|---|---|---|---|---|---|---|",
-    ]
+    head = ["config", "KL", "KL p99", "top-1", "conf. top-1", "PPL", "PPL Teacher", "NLL", "NLL Teacher", "skipped"]
+    paired = any("paired" in c["results"] for c in configs)
+    if paired:
+        head += [h for h, _ in PAIRED]
+    lines = ["| " + " | ".join(head) + " |", "|---" * len(head) + "|"]
     for c in configs:
         r = c["results"]
         kl = f"{r['kl']:.5f}" + (f" (Strata {STRATA_KL})" if c["name"] == "default" else "")
-        lines.append(
-            f"| {c['name']} | {kl} | {r['kl_p99']:.4f} | {100 * r['top1']:.2f}% | {r['ppl']:.3f} | "
-            f"{r['ppl_teacher']:.3f} | {r['nll']:.4f} | {r['nll_teacher']:.4f} | {100 * r['skipped_share']:.2f}% |"
+        line = (
+            f"| {c['name']} | {kl} | {r['kl_p99']:.4f} | {100 * r['top1']:.2f}% | {100 * r['top1_confident']:.2f}% | "
+            f"{r['ppl']:.3f} | {r['ppl_teacher']:.3f} | {r['nll']:.4f} | {r['nll_teacher']:.4f} | "
+            f"{100 * r['skipped_share']:.2f}% |"
         )
+        if paired:
+            p = r.get("paired")
+            for _, key in PAIRED:
+                cell = "" if p is None else _interval(p[key], 1, 4) if key == "kl" else _interval(p[key], 100, 2, " pp")
+                line += f" {cell} |"
+        lines.append(line)
     return lines
 
 
@@ -100,6 +120,7 @@ def run(args: argparse.Namespace) -> int:
     expected = sum(len(s) - 1 for s in segments.values())  # 4,995 for TEACHER's set
     teacher_path = args.teacher or paths.data_dir() / "teacher" / "teacher.tsv"
     teacher = read_rows(teacher_path)  # before any engine starts: a missing Teacher fails at once
+    baseline = None if args.baseline is None else read_rows(args.baseline / "teacher.tsv")  # likewise
     configs = []
     for name in args.configs:
         finals: list[dict] = []
@@ -110,7 +131,10 @@ def run(args: argparse.Namespace) -> int:
             raise RunError(f"{name}: {n} rows, expected {expected}")
         path = session.out / name / "run.tsv"
         write_rows(path, rows)
-        results = _results(compare(teacher, read_rows(path)), finals)
+        run_rows = read_rows(path)
+        results = _results(compare(teacher, run_rows), finals)
+        if baseline is not None:
+            results["paired"] = {"baseline": str(args.baseline), **pair(teacher, run_rows, baseline)}
         (session.out / name / "compare.txt").write_text(_compare_text(teacher_path, path))
         configs.append({"name": name, "config": config, "results": results})
     headline = {c["name"]: {"kl": c["results"]["kl"], "top1": c["results"]["top1"]} for c in configs}
@@ -118,8 +142,9 @@ def run(args: argparse.Namespace) -> int:
     for c in summary["configs"]:
         r = c["results"]
         print(
-            f"{c['name']:10s} KL {r['kl']:.5f}  top-1 {100 * r['top1']:.2f}%  PPL {r['ppl']:.3f}  NLL {r['nll']:.4f}"
-            f"  skipped {100 * r['skipped_share']:.2f}%"
+            f"{c['name']:10s} KL {r['kl']:.5f}  top-1 {100 * r['top1']:.2f}%  conf. top-1 "
+            f"{100 * r['top1_confident']:.2f}%  PPL {r['ppl']:.3f}  NLL {r['nll']:.4f}  skipped "
+            f"{100 * r['skipped_share']:.2f}%"
         )
     print(f"wrote {session.out}")
     return 0

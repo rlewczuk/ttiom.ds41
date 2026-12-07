@@ -29,6 +29,13 @@ COMMON = (
 ).split()
 
 
+def _nan_free(x):
+    """x with every NaN float as the string "NaN", so that == compares it."""
+    if isinstance(x, dict):
+        return {k: _nan_free(v) for k, v in x.items()}
+    return "NaN" if isinstance(x, float) and math.isnan(x) else x
+
+
 def _ids_file(path: Path) -> Path:
     # Strata's format; ids beyond the fake vocabulary, so that --fake's mapping is exercised
     segs = [{"name": name, "ids": [1000 * k + 37 * i for i in range(60)]} for k, name in enumerate(SEGMENTS)]
@@ -93,36 +100,100 @@ def test_compare_txt_and_results(run, summary):
         ref = compare(read_rows(teacher), read_rows(rows))
         a = ref["all"]
         nll = {s: (c["results"] if s == "all" else c["results"]["segments"][s]) for s in ref}
-        assert c["results"] == {
-            "positions": a["positions"],
-            "kl": a["kl"],
-            "top1": a["top1"],
-            "ppl": a["ppl"],
-            "ppl_teacher": a["ppl_ref"],
-            "nll": nll["all"]["nll"],
-            "nll_teacher": nll["all"]["nll_teacher"],
-            "kl_p99": a["kl_p99"],
-            "skipped_share": 0.0,  # the fake backend skips nothing
-            "substituted_share": 0.0,
-            "segments": {
-                s: {
-                    "positions": v["positions"],
-                    "kl": v["kl"],
-                    "top1": v["top1"],
-                    "ppl": v["ppl"],
-                    "ppl_teacher": v["ppl_ref"],
-                    "nll": nll[s]["nll"],
-                    "nll_teacher": nll[s]["nll_teacher"],
-                }
-                for s, v in ref.items()
-                if s != "all"
-            },
-        }
+        assert _nan_free(c["results"]) == _nan_free(
+            {
+                "positions": a["positions"],
+                "kl": a["kl"],
+                "top1": a["top1"],
+                "ppl": a["ppl"],
+                "ppl_teacher": a["ppl_ref"],
+                "nll": nll["all"]["nll"],
+                "nll_teacher": nll["all"]["nll_teacher"],
+                "top1_confident": a["top1_confident"],
+                "confident": a["confident"],
+                "kl_p99": a["kl_p99"],
+                "skipped_share": 0.0,  # the fake backend skips nothing
+                "substituted_share": 0.0,
+                "segments": {
+                    s: {
+                        "positions": v["positions"],
+                        "kl": v["kl"],
+                        "top1": v["top1"],
+                        "ppl": v["ppl"],
+                        "ppl_teacher": v["ppl_ref"],
+                        "nll": nll[s]["nll"],
+                        "nll_teacher": nll[s]["nll_teacher"],
+                        "top1_confident": v["top1_confident"],
+                        "confident": v["confident"],
+                    }
+                    for s, v in ref.items()
+                    if s != "all"
+                },
+            }
+        )
         for s, v in ref.items():  # the teacher-forced NLL: ln PPL, for `all` and each segment
             assert abs(nll[s]["nll"] - math.log(v["ppl"])) <= 1e-12 and nll[s]["nll"] > 0, s
             assert abs(nll[s]["nll_teacher"] - math.log(v["ppl_ref"])) <= 1e-12, s
         assert list(c["results"]["segments"]) == list(SEGMENTS)
         assert a["positions"] == 5 * 59 and a["kl"] > 0  # salt 7 against the Teacher's salt 0
+        # the fake backend's logits are flat: no Teacher margin reaches 1 nat, so no confident position
+        assert a["confident"] == 0 and math.isnan(c["results"]["top1_confident"])
+        assert "paired" not in c["results"]  # only with --baseline
+
+
+@pytest.fixture(scope="module")
+def paired(run, engine_bin, tmp_path_factory):
+    """(summary.json, summary.md, stdout, baseline DIR) of `--configs default --baseline DIR`, DIR holding the first
+    run's default rows as teacher.tsv: the same fake run, so every paired delta is 0."""
+    _, _, ids, teacher, out = run
+    tmp = tmp_path_factory.mktemp("paired")
+    base = tmp / "base"
+    base.mkdir()
+    for suffix in ("", ".seg.json"):
+        (base / f"teacher.tsv{suffix}").write_bytes((out / "default" / f"run.tsv{suffix}").read_bytes())
+    argv = ["quality", "--fake", "--engine", str(engine_bin), "--ids", str(ids), "--teacher", str(teacher)]
+    argv += ["--out", str(tmp / "out"), "--configs", "default", "--baseline", str(base)]
+    text = io.StringIO()
+    with pytest.MonkeyPatch.context() as mp, contextlib.redirect_stdout(text):
+        mp.setenv("TTIOM_DATA_DIR", str(tmp / "data"))
+        assert cli.main(argv + [x for s in SETS for x in ("--set", s)]) == 0
+    summary = json.loads((tmp / "out" / "summary.json").read_text())
+    return summary, (tmp / "out" / "summary.md").read_text(), text.getvalue(), base
+
+
+def test_baseline_paired_deltas(paired):
+    summary, _, _, base = paired
+    [c] = summary["configs"]
+    p = c["results"]["paired"]
+    assert list(c["results"])[-1] == "paired"
+    assert _nan_free(p) == {
+        "baseline": str(base),
+        **{k: {"delta": 0.0, "lo": 0.0, "hi": 0.0} for k in ("top1", "kl")},
+        "top1_confident": {"delta": "NaN", "lo": "NaN", "hi": "NaN"},  # no confident position on the fake backend
+    }
+
+
+def test_baseline_table_and_console(paired, run):
+    _, md, stdout, _ = paired
+    header = next(line for line in md.splitlines() if line.startswith("| config |"))
+    cols = [x.strip() for x in header.strip("|").split("|")]
+    assert cols[cols.index("top-1") + 1] == "conf. top-1"
+    assert {"Δconf. top-1", "Δtop-1", "ΔKL"} <= set(cols)
+    row = next(line for line in md.splitlines() if line.startswith("| default |"))
+    assert row.count("[") == 3  # each Δ with its interval
+    assert "conf. top-1" in stdout
+    plain = (run[4] / "summary.md").read_text()
+    assert "conf. top-1" in plain and "Δtop-1" not in plain  # without --baseline: no Δ columns
+
+
+def test_unreadable_baseline_fails_before_any_engine(run, tmp_path, monkeypatch, capsys):
+    _, _, ids, teacher, _ = run
+    monkeypatch.setenv("TTIOM_DATA_DIR", str(tmp_path / "data"))
+    out = tmp_path / "out"
+    argv = ["quality", "--fake", "--ids", str(ids), "--teacher", str(teacher), "--out", str(out)]
+    assert cli.main(argv + ["--baseline", str(tmp_path / "none")]) == 1
+    assert "ttiom-eval: error:" in capsys.readouterr().err
+    assert not (out / "default").exists() and not (tmp_path / "data").exists()
 
 
 def test_summary_common_keys(run, summary):
@@ -211,22 +282,33 @@ def test_configs_run_in_configs_order():
 
 
 def _config(name, **extra) -> dict:
-    results = {"kl": 0.08, "kl_p99": 0.9, "top1": 0.88, "ppl": 3.3, "ppl_teacher": 3.2, "nll": 1.23456}
+    results = {"kl": 0.08, "kl_p99": 0.9, "top1": 0.88, "top1_confident": 0.975, "ppl": 3.3, "ppl_teacher": 3.2}
+    results["nll"] = 1.23456
     return {"name": name, "results": {**results, "nll_teacher": 1.16325, "skipped_share": 0.0, **extra}}
 
 
 def test_table_shows_nll_and_the_skipped_share():
     lines = quality._table([_config("default"), _config("cpu-repro", skipped_share=0.12345)])
-    assert lines[0] == "| config | KL | KL p99 | top-1 | PPL | PPL Teacher | NLL | NLL Teacher | skipped |"
-    assert lines[1] == "|---|---|---|---|---|---|---|---|---|"
-    assert (
-        lines[2] == "| default | 0.08000 (Strata 0.107) | 0.9000 | 88.00% | 3.300 | 3.200 | 1.2346 | 1.1632 | 0.00% |"
-    )
+    head = "| config | KL | KL p99 | top-1 | conf. top-1 | PPL | PPL Teacher | NLL | NLL Teacher | skipped |"
+    assert lines[0] == head
+    assert lines[1] == "|---|---|---|---|---|---|---|---|---|---|"
+    row = "| default | 0.08000 (Strata 0.107) | 0.9000 | 88.00% | 97.50% | 3.300 | 3.200 | 1.2346 | 1.1632 | 0.00% |"
+    assert lines[2] == row
     assert lines[3].endswith("| 1.2346 | 1.1632 | 12.35% |")
+
+
+def test_table_with_the_baseline_s_deltas():
+    d = {"top1": {"delta": -0.0123, "lo": -0.02, "hi": -0.004}, "kl": {"delta": 0.01234, "lo": 0.01, "hi": 0.015}}
+    d["top1_confident"] = {"delta": -0.001, "lo": -0.003, "hi": 0.0005}
+    lines = quality._table([_config("default", paired={"baseline": "B", **d})])
+    assert lines[0].endswith("| skipped | Δconf. top-1 | Δtop-1 | ΔKL |")
+    assert lines[1] == "|---" * 13 + "|"
+    assert lines[2].endswith("| -0.10 [-0.30, +0.05] pp | -1.23 [-2.00, -0.40] pp | +0.0123 [+0.0100, +0.0150] |")
 
 
 def test_shares_over_the_finals_routed_picks():
     c = {"all": {"positions": 1, "kl": 0.0, "top1": 1.0, "kl_p99": 0.0, "ppl": 2.0, "ppl_ref": 2.0}}
+    c["all"] |= {"top1_confident": 1.0, "confident": 1}
     finals = [
         {"stats": {"routed_picks": 600, "skipped_picks": 30, "substituted_picks": 6}},
         {"stats": {"routed_picks": 400, "skipped_picks": 20, "substituted_picks": 4}},

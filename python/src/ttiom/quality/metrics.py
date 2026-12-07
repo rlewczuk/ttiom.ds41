@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Strata's compare (tools/quant_quality.py L279-320) in float64 numpy: top-1 agreement, KL(Teacher || run) over the
-Teacher's top 64 and the perplexity of each, per segment and for `all`."""
+Teacher's top 64 and the perplexity of each, per segment and for `all`; plus top-1 agreement on the confident
+positions (the Teacher's top-1/top-2 margin over CONFIDENT_NATS)."""
 
 import math
 
 import numpy as np
 
 from ttiom.quality.rows import Row
+
+CONFIDENT_NATS = 1.0  # a position is confident when the Teacher's top64[0].logp - top64[1].logp is over this
 
 
 class TargetMismatch(ValueError):
@@ -41,14 +44,48 @@ def _segment(name: str, teacher: dict[int, Row], run: dict[int, Row]) -> tuple[i
     return len(pos), int(agree), nll_t, nll_r, kls
 
 
+def per_position(name: str, teacher: dict[int, Row], run: dict[int, Row]) -> dict[str, np.ndarray]:
+    """Over the shared positions, in position order: `pos`, `agree` (1.0 where the argmaxes agree), `kl` (as
+    _segment) and `confident` (the Teacher's margin over CONFIDENT_NATS). A target mismatch raises TargetMismatch."""
+    pos = sorted(set(teacher) & set(run))
+    kls = _segment(name, teacher, run)[4]
+    return {
+        "pos": np.array(pos, dtype=np.int64),
+        "agree": np.array([teacher[q].argmax == run[q].argmax for q in pos], dtype=float),
+        "kl": kls,
+        "confident": np.array([_margin(teacher[q]) > CONFIDENT_NATS for q in pos], dtype=bool),
+    }
+
+
+def _margin(row: Row) -> float:
+    return row.top64[0][1] - row.top64[1][1]
+
+
+def _confident(teacher: dict[int, Row], run: dict[int, Row]) -> tuple[int, int]:
+    """(confident positions, agreements among them) over the shared positions."""
+    n = agree = 0
+    for q in set(teacher) & set(run):
+        if _margin(teacher[q]) > CONFIDENT_NATS:
+            n += 1
+            agree += teacher[q].argmax == run[q].argmax
+    return n, agree
+
+
+def _ratio(a: int, n: int) -> float:
+    return a / n if n else float("nan")
+
+
 def compare(teacher: dict[str, dict[int, Row]], run: dict[str, dict[int, Row]]) -> dict:
     """read_rows' Teacher and run -> Strata's compare result: per segment of the Teacher (in its order) that shares
     positions with the run `positions`, `top1`, `kl`, `ppl_ref` (the Teacher's), `ppl`; then `all`, with `kl_p99`.
-    A position whose targets differ raises TargetMismatch."""
+    Each ends with `confident` (the count of confident positions) and `top1_confident` (the agreement over them, NaN
+    at 0). A position whose targets differ raises TargetMismatch."""
     res: dict = {}
     every, n_all, agree_all, nll_t_all, nll_r_all, kl_all = [], 0, 0, 0.0, 0.0, 0.0
+    conf_all, conf_agree_all = 0, 0
     for name, rows in teacher.items():
         n, agree, nll_t, nll_r, kls = _segment(name, rows, run.get(name, {}))
+        conf, conf_agree = _confident(rows, run.get(name, {}))
         if n:
             kl = float(kls.sum())
             res[name] = {
@@ -57,6 +94,8 @@ def compare(teacher: dict[str, dict[int, Row]], run: dict[str, dict[int, Row]]) 
                 "kl": kl / n,
                 "ppl_ref": math.exp(nll_t / n),
                 "ppl": math.exp(nll_r / n),
+                "confident": conf,
+                "top1_confident": _ratio(conf_agree, conf),
             }
             kl_all += kl
         every.append(kls)
@@ -64,6 +103,8 @@ def compare(teacher: dict[str, dict[int, Row]], run: dict[str, dict[int, Row]]) 
         agree_all += agree
         nll_t_all += nll_t
         nll_r_all += nll_r
+        conf_all += conf
+        conf_agree_all += conf_agree
     kls = np.sort(np.concatenate(every)) if every else np.zeros(0)
     d = max(n_all, 1)
     res["all"] = {
@@ -73,5 +114,7 @@ def compare(teacher: dict[str, dict[int, Row]], run: dict[str, dict[int, Row]]) 
         "kl_p99": float(kls[int(0.99 * (len(kls) - 1))]) if len(kls) else float("nan"),
         "ppl_ref": math.exp(nll_t_all / d),
         "ppl": math.exp(nll_r_all / d),
+        "confident": conf_all,
+        "top1_confident": _ratio(conf_agree_all, conf_all),
     }
     return res

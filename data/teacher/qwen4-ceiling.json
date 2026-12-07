@@ -1,0 +1,16 @@
+{
+ "set": {
+  "source": "set-r3-four",
+  "precision": "bf16+fp32:hc,qsa,indexer,router",
+  "ids_sha256": "832ec5bbe7434c504a3bf7691f28be799db64ec8bfebcd74a65795b3d9e2508d",
+  "last": null,
+  "teacher_tsv_sha256": "d9a9d46c78bcc1deef1d60ab8eeb7fd97969551423bababd90fd837dabeade0a"
+ },
+ "long": {
+  "source": "long-r3-four",
+  "precision": "bf16+fp32:hc,qsa,indexer,router",
+  "ids_sha256": "09cde4f69507fff720a4df250e5232e6358be2d500cc78455dc07ecea731df44",
+  "last": 2048,
+  "teacher_tsv_sha256": "baaf03530fe75b0cd4dd2fa7621e043b547931a4d9a2ae6fd75ded62c2c25345"
+ }
+}

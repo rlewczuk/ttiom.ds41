@@ -59,3 +59,48 @@ def test_a_target_mismatch_names_segment_and_position(files):
 def test_no_shared_positions():
     ours = compare({"code": {}}, {"code": {}})
     assert list(ours) == ["all"] and ours["all"]["positions"] == 0 and math.isnan(ours["all"]["kl_p99"])
+
+
+def _margin_row(pos: int, margin: float, argmax: int = 1) -> Row:
+    """A row whose top-1/top-2 logp margin is `margin` nats, with `argmax` first."""
+    top = ((argmax, -0.1), (argmax + 1, -0.1 - margin), *((100 + i, -20.0 - i) for i in range(62)))
+    return Row(pos, argmax, -0.1, argmax, -0.1, None, top)
+
+
+def test_confident_margin_rule():
+    """A position is confident when the Teacher's margin is over 1 nat; exactly 1.0 is not. The run's own margin
+    plays no part. top1_confident is the agreement over the confident positions, per segment and in `all`."""
+    eps = 1e-9
+    teacher = {
+        "a": {0: _margin_row(0, 1.0), 1: _margin_row(1, 1.0 + eps), 2: _margin_row(2, 3.0), 3: _margin_row(3, 0.2)},
+        "b": {0: _margin_row(0, 2.0), 1: _margin_row(1, 0.5)},
+    }
+    run = {
+        # a: agrees at 0 (not confident), 1 (confident); disagrees at 2 (confident), 3 (not)
+        "a": {
+            0: _margin_row(0, 0.0),
+            1: _margin_row(1, 5.0),
+            2: _margin_row(2, 5.0, argmax=7),
+            3: _margin_row(3, 9.0, 7),
+        },
+        "b": {0: _margin_row(0, 0.1), 1: _margin_row(1, 0.1)},
+    }
+    for s in run.values():  # the run's target must match the Teacher's
+        for p, r in s.items():
+            s[p] = Row(p, 1, r.logp_target, r.argmax, r.logp_argmax, r.logp_eos, r.top64)
+    ours = compare(teacher, run)
+    assert (ours["a"]["confident"], ours["a"]["top1_confident"]) == (2, 0.5)
+    assert (ours["b"]["confident"], ours["b"]["top1_confident"]) == (1, 1.0)
+    assert (ours["all"]["confident"], ours["all"]["top1_confident"]) == (3, 2 / 3)
+    assert type(ours["all"]["confident"]) is int
+
+
+def test_confident_nan_at_zero_confident_positions():
+    teacher = {"a": {0: _margin_row(0, 0.5)}, "b": {0: _margin_row(0, 2.0)}}
+    run = {"a": {0: _margin_row(0, 0.5)}}
+    ours = compare(teacher, run)
+    assert list(ours) == ["a", "all"]  # b shares no positions: still absent
+    assert ours["a"]["confident"] == 0 and math.isnan(ours["a"]["top1_confident"])
+    assert ours["all"]["confident"] == 0 and math.isnan(ours["all"]["top1_confident"])
+    empty = compare({"code": {}}, {"code": {}})
+    assert empty["all"]["confident"] == 0 and math.isnan(empty["all"]["top1_confident"])

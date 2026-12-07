@@ -52,11 +52,12 @@ def check_rows(path: Path, ids: dict[str, list[int]]) -> None:
 
 
 def assert_matches_oracle(ours: dict, theirs: dict) -> None:
-    """acceptance.md: every number within 1e-12 relative (1e-15 absolute where the oracle's is 0), counts equal."""
+    """acceptance.md: every number within 1e-12 relative (1e-15 absolute where the oracle's is 0), counts equal. Ours
+    has the oracle's keys in its order, followed by exactly `confident` and `top1_confident`."""
     assert list(ours) == list(theirs)
     for seg, want in theirs.items():
         got = ours[seg]
-        assert list(got) == list(want), seg
+        assert list(got) == [*want, "confident", "top1_confident"], seg
         for key, w in want.items():
             g = got[key]
             if key == "positions":
