@@ -19,7 +19,9 @@
 // rep: entry 8cf + 2t + p, every row). exp(g). Out: cb_qk (q̂, k̂) and
 // cb_vrep (v rep with exp(g) and β). A one-row unit of the same part and key head as the unit before (record word
 // 7) reuses its q̂, k̂: they are the same values.
-// Per V tile column j (one Dest section): for each column group (cf, p), over the 32 state entries (b, rf, q) in order:
+// Per V tile column j (one Dest section; one `column` for every j, j a run-time Dest offset of the u step's v loads:
+// four copies of its unrolled loops did not fit the kernel config buffer under the watcher): for each column group
+// (cf, p), over the 32 state entries (b, rf, q) in order:
 //   A  S_d = S ⊙ exp(g);  acc_w += S_d ⊙ k̂            then w = the rows' sum of acc_w
 //   u = (v − w) · β
 //   B  S' = S_d + k̂ ⊙ u;  acc_o += S' ⊙ q̂             then o = the rows' sum of acc_o, in row 0 of tile 7
@@ -235,9 +237,10 @@ inline void norm_apply() {
 
 inline void decay_out() { dst_reg[(tv * T) + e_g] = vFloat(dst_reg[tg * T]); }
 
-// The delta rule on one V tile column (v rep entries 8cf + 2j + p of tile cv).
-template <int j>
-inline void column() {
+// The delta rule on one V tile column j (v rep entries 8cf + 2j + p of tile cv). j is a run-time argument: one
+// instantiation for every j, so the unrolled loops are in the kernel once. Only the u step's 4 v loads use it (the
+// SFPI compiler writes those SFPLOADs with the address added in): no branch, and no copy, on the column's path.
+inline void column(int j) {
     const vFloat d = dst_reg[(cv * T) + e_g];
 #pragma GCC unroll 4
     for (int g = 0; g < 4; ++g) {
@@ -375,12 +378,7 @@ inline void column(uint32_t j, uint32_t src, bool ring, bool store) {
     copy_tile(cb_qk, 1, ck);
     copy_init(cb_vrep);
     copy_tile(cb_vrep, 0, cv);
-    switch (j) {
-        case 0: MATH((sfpu(ttiom_gdn_step::column<0>))); break;
-        case 1: MATH((sfpu(ttiom_gdn_step::column<1>))); break;
-        case 2: MATH((sfpu(ttiom_gdn_step::column<2>))); break;
-        default: MATH((sfpu(ttiom_gdn_step::column<3>))); break;
-    }
+    MATH((sfpu(ttiom_gdn_step::column, static_cast<int>(j))));
     tile_regs_commit();
     tile_regs_wait();
     if (ring) {
