@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Opt-in: the real expert-stats capture (REAL-BUILD runs it; ~31 min budget), scripts/qwen4-teacher in a subprocess
+"""Opt-in: the real expert-stats capture (REAL-BUILD runs it; ~60 min budget), scripts/qwen4-teacher in a subprocess
 into the default DIR $TTIOM_DATA_DIR/expert-stats-qwen4, the Qwen build's input: the run is not wasted, and a
 complete DIR (manifest.json present) is only checked. Writes ≈ 39.4 GB of dump (deleted) and ≈ 182.5 GB of layer
 files (kept) to /v/data1. From the Worktree root, nothing else heavy running, no Verification or Recheck while it
 writes ($Q as docs/REFDATA.md § Qwen Teacher):
 
   systemd-run --user --scope --quiet --slice=ttiom-jobs.slice -p MemoryMax=150G -- \\
-      flock -w 600 $TTIOM_LOCK_DIR/ram.lock flock -w 600 $TTIOM_LOCK_DIR/gpu.lock timeout 3600 \\
+      flock -w 600 $TTIOM_LOCK_DIR/ram.lock flock -w 600 $TTIOM_LOCK_DIR/gpu.lock timeout 4500 \\
       $Q python -m pytest -m model tools/qwen4-teacher/tests/test_model_expert_stats.py -v -s
 
-Budgets: wall ≤ 31 min (QUANT-METHODS' 24.5 min capture + 25 %), peak host ≤ 150 GB, GPU ≤ 30 GiB.
+Budgets: wall ≤ 60 min (REAL-BUILD's measured 52.7 min, load ≈ 11, cold checkpoint, + 14 % for load; the user's
+decision Q1 of 2026-12-07), peak host ≤ 150 GB, GPU ≤ 30 GiB.
 """
 
 import json
@@ -34,7 +35,7 @@ def test_real_capture_files_manifest_and_budgets():
     wall = None
     if not (out / "manifest.json").exists():
         t0 = time.monotonic()
-        proc = subprocess.run([RUNNER, "expert-stats"], capture_output=True, text=True, timeout=3500)
+        proc = subprocess.run([RUNNER, "expert-stats"], capture_output=True, text=True, timeout=3900)
         wall = time.monotonic() - t0
         print(proc.stdout[-20000:])
         assert proc.returncode == 0, proc.stderr[-5000:]
@@ -73,5 +74,5 @@ def test_real_capture_files_manifest_and_budgets():
         f"{fallbacks} fallback experts"
     )
     total = wall if wall is not None else m["wall_seconds"] + m["load"]["seconds"]
-    assert total <= 31 * 60
+    assert total <= 60 * 60
     assert host <= 150e9 and m["peak_gpu_bytes"] <= 30 * 2**30

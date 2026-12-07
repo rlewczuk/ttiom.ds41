@@ -7,7 +7,7 @@ for the Teacher), one at a time, never beside a full-model job or the Quickcheck
   set -a; . .cswd/machine.env; set +a
   S="systemd-run --user --scope --quiet --slice=ttiom-jobs.slice"; L="flock -w 600 $TTIOM_LOCK_DIR/ram.lock"
   G="flock -w 600 $TTIOM_LOCK_DIR/gpu.lock"
-  # 1. the expert statistics (182.5 GB): 52.7 min (expected; the 31-min budget overrun accepted), 143.4 GB peak:
+  # 1. the expert statistics (182.5 GB): 52.7 min (budget 60 min, the user's decision Q1 of 2026-12-07), 143.4 GB peak:
   #    tools/qwen4-teacher/tests/test_model_expert_stats.py
   # 2. the build: Pack, Engram File and coded-pack.gguf (M2 from the statistics): 34:49 at 16 jobs, tool RSS 6.3 GB,
   #    reads 337 GB, writes 43.6 GB; --restart when the plan (or the converter's commit) changed, rewriting every file
