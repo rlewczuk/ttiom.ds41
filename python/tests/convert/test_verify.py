@@ -31,17 +31,20 @@ HOST = "host-pack.gguf"
 PACK_D, ENGRAM_D = 1 << 24, 1 << 16
 
 
-# The file's first item (test_quick_check_names_manifest_json_when_it_is_missing) pays this setup when it writes:
-# ~3 s quiet (load 15-17), up to 6 s at load 33; no faster version keeps its coverage
-# (002-ENGINE/CONVERT-VERIFY-FIXTURE-FAST, 002-ENGINE/SLOW-UNDER-LOAD-REASONS). ~386 MiB, a generated input (the Pack
-# variants, the Coded Pack and its coded variants are at least 16 MiB each, their fixed D), so written once per machine
-# while the generator and ttiom's Python stay the same (cached_dir).
+# The loader's fixtures, ~600 MiB, a generated input (the Pack variants, the Coded Pack and its coded variants are at
+# least 16 MiB each, their fixed D). Under ctest, pytest_host_convert requires the loader_fixtures entry and reads its
+# directory, $TTIOM_LOADER_FIXTURES, so a cold run generates them once, not a second time here. Run alone, the file
+# writes the same files (the generator's default shape) once per machine while the generator and ttiom's Python stay
+# the same (cached_dir); its first item pays that, ~13 s.
 @pytest.fixture(scope="session")
 def out(cached_dir) -> Path:
-    args = ["--layers", "3", "--experts", "2", "--hidden", "256", "--intermediate", "256"]
+    if fixtures := os.environ.get("TTIOM_LOADER_FIXTURES"):
+        if not (Path(fixtures) / "record.json").is_file():
+            pytest.fail(f"{fixtures}/record.json: cannot open; run the loader_fixtures test")
+        return Path(fixtures)
 
     def write(out: Path) -> None:
-        subprocess.run([sys.executable, "-B", str(ROOT / "test/loader/make_fixtures.py"), str(out), *args], check=True)
+        subprocess.run([sys.executable, "-B", str(ROOT / "test/loader/make_fixtures.py"), str(out)], check=True)
 
     return cached_dir("loader-fixtures", write, [ROOT / "test/loader/make_fixtures.py", ROOT / "test/loader/fixtures"])
 

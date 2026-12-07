@@ -85,6 +85,11 @@ if(UV_EXECUTABLE)
     set_property(TEST ${entry} APPEND PROPERTY ENVIRONMENT_MODIFICATION OMP_NUM_THREADS=set:4 TTIOM_TMP_FAST=set:1)
     set_property(TEST ${entry} PROPERTY COST 1000)
   endforeach()
+  # python/tests/convert/test_verify.py reads the loader_fixtures entry (test/loader, registered under the same
+  # condition) instead of generating its own copy of the same ~600 MiB (a generated input of each cold run).
+  set_property(TEST pytest_host_convert APPEND PROPERTY FIXTURES_REQUIRED loader_fixtures)
+  set_property(TEST pytest_host_convert APPEND PROPERTY ENVIRONMENT_MODIFICATION
+               TTIOM_LOADER_FIXTURES=set:${CMAKE_CURRENT_BINARY_DIR}/loader/fixtures)
   ttiom_add_test(NAME pytest_device COMMAND ${pytest} -m "device and not model and not long"
                  LABEL device WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
   # -rs, --durations=0: the summary lists the skipped pytests and why, and each pytest's time.

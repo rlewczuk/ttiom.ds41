@@ -151,7 +151,7 @@ These are counted on lines of their own, outside the cases and the run budget:
 | tt-metal's kernel cache (`$TT_METAL_CACHE/tt-metal-cache`, else `~/.cache/tt-metal-cache`), written only when a kernel is compiled or relinked; measured by the files changed during an entry that holds the device lock | `(tt-metal cache)`, a device case's share `<case> (tt-metal cache)` | 512 MiB a run (0 when warm) |
 | tt-metal's logs (`$TT_METAL_LOGS_PATH/generated/`), rewritten by every device process and needed for triage (`docs/DEBUGGING.md`) | `(tt-metal logs)`, a device case's share `<case> (tt-metal logs)` | 64 MiB a run (~14 MiB today): a cap against a logger left on |
 | A cold kernel compile's temporaries in `$TMPDIR` | `<case> (kernel compile)` | not judged |
-| Generated inputs (below) | `(generated)`, `<name> (generated)` | 2 GiB a run that writes them all (~1.9 GiB today) |
+| Generated inputs (below) | `(generated)`, `<name> (generated)` | 2 GiB a run that writes them all (~1.45 GiB, 2026-12-07) |
 
 Estimates are toward the test: when one file is truncated by several opens, only what the last left is taken out. A file of the kernel cache rewritten in place, in a directory that got no new entry, counts as the entry's or the case's own bytes.
 
