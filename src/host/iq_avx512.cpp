@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// Adapted from Strata (/home/rlew/tt/src/ttiom.ref/Strata, commit 46c152a1, MIT),
+// Adapted from Strata (https://github.com/Niko1221/Strata, commit 46c152a1, MIT),
 // src/kernels/cpu/iq_avx512.cpp: the decoders Fmt<16|17|18|22> (L53-160), the popcount
 // sign masks and FmtX (L296-350), and the exact rows fold256, hsum8_ggml and row_dot_x
 // (L353-420). See THIRD_PARTY_NOTICES.md.

@@ -921,9 +921,7 @@ def test_compare_refuses_a_wrong_sized_strata_file(tmp_path):
 
 
 def test_compare_strata_profile_with_itself(tmp_path):
-    strata = Path(compare.STRATA_PROFILE)
-    if not strata.is_file():
-        pytest.skip(f"{strata} is absent")
+    strata = compare.STRATA_PROFILE
     rows = np.frombuffer(strata.read_bytes(), "<u4").reshape(43, 384)[:40].astype(np.uint64)
     assert (rows.sum(axis=1) == 6 * 1_776_873).all()
     out = _profile(tmp_path / "out", rows)

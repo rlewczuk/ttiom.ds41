@@ -3,7 +3,7 @@
 #pragma once
 
 // The keys Open Responses' compliance suite requires, typed from its zod schemas
-// (ttiom.ref/openresponses/src/generated/kubb/zod/*.ts; the custom tool call and custom tool from OpenAI's reference,
+// (third_party/openresponses/src/generated/kubb/zod/*.ts; the custom tool call and custom tool from OpenAI's reference,
 // research/dl-api-refs/), not read back from the renderer.
 
 #include <set>

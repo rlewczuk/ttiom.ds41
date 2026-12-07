@@ -1,0 +1,6 @@
+# upstream: https://github.com/Niko1221/Strata
+# commit: 46c152a1310f77cd2f0ce2c7cd213962df14fe83
+# Read by python/tests (convert/test_strata.py, ref/test_profile.py) and ttiom-ref profile compare.
+# Each file below is upstream's at that commit, unchanged; check: grep -v '^#' PROVENANCE | sha256sum -c
+949b9b0aada7476006469e58ee4ffb0e0f68c2d9137e90a356757b61a09d37f0  LICENSE
+c8de062c5f3c71725ecf5328bd4ee02c71dca88478bf7f6b0f2ec258567ac6b6  data/dsv41/profile-2.25.bin

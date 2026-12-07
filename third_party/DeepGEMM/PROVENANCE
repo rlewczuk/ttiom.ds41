@@ -1,0 +1,6 @@
+# upstream: https://github.com/deepseek-ai/DeepGEMM
+# commit: 5081f8513af57e61696de4f4f04b0e707ffb503e
+# Read by tools/golden (prompt c2 of refdata/model/prompts.json).
+# Each file below is upstream's at that commit, unchanged; check: grep -v '^#' PROVENANCE | sha256sum -c
+6c73a30c14a2938abaa6afe98ebb19e6d81dac5bd4ace0cb05c61c20afa37b85  LICENSE
+7cfdbdcf9fcc524bc715bc744f49f74b8fbab4b91e590cf7eeb3c0946d35770d  csrc/apis/gemm.hpp

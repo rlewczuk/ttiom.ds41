@@ -1,0 +1,10 @@
+{
+  "name": "ttiom-openresponses-suite",
+  "private": true,
+  "scripts": {
+    "test:compliance": "bun run bin/compliance-test.ts"
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  }
+}

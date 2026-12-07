@@ -13,7 +13,9 @@ from ttiom.ref import usage_profile
 from ttiom.ref.calibration import reader
 from ttiom.ref.profile.build import CALIBRATION, PROFILE, TOP, _atomic_write, _sha256, layer_stats
 
-STRATA_PROFILE = "/home/rlew/tt/src/ttiom.ref/Strata/data/dsv41/profile-2.25.bin"
+# the editable install keeps the package inside the checkout: python/src/ttiom/ref/profile/compare.py; the file is
+# Strata's at 46c152a1, unchanged (third_party/Strata/PROVENANCE)
+STRATA_PROFILE = Path(__file__).resolve().parents[5] / "third_party" / "Strata" / "data" / "dsv41" / "profile-2.25.bin"
 STRATA_ROWS, EXPERTS = 43, 384
 STRATA_BYTES = 4 * STRATA_ROWS * EXPERTS
 

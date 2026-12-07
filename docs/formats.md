@@ -1006,7 +1006,7 @@ The shipped profile (`usage-profile.shipped`) and the engine's `usage-profile.le
 000000b0  00 00 00 00 00 00 00 00  04 00 00 00 00 00 00 00  |................|
 ```
 
-**Converting Strata's profile.** `/home/rlew/tt/src/ttiom.ref/Strata/data/dsv41/profile-2.25.bin` is 66,048 B of raw little-endian u32, 43 × 384, layer-major, with no header (`strata-engine-facts.md` § 2 under `research/`). CONVERT's `strata-profile`:
+**Converting Strata's profile.** Strata's `data/dsv41/profile-2.25.bin` (at `46c152a1`, copied to `third_party/Strata/data/dsv41/profile-2.25.bin`) is 66,048 B of raw little-endian u32, 43 × 384, layer-major, with no header (`strata-engine-facts.md` § 2 under `research/`). CONVERT's `strata-profile`:
 
 - keeps rows 0–39 as the counts, widened to u64;
 - drops rows 40–42, the Drafter's, after checking that they are all zero;

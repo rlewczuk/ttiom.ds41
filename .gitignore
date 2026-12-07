@@ -8,6 +8,7 @@ CMakeUserPresets.json
 .claude
 .csw
 generated/
+!/third_party/openresponses/src/generated/
 python/.venv/
 __pycache__/
 .pytest_cache/

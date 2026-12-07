@@ -44,8 +44,7 @@ Machine paths are CMake cache options and environment variables of the same name
 | `TTIOM_QWEN4_CHECKPOINT_DIR` | Qwen4-35B-A3B's bf16 checkpoint (its tokenizer files: `tiktoken.model`, `tokenizer_config.json`, `tokenization_qwen4.py`) | PATH |
 | `TTIOM_QWEN4_MODEL_DIR` | Qwen4-35B-A3B's Model Directory, built by `ttiom-convert build` from `TTIOM_QWEN4_CHECKPOINT_DIR` | PATH |
 | `TTIOM_QWEN4_EXPERT_STATS_DIR` | Qwen4-35B-A3B's expert statistics (`manifest.json`, `layer-LL.safetensors`), which `ttiom-convert build` reads for its MXFP4 Coded Pack (`--expert-stats-dir` overrides it) | environment only |
-| `TTIOM_OPENRESPONSES_DIR` | the Open Responses checkout, for the opt-in OR compliance test (`server_or_compliance`) | PATH |
-| `TTIOM_BUN` | bun, for the opt-in OR compliance test | FILEPATH |
+| `TTIOM_BUN` | bun, for the opt-in OR compliance test (`server_or_compliance`, which runs the vendored `third_party/openresponses`) | FILEPATH |
 | `TTIOM_TMP_DIR` | temp files of the tests and tools (`docs/TESTING_MANUAL.md` § Test temp files); the scripts make `$TTIOM_TMP_DIR/<checkout dir name>` the `TMPDIR` | environment only |
 | `TTIOM_TEST_TMP_DIR` | tmpfs temp files of the ctest `pytest_host*` entries only | environment only |
 

@@ -126,14 +126,17 @@ set_property(TEST host_server_supervisor host_server_scheduler host_server_run h
         host_server_model_identity_e2e host_server_qwen4_e2e APPEND PROPERTY ENVIRONMENT
         "TTIOM_TEST_TIMEOUT_FACTOR=${TTIOM_TEST_TIMEOUT_FACTOR}")
 
-# The Open Responses compliance suite (003-SERVER/COMPACT): its 9 host tests against ttiom-server on the fake engine,
-# opt-in (bun and the OR checkout, path options). Run:
+# The Open Responses compliance suite (003-SERVER/COMPACT), vendored in third_party/openresponses: its 9 host tests
+# against ttiom-server on the fake engine, opt-in (bun, a path option). The suite runs from a copy in the build tree
+# (or-suite/), where zod is installed. Run:
 #   set -a; . .cswd/machine.env; set +a; ctest --test-dir build -R '^server_or_compliance$' --output-on-failure
-# Budgets: the first run (installing node_modules in the OR checkout) <= 5 min and <= 1 GiB written, later runs
-# <= 60 s and <= 16 MiB. Measured 2026-11-22 at load 9.5, io full avg60 2.6: the first run 2.0 s and 553 MiB
-# (bun's cache ~/.bun/install/cache 78 -> 538 MiB, the rest node_modules), a later run 0.14 s and 8 KiB.
+# Budgets: the first run (copying the suite and installing zod in or-suite/) <= 5 min and <= 1 GiB written, later runs
+# <= 60 s and <= 16 MiB. Measured 2026-12-07 at load 9.1, io full avg60 0.17, zod already in bun's cache: the first
+# run 0.16 s and 548 KiB (the suite's copy and node_modules, hardlinked from ~/.bun/install/cache, which did not
+# grow; a cold cache adds zod's ~5 MiB download), a later run 0.15 s and 12 KiB.
 ttiom_add_test(NAME server_or_compliance
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/or_compliance.sh --server $<TARGET_FILE:ttiom-server>
                 --fake $<TARGET_FILE:ttiom_fake_engine>
                 --script ${PROJECT_SOURCE_DIR}/test/data/server/or_compliance.script.json
-        LABEL long TIMEOUT 600 NEEDS TTIOM_OPENRESPONSES_DIR TTIOM_BUN)
+                --work ${CMAKE_CURRENT_BINARY_DIR}/or-suite
+        LABEL long TIMEOUT 600 NEEDS TTIOM_BUN)

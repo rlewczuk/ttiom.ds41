@@ -7,7 +7,6 @@ start from the same ids. The file holds no time or run commit: a rerun writes th
 
 import hashlib
 import json
-import subprocess
 from pathlib import Path
 
 from ttiom import paths
@@ -21,11 +20,11 @@ SEGMENTS = ("code", "docs", "english", "multilingual", "agent")  # TEACHER § Te
 NAMES = (*PARITY, "c1", "c2", "cs1", "cs2", *(f"teacher-{s}" for s in SEGMENTS))
 REL = "model/prompts.json"
 
-DEEPGEMM = Path("/home/rlew/tt/src/ttiom.ref/DeepGEMM")
+# c2 and the Teacher segments are in-repo copies of pinned upstream files (THIRD_PARTY_NOTICES.md); the keys in
+# source_files still name the upstream repo, commit and path.
 DEEPGEMM_COMMIT = "5081f8513af57e61696de4f4f04b0e707ffb503e"
 GEMM_HPP = ("csrc/apis/gemm.hpp", "7cfdbdcf9fcc524bc715bc744f49f74b8fbab4b91e590cf7eeb3c0946d35770d")
 
-STRATA = Path("/home/rlew/tt/src/ttiom.ref/Strata")
 STRATA_COMMIT = "46c152a1310f77cd2f0ce2c7cd213962df14fe83"
 STRATA_TEXTS = {
     "code": "771c273db1143780056f5fe02083114d305380578407095acf9ee08cacf3a10c",
@@ -51,16 +50,12 @@ def _checkpoint_files(*rels: str) -> dict[str, str]:
     return {f"{_CK}/{rel}": store.sha256(root / rel) for rel in rels}
 
 
-def _pinned_file(checkout: Path, commit: str, rel: str, sha256: str) -> tuple[str, dict[str, str]]:
-    """The text of rel at commit in checkout (git show), after checking its sha256 against the pin."""
-    shown = subprocess.run(["git", "-C", str(checkout), "show", f"{commit}:{rel}"], capture_output=True)
-    if shown.returncode != 0:
-        raise ValueError(f"{checkout}: no {commit}:{rel} ({shown.stderr.decode(errors='replace').strip()})")
-    data = shown.stdout
-    actual = hashlib.sha256(data).hexdigest()
+def _pinned_file(path: Path, key: str, sha256: str) -> tuple[str, dict[str, str]]:
+    """The text of the in-repo copy at path, after checking its sha256 against the pin; source_files records key."""
+    data, actual = _bytes(path)
     if actual != sha256:
-        raise ValueError(f"{checkout}@{commit}/{rel}: sha256 {actual}, pinned {sha256}")
-    return data.decode("utf-8"), {f"{checkout.name}@{commit}/{rel}": actual}
+        raise ValueError(f"{path} ({key}): sha256 {actual}, pinned {sha256}")
+    return data.decode("utf-8"), {key: actual}
 
 
 def _first(ids: list[int], n: int, what: str) -> list[int]:
@@ -87,7 +82,8 @@ def build(name: str) -> dict:
         ids = [0, *_first(ref_prompts.tokenize(data.decode("utf-8")), COMPLETION_LEN - 1, rel)]
         return _entry(ids, {f"{_CK}/{rel}": digest} | _checkpoint_files("tokenizer.json"))
     if name == "c2":
-        text, files = _pinned_file(DEEPGEMM, DEEPGEMM_COMMIT, *GEMM_HPP)
+        rel, sha256 = GEMM_HPP
+        text, files = _pinned_file(REPO / "third_party/DeepGEMM" / rel, f"DeepGEMM@{DEEPGEMM_COMMIT}/{rel}", sha256)
         ids = [0, *_first(ref_prompts.tokenize(text), COMPLETION_LEN - 1, GEMM_HPP[0])]
         return _entry(ids, files | _checkpoint_files("tokenizer.json"))
     if name in ("cs1", "cs2"):
@@ -102,7 +98,8 @@ def build(name: str) -> dict:
     if name.startswith("teacher-") and name.removeprefix("teacher-") in STRATA_TEXTS:
         segment = name.removeprefix("teacher-")
         rel = f"data/quant_quality/v1/{segment}.txt"
-        text, files = _pinned_file(STRATA, STRATA_COMMIT, rel, STRATA_TEXTS[segment])
+        path = REPO / "data/teacher" / f"{segment}.txt"
+        text, files = _pinned_file(path, f"Strata@{STRATA_COMMIT}/{rel}", STRATA_TEXTS[segment])
         ids = _first(ref_prompts.tokenize(text), SEGMENT_LEN, rel)
         return _entry(ids, files | _checkpoint_files("tokenizer.json"), logits_only=True)
     raise ValueError(f"unknown prompt {name!r}; known: {', '.join(NAMES)}")

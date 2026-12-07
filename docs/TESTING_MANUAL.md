@@ -35,6 +35,8 @@ Their markers (`python/tests/conftest.py`; `--strict-markers` is on):
 - `model`, `long`: left out of a run without `-m` (§ Opt-in tests);
 - `needs("TTIOM_<X>", ...)`: skipped while one of these path options is unset (`docs/DEVEL.md` § Path options).
 
+Tests and test tools never read the local checkouts of upstream repositories (`/home/rlew/tt/src/ttiom.ref`): a pull there would change them. An upstream file they need is copied unchanged to `third_party/<Repo>/<upstream path>` at a pinned commit, with upstream's `LICENSE` and a `PROVENANCE` (URL, commit, sha256 per file), each file under 1 MB (of a larger one, only the slice the test reads). `python/tests/test_no_ttiom_ref.py` fails on a tracked file outside the docs and `third_party/` that names the checkouts.
+
 ## Test duration
 
 Every Verification runs the Quickcheck, and parallel agents share the CPU and the one device. The tests that run by default are kept fast, long tests are opt-in, and a test found too slow is fixed at once.

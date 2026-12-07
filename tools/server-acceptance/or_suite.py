@@ -3,11 +3,13 @@
 
     or_suite.py [--fake] [--tests-file FILE]
 
-Runs `$TTIOM_BUN run test:compliance … --filter <id> --json` in `$TTIOM_OPENRESPONSES_DIR`, one test at a time (the
-suite starts all its tests at once, each HTTP request limited to 30 s, and 1 Session serves one Request at a time),
+Runs `$TTIOM_BUN run test:compliance … --filter <id> --json` in a copy of the vendored suite,
+third_party/openresponses, in the run directory (with zod installed there, `bun install --frozen-lockfile
+--ignore-scripts`), one test at a time (the suite starts all its tests at once, each HTTP request limited to 30 s, and
+1 Session serves one Request at a time),
 on a server with `responses.dialect` openresponses and `defaults.thinking` false; on the device, after untimed
 warm-up Requests until one decodes at >= 9 tok/s and prefills at >= 50 tok/s (at most 6, or 10 min). Every test id
-but `image-input` and the `websocket-*` ones runs; an id in the suite (`--tests-file`, default the checkout's
+but `image-input` and the `websocket-*` ones runs; an id in the suite (`--tests-file`, default the vendored
 src/lib/compliance-tests.ts) that this script does not know fails before the server starts. With --fake a failed
 test whose errors are schema or content assertions on a 2xx response is SKIP (fake); an unexpected HTTP status, a
 timeout or transport error, or a runner crash is FAIL.
@@ -19,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -51,11 +54,18 @@ NOT_RUN = [
     "websocket-failed-continuation-evicts-cache",
     "websocket-compact-new-chain",
 ]
+SUITE = serverrun.REPO / "third_party" / "openresponses"
 TRANSPORT = re.compile(r"^HTTP \d{3}|timed out|fetch failed|ECONNREFUSED|Unable to connect|socket|aborted", re.I)
 
 
 def suite_ids(tests_file: Path) -> list[str]:
     return re.findall(r'^    id: "([^"]+)",', tests_file.read_text(), re.M)
+
+
+def suite_commit() -> str:
+    """The upstream commit of the vendored suite, from its PROVENANCE."""
+    m = re.search(r"^# commit: ([0-9a-f]{40})$", (SUITE / "PROVENANCE").read_text(), re.M)
+    return m.group(1) if m else "?"
 
 
 WARM_TEXT = (
@@ -142,11 +152,10 @@ def main() -> int:
     args = parser.parse_args()
     env = serverrun.machine_env()
     bun = env.get("TTIOM_BUN", "")
-    or_dir = Path(env.get("TTIOM_OPENRESPONSES_DIR", ""))
-    if not os.access(bun, os.X_OK) or not (or_dir / "bin" / "compliance-test.ts").is_file():
-        print(f"FAIL setup: TTIOM_BUN ({bun!r}) or TTIOM_OPENRESPONSES_DIR ({str(or_dir)!r}) unusable")
+    if not os.access(bun, os.X_OK) or not (SUITE / "bin" / "compliance-test.ts").is_file():
+        print(f"FAIL setup: TTIOM_BUN ({bun!r}) unusable or the vendored suite {SUITE} missing")
         return 1
-    tests_file = args.tests_file or or_dir / "src" / "lib" / "compliance-tests.ts"
+    tests_file = args.tests_file or SUITE / "src" / "lib" / "compliance-tests.ts"
     ids = suite_ids(tests_file)
     unknown = [i for i in ids if i not in RUN + NOT_RUN]
     missing = [i for i in RUN if i not in ids]
@@ -154,9 +163,6 @@ def main() -> int:
         print(f"FAIL suite-ids: {tests_file}: unknown {unknown}, missing {missing}")
         return 1
     print(f"or_suite: {len(ids)} ids in {tests_file}: running {len(RUN)}, not {', '.join(NOT_RUN)}")
-    if not (or_dir / "node_modules").is_dir():
-        print(f"or_suite: bun install --frozen-lockfile --ignore-scripts in {or_dir}")
-        subprocess.run([bun, "install", "--frozen-lockfile", "--ignore-scripts"], cwd=or_dir, check=True)
 
     run = Run(
         "or-fake" if args.fake else "or",
@@ -164,11 +170,15 @@ def main() -> int:
         budget_s=1800,
         fake=args.fake,
     )
+    or_dir = run.dir / "openresponses"  # never install into the source tree
+    shutil.copytree(SUITE, or_dir)
+    print(f"or_suite: bun install --frozen-lockfile --ignore-scripts in {or_dir}")
+    if subprocess.run([bun, "install", "--frozen-lockfile", "--ignore-scripts"], cwd=or_dir).returncode != 0:
+        print("FAIL setup: bun install failed")
+        return 1
 
     def body(run: Run, report: Report) -> None:
-        commit = subprocess.run(
-            ["git", "-C", str(or_dir), "rev-parse", "--short", "HEAD"], capture_output=True, text=True
-        ).stdout.strip()
+        commit = suite_commit()[:8]
         model = serverrun.get_key(run.config, "model.id", "deepseek-v4.1-flash")
         run.say(f"or_suite: openresponses {commit}, bun {bun}, model {model}")
         if not run.fake:

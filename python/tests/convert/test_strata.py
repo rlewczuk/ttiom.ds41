@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """ttiom-convert strata-profile: Strata's raw u32 profile into a Usage Profile (docs/formats.md § Usage Profile)."""
 
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -8,9 +9,9 @@ import pytest
 
 from ttiom.convert import cli, strata
 from ttiom.ref import usage_profile
+from ttiom.ref.profile.compare import STRATA_PROFILE
 
 SHIPPED = Path(__file__).resolve().parents[3] / "data" / "usage-profile" / "usage-profile.shipped"
-STRATA_PROFILE = Path("/home/rlew/tt/src/ttiom.ref/Strata/data/dsv41/profile-2.25.bin")
 
 BIG = 3 << 30  # two of them in a row wrap a u32 sum
 
@@ -135,9 +136,12 @@ def test_the_shipped_profile_passes_check():
     usage_profile.check(SHIPPED)
 
 
+def test_the_strata_profile_is_the_pinned_upstream_file():
+    digest = hashlib.sha256(STRATA_PROFILE.read_bytes()).hexdigest()
+    assert digest == "c8de062c5f3c71725ecf5328bd4ee02c71dca88478bf7f6b0f2ec258567ac6b6"  # Strata 46c152a1
+
+
 def test_converting_strata_s_profile_keeps_rows_0_to_39_and_has_formats_md_s_numbers(tmp_path):
-    if not STRATA_PROFILE.is_file():
-        pytest.skip(f"{STRATA_PROFILE} is absent")
     dst = tmp_path / "usage-profile.shipped"
     strata.convert(STRATA_PROFILE, dst)
     profile = usage_profile.check(dst)

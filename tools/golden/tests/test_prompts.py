@@ -18,19 +18,7 @@ CHECKPOINT = os.environ.get("TTIOM_CHECKPOINT_DIR")
 pytestmark = pytest.mark.skipif(not CHECKPOINT, reason="needs TTIOM_CHECKPOINT_DIR")
 
 
-def _has_commit(root: Path, commit: str) -> bool:
-    if not root.is_dir():
-        return False
-    git = ["git", "-C", str(root), "cat-file", "-e", f"{commit}^{{commit}}"]
-    return subprocess.run(git, capture_output=True).returncode == 0
-
-
-def _needs(root: Path, commit: str):
-    return pytest.mark.skipif(not _has_commit(root, commit), reason=f"needs {root} with commit {commit}")
-
-
-needs_deepgemm = _needs(prompts.DEEPGEMM, prompts.DEEPGEMM_COMMIT)
-needs_strata = _needs(prompts.STRATA, prompts.STRATA_COMMIT)
+GEMM_HPP = REPO / "third_party" / "DeepGEMM" / "csrc" / "apis" / "gemm.hpp"
 TEACHER = ["teacher-code", "teacher-docs", "teacher-english", "teacher-multilingual", "teacher-agent"]
 
 
@@ -40,18 +28,14 @@ def _hf_ids(text: str) -> list[int]:
     return tok.encode(text, add_special_tokens=False).ids
 
 
-def _at_pin(root: Path, commit: str, rel: str) -> bytes:
-    """rel at commit in the checkout root, whatever its HEAD and working tree."""
-    return subprocess.run(["git", "-C", str(root), "show", f"{commit}:{rel}"], check=True, capture_output=True).stdout
-
-
 def _source_bytes(key: str) -> bytes:
     if key.startswith("$TTIOM_CHECKPOINT_DIR/"):
         return (Path(CHECKPOINT) / key.removeprefix("$TTIOM_CHECKPOINT_DIR/")).read_bytes()
-    for root, commit in ((prompts.DEEPGEMM, prompts.DEEPGEMM_COMMIT), (prompts.STRATA, prompts.STRATA_COMMIT)):
-        prefix = f"{root.name}@{commit}/"
-        if key.startswith(prefix):
-            return _at_pin(root, commit, key.removeprefix(prefix))
+    if key == f"DeepGEMM@{prompts.DEEPGEMM_COMMIT}/csrc/apis/gemm.hpp":
+        return GEMM_HPP.read_bytes()
+    strata = f"Strata@{prompts.STRATA_COMMIT}/data/quant_quality/v1/"
+    if key.startswith(strata):
+        return (REPO / "data" / "teacher" / key.removeprefix(strata)).read_bytes()
     return (REPO / key).read_bytes()
 
 
@@ -100,11 +84,10 @@ def test_c1_refuses_a_kernel_py_off_its_upstream_pin(monkeypatch):
         prompts.build("c1")
 
 
-@needs_deepgemm
 def test_c2_is_bos_and_the_first_1999_tokens_of_gemm_hpp_at_the_pinned_commit():
     entry = prompts.build("c2")
 
-    text = _at_pin(prompts.DEEPGEMM, prompts.DEEPGEMM_COMMIT, "csrc/apis/gemm.hpp").decode("utf-8")
+    text = GEMM_HPP.read_text(encoding="utf-8")
     assert entry["ids"] == [0, *_hf_ids(text)[:1999]]
     assert entry["n_tokens"] == 2000 and entry["logits_only"] is False
     assert f"DeepGEMM@{prompts.DEEPGEMM_COMMIT}/csrc/apis/gemm.hpp" in entry["source_files"]
@@ -112,22 +95,26 @@ def test_c2_is_bos_and_the_first_1999_tokens_of_gemm_hpp_at_the_pinned_commit():
     _check_sources(entry)
 
 
-@needs_deepgemm
-def test_a_commit_absent_from_the_checkout_is_refused(monkeypatch):
-    monkeypatch.setattr(prompts, "DEEPGEMM_COMMIT", "0" * 40)
+def test_c2_refuses_a_gemm_hpp_off_its_pinned_sha256(monkeypatch):
+    monkeypatch.setattr(prompts, "GEMM_HPP", ("csrc/apis/gemm.hpp", "0" * 64))
 
-    with pytest.raises(ValueError, match="0{40}"):
+    with pytest.raises(ValueError, match="gemm.hpp.*0{64}"):
         prompts.build("c2")
 
 
-@needs_strata
+def test_a_teacher_segment_off_its_pinned_sha256_is_refused(monkeypatch):
+    monkeypatch.setitem(prompts.STRATA_TEXTS, "docs", "0" * 64)
+
+    with pytest.raises(ValueError, match="docs.txt.*0{64}"):
+        prompts.build("teacher-docs")
+
+
 @pytest.mark.parametrize("name", TEACHER)
 def test_teacher_segments_are_the_first_1000_ids_of_strata_v1_without_bos(name):
     entry = prompts.build(name)
 
     segment = name.removeprefix("teacher-")
-    rel = f"data/quant_quality/v1/{segment}.txt"
-    text = _at_pin(prompts.STRATA, prompts.STRATA_COMMIT, rel).decode("utf-8")
+    text = (REPO / "data" / "teacher" / f"{segment}.txt").read_text(encoding="utf-8")
     assert entry["ids"] == _hf_ids(text)[:1000]
     assert entry["n_tokens"] == 1000 and entry["ids"][0] != 0
     assert entry["logits_only"] is True
@@ -245,8 +232,6 @@ def root(tmp_path, monkeypatch):
     return tmp_path / "refdata"
 
 
-@needs_deepgemm
-@needs_strata
 def test_the_command_writes_every_prompt_read_only_and_load_reads_it(root, capsys):
     assert cli.main(["prompts"]) == 0
 
@@ -263,8 +248,6 @@ def test_the_command_writes_every_prompt_read_only_and_load_reads_it(root, capsy
     store.verify(store.root_dir())
 
 
-@needs_deepgemm
-@needs_strata
 def test_a_rerun_refuses_without_force_and_rewrites_the_same_bytes_with_it(root, capsys):
     assert cli.main(["prompts"]) == 0
     path = root / "model" / "prompts.json"
@@ -310,3 +293,15 @@ def test_the_written_file_has_refs_parity_prompts():
     for name in ("s1", "s2", "m1", "l1"):
         assert loaded[name] == ref_prompts.ids(name), name
     assert prompts.logits_only() == TEACHER
+
+
+STORED = Path(os.environ.get("TTIOM_DATA_DIR", "/nonexistent")) / "refdata" / prompts.REL
+STORED_SHA256 = "2089d8e3c94635812861d96135a07a49adc91de08231c8b3d4a5ad5f8cef319f"  # its line in SHA256SUMS
+
+
+@pytest.mark.skipif(not STORED.is_file(), reason="refdata/model/prompts.json is not written")
+def test_a_rebuild_gives_the_stored_file_byte_for_byte():
+    stored = STORED.read_bytes()
+
+    assert hashlib.sha256(stored).hexdigest() == STORED_SHA256
+    assert prompts.dumps(prompts.build_all()) == stored

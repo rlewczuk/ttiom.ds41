@@ -3,7 +3,9 @@
 ttiom copies some files from other projects and links against others. Each
 section below names the component, the files taken from it, the upstream URL,
 the commit and the changes, and the license that applies. Copied files also
-name their source and commit in a header comment.
+name their source and commit in a header comment, except upstream files kept
+byte for byte under `third_party/<Repo>/`, which a `PROVENANCE` file there
+lists instead.
 
 ## tt-metal
 
@@ -256,8 +258,10 @@ https://github.com/Niko1221/Strata
   `c8de062c5f3c71725ecf5328bd4ee02c71dca88478bf7f6b0f2ec258567ac6b6`) at the
   same commit, to compare the committed Usage Profile with it, and
   `ttiom-convert strata-profile` can convert it to the Usage Profile format.
-  Nothing of it is committed: `data/usage-profile/usage-profile.shipped` is
-  counted from ttiom's own calibration traces.
+  It is copied to `third_party/Strata/data/dsv41/profile-2.25.bin`, unchanged
+  (with Strata's `LICENSE` and a `PROVENANCE`), for those tools and their
+  tests. `data/usage-profile/usage-profile.shipped` is not derived from it: it
+  is counted from ttiom's own calibration traces.
 - `python/tests/oracle/strata_quant_quality.py` is `TOPK`, `read_run` and
   `compare` of `tools/quant_quality.py` at the same commit, unchanged apart
   from a header naming the source and the imports they need. It is the test
@@ -544,6 +548,58 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## DeepGEMM
+
+https://github.com/deepseek-ai/DeepGEMM
+
+- `third_party/DeepGEMM/csrc/apis/gemm.hpp` is DeepGEMM's
+  `csrc/apis/gemm.hpp` at commit `5081f8513af57e61696de4f4f04b0e707ffb503e`,
+  unchanged (with `LICENSE` and a `PROVENANCE` next to it): the source text of
+  prompt `c2` in `refdata/model/prompts.json`, read by `tools/golden`.
+
+DeepGEMM is licensed under the MIT License (also in
+`third_party/DeepGEMM/LICENSE`):
+
+```
+MIT License
+
+Copyright (c) 2025 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Open Responses
+
+https://github.com/openresponses/openresponses
+
+- `third_party/openresponses/` holds the compliance suite at commit
+  `dce9ddb91921427c2ba06901c7dfaf0cc7056799`, unchanged:
+  `bin/compliance-test.ts` and the files it imports (`src/lib/` and
+  `src/generated/kubb/zod/`), listed with their sha256 in its `PROVENANCE`.
+  `test/server/or_compliance.sh` and `tools/server-acceptance/or_suite.py` run
+  it against the server. Its `package.json` and `bun.lock` are ttiom's own.
+
+Open Responses is licensed under the Apache License 2.0. This repository's
+`LICENSE` contains the applicable Apache 2.0 text, and
+`third_party/openresponses/LICENSE` is upstream's copy. Open Responses has no
+`NOTICE` file at that commit.
 
 ## Pride and Prejudice
 
