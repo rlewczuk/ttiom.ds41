@@ -187,6 +187,9 @@ class DeepSeekRules:
         bands = (range(row, min(row + band, n)) for row in range(0, n, band))
         return (coded.pages(checkpoint.read(weight, rows=r), scales[r.start : r.stop], entry.name) for r in bands)
 
+    def coded_quant(self, src: Sources, form: str) -> str:
+        return "checkpoint"  # the checkpoint's own FP4 codes; never written while its Coded Pack is version 1
+
     def engram_plan(self, src: Sources) -> EngramPlan:
         specs, files = engram.engram_specs(src.checkpoint, src.args, src.ista)
         return EngramPlan(specs, files, engram.model_kvs(src.args, src.ista))

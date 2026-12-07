@@ -10,10 +10,10 @@ endif()
 set(fixtures ${CMAKE_CURRENT_BINARY_DIR}/fixtures)
 set(generate ${UV_EXECUTABLE} run --project python --frozen python -B test/loader/make_fixtures.py)
 
-# OUTPUT (here and in the next test): ~517 MiB each, a generated input in the machine-wide cache, written again only
+# OUTPUT (here and in the next test): ~551 MiB each, a generated input in the machine-wide cache, written again only
 # when the generator or ttiom's Python change. That large because the loader reads every format it must handle: the
 # Pack and Coded Pack variants of at least D (16 MiB, fixed by the format) each (~325 and ~67 MiB), the ISTA shards and
-# the Model Directory (its Coded Pack 22 MiB, its Host Pack 20 MiB), the two mini Qwen directories (18 MiB each). The
+# the Model Directory (its Coded Pack 22 MiB, its Host Pack 20 MiB), the two mini Qwen directories (34 MiB each). The
 # 19 Host Pack variants are hollow (their filler and records file holes): 156 KiB on disk.
 set(generator_inputs ${CMAKE_CURRENT_SOURCE_DIR}/make_fixtures.py ${CMAKE_CURRENT_SOURCE_DIR}/fixtures
     ${TTIOM_PYTHON_INPUTS})

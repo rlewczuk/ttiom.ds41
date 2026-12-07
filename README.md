@@ -140,6 +140,7 @@ Machine paths are environment variables, which the tools and scripts read:
 | `TTIOM_MODEL_DIR` | the Model Directory |
 | `TTIOM_CHECKPOINT_DIR` | the original checkpoint (the conversion only) |
 | `TTIOM_ISTA_DIR` | the ISTA IQ2_XS shards (the conversion only) |
+| `TTIOM_QWEN4_EXPERT_STATS_DIR` | Qwen4-35B-A3B's expert statistics, the input of its MXFP4 Coded Pack (the conversion only; `ttiom-convert build --expert-stats-dir`) |
 | `TTIOM_LOCK_DIR` | the lock files of `scripts/device-run` |
 | `TTIOM_DEVICE_RESET` | the device reset command of `scripts/device-run` |
 

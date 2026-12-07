@@ -32,7 +32,7 @@ Every Issue above is under `002-ENGINE/`, but the Host Pack's writer and reader 
 | Format | Magic | Version |
 |---|---|---|
 | Device Pack | GGUF, `general.architecture` = `ttiom-pack` | keys `ttiom-pack.version_major` = 2 or 3 (3 iff a tensor is `bfp8_b`, § Device Pack § Keys), `ttiom-pack.version_minor` = 0 (u32); readers know majors 2–3 |
-| Coded Pack | GGUF, `general.architecture` = `ttiom-coded` | keys `ttiom-coded.version_major` = 1, `ttiom-coded.version_minor` = 0 (u32) |
+| Coded Pack | GGUF, `general.architecture` = `ttiom-coded` | keys `ttiom-coded.version_major` = 1 (DeepSeek) or 2 (Qwen, § Coded Pack § Version 2), `ttiom-coded.version_minor` = 0 (u32); readers know majors 1–2 |
 | Host Pack | GGUF, `general.architecture` = `ttiom-host` | keys `ttiom-host.version_major` = 1, `ttiom-host.version_minor` = 0 (u32) |
 | Engram File | GGUF, `general.architecture` = `ttiom-engram` | keys `ttiom-engram.version_major` = 1, `ttiom-engram.version_minor` = 0 (u32) |
 | Usage Profile | bytes 0–7 = ASCII `TTIOM-UP` | u16 major at byte 8 = 1, u16 minor at byte 10 = 0 |
@@ -118,7 +118,7 @@ One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` 
 - **Hyperparameters** come from the Device Pack: checkpoint files stored verbatim as string keys, which ones per Model (`ModelRules.config_keys`). DeepSeek: `config.json` and `inference/config.json` as `ttiom-pack.config.hf` and `ttiom-pack.config.inference`; the engine parses the second with nlohmann json, its field names those of `inference/model.py`'s `ModelArgs`. A Model reads only its own keys.
 - **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9). Qwen4's tokenizer (pre-tokenizer `qwen4`, written by `ttiom.convert.qwen4_tokenizer` from the checkpoint's `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`; carried in the Device Pack's header, § Device Pack § Qwen4-35B-A3B) has the keys `tokenizer.ggml.model` = `gpt2`, `pre` = `qwen4`, `tokens` (248,320: base ids 0–248,043 as GPT-2's byte-to-unicode form of their tiktoken bytes, the 276 specials as their raw text, unnamed slots `<|reserved_token_<id>|>`), `token_type` (1 base, 3 for `special: true` and reserved slots, 4 for `special: false`: the FIM, repo and file tokens), `bos_token_id` 248,044 (`<|endoftext|>`; nothing prepends it) and `eos_token_id` 248,046 (`<|im_end|>`), and no `merges`: a pair's rank is the id of its concatenation (tiktoken's rule).
 - **The CPU-side embedding** is the Pack tensor `embed.weight`: bf16, row-major, `[129280, 5120]`, the last tensor of the Pack.
-- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json`, `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), `engram.gguf` (§ Engram File § Version 2), optionally a `usage-profile.shipped`; the Coded Pack comes with `007-QWEN4-35B/QWEN-EXPERT-PACKS`. Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
+- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json`, `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), `engram.gguf` (§ Engram File § Version 2), optionally a `usage-profile.shipped`, then `coded-pack.gguf` (§ Coded Pack § Version 2: MXFP4 pages by M2 from the expert statistics). Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
 
 **Decision:** keep the embedding inside the Device Pack. *Why:* LOADER already returns it as a `PackTensor` (`ModelDir::embedding()`), it gets the Pack's per-tensor checksum and journal entry for free, and the engine opens the Pack at startup anyway. *Rejected:* a separate `embed.gguf`, one more GGUF to write, list and check, for nothing gained.
 
@@ -433,7 +433,7 @@ Sizes:
 
 ## Coded Pack
 
-`coded-pack.gguf` is one GGUF v3 file holding the 15,360 Routed Experts in Coded Form, and nothing else. Each matrix is the checkpoint's FP4 codes (`.weight`, E2M1) and E8M0 scales (`.scale`), rearranged into 1,088-B pages that `ttiom::ops::mxfp4_matmul` decodes while it computes (`docs/architecture.md` § 5.4).
+`coded-pack.gguf` is one GGUF v3 file holding the 15,360 Routed Experts in Coded Form, and nothing else. Each matrix is the checkpoint's FP4 codes (`.weight`, E2M1) and E8M0 scales (`.scale`), rearranged into 1,088-B pages that `ttiom::ops::mxfp4_matmul` decodes while it computes (`docs/architecture.md` § 5.4). This is DeepSeek's file, version 1; the subsections up to § Sizes describe it. Qwen's Coded Packs are version 2 (§ Version 2).
 
 - Dense weights, the embedding and the hyperparameters come from the Device Pack.
 - Every Model Directory holds it: `build` writes it, and the engine needs it (`docs/architecture.md` § 5).
@@ -492,7 +492,7 @@ The filler takes the other ≈ 8.6 MB, ≈ 50 % headroom.
 - The file has one form: the pages of § Page layout, of W in `nk`, with E8M0 blocks of 32 along K. The major version fixes it.
 - `tensor.shape` stays. A reader needs N and K to check each tensor's size and to find Ct for the page order, and the small test fixtures use other shapes.
 
-*Rejected:* a per-tensor form code. It would be an enumeration with one value, and a second form changes the page layout, which is a major version anyway.
+*Rejected:* a per-tensor form code. A file holds one form, so the form is one key of the file, `ttiom-coded.form` of version 2 (§ Version 2), and a second page layout is a new enumeration value: a major version.
 
 **Decision:** a reader checks that the Coded Pack belongs to the Device Pack's model (quick check step 3). The check:
 - `general.name` is equal in both files;
@@ -612,6 +612,26 @@ It is the last region, and the file ends at its end.
 | **Coded Pack** | **288,794,607,616** |
 
 The regions are exactly the checkpoint's bytes of the experts' `.weight` (5,898,240 B per matrix) and `.scale` (368,640 B per matrix).
+
+### Version 2
+
+Version 2.0 is Qwen's, for both of its Coded Packs; DeepSeek's stays version 1.0, byte for byte. Readers accept 1 and 2.
+
+- **Keys:** version 1's, with two STRING keys right after `ttiom-coded.converter`:
+  - `ttiom-coded.form`: `mxfp4` (§ Page layout) or `bfp8_b` (§ BFP8_b page layout). Version 1 is `mxfp4` and has no such key. A file's role fixes its form: `coded-pack` (`coded-pack.gguf`) holds `mxfp4`, `coded-pack-bfp8` (`coded-pack-bfp8.gguf`) `bfp8_b`; a reader refuses a missing or unknown form, or the other role's, naming the key and value.
+  - `ttiom-coded.quant`: how the pages were made, and from what. Qwen's `mxfp4`: `m2 damp=1.0 stats=<sha256 of the expert statistics' manifest.json>` (M2, `ttiom.convert.quant.m2`); `bfp8_b`: `rtn bfp8` (tt-metal's host packer rule).
+  - The config keys are the Device Pack's (`config.inference` present iff the Device Pack has it; Qwen: `config.hf` only); the same-model check compares those present.
+- **Pages:** 1,088 B in both forms; P per matrix N·K / 2048 for `mxfp4` (N a multiple of 32, K of 64) and N·K / 1024 for `bfp8_b` (N and K multiples of 32), each tensor `I8` with `ne` `[1088, P]`.
+- **Qwen's tensors:** the names and order of § Tensor order and names, for L = 0…39 and E = 0…255; `tensor.shape` `512, 2048` for gate and up, `2048, 512` for down; `tensor.source` the checkpoint tensor and slice: `model.language_model.layers.L.mlp.experts.gate_up_proj[E,0:512]` (gate), `[E,512:1024]` (up), `…down_proj[E]` (down). The pages are made from those bf16 values; the checkpoint has no codes of its own.
+- **Qwen's regions:** every matrix is a whole number of 4096-B blocks (`mxfp4`: P = 512, 557,056 B = 136 × 4096; `bfp8_b`: P = 1,024, 1,114,112 B = 272 × 4096), so no region has padding: expert E of layer L starts at off(L, E) = D + (256·L + E) · 1,671,168 (`mxfp4`) or · 3,342,336 (`bfp8_b`), its gate, up and down one after the other.
+
+| Qwen | `mxfp4`, `coded-pack.gguf` | `bfp8_b`, `coded-pack-bfp8.gguf` |
+|---|---|---|
+| header, D | 16,777,216 | 16,777,216 |
+| expert regions, 30,720 matrices | 17,112,760,320 = 10,240 × 1,671,168 | 34,225,520,640 = 10,240 × 3,342,336 |
+| **file** | **17,129,537,536** | **34,242,297,856** |
+
+**Decision:** the form is a file key of a new major version. *Why:* a second page layout is a new enumeration value a reader must understand (§ Magic and version); one key per file, since a file holds one form. *Rejected:* a minor version, which an older reader would accept and misread.
 
 ### BFP8_b page layout
 
@@ -1121,8 +1141,9 @@ At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has
    - parse the header: GGUF v3, the right `general.architecture` and a known major version (equal to the manifest's), `general.alignment` 4096, the data section at D, every tensor inside the file, every per-tensor array of the right length.
    - Pack: every `tensor.format` is 0 or 1 in a major-2 Pack, 0, 1 or 2 in a major-3 one, and no `bfp8_b` tensor is row-major; `ttiom-pack.expert.layers` and `.count` are 40 and 384 (Qwen: 40 and 256); `embed.weight` is bf16 row-major with C = 5120 (Qwen: 2048).
    - Coded Pack:
+     - version 1 is `mxfp4`; version 2 has `ttiom-coded.form`, the role's form (`coded-pack`: `mxfp4`), and `ttiom-coded.quant` (§ Coded Pack § Version 2);
      - tensors 0–46,079 are the expert matrices in the order and with the names of § Coded Pack, Tensor order and names;
-     - each tensor's I8 shape is `[N·K / 2048, 1088]` of its `tensor.shape` `[N, K]`;
+     - each tensor's I8 shape is `[P, 1088]` of its `tensor.shape` `[N, K]`: P = N·K / 2048 for `mxfp4`, N·K / 1024 for `bfp8_b`;
      - each (layer, matrix) has one shape over its 384 experts, and each matrix's `[N, K]` is `[2304, 5120]` (`[intermediate, hidden]`) for gate and up and `[5120, 2304]` (`[hidden, intermediate]`) for down;
      - `ttiom-coded.expert.layers` and `.count` equal the Pack's;
      - the same-model check of § Coded Pack, Keys passes.

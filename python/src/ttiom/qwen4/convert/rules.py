@@ -10,9 +10,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
+import torch
 from gguf import GGMLQuantizationType, GGUFValueType
 
-from ttiom.convert import qwen4_tokenizer
+from ttiom.convert import coded, quant, qwen4_tokenizer
 from ttiom.convert.engram import EngramMismatch
 from ttiom.convert.plan import (
     BLOCK_BYTES,
@@ -30,6 +31,7 @@ from ttiom.convert.plan import (
 from ttiom.convert.rules import CODED, ENGRAM, EXCLUDED, PACK, PART, EngramPlan, FileRole, TensorClass
 from ttiom.convert.sources import Checkpoint
 from ttiom.convert.verify import PACK_D, ModelShape
+from ttiom.qwen4.convert import stats as expert_stats
 from ttiom.qwen4.convert import stored as tf
 from ttiom.ref import usage_profile
 
@@ -123,6 +125,8 @@ HASH_TENSORS = {
     "engram_offsets.weight": "ngram_heads_offsets",
 }
 _W = ("w1", "w3", "w2")  # gate, up, down: the Coded Pack's order and LOADER's names
+_CODED_NAME = re.compile(r"layers\.(\d+)\.ffn\.experts\.(\d+)\.(w[123])\.weight")
+_STATS_FLAG = "--expert-stats-dir ($TTIOM_QWEN4_EXPERT_STATS_DIR)"
 _LAYER = re.compile(r"layers\.(\d+)\.(.*)")
 
 
@@ -166,10 +170,12 @@ def weight_class(name: str) -> str:
 
 @dataclasses.dataclass
 class Sources:
-    """Qwen's sources: the checkpoint and its config.json's text_config."""
+    """Qwen's sources: the checkpoint, its config.json's text_config and the expert statistics (None: not given; the
+    mxfp4 Coded Pack needs them)."""
 
     checkpoint: Checkpoint
     text: dict
+    stats: expert_stats.ExpertStats | None = None
 
     @property
     def shape(self) -> dict:
@@ -206,9 +212,11 @@ class QwenRules:
         FileRole("device-pack.gguf", "device-pack", "ttiom-pack", 3, PACK_D, oldest=2),
         FileRole("engram.gguf", "engram", "ttiom-engram", 2, ENGRAM_D),
         _profile_role(),
+        FileRole(coded.CODED_FILE, "coded-pack", coded.CODED_ARCH, 2, PACK_D),
+        FileRole(coded.FORMS["bfp8_b"][0], "coded-pack-bfp8", coded.CODED_ARCH, 2, PACK_D, optional=True),
     )
     config_keys = {"config.hf": "config.json"}
-    source_dirs: dict[str, str] = {}
+    source_dirs = {"expert-stats": "TTIOM_QWEN4_EXPERT_STATS_DIR"}
     commands = ()
     shape = ModelShape(layers=40, experts=256, hidden=2048, intermediate=512, ista_tensors=0)
     # the index, config.json and the tokenizer files qwen4_tokenizer.metadata reads
@@ -217,8 +225,11 @@ class QwenRules:
     restart_files = ()
 
     def open(self, checkpoint: Checkpoint, dirs: Mapping[str, Path]) -> Sources:
-        config = json.loads(checkpoint.text("config.json"))
-        return Sources(checkpoint, config["text_config"])
+        """The checkpoint and, when dirs has expert-stats, the statistics (their manifest checked: PlanError)."""
+        src = Sources(checkpoint, json.loads(checkpoint.text("config.json"))["text_config"])
+        if "expert-stats" in dirs:
+            src = dataclasses.replace(src, stats=expert_stats.open(dirs["expert-stats"], src.shape))
+        return src
 
     def classify(self, src: Sources, name: str) -> TensorClass:
         """weight_class(name) as the plan's TensorClass."""
@@ -305,8 +316,39 @@ class QwenRules:
                     )
         return out
 
-    def expert_pages(self, src, entry, form, budget=None):
-        raise NotImplementedError("Qwen's expert pages: QWEN-EXPERT-PACKS")
+    def coded_quant(self, src: Sources, form: str) -> str:
+        """mxfp4: M2 and the statistics manifest's sha256; bfp8_b: the host packer's RTN."""
+        if form == "bfp8_b":
+            return "rtn bfp8"
+        if form != "mxfp4":
+            raise ValueError(f"{form}: no Coded Pack form of Qwen's")
+        return f"{quant.METHOD} stats={_stats(src, 'the mxfp4 Coded Pack').sha256}"
+
+    def expert_pages(self, src: Sources, entry: Entry, form: str, budget: int = coded.CHUNK_BUDGET):
+        """W's own bf16 bytes (one read: a half of gate_up_proj[E], or down_proj[E]) as `form` pages, computed whole
+        (M2 is not band-separable; every range check runs before the first band), then yielded in bands of whole
+        tile rows of at most `budget` page bytes (one tile row at least). mxfp4: M2 with the statistics' H."""
+        m = _CODED_NAME.fullmatch(entry.name)
+        if m is None:
+            raise ValueError(f"{entry.name}: no Coded Pack matrix of Qwen's")
+        layer, e, w = int(m.group(1)), int(m.group(2)), m.group(3)
+        n, k = entry.shape
+        stacked = PREFIX + _EXPERTS[w == "w2"].replace("L", str(layer), 1)
+        if src.checkpoint.tensors[stacked].dtype != "BF16":
+            raise PlanError(f"{stacked}: stored as {src.checkpoint.tensors[stacked].dtype}, expected BF16")
+        rows = {"w1": range(0, n), "w3": range(n, 2 * n), "w2": None}[w]
+        bits = src.checkpoint.read(stacked, rows, at=(e,)).view(np.uint16).reshape(n, k)
+        if form == "bfp8_b":
+            pages = coded.bfp8_pages(bits, entry.name)
+        elif form == "mxfp4":
+            h = _stats(src, entry.name).hessian(layer, e, "down" if w == "w2" else "gate_up")
+            codes, scales = quant.m2(torch.from_numpy(bits.view(np.int16)).view(torch.bfloat16), h)
+            pages = coded.pages(codes.numpy(), scales.numpy(), entry.name)
+        else:
+            raise ValueError(f"{entry.name}: no {form} pages of Qwen's experts")
+        row = len(pages) // (n // 32)  # pages a tile row
+        step = row * max(1, budget // (row * coded.PAGE))
+        return (pages[i : i + step] for i in range(0, len(pages), step))
 
     def engram_plan(self, src: Sources) -> EngramPlan:
         """One version-2 row table per Engram layer (config ple_layer_ids, 1-based) from its shards, then the three
@@ -414,6 +456,12 @@ class QwenRules:
 
     def finish(self, model_dir: Path, jobs: int) -> None:
         return None
+
+
+def _stats(src: Sources, what: str) -> expert_stats.ExpertStats:
+    if src.stats is None:
+        raise PlanError(f"{what}: Qwen's MXFP4 experts need the expert statistics: {_STATS_FLAG} not given")
+    return src.stats
 
 
 def _engram_layers(src: Sources) -> list[int]:

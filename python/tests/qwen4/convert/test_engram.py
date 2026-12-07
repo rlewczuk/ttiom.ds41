@@ -56,10 +56,11 @@ def checkpoint(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def model(checkpoint, tmp_path_factory):
-    d = tmp_path_factory.mktemp("qwen4") / "model"
+    root = tmp_path_factory.mktemp("qwen4")
+    stats = testing.write_expert_stats(root / "expert-stats")
     with testing.pinned(checkpoint):
-        build.build(checkpoint, d, 2, False)
-    return d
+        build.build(checkpoint, root / "model", 2, False, dirs={"expert-stats": stats})
+    return root / "model"
 
 
 def _checkpoint_tensors(checkpoint: Path) -> dict[str, torch.Tensor]:
@@ -108,6 +109,7 @@ def test_the_keys_are_version_2s_in_the_specs_order(model):
     assert [(f["name"], f["version"]) for f in manifest["files"]] == [
         ("device-pack.gguf", [3, 0]),
         (ENGRAM_FILE, [2, 0]),
+        ("coded-pack.gguf", [2, 0]),
     ]
 
 

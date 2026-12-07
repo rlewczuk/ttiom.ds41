@@ -202,3 +202,38 @@ def pinned(checkpoint_dir: Path | str):
         yield
     finally:
         module.PINS, module.VOCAB_SIZE = saved
+
+
+def write_expert_stats(dir: Path | str, shape: MiniShape = DEFAULT_SHAPE, seed: int = 0) -> Path:
+    """Synthetic expert statistics for the mini checkpoint in the format of QWEN-EXPERT-PACKS plan.md § Expert
+    statistics format: every layer file, each H = XᵀX/n of seeded normal X with n = 4·K rows (SPD), rows 256 each,
+    and manifest.json with hidden and intermediate; byte-deterministic. Returns `dir`."""
+    from ttiom.qwen4.convert import stats
+
+    root = Path(dir)
+    root.mkdir(parents=True, exist_ok=True)
+    g = torch.Generator().manual_seed(seed)
+
+    def hessian(k: int) -> torch.Tensor:
+        x = torch.randn(4 * k, k, generator=g)
+        return (x.T @ x / (4 * k)).contiguous()
+
+    for layer in range(shape.layers):
+        t = {"rows": torch.full((shape.experts,), 256, dtype=torch.int64)}
+        for e in range(shape.experts):
+            t[f"experts.{e}.gate_up"] = hessian(shape.hidden)
+            t[f"experts.{e}.down"] = hessian(shape.intermediate)
+        save_file(t, root / stats.layer_file(layer))
+    manifest = {
+        "method": "m2",
+        "statistic": "hessian",
+        "layers": shape.layers,
+        "experts": shape.experts,
+        "hidden": shape.hidden,
+        "intermediate": shape.intermediate,
+        "calibration": "synthetic",
+        "tokens": 0,
+        "teacher": "synthetic",
+    }
+    (root / stats.MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
+    return root

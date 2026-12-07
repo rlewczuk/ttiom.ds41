@@ -87,6 +87,52 @@ def test_checkpoint_rejects_bad_rows(checkpoint, name, rows):
         checkpoint.read(name, rows=rows)
 
 
+@pytest.fixture(scope="module")
+def stacked(tmp_path_factory):
+    """A one-shard checkpoint with a stacked 3-D BF16 tensor [E, 2I, K] and a 4-D one, as Qwen's experts store them."""
+    from safetensors.torch import load_file, save_file
+
+    d = tmp_path_factory.mktemp("stacked")
+    g = torch.Generator().manual_seed(5)
+    t = {"gate_up": torch.randn(3, 8, 6, generator=g).bfloat16(), "four": torch.randn(2, 3, 4, 5, generator=g)}
+    save_file(t, d / "model.safetensors")
+    (d / Checkpoint.INDEX).write_text(json.dumps({"weight_map": dict.fromkeys(t, "model.safetensors")}))
+    return Checkpoint(d, (Checkpoint.INDEX,)), load_file(d / "model.safetensors")
+
+
+def _bytes(t: torch.Tensor) -> np.ndarray:
+    return t.contiguous().view(torch.uint8).numpy()
+
+
+def test_checkpoint_reads_rows_at_leading_indices(stacked):
+    checkpoint, ref = stacked
+    gate_up, four = ref["gate_up"], ref["four"]
+    for e in range(3):
+        np.testing.assert_array_equal(checkpoint.read("gate_up", at=(e,)), _bytes(gate_up[e]))
+        for rows in (range(0, 4), range(4, 8), range(2, 2), range(0, 8)):
+            got = checkpoint.read("gate_up", rows=rows, at=(e,))
+            np.testing.assert_array_equal(got, _bytes(gate_up[e, rows.start : rows.stop]))
+    np.testing.assert_array_equal(checkpoint.read("four", rows=range(1, 3), at=(1, 2)), _bytes(four[1, 2, 1:3]))
+    np.testing.assert_array_equal(checkpoint.read("four", at=(1,)), _bytes(four[1]))
+    np.testing.assert_array_equal(checkpoint.read("four", rows=range(1, 2)), _bytes(four[1:2]))
+
+
+@pytest.mark.parametrize(
+    "name, rows, at",
+    [
+        ("gate_up", None, (3,)),
+        ("gate_up", None, (-1,)),
+        ("gate_up", None, (0, 1)),  # rows would be over the last dimension
+        ("gate_up", None, (0, 1, 2)),
+        ("gate_up", range(0, 9), (0,)),
+        ("four", range(0, 2), (2,)),
+    ],
+)
+def test_checkpoint_rejects_bad_leading_indices(stacked, name, rows, at):
+    with pytest.raises(ValueError, match=name):
+        stacked[0].read(name, rows=rows, at=at)
+
+
 def test_checkpoint_metadata(mini_checkpoint, checkpoint):
     assert checkpoint.text("config.json") == (mini_checkpoint / "config.json").read_text(encoding="utf-8")
     text = checkpoint.text("inference/config.json")

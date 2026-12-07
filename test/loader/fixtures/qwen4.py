@@ -3,12 +3,13 @@
 ttiom.qwen4.convert.testing's mini checkpoint, for ModelDir::open with Qwen's rules' roles and the bfp8_b upload's
 device test.
 
-Writes OUT/qwen4-model/ (manifest.json, device-pack.gguf: version 3.0 at QUANT-FORMATS' mix, engram.gguf: version
-2), OUT/qwen4-model-bf16/ (the same with --dense-bf16: a version 2.0 Pack, every tensor bf16) and OUT/qwen4-bfp8.f32,
-the fp32 decode (ttiom.convert.tiles.from_bfp8) of one bfp8_b tensor's stored [R, C]. The Engram File's expected
-rows, from the checkpoint by ttiom.convert.rtn (FAKE-QUANT's encoder, then its decoder and .bfloat16()), are
-OUT/qwen4-engram.q8_0 (stored, 136 B a row) and OUT/qwen4-engram.bf16 (128 values a row). The manifest's created time
-and the converter string are fixed, so two runs, at any commit, give the same bytes. record["qwen4"] names them.
+Writes OUT/qwen4-model/ (manifest.json, device-pack.gguf: version 3.0 at QUANT-FORMATS' mix, engram.gguf: version 2,
+coded-pack.gguf: version 2, mxfp4 by M2 from synthetic expert statistics), OUT/qwen4-model-bf16/ (the same with
+--dense-bf16: a version 2.0 Pack, every tensor bf16) and OUT/qwen4-bfp8.f32, the fp32 decode
+(ttiom.convert.tiles.from_bfp8) of one bfp8_b tensor's stored [R, C]. The Engram File's expected rows, from the
+checkpoint by ttiom.convert.rtn (FAKE-QUANT's encoder, then its decoder and .bfloat16()), are OUT/qwen4-engram.q8_0
+(stored, 136 B a row) and OUT/qwen4-engram.bf16 (128 values a row). The manifest's created time and the converter string
+are fixed, so two runs, at any commit, give the same bytes. record["qwen4"] names them.
 """
 
 import argparse
@@ -32,6 +33,7 @@ def write(args: argparse.Namespace, record: dict) -> None:
     out: Path = args.out
     checkpoint, model = out / "qwen4-checkpoint", out / "qwen4-model"
     testing.write_mini_checkpoint(checkpoint)
+    stats = testing.write_expert_stats(out / "qwen4-expert-stats")
     s = testing.DEFAULT_SHAPE
     layers = load_file(checkpoint / "model-00002-of-00002.safetensors")
     stem = f"{testing.PREFIX}layers.{s.engram_layer}.ple.ple_embedding.ngram_embedding.shard_"
@@ -43,7 +45,7 @@ def write(args: argparse.Namespace, record: dict) -> None:
     try:
         for d, dense_bf16 in ((model, False), (out / "qwen4-model-bf16", True)):
             with testing.pinned(checkpoint):
-                build.build(checkpoint, d, 1, False, dense_bf16=dense_bf16)
+                build.build(checkpoint, d, 1, False, dirs={"expert-stats": stats}, dense_bf16=dense_bf16)
             (d / ".ttiom-convert.journal").unlink()
             manifest = json.loads((d / "manifest.json").read_text())
             manifest["created"] = CREATED
@@ -51,6 +53,7 @@ def write(args: argparse.Namespace, record: dict) -> None:
     finally:
         plan.converter = converter
     shutil.rmtree(checkpoint)
+    shutil.rmtree(stats)
 
     t = next(x for x in gguf.GGUFReader(model / "device-pack.gguf").tensors if x.name == BFP8_TENSOR)
     rows, cols = s.hidden, s.intermediate  # stored kn: [K, N]

@@ -24,7 +24,7 @@ def with_stub(monkeypatch):
 
 @pytest.fixture
 def no_env(monkeypatch):
-    for name in ("TTIOM_CHECKPOINT_DIR", "TTIOM_ISTA_DIR", "TTIOM_MODEL_DIR"):
+    for name in ("TTIOM_CHECKPOINT_DIR", "TTIOM_ISTA_DIR", "TTIOM_MODEL_DIR", "TTIOM_QWEN4_EXPERT_STATS_DIR"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -89,6 +89,41 @@ def test_a_source_dir_of_another_model_is_refused(with_stub, tmp_path, capsys, n
     assert not model.exists()
 
 
+@pytest.mark.parametrize(
+    "model_type, flag, var",
+    [
+        ("deepseek_v41", "--ista-dir", "TTIOM_ISTA_DIR"),
+        ("qwen4_moe", "--expert-stats-dir", "TTIOM_QWEN4_EXPERT_STATS_DIR"),
+    ],
+)
+def test_a_source_dir_neither_given_nor_set_is_refused_naming_flag_and_variable(
+    tmp_path, capsys, no_env, model_type, flag, var
+):
+    checkpoint, model = _checkpoint(tmp_path, {"model_type": model_type}), tmp_path / "model"
+    with pytest.raises(PlanError, match=rf"^{flag} not given and \${var} not set$"):
+        build.build(checkpoint, model, 1, False)
+    assert cli.main(["build", "--checkpoint-dir", str(checkpoint), "--model-dir", str(model)]) == 1
+    assert f"ttiom-convert: error: {flag} not given and ${var} not set" in capsys.readouterr().err
+    assert not model.exists()
+
+
+def test_deepseeks_build_refuses_the_expert_statistics(tmp_path, capsys, no_env):
+    checkpoint, model = _checkpoint(tmp_path, {"model_type": "deepseek_v41"}), tmp_path / "model"
+    argv = [
+        "build",
+        "--checkpoint-dir",
+        str(checkpoint),
+        "--expert-stats-dir",
+        str(tmp_path),
+        "--ista-dir",
+        str(tmp_path),
+    ]
+    assert cli.main([*argv, "--model-dir", str(model)]) == 1
+    err = capsys.readouterr().err
+    assert "--expert-stats-dir: not a source of the checkpoint's Model: its model_type is 'deepseek_v41'" in err
+    assert not model.exists()
+
+
 def test_the_cli_lists_each_models_commands_and_source_flags(capsys):
     assert [m.__name__ for m in cli.commands()] == [
         "ttiom.convert.build",
@@ -97,4 +132,5 @@ def test_the_cli_lists_each_models_commands_and_source_flags(capsys):
         "ttiom.convert.verify",
     ]
     assert cli.main(["build", "--help"]) == 0
-    assert "--ista-dir" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "--ista-dir" in out and "--expert-stats-dir" in out

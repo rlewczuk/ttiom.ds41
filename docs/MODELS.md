@@ -344,7 +344,8 @@ class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, fou
     manifest_name: str                  # manifest.json "model" and general.name: verify's and host-pack's lookup
     files: tuple[FileRole, ...]         # the Model Directory's files in manifest order, required or optional
     config_keys: dict[str, str]         # Pack key -> checkpoint file stored verbatim (DeepSeek: config.hf, config.inference)
-    source_dirs: dict[str, str]         # extra source dir -> env var; build's --<name>-dir (DeepSeek: ista)
+    source_dirs: dict[str, str]         # extra source dir -> env var; build's --<name>-dir (DeepSeek: ista;
+                                        # Qwen: expert-stats, the M2 statistics, --expert-stats-dir)
     commands: tuple[ModuleType, ...]    # the Model's own subcommands (DeepSeek: host-pack)
     shape: ModelShape                   # the real dimensions, verify's default
     metadata: tuple[str, ...]           # checkpoint files besides the shards in the plan hash
@@ -360,6 +361,9 @@ class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, fou
                                         # canonical names layers.L.ffn.experts.E.w1/w3/w2.weight (Qwen's sources:
                                         # gate_up_proj[E,0:I], [E,I:2I], down_proj[E])
     def expert_pages(self, src: Sources, entry: Entry, form: str, budget: int) -> Iterable[np.ndarray]: ...
+                                        # one matrix's pages of form (mxfp4, bfp8_b), in bands of whole tile rows
+    def coded_quant(self, src: Sources, form: str) -> str: ...      # a version-2 Coded Pack's ttiom-coded.quant
+                                        # (Qwen: m2 damp=1.0 stats=<manifest sha256>, rtn bfp8)
     def engram_plan(self, src: Sources) -> EngramPlan: ...  # when files list engram.gguf: specs, files, keys
     def engram_check(self, plan: Plan, src: Sources) -> None: ...   # before the Engram File's first byte
     def engram_tensor(self, src: Sources, name: str) -> bytes: ...  # a non-row Engram tensor's payload
@@ -367,7 +371,7 @@ class ModelRules(Protocol):            # ttiom.convert.rules; one per Model, fou
     def finish(self, model_dir: Path, jobs: int) -> Summary | None: ...  # after the manifest (DeepSeek: host-pack)
 ```
 
-`FileRole(name, role, format, major, header_bytes, minor=0, optional=False, oldest=None)`: `major` the newest major the reader knows, `oldest` the oldest (default `major`; DeepSeek's and Qwen's `device-pack.gguf`: 2–3). `TensorClass(kind, orientation, row_major, groups, layer, dtype, format, name, shape, into)` with `kind` one of `pack`, `scale`, `part`, `coded`, `engram`, `excluded`:
+`FileRole(name, role, format, major, header_bytes, minor=0, optional=False, oldest=None)`: `major` the newest major the reader knows, `oldest` the oldest (default `major`; DeepSeek's and Qwen's `device-pack.gguf`: 2–3); `coded.make_plan` writes a Coded Pack at its role's `major` (DeepSeek 1, Qwen 2: `docs/formats.md` § Coded Pack § Version 2). `TensorClass(kind, orientation, row_major, groups, layer, dtype, format, name, shape, into)` with `kind` one of `pack`, `scale`, `part`, `coded`, `engram`, `excluded`:
 
 - `format`: the stored `Format` (default: from the dtype, bf16 or fp32; Qwen: `bfp8_b` for its BFP8_b classes);
 - `name`, `shape`: the stored name and HF-layout shape when they differ from the checkpoint tensor's (Qwen: `embed.weight`, `down_inject.weight`, `conv1d` [T, C]);

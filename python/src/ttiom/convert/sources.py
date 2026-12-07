@@ -91,17 +91,26 @@ class Checkpoint:
                 raise SourceError(f"{file}: lacks {name}, which the index lists there")
         self.tensors: dict[str, TensorInfo] = {name: tensors[name] for name in sorted(tensors)}
 
-    def read(self, name: str, rows: range | None = None) -> np.ndarray:
+    def read(self, name: str, rows: range | None = None, *, at: tuple[int, ...] = ()) -> np.ndarray:
         """The stored bytes of `name`, uint8 [*shape[:-1], shape[-1] * itemsize] ([nbytes] for a 1-D tensor); with
-        `rows` (a step-1 range over dimension 0 of a tensor of 2 or more dimensions), only those rows."""
+        `rows` (a step-1 range over dimension 0 of a tensor of 2 or more dimensions), only those rows. `at` fixes the
+        leading indices first (tensor[at]: Qwen's stacked experts), leaving 2 or more dimensions for `rows`; one
+        contiguous read either way."""
         info = self.tensors[name]
         shape = (*info.shape[:-1], info.shape[-1] * ITEMSIZE[info.dtype]) if len(info.shape) > 1 else (info.nbytes,)
         offset, n = info.offset, info.nbytes
+        if at:
+            ok = len(at) <= len(shape) - 2 and all(0 <= i < d for i, d in zip(at, shape, strict=False))
+            if not ok:
+                raise ValueError(f"{info.file}: {name} {list(info.shape)}: at {at!r} is no leading index of a matrix")
+            n = math.prod(shape[len(at) :])
+            offset += sum(i * math.prod(shape[j + 1 :]) for j, i in enumerate(at))
+            shape = shape[len(at) :]
         if rows is not None:
             ok = isinstance(rows, range) and rows.step == 1 and 0 <= rows.start <= rows.stop <= shape[0]
             if not ok or len(shape) < 2:
                 raise ValueError(f"{info.file}: {name} {list(info.shape)}: rows {rows!r} is no step-1 range in it")
-            row_bytes = info.nbytes // shape[0] if shape[0] else 0
+            row_bytes = n // shape[0] if shape[0] else 0
             offset, n = offset + rows.start * row_bytes, len(rows) * row_bytes
             shape = (len(rows), *shape[1:])
         return _pread(self.dir / info.file, offset, n, name).reshape(shape)

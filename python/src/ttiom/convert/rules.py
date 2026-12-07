@@ -116,6 +116,9 @@ class ModelRules(Protocol):
     def expert_pages(self, src: Sources, entry: "Entry", form: str, budget: int) -> "Iterable[np.ndarray]":
         """One Coded Pack matrix's pages of `form`, in bands of whole tile rows; its checks run before the first."""
 
+    def coded_quant(self, src: Sources, form: str) -> str:
+        """A version-2 Coded Pack's ttiom-coded.quant of `form`: how its pages were quantized, and from what."""
+
     def engram_plan(self, src: Sources) -> EngramPlan:
         """The Engram File's plan; called only when `files` lists the engram role."""
 

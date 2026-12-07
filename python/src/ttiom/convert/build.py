@@ -10,6 +10,8 @@ import os
 import time
 from pathlib import Path
 
+import torch
+
 from ttiom import paths
 from ttiom.convert import coded, engram, journal, pack, plan, registry, step, verify
 from ttiom.convert import gguf as ttgguf
@@ -36,6 +38,8 @@ HOST_PACK = True
 _COPY_READ = 1 << 24
 
 
+_FORM_OF = {file: form for form, (file, _) in coded.FORMS.items()}
+
 # Workers: module globals set once per process by _init; tasks are top-level functions of picklable arguments.
 
 _W: dict = {}
@@ -46,6 +50,8 @@ def _open(rules: ModelRules, checkpoint_dir: Path, dirs: dict):
 
 
 def _init(model_type: str, checkpoint_dir: Path, dirs: dict, model_dir: Path) -> None:
+    # One torch thread a worker: M2's pages are bit-equal only at a fixed thread count; parallelism is --jobs.
+    torch.set_num_threads(1)
     rules = registry.by_model_type(model_type)
     _W["rules"], _W["src"], _W["model"] = rules, _open(rules, checkpoint_dir, dirs), Path(model_dir)
 
@@ -54,8 +60,8 @@ def _tensor(file: str, entry: Entry) -> bytes:
     path, rules, src = _W["model"] / file, _W["rules"], _W["src"]
     if file == PACK_FILE:
         return pack.write_tensor(path, entry, src.checkpoint, stored=rules.stored(src, entry))
-    if file == CODED_FILE:
-        return coded.write_tensor(path, entry, rules, src)
+    if (form := _FORM_OF.get(file)) is not None:
+        return coded.write_tensor(path, entry, rules, src, form)
     return engram.write_tensor(path, entry, rules, src)
 
 
@@ -361,7 +367,7 @@ class _Build(step.Journaled):
 
 def source_dirs(rules: ModelRules, dirs) -> dict[str, Path]:
     """The Model's extra source directories: those given, the others from their environment variables. A directory
-    of no source of this Model (another Model's flag) is refused."""
+    of no source of this Model (another Model's flag), or a source neither given nor set, is refused."""
     dirs = dict(dirs or {})
     for key in dirs:
         if key not in rules.source_dirs:
@@ -369,7 +375,15 @@ def source_dirs(rules: ModelRules, dirs) -> dict[str, Path]:
                 f"--{key}-dir: not a source of the checkpoint's Model: its model_type is {rules.model_type!r}, whose "
                 f"sources are {', '.join(f'--{k}-dir' for k in rules.source_dirs) or 'the checkpoint alone'}"
             )
-    return {key: Path(dirs[key]) if key in dirs else paths.require(var) for key, var in rules.source_dirs.items()}
+    out = {}
+    for key, var in rules.source_dirs.items():
+        if key in dirs:
+            out[key] = Path(dirs[key])
+        elif (path := paths.get(var)) is not None:
+            out[key] = path
+        else:
+            raise PlanError(f"--{key}-dir not given and ${var} not set")
+    return out
 
 
 def build(checkpoint_dir, model_dir, jobs: int, restart: bool, *, dirs=None, profile=None, dense_bf16=False) -> Summary:
@@ -427,7 +441,7 @@ def add_parser(subparsers) -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> int:
     checkpoint_dir = args.checkpoint_dir if args.checkpoint_dir is not None else paths.checkpoint_dir()
-    dirs = {key: d for key in _source_flags() if (d := getattr(args, f"{key}_dir")) is not None}
+    dirs = {key: d for key in _source_flags() if (d := getattr(args, f"{key.replace('-', '_')}_dir")) is not None}
     model_dir = args.model_dir if args.model_dir is not None else paths.model_dir()
     summary = build(checkpoint_dir, model_dir, args.jobs, args.restart, dirs=dirs, dense_bf16=args.dense_bf16)
     for line in summary.lines():

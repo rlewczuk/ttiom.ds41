@@ -4,16 +4,22 @@ against ../QUANT-FORMATS/findings.md § Answer, with and without --dense-bf16, a
 plan."""
 
 import collections
+import hashlib
 
+import numpy as np
 import pytest
+import torch
+from safetensors.torch import load_file
 
 from ttiom import paths
-from ttiom.convert import plan, registry
+from ttiom.convert import coded, plan, quant, registry, rtn, tiles
 from ttiom.convert.plan import Format, Orientation, PlanError
 from ttiom.convert.rules import CODED, ENGRAM, EXCLUDED, PACK, PART
 from ttiom.convert.sources import Checkpoint
 from ttiom.qwen4.convert import testing
 from ttiom.qwen4.convert.rules import RULES, weight_class
+
+from ...convert import coded_decode
 
 BF16, BFP8_B = Format.bf16, Format.bfp8_b
 
@@ -152,3 +158,102 @@ def test_the_real_expert_shapes():
     w1, w3, w2 = RULES.coded_tensors(src)[:3]
     assert [w1["shape"], w3["shape"], w2["shape"]] == [(512, 2048), (512, 2048), (2048, 512)]
     assert w3["sources"] == ("model.language_model.layers.0.mlp.experts.gate_up_proj[0,512:1024]",)
+
+
+# The Coded Packs' files, quant key and pages (CODED-V2): pages against independent decoders, W and H read with
+# safetensors' own loader.
+
+
+def test_files_list_both_coded_packs_after_the_profile_and_the_statistics_source():
+    assert [(f.name, f.role, f.major, f.optional) for f in RULES.files] == [
+        ("device-pack.gguf", "device-pack", 3, False),
+        ("engram.gguf", "engram", 2, False),
+        ("usage-profile.shipped", "usage-profile", RULES.files[2].major, True),
+        ("coded-pack.gguf", "coded-pack", 2, False),
+        ("coded-pack-bfp8.gguf", "coded-pack-bfp8", 2, True),
+    ]
+    assert RULES.source_dirs == {"expert-stats": "TTIOM_QWEN4_EXPERT_STATS_DIR"}
+
+
+@pytest.fixture(scope="module")
+def stats_dir(mini, tmp_path_factory):
+    return testing.write_expert_stats(tmp_path_factory.mktemp("qwen4-stats") / "expert-stats")
+
+
+@pytest.fixture(scope="module")
+def with_stats(mini, stats_dir):
+    return RULES.open(mini.checkpoint, {"expert-stats": stats_dir})
+
+
+@pytest.fixture
+def one_thread():
+    n = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(n)
+
+
+def _entries(src, form):
+    return coded.make_plan(RULES, src, "conv", form).entries
+
+
+def _w(src, entry) -> torch.Tensor:
+    """W bf16 [N, K] of the entry from safetensors' loader: gate_up_proj[E]'s halves, down_proj[E]."""
+    _, layer, _, _, e, w, _ = entry.name.split(".")
+    stacked = "gate_up_proj" if w in ("w1", "w3") else "down_proj"
+    name = f"model.language_model.layers.{layer}.mlp.experts.{stacked}"
+    t = load_file(src.checkpoint.dir / src.checkpoint.tensors[name].file)[name][int(e)]
+    n = entry.shape[0]
+    return {"w1": t[:n], "w3": t[n:], "w2": t}[w]
+
+
+def _h(stats_dir, entry) -> torch.Tensor:
+    _, layer, _, _, e, w, _ = entry.name.split(".")
+    which = "down" if w == "w2" else "gate_up"
+    return load_file(stats_dir / f"layer-{int(layer):02d}.safetensors")[f"experts.{e}.{which}"]
+
+
+def test_coded_quant_names_the_method_and_the_statistics(with_stats, stats_dir, mini):
+    sha = hashlib.sha256((stats_dir / "manifest.json").read_bytes()).hexdigest()
+    assert RULES.coded_quant(with_stats, "mxfp4") == f"m2 damp=1.0 stats={sha}"
+    assert RULES.coded_quant(with_stats, "bfp8_b") == RULES.coded_quant(mini, "bfp8_b") == "rtn bfp8"
+
+
+def test_mxfp4_without_statistics_is_refused_naming_the_flag(mini):
+    with pytest.raises(PlanError, match="--expert-stats-dir"):
+        RULES.coded_quant(mini, "mxfp4")
+    entry = _entries(mini, "bfp8_b")[0]
+    with pytest.raises(PlanError, match="--expert-stats-dir"):
+        list(RULES.expert_pages(mini, entry, "mxfp4", coded.CHUNK_BUDGET))
+
+
+def test_bfp8_b_pages_are_rtn_bfp8_of_w_in_bands_of_whole_tile_rows(mini):
+    for entry in _entries(mini, "bfp8_b"):
+        n, k = entry.shape
+        w = _w(mini, entry)
+        whole = coded.bfp8_pages(w.float().numpy(), entry.name)
+        assert whole.shape == (n * k // 1024, 1088)
+        row = k // 32 * 1088  # one tile row of pages
+        for budget in (row, 1 << 30):
+            bands = list(RULES.expert_pages(mini, entry, "bfp8_b", budget))
+            assert all(b.nbytes % row == 0 and b.nbytes <= max(budget, row) for b in bands), entry.name
+            assert len(bands) == (n // 32 if budget == row else 1)
+            assert np.array_equal(np.concatenate(bands), whole), entry.name
+        values = tiles.from_tiles(tiles.from_bfp8(whole), (n, k))[0]
+        want = rtn.decode_bfp8(*rtn.bfp8(w.float())).reshape(n, k).numpy()
+        assert np.array_equal(values.view(np.uint32), want.view(np.uint32)), entry.name
+
+
+def test_mxfp4_pages_are_m2_of_w_and_the_statistics_bitwise(with_stats, stats_dir, one_thread):
+    entries = _entries(with_stats, "mxfp4")
+    assert len(entries) == 48
+    for entry in entries:
+        n, k = entry.shape
+        codes, scales = quant.m2(_w(with_stats, entry), _h(stats_dir, entry))
+        want = coded_decode.plus_zero(quant.dequant_fp4(codes.numpy(), scales.numpy()))
+        row = k // 64 * 1088
+        for budget in (row, 1 << 30):
+            bands = list(RULES.expert_pages(with_stats, entry, "mxfp4", budget))
+            assert all(b.nbytes % row == 0 for b in bands) and len(bands) == (n // 32 if budget == row else 1)
+            got = coded_decode.to_values(np.concatenate(bands), n, k)
+            assert np.array_equal(got.view(np.uint32), want.view(np.uint32)), entry.name

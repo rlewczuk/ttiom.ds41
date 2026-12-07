@@ -27,7 +27,7 @@ import numpy as np
 import xxhash
 
 from ttiom import paths
-from ttiom.convert import registry
+from ttiom.convert import coded, registry
 from ttiom.convert.gguf import PIECE, combine_pieces, cs_file
 from ttiom.convert.rules import FileRole, ModelRules
 
@@ -643,11 +643,27 @@ _CODED_ARRAYS = (
 )
 
 
-def _open_coded(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
+_FORM_OF_ROLE = {role: form for form, (_, role) in coded.FORMS.items()}
+
+
+def _open_coded(g: _Gguf, majors: tuple[int, int], form: str) -> list[_Tensor]:
+    """A Coded Pack whose role holds `form` pages: version 1 is mxfp4 without a form key; version 2 names its form,
+    which must be the role's, and its quant."""
+
     def key(name: str) -> str:
         return f"{CODED_ARCH}.{name}"
 
-    infos, source_file_count, _ = _open_header(g, CODED_ARCH, _CODED_ARRAYS, majors)
+    infos, source_file_count, major = _open_header(g, CODED_ARCH, _CODED_ARRAYS, majors)
+    if major == 1:
+        if form != "mxfp4":
+            g.fail(f"version 1 holds mxfp4 pages, but its role holds {form}")
+    else:
+        found = g.get(key("form"), _VT.STRING)
+        if found not in coded.FORMS:
+            g.fail(f"{key('form')}: {found!r}, no form this reader knows ({', '.join(coded.FORMS)})")
+        if found != form:
+            g.fail(f"{key('form')}: {found}, but its role holds {form}")
+        g.get(key("quant"), _VT.STRING)
     n = len(infos)
     shapes = g.array(key("tensor.shape"), _VT.UINT32).tolist()
     source_files = g.array(key("tensor.source_file"), _VT.UINT16).tolist()
@@ -656,12 +672,16 @@ def _open_coded(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
     tensors = []
     for i, info in enumerate(infos):
         shape = tuple(shapes[2 * i : 2 * i + 2])
-        pages, rest = divmod(shape[0] * shape[1], 2048)
+        try:
+            pages = coded.page_count(form, *shape)
+        except ValueError:
+            pages = None
         ne = info.shape.tolist()
-        if info.tensor_type != _QT.I8 or ne != [_PAGE, pages] or rest:
+        if info.tensor_type != _QT.I8 or ne != [_PAGE, pages]:
+            want = f"I8 with ne [{_PAGE}, {pages}]" if pages is not None else "no whole pages"
             g.fail(
                 f"GGUF type {info.tensor_type.name} with ne {ne}, but {key('tensor.shape')} {_braces(shape)} gives "
-                f"I8 with ne [{_PAGE}, N·K / 2048]",
+                f"{want} in {form}",
                 info.name,
             )
         if source_files[i] >= source_file_count:
@@ -1047,7 +1067,7 @@ def _quick(dir, manifest, shape: ModelShape | None) -> _State:
         e = entries[i]
         _check_header_checksum(dir, e)
         g = opened["coded-pack"] = _Gguf(dir, e.name)
-        tensors[i] = _open_coded(g, f.majors)
+        tensors[i] = _open_coded(g, f.majors, _FORM_OF_ROLE["coded-pack"])
         _check_version_major(g, CODED_ARCH, e)
         pack_sources = _sources(r, parsed, pack[1], pack[0].name)
         _check_same_model(g, opened["device-pack"], _sources(r, parsed, i, e.name), pack_sources, rules.config_keys)
