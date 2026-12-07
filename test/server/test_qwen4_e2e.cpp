@@ -45,17 +45,21 @@ const std::string model_id = "qwen4-35b-a3b";
 
 // ---- Tools T: every value kind of a parameter, and a string-only tool ----
 
-// `mode` is an integer enum: Qwen's grammar limits integer enums but not string ones (user decision 2026-12-06).
+// Every property is required, so each call carries every value kind. `mode` is an integer enum (SERVE's Q1 b);
+// `code` and `query` are string enums, which Qwen's grammar limits to their literals: a required free string could
+// never be closed by the fake (only the bytes of "\n</parameter>" end it). `code`'s literals read as JSON numbers:
+// the proof of the schema hand-off (code_strings).
 const std::vector<std::pair<std::string, json>> tools_t = {
     {"set_level", json::parse(R"({"type": "object", "properties": {
         "count": {"type": "integer"}, "ratio": {"type": "number"}, "on": {"type": "boolean"},
         "mode": {"type": "integer", "enum": [1, 2, 3]},
+        "code": {"type": "string", "enum": ["42", "7"]},
         "tags": {"type": "array", "items": {"type": "string"}},
         "step": {"type": "object", "properties": {"name": {"type": "string"}, "n": {"type": "integer"}},
                  "required": ["name"], "additionalProperties": false}},
-        "required": ["count", "ratio", "on", "mode", "tags", "step"]})")},
-    {"find_text",
-     json::parse(R"({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})")},
+        "required": ["count", "ratio", "on", "mode", "code", "tags", "step"]})")},
+    {"find_text", json::parse(R"({"type": "object", "properties": {
+        "query": {"type": "string", "enum": ["ttiom", "qwen"]}}, "required": ["query"]})")},
 };
 
 json cc_tools() {
@@ -130,8 +134,9 @@ void check_generate(const json& g, bool thinking, const std::string& effort_line
     }
 }
 
-// The present values of a non-string type (integer, number, boolean) that read back as a JSON number or boolean:
-// the server gave Qwen's parser the tools' schemas (ParserOptions::tools), else they would be strings.
+// The values that read back as a JSON number or boolean: at least one non-string value went through the parser and
+// came back as JSON. This holds with or without the tools' schemas (the parser JSON-loads a value it has no schema
+// for); code_strings is what shows the schemas reach the parser.
 int typed_values(const Out& o) {
     int n = 0;
     for (const auto& c : o.calls) {
@@ -141,6 +146,40 @@ int typed_values(const Out& o) {
                 n += v.is_number() || v.is_boolean() ? 1 : 0;
             }
         }
+    }
+    return n;
+}
+
+// Every call holds every required property of its tool (check_calls checks the values).
+void check_required(const Out& o) {
+    for (const auto& c : o.calls) {
+        CAPTURE(c.name);
+        CAPTURE(c.arguments);
+        const auto t = std::find_if(tools_t.begin(), tools_t.end(), [&](const auto& p) { return p.first == c.name; });
+        REQUIRE(t != tools_t.end());
+        const json args = json::parse(c.arguments, nullptr, false);
+        REQUIRE(args.is_object());
+        for (const json& name : t->second["required"]) {
+            CHECK_MESSAGE(args.contains(name.get<std::string>()), "missing " << name);
+        }
+    }
+}
+
+// The proof of the schema hand-off (ParserOptions::tools, src/server/generation.cpp): set_level's `code` ("42" or
+// "7", a string by its schema) comes back as a JSON string in every call. Without the schemas the parser would
+// JSON-load the text and give a number. Returns the number of set_level calls.
+int code_strings(const Out& o) {
+    int n = 0;
+    for (const auto& c : o.calls) {
+        if (c.name != "set_level") {
+            continue;
+        }
+        CAPTURE(c.arguments);
+        const json args = json::parse(c.arguments, nullptr, false);
+        REQUIRE(args.is_object());
+        REQUIRE(args.contains("code"));
+        CHECK(args["code"].is_string());
+        ++n;
     }
     return n;
 }
@@ -199,18 +238,19 @@ TEST_SUITE("qwen4_e2e") {
     }
 
     TEST_CASE("Q3: tool_choice required: valid calls in every seed, typed values") {
-        // markup 3 and salt 20 (measured over markup 3-6 x salt 0-79): `/` (closing the call) wins over the byte `p`
-        // (opening a parameter) often enough that every seed closes its block, yet `p` wins sometimes, so set_level
-        // gets integer, number and array values, and find_text never opens its raw-string query (closed only by the
-        // bytes of "\n</parameter>", which the fake never produces). Higher markups give `{}` only. eos_after 1:
-        // <|im_end|> as soon as the block may close. Largest completion_tokens 150 (of 4,096).
-        const Keys k{.markup = 3, .eos_after = 1, .salt = 20, .model = "qwen4"};
+        // Every parameter is required and every string an enum, so the grammar forces each call's keys and its
+        // string values. markup 11.5 (as Q5): <tool_call> comes first, and `"` closes the JSON strings of `tags` and
+        // `step` at once (with SERVE's markup 3, calls ran to max_tokens). salt 13
+        // (measured over salts 0-15): both tools are chosen, set_level in 7 of the 20 seeds; most salts give one
+        // tool in every seed. eos_after 1: <|im_end|> as soon as the block may close. Largest completion_tokens
+        // 329 (of 8,192).
+        const Keys k{.markup = 11.5, .eos_after = 1, .salt = 13, .model = "qwen4"};
         std::vector<Req> reqs;
         for (int seed = 1; seed <= 20; ++seed) {
             reqs.push_back(cc(seed, false, 8192, {{"tools", cc_tools()}, {"tool_choice", "required"}}));
         }
         const auto outs = run(k, reqs);
-        int typed = 0;
+        int typed = 0, set_level = 0;
         for (const Out& o : outs) {
             CAPTURE(o.body.dump());
             REQUIRE(o.status == 200);
@@ -220,10 +260,15 @@ TEST_SUITE("qwen4_e2e") {
             CHECK(!o.calls.empty());
             CHECK(o.completion_tokens <= o.max_tokens / 2);
             check_calls(o, tools_t);
+            check_required(o);
             typed += typed_values(o);
+            set_level += code_strings(o);
         }
         CHECK(typed >= 1);
-        MESSAGE("Q3 typed values " << typed << "; largest completion_tokens " << largest(outs));
+        CHECK(set_level >= 1);  // the hand-off check is not vacuous
+        MESSAGE(
+            "Q3 typed values " << typed << "; set_level calls " << set_level << "; largest completion_tokens "
+                               << largest(outs));
     }
 
     TEST_CASE("Q4: json_schema content validates") {
@@ -250,10 +295,10 @@ TEST_SUITE("qwen4_e2e") {
     }
 
     TEST_CASE("Q5: Responses, effort medium, required: reasoning, then a valid call") {
-        // Measured over 600 engine-drawn Requests (no failure; largest completion_tokens 7,076 of 16,384):
-        // - markup 11.5: over 8 + ln 19, so top_p 0.95 always cuts the byte `p` against `/` after `<`: every call
-        //   closes without parameters, and find_text never opens its raw-string query, which the fake cannot close
-        //   (with markup 10, about 1 in 200 did and ran to max_output_tokens).
+        // Measured over 600 engine-drawn Requests (no failure; largest completion_tokens 6,987 of 16,384), again
+        // with every parameter required and every string an enum (unchanged keys):
+        // - markup 11.5: over 8 + ln 19, so top_p 0.95 always picks <tool_call> and `"`: the block opens at once, the
+        //   grammar forces every call's keys, and the JSON strings of `tags` and `step` close at once.
         // - special 7.5: </think> ends the reasoning after some hundred tokens, and never as its first token (with
         //   8 and some salts, ~1 in 200 had empty reasoning; with 5, top_p cuts </think> and the reasoning never ends).
         // - eos_after 1: <|im_end|> as soon as the block may close.
@@ -283,6 +328,8 @@ TEST_SUITE("qwen4_e2e") {
             CHECK(items.back()["type"] == "function_call");
             CHECK(!o.calls.empty());
             check_calls(o, tools_t);
+            check_required(o);
+            code_strings(o);
         }
         MESSAGE("Q5 largest completion_tokens " << largest(outs));
     }

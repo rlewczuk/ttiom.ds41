@@ -3,7 +3,9 @@
 // Qwen's calls block of the output grammar: encoding_qwen4.py's <tool_call> blocks (_tool_call_segments) with the
 // declared tools and their typed arguments, each reading back through qwen4_detector.py's _CALL_RE and _ARG_RE.
 
+#include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,7 +43,7 @@ public:
             if (!names.insert(t.name).second) {
                 continue;  // the first one's parameters win
             }
-            const std::string params = parameters(t.parameters);
+            const std::string params = parameters(t.name, t.parameters);
             tools.push_back(w_.rule(
                 literal(t.name + ">\n") + " " + params + R"( "</function>\n" <"</tool_call>">)", {Alt{{params}}}));
             if (c_.first_tool && *c_.first_tool == t.name) {
@@ -62,37 +64,95 @@ public:
     }
 
 private:
-    // A tool's parameters: any sequence of its declared keys, each with its value and terminator.
-    std::string parameters(const ordered_json& schema) {
+    // A tool's parameters. Declared keys come in the order of `properties`, each at most once, the `required` ones
+    // present, right-recursive as SchemaConverter::object: tail[j] is the parameters from member j on, and R_j the
+    // rest of one after the shared "<parameter=" opening (grammar_writer.hpp invariant 3), member j's key and value
+    // then tail[j+1], or, when member j is optional, R_{j+1}. Without a properties object: free keys, in any order.
+    std::string parameters(const std::string& tool, const ordered_json& schema) {
         SchemaConverter conv(w_, schema, loose_);
         const ordered_json* props = member(schema, "properties");
         const ordered_json* add = member(schema, "additionalProperties");
-        std::string keys;
-        std::vector<Alt> alts;
         if (props && props->is_object()) {
+            struct Member {
+                std::string key, value;
+                bool required = false;
+            };
+            const ordered_json* req = member(schema, "required");
+            std::vector<Member> members;
             for (const auto& [key, sub] : props->items()) {
-                const std::string v = value(conv, sub);
-                keys += (keys.empty() ? "" : " | ") + literal(key + ">\n") + " " + v;
-                alts.push_back(Alt{{v}});
+                bool required = false;
+                if (req && req->is_array()) {
+                    for (const ordered_json& x : *req) {
+                        required = required || (x.is_string() && x.get<std::string>() == key);
+                    }
+                }
+                std::optional<std::string> v = value(conv, sub);
+                if (!v) {
+                    if (required) {
+                        throw std::invalid_argument(
+                            "output constraint: tool " + tool + ": required parameter " + key +
+                            " has no enum value the call format can write");
+                    }
+                    continue;  // an optional key with no writable literal is left out
+                }
+                members.push_back({literal(key + ">\n"), std::move(*v), required});
             }
-        } else if (!(add && add->is_boolean() && !add->get<bool>())) {
-            const std::string v = text_value();
-            keys = R"([^>\n]+ ">\n" )" + v;
-            alts.push_back(Alt{{v}});
+            if (members.empty()) {
+                return w_.rule("\"\"");
+            }
+            const std::size_t n = members.size();
+            std::string tail, rest;  // tail[j+1] and R_{j+1}
+            bool required_after = false;
+            for (std::size_t j = n; j-- > 0;) {
+                const Member& m = members[j];
+                std::string body = m.key + " " + m.value;
+                std::vector<Alt> alts{Alt{{m.value}}};
+                if (j + 1 < n) {
+                    body += " " + tail;
+                    alts[0].needs.push_back(tail);
+                    if (!m.required) {
+                        body += " | " + rest;
+                        alts.push_back(Alt{{rest}});
+                    }
+                }
+                rest = w_.rule(body, std::move(alts));
+                required_after = required_after || m.required;
+                tail = required_after ? w_.rule(R"("<parameter=" )" + rest, {Alt{{rest}}})
+                                      : w_.rule(R"("<parameter=" )" + rest + R"( | "")", {Alt{{rest}}, Alt{}});
+            }
+            return tail;
         }
-        if (keys.empty()) {
+        if (add && add->is_boolean() && !add->get<bool>()) {
             return w_.rule("\"\"");
         }
-        const std::string key_rule = w_.rule(keys, std::move(alts));
+        const std::string v = text_value();
+        const std::string key_rule = w_.rule(R"([^>\n]+ ">\n" )" + v, {Alt{{v}}});
         const std::string param = w_.rule(R"("<parameter=" )" + key_rule, {Alt{{key_rule}}});
         return w_.rule(param + "*");
     }
 
-    // A property's value with its terminator, by the detector's _schema_type: a string kind (string enums too) the
-    // value text, which the detector reads back raw; any other kind its JSON value.
-    std::string value(SchemaConverter& conv, const ordered_json& schema) {
+    // A property's value with its terminator, by the detector's _schema_type. A string kind takes the value text,
+    // which the detector reads back raw; a string enum (not loose) only its literals that read back as written, and
+    // none (nullopt) when no literal does. Any other kind takes its JSON value.
+    std::optional<std::string> value(SchemaConverter& conv, const ordered_json& schema) {
         if (schema_type(schema) == "string") {
-            return text_value();
+            const SchemaConverter::Forms f = loose_ ? SchemaConverter::Forms{} : conv.forms(schema);
+            if (!(f.strings && f.string_literals)) {
+                return text_value();
+            }
+            std::string lits;
+            for (const std::string& s : *f.string_literals) {
+                // The value text's refusals, and `\r\n`, which _decode_call reads back as `\n`.
+                if (s.find(end_text) == std::string::npos && s.find("\r\n") == std::string::npos &&
+                    !s.ends_with('\r')) {
+                    lits += (lits.empty() ? "" : " | ") + literal(s);
+                }
+            }
+            if (lits.empty()) {
+                return std::nullopt;
+            }
+            const std::string l = w_.rule(lits);
+            return w_.rule(l + " " + value_end, {Alt{{l}}});
         }
         const std::string v = conv.value(schema);
         return w_.rule(v + " " + value_end, {Alt{{v}}});

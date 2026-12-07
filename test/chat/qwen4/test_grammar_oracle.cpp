@@ -39,6 +39,6 @@ TEST_SUITE("qwen4_output_grammar_oracle") {
         CHECK(accepted == accept_lines);
         CHECK(refused == refuse_lines);
         CHECK(accepted >= 19);
-        CHECK(refused >= 20);
+        CHECK(refused >= 24);
     }
 }

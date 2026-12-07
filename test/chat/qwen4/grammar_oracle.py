@@ -10,20 +10,24 @@ assistant turn after the generation prompt (reasoning: effort high, the prompt e
 ending in <think></think>), without its "<|im_end|>\n"; `constraint` is ttiom::chat::OutputConstraint as JSON
 (reasoning, json, calls none|optional|required, tools [{name, parameters}] from each OpenAI function, first_tool,
 single_invoke). The accepted cases come from the encoder; the refused ones (accept false) are str.replace edits of
-an accepted output or another constraint on it. A string-typed property (the detector's _schema_type, so an enum
-of strings too) takes any text without "\n</parameter>" not ending in "\r"; other properties their JSON value.
+an accepted output or another constraint on it. A string-typed property (the detector's _schema_type) takes any
+text without "\n</parameter>" not ending in "\r", except a string enum, which takes only its literals; other
+properties their JSON value. Declared parameters come in the order of `properties`, each at most once, the
+`required` ones present.
 No client text (`constraint`) holds a special text (ttiom.qwen4.SPECIALS).
 
 Cases:
 - the call form: chat_content_and_call, thinking_content_and_call, chat_empty_content_and_call; refused:
   undeclared_tool, undeclared_parameter, missing_newline_after_function_name, call_with_calls_none,
   content_with_calls_required.
+- keys: refused: required_parameter_missing, parameters_out_of_order, repeated_parameter.
 - adjacency: three_calls; refused: newline_between_calls, text_after_calls, space_after_calls.
 - single_invoke: single_invoke; refused: second_call_with_single_invoke.
 - first_tool: first_tool; refused: other_call_than_first_tool_first.
 - each value type: argument_values (string, integer, number, boolean, null, array, object, integer enum, string
   enum), string_values_markup, zero_parameter_call, optional_parameter_omitted; refused: integer_value_as_text,
-  mistyped_json_value, malformed_json_value, enum_value_outside, string_value_ending_in_cr.
+  mistyped_json_value, malformed_json_value, enum_value_outside, string_enum_value_outside,
+  string_value_ending_in_cr.
 - required calls: chat_required, thinking_required; content only: chat_content_only, thinking_content_only;
   refused: special_in_reasoning.
 - JSON content: json_chat, json_thinking, json_indented, json_and_call, json_object; refused: mistyped_json_content,
@@ -134,7 +138,7 @@ ACCEPTED = {
     "optional_parameter_omitted": (
         False,
         [WEATHER],
-        assistant("", tool_calls=[call("get_weather", {})]),
+        assistant("", tool_calls=[call("get_weather", {"city": "Rome", "units": "F"})]),
         {"calls": "required"},
     ),
     "argument_values": (
@@ -146,7 +150,7 @@ ACCEPTED = {
     "string_values_markup": (
         False,
         [RECORD],
-        assistant("", tool_calls=[call("record", {"s": "<b>x</b> a < b\n</param>\nline two\n\n", "units": " C\t"})]),
+        assistant("", tool_calls=[call("record", {"s": " C\t<b>x</b> a < b\n</param>\nline two\n\n", "units": "F"})]),
         {"calls": "required"},
     ),
     "first_tool": (
@@ -201,6 +205,27 @@ REFUSED = {
     "mistyped_json_value": ("argument_values", {}, [("<parameter=b>\ntrue\n", '<parameter=b>\n"true"\n')]),
     "malformed_json_value": ("argument_values", {}, [("[1, 2]", "[1, 2")]),
     "enum_value_outside": ("argument_values", {}, [("<parameter=level>\n2\n", "<parameter=level>\n5\n")]),
+    "string_enum_value_outside": (
+        "argument_values",
+        {},
+        [("<parameter=units>\nF\n", "<parameter=units>\nK\n")],
+    ),
+    "required_parameter_missing": ("thinking_content_and_call", {}, [("<parameter=city>\nRome\n</parameter>\n", "")]),
+    "parameters_out_of_order": (
+        "thinking_required",
+        {},
+        [
+            (
+                "<parameter=days>\n3\n</parameter>\n<parameter=units>\nC\n</parameter>\n",
+                "<parameter=units>\nC\n</parameter>\n<parameter=days>\n3\n</parameter>\n",
+            )
+        ],
+    ),
+    "repeated_parameter": (
+        "chat_content_and_call",
+        {},
+        [("<parameter=city>\nParis\n</parameter>\n", "<parameter=city>\nParis\n</parameter>\n" * 2)],
+    ),
     "string_value_ending_in_cr": ("chat_content_and_call", {}, [("Paris\n</parameter>", "Paris\r\n</parameter>")]),
     "special_in_reasoning": ("thinking_content_only", {}, [("reply", "<think>reply")]),
     "mistyped_json_content": ("json_chat", {}, [('"confidence": 0.9', '"confidence": "high"')]),

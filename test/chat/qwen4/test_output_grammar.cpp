@@ -170,18 +170,43 @@ TEST_SUITE("qwen4_output_grammar") {
         CHECK_FALSE(accepts(dup, call("get_weather", {param("other", "x")})));
     }
 
-    TEST_CASE("keys: declared, repeated, undeclared, free, and additionalProperties false") {
+    TEST_CASE(
+        "keys: schema order, each at most once, the required ones present; free keys; additionalProperties false") {
         const OutputConstraint c = with_calls(Calls::optional, {weather});
-        CHECK(accepts(c, call("get_weather", {param("days", "3"), param("city", "Oslo")})));
-        CHECK(accepts(c, call("get_weather")));  // required keys are not enforced
-        CHECK(accepts(c, call("get_weather", {param("city", "a"), param("city", "b")})));
+        const std::string city = param("city", "Oslo"), days = param("days", "3"), units = param("units", "C");
+        CHECK(accepts(c, call("get_weather", {city, days, units})));
+        CHECK(accepts(c, call("get_weather", {city, units})));  // optional ones skipped
+        CHECK(accepts(c, call("get_weather", {city, days})));
+        CHECK(accepts(c, call("get_weather", {city})));  // the required one alone
+        CHECK_FALSE(accepts(c, call("get_weather")));    // the required one missing
+        CHECK_FALSE(accepts(c, call("get_weather", {days, units})));
+        CHECK_FALSE(accepts(c, call("get_weather", {days, city})));  // out of order
+        CHECK_FALSE(accepts(c, call("get_weather", {city, units, days})));
+        CHECK_FALSE(accepts(c, call("get_weather", {city, city})));  // repeated
+        CHECK_FALSE(accepts(c, call("get_weather", {city, days, days})));
+        CHECK_FALSE(accepts(c, call("get_weather", {city, param("town", "Oslo")})));  // undeclared
         CHECK_FALSE(accepts(c, call("get_weather", {param("town", "Oslo")})));
         CHECK_FALSE(accepts(c, call("get_weather", {param("cit", "Oslo")})));
-        // No properties object: free keys, each value the value text.
+        // Nothing required: the empty list too.
+        const OutputConstraint opt = with_calls(Calls::optional, {search, record});
+        CHECK(accepts(opt, call("search")));
+        CHECK(accepts(opt, call("record")));
+        CHECK(accepts(opt, call("record", {param("i", "1"), param("b", "true"), param("any", "null")})));
+        CHECK_FALSE(accepts(opt, call("record", {param("b", "true"), param("i", "1")})));
+        // A required name outside properties is ignored.
+        const OutputConstraint ghost = with_calls(
+            Calls::optional, {{"get_weather", schema(R"({"type":"object","properties":{"city":{"type":"string"},
+                "days":{"type":"integer"}},"required":["city","ghost"]})")}});
+        CHECK(accepts(ghost, call("get_weather", {city})));
+        CHECK(accepts(ghost, call("get_weather", {city, days})));
+        CHECK_FALSE(accepts(ghost, call("get_weather", {days})));
+        CHECK_FALSE(accepts(ghost, call("get_weather", {city, param("ghost", "x")})));
+        // No properties object: free keys in any order, repeatable, each value the value text.
         const OutputConstraint any = with_calls(Calls::optional, {{"f", nullptr}, {"g", schema("{}")}});
         for (const char* tool : {"f", "g"}) {
             CAPTURE(tool);
             CHECK(accepts(any, call(tool, {param("x y", "free"), param("n", "[1, {}]"), param("n", "")})));
+            CHECK(accepts(any, call(tool, {param("b", "1"), param("a", "2")})));
             CHECK_FALSE(accepts(any, call(tool, {param("", "v")})));
             CHECK_FALSE(accepts(any, call(tool, {param("a>b", "v")})));
             CHECK_FALSE(accepts(any, call(tool, {param("a\nb", "v")})));
@@ -225,13 +250,47 @@ TEST_SUITE("qwen4_output_grammar") {
             accepts(with_calls(Calls::optional, {weather}), replaced(paris, "Paris\n", "Paris\n\n</parameter>")));
     }
 
-    TEST_CASE("string enum literals: accepted, and so is other text (the detector reads it back raw)") {
+    TEST_CASE("string enum: only its literals, as written; a null member, unwritable literals") {
+        const auto units = [](const OutputConstraint& c, const std::string& value) {
+            return accepts(c, call("get_weather", {param("city", "Oslo"), param("units", value)}));
+        };
         const OutputConstraint c = with_calls(Calls::optional, {weather});
-        for (const std::string value : {"C", "F", " C\t", "K", ""}) {
-            CAPTURE(value);
-            CHECK(accepts(c, call("get_weather", {param("units", value)})));
+        const auto with_units = [](const char* units_schema) {
+            return with_calls(
+                Calls::optional,
+                {{"get_weather",
+                  schema((R"({"type":"object","properties":{"city":{"type":"string"},
+                                  "units":)" +
+                          std::string(units_schema) + R"(},"required":["city"]})")
+                             .c_str())}});
+        };
+        const OutputConstraint typed = with_units(R"({"type":"string","enum":["C","F"]})");
+        for (const OutputConstraint& k : {c, typed}) {
+            CHECK(units(k, "C"));
+            CHECK(units(k, "F"));
+            for (const std::string value : {" C\t", "K", "", "C\r", "CF", "C and more", "C\nx"}) {
+                CAPTURE(value);
+                CHECK_FALSE(units(k, value));
+            }
         }
-        CHECK_FALSE(accepts(c, call("get_weather", {param("units", "C\r")})));
+        // A null member adds no alternative: the detector would read `null` back as the text.
+        const OutputConstraint with_null = with_units(R"({"enum":["C","F",null]})");
+        CHECK(units(with_null, "C"));
+        CHECK_FALSE(units(with_null, "null"));
+        // Literals the value text cannot carry are left out, the others stay.
+        const OutputConstraint unwritable = with_units(R"({"enum":["a\n</parameter>b","C\r","x\r\ny","F"]})");
+        CHECK(units(unwritable, "F"));
+        CHECK_FALSE(units(unwritable, "x\r\ny"));
+        CHECK_FALSE(units(unwritable, "x\ny"));
+        // No writable literal: an optional key is left out; a required one makes the constraint inconsistent.
+        const OutputConstraint none_left = with_units(R"({"enum":["C\r"]})");
+        CHECK(accepts(none_left, call("get_weather", {param("city", "Oslo")})));
+        CHECK_FALSE(units(none_left, "C"));
+        CHECK_FALSE(units(none_left, "C\r"));
+        const ConstraintTool required_none{
+            "get_weather", schema(R"({"type":"object","properties":{"units":{"enum":["C\r"]}},"required":["units"]})")};
+        CHECK_THROWS_AS(
+            ttiom::chat::qwen4::output_grammar(with_calls(Calls::optional, {required_none})), std::invalid_argument);
     }
 
     TEST_CASE("integer, number, boolean, null, object and array values: their JSON, nothing else") {
@@ -314,7 +373,8 @@ TEST_SUITE("qwen4_output_grammar") {
         CHECK_NOTHROW(matcher_for(none_first));
     }
 
-    TEST_CASE("a grammar over a limit is loosened: every schema any JSON value, names, keys and value text kept") {
+    TEST_CASE(
+        "a grammar over a limit is loosened: every schema any JSON value, names, the key rule and value text kept") {
         ordered_json values = ordered_json::array();
         for (int i = 0; i < 100'000; ++i) {
             values.push_back(10'000'000 + i);  // 8 digits each: the exact grammar is over 1 MiB
@@ -322,7 +382,12 @@ TEST_SUITE("qwen4_output_grammar") {
         const ConstraintTool big{
             "pick",
             {{"type", "object"},
-             {"properties", {{"v", {{"enum", values}}}, {"n", {{"type", "integer"}}}, {"s", {{"type", "string"}}}}}}};
+             {"properties",
+              {{"v", {{"enum", values}}},
+               {"n", {{"type", "integer"}}},
+               {"s", {{"type", "string"}}},
+               {"e", {{"enum", {"C", "F"}}}}}},
+             {"required", {"v"}}}};
         OutputConstraint c = with_calls(Calls::optional, {big});
         c.json = schema(R"({"type":"integer"})");
         const ttiom::test::CpuTimer cpu;
@@ -334,13 +399,18 @@ TEST_SUITE("qwen4_output_grammar") {
         CHECK(text.size() < 1'048'576);  // the exact grammar is over 1 MiB
         const auto ok = [&](const std::string& out) { return refusal(m, out).empty(); };
         const auto one = [](const std::vector<std::string>& params) { return "\n" + call("pick", params); };
+        const std::string v = param("v", "1");
         CHECK(refusal(m, one({param("v", R"({"any": [1, "x"]})")})) == "");
-        CHECK(ok(one({param("v", "1"), param("n", R"("text")")})));
-        CHECK(ok(one({param("s", "free\ntext")})));
-        CHECK(ok(R"({"a": null})"));                // the content schema too
-        CHECK_FALSE(ok(one({param("s", "a\r")})));  // the value text stays
-        CHECK_FALSE(ok(one({param("n", "x")})));    // still JSON
-        CHECK_FALSE(ok(one({param("w", "1")})));    // the keys stay
-        CHECK_FALSE(ok("\n" + call("other")));      // and the names
+        CHECK(ok(one({v, param("n", R"("text")")})));
+        CHECK(ok(one({v, param("s", "free\ntext")})));
+        CHECK(ok(one({v, param("e", "K")})));          // a string enum takes the value text again
+        CHECK(ok(R"({"a": null})"));                   // the content schema too
+        CHECK_FALSE(ok(one({v, param("s", "a\r")})));  // the value text stays
+        CHECK_FALSE(ok(one({v, param("n", "x")})));    // still JSON
+        CHECK_FALSE(ok(one({v, param("w", "1")})));    // the keys stay: undeclared,
+        CHECK_FALSE(ok(one({param("n", "1")})));       // required,
+        CHECK_FALSE(ok(one({param("n", "1"), v})));    // in order,
+        CHECK_FALSE(ok(one({v, v})));                  // once
+        CHECK_FALSE(ok("\n" + call("other")));         // and the names
     }
 }
