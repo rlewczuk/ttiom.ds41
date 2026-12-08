@@ -643,7 +643,7 @@ TEST_CASE("ds::Linear at a 256-row chunk: wq_a and w1 as today's interleaved cal
 }
 
 // DeepSeek's attention.cpp's o at R = 32 in L1: its wo_a groups and attn::rope's ROW_MAJOR rows are page views of it.
-TEST_CASE("hc::page_view of an L1-interleaved tensor: the same pages as of a DRAM copy; sharded refused") {
+TEST_CASE("dense::page_view of an L1-interleaved tensor: the same pages as of a DRAM copy; sharded refused") {
     namespace dense = ttiom::dense;
     constexpr std::uint32_t H = 64, R = 32, D = 512, G = 8;
     std::vector<bfloat16> v(std::size_t{H} * R * D);
