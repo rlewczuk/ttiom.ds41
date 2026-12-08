@@ -42,6 +42,29 @@ if(UV_EXECUTABLE)
   ttiom_add_test(NAME host_qwen4_engram COMMAND test_qwen4_engram --test-suite=host LABEL host)
   set_tests_properties(host_qwen4_engram PROPERTIES FIXTURES_REQUIRED loader_fixtures)
 
+  # GR/ARGS: Qwen4Args, check_args, shape and Precision on a committed copy of the real config.json and on the mini
+  # Qwen directory's Device Pack (< 1 s, writes nothing); the config entry reads the real config.json only.
+  add_executable(test_qwen4_recipe
+          test_recipe.cpp
+  )
+  target_include_directories(test_qwen4_recipe
+      PRIVATE
+          ${PROJECT_SOURCE_DIR}/src
+  )
+  target_link_libraries(test_qwen4_recipe
+      PRIVATE
+          ttiom_test_main
+          libttiom
+  )
+  target_compile_definitions(test_qwen4_recipe
+      PRIVATE
+          TTIOM_LOADER_FIXTURES="${PROJECT_BINARY_DIR}/test/loader/fixtures"
+  )
+  ttiom_add_test(NAME host_qwen4_recipe COMMAND test_qwen4_recipe --test-suite=host LABEL host)
+  set_tests_properties(host_qwen4_recipe PROPERTIES FIXTURES_REQUIRED loader_fixtures)
+  ttiom_add_test(NAME host_qwen4_recipe_config COMMAND test_qwen4_recipe --test-suite=config
+                 LABEL host NEEDS TTIOM_QWEN4_CHECKPOINT_DIR)
+
   # The real engram.gguf in $TTIOM_QWEN4_MODEL_DIR (built by python/tests/qwen4/convert/test_model.py's command):
   # 4,096 rows (the first, the last, each shard's last, random) read by RowReader with Qwen's RowFormat equal
   # engram_sample.py's rtn decode of the checkpoint rows. The sample reads 4,096 rows of the checkpoint and writes

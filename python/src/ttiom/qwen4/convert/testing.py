@@ -72,6 +72,9 @@ def text_config(s: MiniShape, vocab: int) -> dict:
         "indexer_n_heads": s.index_heads,
         "indexer_kv_heads": 1,
         "indexer_head_dim": s.index_head_dim,
+        "indexer_compress_ratio": 4,
+        "indexer_budget": 2048,
+        "output_gate_type": "sigmoid",
         "hc_count": s.hc_count,
         "hc_lowrank": s.hc_lowrank,
         "linear_num_key_heads": s.key_heads,
@@ -81,6 +84,13 @@ def text_config(s: MiniShape, vocab: int) -> dict:
         "linear_conv_kernel_dim": 4,
         "ple_layer_ids": [s.engram_layer + 1],
         "ple_embed_dim": s.hidden,
+        "ple_conv_kernel_size": 4,
+        "ngram_size": 3,
+        "heads_per_ngram": 8,  # the mini Engram's 16 heads = (ngram_size - 1) · 8
+        "split_ngram_parts": s.engram_shards,
+        "ngram_vocab_size_base": 10_000_000,
+        "make_ngram_vocab_size_divisible_by": 512,
+        "eos_token_id": _N,  # <|endoftext|>
         "rms_norm_eps": 1e-6,
         "vocab_size": vocab,
         "tie_word_embeddings": False,

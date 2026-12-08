@@ -73,6 +73,10 @@ target_sources(libttiom
         deepseek/engram/hash_policy.hpp
         deepseek/engram/row_format.cpp
         deepseek/engram/row_format.hpp
+        qwen4/dense/args.cpp
+        qwen4/dense/args.hpp
+        qwen4/dense/precision.cpp
+        qwen4/dense/precision.hpp
         qwen4/engram/row_format.cpp
         qwen4/engram/row_format.hpp
         qwen4/fake_kv.cpp
