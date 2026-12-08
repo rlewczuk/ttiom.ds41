@@ -452,7 +452,7 @@ struct SsdTier::Impl final : TierHooks {
             .total = static_cast<std::uint64_t>(vs.f_blocks) * vs.f_frsize};
     }
 
-    // limit = min(max_bytes, used + avail − 5% of total), used counting every namespace's object files.
+    // limit = min(max_bytes, used + avail − min_free_pct% of total), used counting every namespace's object files.
     void refresh_limits(bool force, std::optional<std::size_t> only = std::nullopt) {
         const double t = steady_now();
         for (std::size_t i = 0; i < dirs.size(); ++i) {
@@ -468,7 +468,7 @@ struct SsdTier::Impl final : TierHooks {
             const FsSpace s = space_of(dirs[i].root);
             const std::lock_guard lock(mu);
             Dir& d = dirs[i];
-            const std::uint64_t margin = s.total / 20;
+            const auto margin = static_cast<std::uint64_t>(static_cast<double>(s.total) * cfg.min_free_pct / 100.0);
             const std::uint64_t room = d.used + d.foreign + s.avail;
             d.limit = std::min(d.max_bytes, room > margin ? room - margin : 0);
             d.refresh_at = t + cfg.limit_refresh_s;

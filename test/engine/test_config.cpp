@@ -273,6 +273,7 @@ const std::set<std::string> engine_keys = {
     "prompt_cache.ssd.fsync",
     "prompt_cache.ssd.write_mib_s",
     "prompt_cache.ssd.persist",
+    "prompt_cache.ssd.min_free_pct",
     "placement.policy",
     "placement.strata.heat_scale",
     "placement.strata.decay",
@@ -928,6 +929,11 @@ TEST_SUITE("config") {
         CHECK(e["config"]["prompt_cache.ssd.fsync"] == false);
         CHECK(e["config"]["prompt_cache.ssd.write_mib_s"] == 256);
         CHECK(e["config"]["prompt_cache.ssd.persist"] == true);
+        CHECK(e["config"]["prompt_cache.ssd.min_free_pct"] == 5);
+        CHECK(c.get_number("prompt_cache.ssd.min_free_pct") == 5.0);
+        CHECK(with_sets({"prompt_cache.ssd.min_free_pct=0"}).get_number("prompt_cache.ssd.min_free_pct") == 0.0);
+        CHECK(with_sets({"prompt_cache.ssd.min_free_pct=7.5"}).get_number("prompt_cache.ssd.min_free_pct") == 7.5);
+        CHECK(with_sets({"prompt_cache.ssd.min_free_pct=50"}).get_number("prompt_cache.ssd.min_free_pct") == 50.0);
         CHECK(c.prompt_cache_ssd_dirs().empty());
         const auto dirs =
             with_sets({R"(prompt_cache.ssd.dirs=[{"path":"/a","max_gib":1.5},{"path":"/b","max_gib":2}])"})
@@ -955,7 +961,11 @@ TEST_SUITE("config") {
               R"(prompt_cache.ssd.dirs=[{"path":"/a","max_gib":1},{"path":"/a","max_gib":2}])",
               "prompt_cache.ssd.write_mib_s=0",
               "prompt_cache.ssd.fsync=1",
-              "prompt_cache.ssd.persist=1"}) {
+              "prompt_cache.ssd.persist=1",
+              "prompt_cache.ssd.min_free_pct=-1",
+              "prompt_cache.ssd.min_free_pct=50.5",
+              R"(prompt_cache.ssd.min_free_pct="5")",
+              "prompt_cache.ssd.min_free_pct=x"}) {
             CAPTURE(bad);
             const std::string key(std::string_view(bad).substr(0, std::string_view(bad).find('=')));
             check_names(set_error(bad), key);

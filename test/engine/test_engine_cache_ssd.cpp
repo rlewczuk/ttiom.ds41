@@ -128,8 +128,8 @@ std::string dirs_set(const std::vector<fs::path>& dirs) {
     return "prompt_cache.ssd.dirs=" + a.dump();
 }
 
-// A 1 TiB fake disk: each dir's limit is its max_gib, 1 GiB, not the test disk's free space less 5% (0 on a disk over
-// 95% full, where nothing would be flushed).
+// A 1 TiB fake disk: each dir's limit is its max_gib, 1 GiB, not the test disk's free space less the default
+// prompt_cache.ssd.min_free_pct, 5% (0 on a disk over 95% full, where nothing would be flushed).
 const char* const big_disk = "fake.ssd_disk_gib=1024";
 
 std::vector<std::string> sets_for(const fs::path& dir, std::vector<std::string> extra = {}) {
@@ -319,21 +319,29 @@ TEST_SUITE("cache_ssd") {
         CHECK((fs::status(tmp.path / "good").permissions() & fs::perms::all) == fs::perms::owner_all);
     }
 
-    TEST_CASE("cache_ssd: fake.ssd_disk_gib sets each dir's limit to the smaller of max_gib and 95% of that disk") {
-        TempDir tmp;
-        // An empty 1 GiB disk: 1 GiB less its 5% margin (refresh_limits), below max_gib 1, whatever the test disk has.
-        constexpr std::uint64_t limit = 1073741824 - 1073741824 / 20;
-        Live e({"fake.ssd_disk_gib=1", dirs_set({tmp.path / "pc"})});
-        REQUIRE(e.h->err().wait_for([](const Lines& err) { return !of(err, "ready").empty(); }));
-        const json stats = e.run({{"type", "cache.stats"}, {"id", "s"}});
-        CHECK(e.close() == 0);
-        REQUIRE(stats.at("finish_reason") == "done");
-        const json tier = stats.at("result").at("tiers").at("ssd");
-        CHECK(tier.at("capacity_bytes") == limit);
-        REQUIRE(tier.at("dirs").size() == 1);
-        CHECK(tier.at("dirs")[0].at("capacity_bytes") == limit);
-        const json ssd = of(e.h->err().lines(), "ready").at(0).at("prompt_cache").at("ssd");
-        CHECK(ssd.at("bytes") == limit);
+    TEST_CASE("cache_ssd: fake.ssd_disk_gib sets each dir's limit to min(max_gib; the disk less min_free_pct% of it)") {
+        // An empty 1 GiB disk: 1 GiB less its margin (refresh_limits), below max_gib 1, whatever the test disk has.
+        constexpr std::uint64_t gib = 1073741824;
+        for (const auto& [pct, limit] : std::vector<std::pair<std::string, std::uint64_t>>{
+                 {"", gib - gib * 5 / 100}, {"0", gib}, {"5", gib - gib * 5 / 100}, {"10", gib - gib * 10 / 100}}) {
+            CAPTURE(pct);
+            TempDir tmp;
+            std::vector<std::string> sets{"fake.ssd_disk_gib=1", dirs_set({tmp.path / "pc"})};
+            if (!pct.empty()) {
+                sets.push_back("prompt_cache.ssd.min_free_pct=" + pct);
+            }
+            Live e(sets);
+            REQUIRE(e.h->err().wait_for([](const Lines& err) { return !of(err, "ready").empty(); }));
+            const json stats = e.run({{"type", "cache.stats"}, {"id", "s"}});
+            CHECK(e.close() == 0);
+            REQUIRE(stats.at("finish_reason") == "done");
+            const json tier = stats.at("result").at("tiers").at("ssd");
+            CHECK(tier.at("capacity_bytes") == limit);
+            REQUIRE(tier.at("dirs").size() == 1);
+            CHECK(tier.at("dirs")[0].at("capacity_bytes") == limit);
+            const json ssd = of(e.h->err().lines(), "ready").at(0).at("prompt_cache").at("ssd");
+            CHECK(ssd.at("bytes") == limit);
+        }
     }
 
     TEST_CASE("cache_ssd: a restarted engine restores from SSD as the host restore did; the flush at EOF") {

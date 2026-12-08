@@ -60,6 +60,7 @@ struct SsdConfig {
     std::vector<SsdDir> dirs;                    // prompt_cache.ssd.dirs [{path, max_gib}]
     bool persist = true, fsync = false;          // prompt_cache.ssd.persist, .fsync
     double write_bytes_per_s = 256.0 * 1048576;  // prompt_cache.ssd.write_mib_s
+    double min_free_pct = 5;                     // prompt_cache.ssd.min_free_pct: % of each dir's filesystem left free
     double flush_idle_s = 30, tick_s = 1, limit_refresh_s = 10;
     std::vector<int> writer_cpus{};  // the writer's affinity, best effort; empty: the creating thread's
     std::function<FsSpace(const std::filesystem::path&)> space{};   // test seam; empty: statvfs

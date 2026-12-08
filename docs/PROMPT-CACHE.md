@@ -16,7 +16,7 @@ The cache is on by default. Its engine keys go in the server's `engine.set`, for
 ```
 
 - **Host Tier** (`prompt_cache.host.mib`, `"auto"`): RAM that holds the KV of recent Requests. Under `"auto"` on this machine it is 1 GiB, taken from the Host Cache. That holds about 3 Entries of 100K tokens. A larger N holds more Entries, and each GiB costs ≈ 1 % of decode speed (`docs/engine.md`, the key's row).
-- **SSD Tier** (`prompt_cache.ssd.dirs`): directories with a size limit each. KV that leaves the host Tier stays restorable from there. With `prompt_cache.ssd.persist` (default true) it also survives an engine restart. Give it a dir: only the SSD Tier keeps a Conversation over a long pause or a restart (§ Tested). Choose its drive as § Recommended SSD drive says.
+- **SSD Tier** (`prompt_cache.ssd.dirs`): directories with a size limit each. KV that leaves the host Tier stays restorable from there. With `prompt_cache.ssd.persist` (default true) it also survives an engine restart. Give it a dir: only the SSD Tier keeps a Conversation over a long pause or a restart (§ Tested). Choose its drive as § Recommended SSD drive says. It leaves `prompt_cache.ssd.min_free_pct` (5) percent of each dir's disk free: when the disk fills up, new KV replaces the oldest on SSD, and with nothing to replace it stays in RAM only.
 - **TTLs:**
   - `prompt_cache.ttl` (259,200 s, 3 days) is an Entry's sliding lifetime;
   - `prompt_cache.orphan_ttl` (600 s) is how long KV that no Entry names stays;

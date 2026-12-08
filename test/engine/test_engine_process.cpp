@@ -1341,7 +1341,7 @@ TEST_SUITE("startup") {
             prompt[k] = 3 + 'a' + static_cast<std::int32_t>((k * 7) % 26);
         }
         // fake.ssd_disk_gib: a 1 TiB fake disk, so the dir's limit is its max_gib, not the test disk's free space less
-        // 5% (0 on a disk over 95% full, where nothing would be flushed).
+        // prompt_cache.ssd.min_free_pct, 5% (0 on a disk over 95% full, where nothing would be flushed).
         const std::vector<std::string> args{
             TTIOM_BIN,
             "--fake-backend",

@@ -317,6 +317,7 @@ void PromptCache::open_ssd(const SsdSettings& o, std::unique_ptr<pc::ObjectReade
         .persist = o.persist,
         .fsync = o.fsync,
         .write_bytes_per_s = o.write_bytes_per_s,
+        .min_free_pct = o.min_free_pct,
         .writer_cpus = cpus_,
         .space = o.space,
         .warn = warn_};

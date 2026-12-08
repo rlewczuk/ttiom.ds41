@@ -151,6 +151,7 @@ const std::vector<KeyDef>& engine_keys() {
         {"prompt_cache.ssd.fsync", Kind::boolean, false},
         {"prompt_cache.ssd.write_mib_s", Kind::integer, 256, 1},
         {"prompt_cache.ssd.persist", Kind::boolean, true},
+        {"prompt_cache.ssd.min_free_pct", Kind::number, 5.0, 0, int32_max, {}, false, nullptr, 0.0, 50.0},
     };
     return keys;
 }

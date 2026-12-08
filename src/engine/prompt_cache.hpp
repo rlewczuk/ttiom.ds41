@@ -151,6 +151,7 @@ public:
         std::vector<PromptCacheDir> dirs;
         bool persist = true, fsync = false;
         double write_bytes_per_s = 256.0 * 1048576;
+        double min_free_pct = 5;  // % of each dir's filesystem left free
         std::function<prompt_cache::FsSpace(const std::filesystem::path&)> space{};  // test seam; empty: statvfs
         // Test seam: close_ssd calls it with the open Tier unlinked from the Prefetches, just before destroying it,
         // under the Link's mutex: it must not block.

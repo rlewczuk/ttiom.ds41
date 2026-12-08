@@ -182,6 +182,78 @@ TEST_SUITE("ssd") {
         CHECK(w.size() == 3);
     }
 
+    TEST_CASE("ssd: the free-space margin follows min_free_pct") {
+        Clock clock;
+        PreadReader reader;
+        // Limits on a disk of 10 MiB with 1 MiB free: used 0 + 1 MiB − total × pct / 100, clamped at 0.
+        const std::vector<std::pair<double, std::uint64_t>> cases{{0, 1 * MiB}, {5, 1 * MiB - 512 * KiB}, {10, 0}};
+        for (const auto& [pct, limit] : cases) {
+            CAPTURE(pct);
+            TempDir tmp;
+            Warnings w;
+            auto store = ssd_store(clock);
+            SsdConfig cfg = ssd_config({tmp.path}, clock, w);
+            cfg.dirs[0].max_bytes = 2 * MiB;
+            cfg.limit_refresh_s = 0;
+            cfg.min_free_pct = pct;
+            cfg.space = [](const fs::path&) { return FsSpace{.avail = 1 * MiB, .total = 10 * MiB}; };
+            auto tier = std::make_unique<SsdTier>(*store, cfg, reader);
+            CHECK(tier->stats().dirs[0].limit == limit);
+            // At pct 10 nothing is evictable: the commit is skipped with a warning and no file; otherwise written.
+            commit_block(*store, one_block(0), "e0", 4096);
+            tier->wait_idle();
+            const SsdStats s = tier->stats();
+            CHECK(s.skipped_full == (limit == 0 ? 1 : 0));
+            CHECK(s.dirs[0].objects == (limit == 0 ? 0 : 1));
+            CHECK(own_objects(tmp.path).size() == static_cast<std::size_t>(s.dirs[0].objects));
+            CHECK(w.count("prompt_cache_ssd_full") == (limit == 0 ? 1 : 0));
+        }
+
+        // A disk whose free space shrinks as the Tier writes: new objects evict older ones, the margin stays free.
+        TempDir tmp;
+        Warnings w;
+        constexpr std::uint64_t total = 1 * MiB;
+        const std::uint64_t margin = total * 10 / 100;
+        auto store = ssd_store(clock);
+        SsdConfig cfg = ssd_config({tmp.path}, clock, w);
+        cfg.dirs[0].max_bytes = 2 * MiB;  // the margin binds, not max_gib
+        cfg.limit_refresh_s = 0;
+        cfg.min_free_pct = 10;
+        cfg.space = [&](const fs::path& p) {
+            std::uint64_t on_disk = 0;
+            std::error_code ec;
+            for (const auto& f : fs::recursive_directory_iterator(p, ec)) {
+                std::error_code ec2;
+                if (f.is_regular_file(ec2)) {
+                    const std::uint64_t n = fs::file_size(f.path(), ec2);
+                    on_disk += ec2 ? 0 : n;
+                }
+            }
+            return FsSpace{.avail = total - std::min(total, on_disk), .total = total};
+        };
+        auto tier = std::make_unique<SsdTier>(*store, cfg, reader);
+        CHECK(tier->stats().dirs[0].limit == total - margin);
+        std::set<std::string> seen;
+        std::size_t evicted = 0;
+        for (int i = 0; i < 32; ++i) {  // 2 MiB of 64 KiB files
+            commit_block(*store, one_block(i), "e" + std::to_string(i), 60 * KiB);
+            tier->wait_idle();
+            clock.t += 1;
+            CHECK(object_bytes_on_disk(tmp.path) <= total - margin);
+            const auto now = own_objects(tmp.path);
+            for (const std::string& k : seen) {
+                evicted += now.contains(k) ? 0 : 1;
+            }
+            seen.clear();
+            for (const auto& [k, f] : now) {
+                seen.insert(k);
+            }
+        }
+        CHECK(evicted > 0);
+        CHECK(tier->stats().skipped_full == 0);
+        CHECK(w.size() == 0);
+    }
+
     TEST_CASE("ssd: write errors") {
         TempDir tmp;
         Clock clock;
