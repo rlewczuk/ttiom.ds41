@@ -4,8 +4,7 @@
 Teacher. From the Worktree root, no build or other full-model job running:
 
   set -a; . .cswd/machine.env; set +a
-  T="env TTIOM_QWEN4_TEACHER_TREE=$PWD UV_PROJECT_ENVIRONMENT=$PWD/.cswd/venv/qwen4-teacher HF_HUB_OFFLINE=1
-     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True uv run --project tools/qwen4-teacher --locked"
+  T="scripts/qwen4-teacher run"
   systemd-run --user --scope -p MemoryMax=150G flock -w 600 $TTIOM_LOCK_DIR/ram.lock \\
       flock -w 600 $TTIOM_LOCK_DIR/gpu.lock timeout 900 $T python -m pytest -m model \\
       tools/qwen4-teacher/tests/test_model_quant.py -v -s

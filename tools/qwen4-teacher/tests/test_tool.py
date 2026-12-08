@@ -4,9 +4,12 @@
 import hashlib
 import importlib
 import json
+import os
 import pkgutil
 import subprocess
 import tomllib
+from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import pytest
 
@@ -51,6 +54,69 @@ def test_the_runner_runs_env():
     proc = subprocess.run([REPO / "scripts" / "qwen4-teacher", "env"], capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["torch"].startswith("2.11.0")
+
+
+def _outside_main(site: Path, main: Path) -> list[str]:
+    """The editable paths of site-packages (`*.pth` path lines, `file://` URLs of `direct_url.json`) that are not under
+    main, or are under main/.cswd (Worktrees live in main/.cswd/work). Lexical: a dead path still counts."""
+    root = os.path.normpath(main)
+
+    def outside(path: str) -> bool:
+        p = os.path.normpath(path)
+        inside = p == root or p.startswith(root + os.sep)
+        return not inside or p == os.path.join(root, ".cswd") or p.startswith(os.path.join(root, ".cswd") + os.sep)
+
+    found = []
+    for pth in sorted(site.glob("*.pth")):
+        for line in pth.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith(("#", "import")) and outside(line):
+                found.append(f"{pth.name}: {line}")
+    for direct in sorted(site.glob("*.dist-info/direct_url.json")):
+        url = json.loads(direct.read_text()).get("url", "")
+        if url.startswith("file://") and outside(unquote(urlparse(url).path)):
+            found.append(f"{direct.parent.name}/{direct.name}: {url}")
+    return found
+
+
+def test_editable_paths_outside_the_main_checkout_are_found(tmp_path):
+    main = tmp_path / "main"
+    site = tmp_path / "site-packages"
+    (site / "ttiom-0.0.1.dist-info").mkdir(parents=True)
+    (site / "gguf-0.19.0.dist-info").mkdir()
+    (site / "ok-0.0.1.dist-info").mkdir()
+    (site / "ttiom.pth").write_text(f"{main}/.cswd/work/X/python/src\n")
+    (site / "ttiom-0.0.1.dist-info" / "direct_url.json").write_text(
+        json.dumps({"url": f"file://{main}/.cswd/work/X/python", "dir_info": {"editable": True}})
+    )
+    (site / "other.pth").write_text(f"# a comment\n\nimport os; os\n{tmp_path}/elsewhere\n{main}/../main-not\n")
+    (site / "ok.pth").write_text(f"{main}/tools/qwen4-teacher/src\n{main}/python\n")
+    (site / "ok-0.0.1.dist-info" / "direct_url.json").write_text(
+        json.dumps({"url": f"file://{main}/tools/qwen4-teacher"})
+    )
+    (site / "gguf-0.19.0.dist-info" / "direct_url.json").write_text(json.dumps({"url": "https://github.com/x/y"}))
+    assert _outside_main(site, main) == [
+        f"other.pth: {tmp_path}/elsewhere",
+        f"other.pth: {main}/../main-not",
+        f"ttiom.pth: {main}/.cswd/work/X/python/src",
+        f"ttiom-0.0.1.dist-info/direct_url.json: file://{main}/.cswd/work/X/python",
+    ]
+
+
+def test_the_shared_venv_points_only_at_the_main_checkout():
+    """After test_the_runner_runs_env, so that a re-point by it in this session shows."""
+    common = subprocess.run(
+        ["git", "-C", REPO, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    main = Path(common).parent
+    venv = main / ".cswd" / "venv" / "qwen4-teacher"
+    if not venv.is_dir():
+        pytest.skip(f"no shared venv {venv}")
+    found = [f"{site}/{f}" for site in venv.glob("lib/python3*/site-packages") for f in _outside_main(site, main)]
+    assert not found, "editable paths outside the main checkout:\n" + "\n".join(found)
 
 
 @pytest.mark.parametrize(

@@ -10,9 +10,7 @@ resamples). Fails when the Pack's run is significantly worse by QUANT-FORMATS' d
   set -a; . .cswd/machine.env; set +a
   N=$TTIOM_TMP_DIR/qwen4-pack.npz
   uv run --project python python -m ttiom.qwen4.convert.unpack $TTIOM_QWEN4_MODEL_DIR $TTIOM_QWEN4_CHECKPOINT_DIR $N
-  T="env TTIOM_QWEN4_TEACHER_TREE=$PWD UV_PROJECT_ENVIRONMENT=$PWD/.cswd/venv/qwen4-teacher HF_HUB_OFFLINE=1
-     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True TTIOM_QWEN4_PACK_NPZ=$N
-     uv run --project tools/qwen4-teacher --locked"
+  T="env TTIOM_QWEN4_PACK_NPZ=$N scripts/qwen4-teacher run"
   systemd-run --user --scope -p MemoryMax=150G flock -w 600 $TTIOM_LOCK_DIR/ram.lock \\
       flock -w 600 $TTIOM_LOCK_DIR/gpu.lock timeout 3600 $T python -m pytest -m model \\
       tools/qwen4-teacher/tests/test_model_pack.py -v -s

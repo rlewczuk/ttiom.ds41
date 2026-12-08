@@ -3,8 +3,7 @@
 for docs/REFDATA.md § Qwen Teacher. From the Worktree root, nothing else heavy running:
 
   set -a; . .cswd/machine.env; set +a
-  T="env TTIOM_QWEN4_TEACHER_TREE=$PWD UV_PROJECT_ENVIRONMENT=$PWD/.cswd/venv/qwen4-teacher HF_HUB_OFFLINE=1
-     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True uv run --project tools/qwen4-teacher --locked"
+  T="scripts/qwen4-teacher run"
   flock -w 600 $TTIOM_LOCK_DIR/ram.lock flock -w 600 $TTIOM_LOCK_DIR/gpu.lock timeout 3600 \\
       $T pytest -m model tools/qwen4-teacher/tests/test_model.py -v -s
 """

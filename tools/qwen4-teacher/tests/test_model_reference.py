@@ -7,8 +7,7 @@ HF the arbiter, so a Teacher-side bug fails this and a model that predicts chat-
 41 s, forward 99 s), ~2 MiB written:
 
   set -a; . .cswd/machine.env; set +a
-  Q="env TTIOM_QWEN4_TEACHER_TREE=$PWD UV_PROJECT_ENVIRONMENT=$PWD/.cswd/venv/qwen4-teacher HF_HUB_OFFLINE=1
-     uv run --project tools/qwen4-teacher --locked"
+  Q="scripts/qwen4-teacher run"
   systemd-run --user --scope --quiet --slice=ttiom-jobs.slice -p MemoryMax=150G -- \\
       flock -w 600 .cswd/locks/ram.lock timeout 3600 nice -n 10 \\
       $Q python -m pytest -m model tools/qwen4-teacher/tests/test_model_reference.py -v -s
