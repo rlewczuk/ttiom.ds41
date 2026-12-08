@@ -7,8 +7,8 @@
 #include <ttnn/tensor/tensor.hpp>
 
 // The TTNN composites that HC ran on before its device ops (hc_pre, hc_post, hc_mixes), kept unchanged as the
-// references of the ops' bitwise tests and of opbench. Shapes and layouts as dense/hc.hpp's; outputs preallocated
-// unless said otherwise.
+// references of the ops' bitwise tests and of opbench. Shapes and layouts as models/deepseek/dense/hc.hpp's; outputs
+// preallocated unless said otherwise.
 namespace ttiom::test::hc_reference {
 
 // Mix column c, [1,1,R,1] fp32 TILE: the tile-aligned slice of element columns [32c, 32c + 1).

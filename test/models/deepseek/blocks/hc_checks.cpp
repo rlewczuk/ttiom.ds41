@@ -23,7 +23,7 @@
 
 #include "block_checks.hpp"
 #include "dense/eager_mode.hpp"
-#include "dense/hc.hpp"
+#include "models/deepseek/dense/hc.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "drivers.hpp"
 #include "metrics.hpp"

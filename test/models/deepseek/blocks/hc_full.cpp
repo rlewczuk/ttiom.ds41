@@ -17,7 +17,7 @@
 #include <ttnn/tensor/tensor.hpp>
 
 #include "block_checks.hpp"
-#include "dense/hc.hpp"
+#include "models/deepseek/dense/hc.hpp"
 #include "dense/tensor_helpers.hpp"
 #include "device_fixture.hpp"
 #include "fixture.hpp"

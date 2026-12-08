@@ -28,9 +28,9 @@
 
 #include "alloc_check.hpp"
 #include "dense/embedding.hpp"
-#include "dense/layer_table.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
 #include "dense/step_checks.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "dense/trace.hpp"
 #include "dense/weights.hpp"

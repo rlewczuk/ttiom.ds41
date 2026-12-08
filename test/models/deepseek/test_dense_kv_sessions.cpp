@@ -31,9 +31,9 @@
 #include <ttnn/types.hpp>
 
 #include "models/deepseek/dense/eager_state.hpp"
-#include "dense/kv_state.hpp"
-#include "dense/model_args.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/model_args.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "ref_hooks.hpp"

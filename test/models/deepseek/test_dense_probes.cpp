@@ -40,9 +40,9 @@
 
 #include "dense/eager_mode.hpp"
 #include "models/deepseek/dense/eager_state.hpp"
-#include "dense/kv_state.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"

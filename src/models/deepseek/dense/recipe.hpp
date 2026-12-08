@@ -14,10 +14,10 @@
 
 #include <ttnn/tensor/tensor.hpp>
 
-#include "dense/kv_state.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
-#include "dense/stages/stage.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
+#include "models/deepseek/dense/stages/stage.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "models/deepseek/dense/engram_add.hpp"

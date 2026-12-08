@@ -45,29 +45,13 @@ add_library(libttiom STATIC
         src/dense/eager_mode.hpp
         src/dense/embedding.cpp
         src/dense/embedding.hpp
-        src/dense/hc.cpp
-        src/dense/hc.hpp
         include/ttiom/dense/step.hpp
-        src/dense/kv_state.cpp
-        src/dense/kv_state.hpp
-        src/dense/kv_io.cpp
-        src/dense/kv_io.hpp
-        src/dense/kv_write.cpp
-        src/dense/kv_write.hpp
-        src/dense/layer_table.cpp
-        src/dense/layer_table.hpp
-        src/dense/model_args.cpp
-        src/dense/model_args.hpp
-        src/dense/ring_copy.cpp
-        src/dense/ring_copy.hpp
         src/dense/routing.cpp
         src/dense/routing.hpp
         src/dense/sampling.cpp
         src/dense/sampling.hpp
         src/dense/step_checks.cpp
         src/dense/step_checks.hpp
-        src/dense/step_tables.cpp
-        src/dense/step_tables.hpp
         src/dense/tensor_helpers.cpp
         src/dense/tensor_helpers.hpp
         src/dense/weights.cpp
@@ -82,37 +66,10 @@ add_library(libttiom STATIC
         src/dense/testing.hpp
         src/dense/trace.cpp
         src/dense/trace.hpp
-        src/dense/stages/stage.hpp
         src/dense/compute_config.hpp
-        src/dense/stages/identity.cpp
-        src/dense/stages/identity.hpp
-        src/dense/stages/layer_stages.hpp
-        src/dense/stages/ffn_add.cpp
-        src/dense/stages/ffn_hc_post.cpp
-        src/dense/stages/hc_attn.cpp
-        src/dense/stages/hc_shared.cpp
-        src/dense/stages/hc_shared.hpp
-        src/dense/stages/attention.cpp
-        src/dense/stages/attention/common.hpp
-        src/dense/stages/attention/compressor.cpp
-        src/dense/stages/attention/compressor.hpp
-        src/dense/stages/attention/candidates.cpp
-        src/dense/stages/attention/candidates.hpp
-        src/dense/stages/attention/indexer.cpp
-        src/dense/stages/attention/indexer.hpp
-        src/dense/stages/attention/index_list.cpp
-        src/dense/stages/attention/index_list.hpp
-        src/dense/stages/attention/rope.cpp
-        src/dense/stages/attention/output.cpp
-        src/dense/stages/attention/output.hpp
-        src/dense/stages/attention/rope.hpp
         src/ttnn_compat/gather.hpp
         src/ttnn_compat/indexer_ops.hpp
         src/ttnn_compat/scatter.hpp
-        src/dense/stages/hc_ffn.cpp
-        src/dense/stages/router.cpp
-        src/dense/stages/shared_expert.cpp
-        src/dense/stages/head.cpp
         include/ttiom/engram/engram.hpp
         include/ttiom/engram/lookup.hpp
         include/ttiom/engram/policy.hpp

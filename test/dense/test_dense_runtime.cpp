@@ -42,12 +42,12 @@
 #include <ttnn/types.hpp>
 
 #include "dense/dram_sharded.hpp"
-#include "dense/kv_write.hpp"
-#include "dense/layer_table.hpp"
+#include "models/deepseek/dense/kv_write.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
 #include "dense/memory_report.hpp"
 #include "dense/runtime.hpp"
 #include "dense/compute_config.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "dense/tensor_helpers.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"

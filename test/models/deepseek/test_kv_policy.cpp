@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "support/deepseek/dense_model_config.hpp"
-#include "dense/kv_io.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
+#include "models/deepseek/dense/kv_io.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/kv_policy.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/engine/config.hpp"

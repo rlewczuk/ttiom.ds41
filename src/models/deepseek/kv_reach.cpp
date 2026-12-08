@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "dense/kv_io.hpp"
+#include "models/deepseek/dense/kv_io.hpp"
 
 namespace ttiom::models::deepseek {
 

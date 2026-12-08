@@ -14,9 +14,9 @@
 
 #include "dense/buffers.hpp"
 #include "dense/embedding.hpp"
-#include "dense/kv_state.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "ttiom/dense/layer_stack.hpp"

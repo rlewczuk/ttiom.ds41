@@ -35,9 +35,9 @@
 #include <ttnn/tensor/tensor.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
-#include "dense/hc.hpp"
+#include "models/deepseek/dense/hc.hpp"
 #include "dense/tensor_helpers.hpp"
-#include "dense/model_args.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"

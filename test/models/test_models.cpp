@@ -11,8 +11,8 @@
 #include <vector>
 
 #include "support/deepseek/dense_model_config.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/recipe.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/chat/format.hpp"

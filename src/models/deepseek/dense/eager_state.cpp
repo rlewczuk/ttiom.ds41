@@ -14,7 +14,7 @@
 #include <tt-metalium/mesh_device.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
-#include "dense/stages/attention/indexer.hpp"
+#include "models/deepseek/dense/stages/attention/indexer.hpp"
 #include "models/deepseek/dense/testing.hpp"
 
 namespace ttiom::dense::testing {

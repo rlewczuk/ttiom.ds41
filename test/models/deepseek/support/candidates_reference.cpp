@@ -18,9 +18,9 @@
 #include <ttnn/operations/embedding/embedding.hpp>
 #include "ttnn_compat/indexer_ops.hpp"
 
-#include "dense/stages/attention/candidates.hpp"
-#include "dense/stages/attention/common.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/stages/attention/candidates.hpp"
+#include "models/deepseek/dense/stages/attention/common.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "ttnn_compat/scatter.hpp"
 
 namespace ttiom::test::dense::candidates_reference {

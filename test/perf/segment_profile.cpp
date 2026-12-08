@@ -49,8 +49,8 @@
 #include <tt-metalium/profiler_optional_metadata.hpp>
 #include <ttnn/operations/trace.hpp>
 
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "dense/trace.hpp"
 #include "golden.hpp"

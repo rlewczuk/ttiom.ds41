@@ -22,7 +22,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "block_checks.hpp"
-#include "dense/hc.hpp"
+#include "models/deepseek/dense/hc.hpp"
 #include "dense/tensor_helpers.hpp"
 #include "fixture.hpp"
 #include "hc_checks.hpp"

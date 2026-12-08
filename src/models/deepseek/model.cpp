@@ -11,8 +11,8 @@
 #include <string>
 #include <utility>
 
-#include "dense/kv_io.hpp"
-#include "dense/model_args.hpp"
+#include "models/deepseek/dense/kv_io.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/recipe.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
 #include "models/deepseek/kv_policy.hpp"

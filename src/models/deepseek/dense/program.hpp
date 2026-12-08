@@ -11,9 +11,9 @@
 #include <ttnn/tensor/tensor.hpp>
 
 #include "dense/buffers.hpp"
-#include "dense/stages/layer_stages.hpp"
-#include "dense/stages/stage.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/stages/layer_stages.hpp"
+#include "models/deepseek/dense/stages/stage.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
 
 namespace ttiom::models::deepseek {

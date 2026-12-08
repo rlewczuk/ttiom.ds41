@@ -19,8 +19,8 @@
 #include <nlohmann/json.hpp>
 
 #include "dense/embedding.hpp"
-#include "dense/model_args.hpp"
-#include "dense/stages/layer_stages.hpp"
+#include "models/deepseek/dense/model_args.hpp"
+#include "models/deepseek/dense/stages/layer_stages.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "dense_model_config.hpp"
 #include "loader_test.hpp"

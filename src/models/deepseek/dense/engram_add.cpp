@@ -23,7 +23,7 @@
 #include <ttnn/operations/eltwise/unary/unary.hpp>
 #include <ttnn/operations/reduction/generic/generic_reductions.hpp>
 
-#include "dense/hc.hpp"
+#include "models/deepseek/dense/hc.hpp"
 #include "dense/tensor_helpers.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
 #include "ttiom/ops/rounding.hpp"

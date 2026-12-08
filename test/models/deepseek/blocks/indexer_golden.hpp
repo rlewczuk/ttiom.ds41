@@ -35,12 +35,12 @@
 #include "block_checks.hpp"
 #include "candidates_reference.hpp"
 #include "dense/eager_mode.hpp"
-#include "dense/stages/attention/candidates.hpp"
+#include "models/deepseek/dense/stages/attention/candidates.hpp"
 #include "ttiom/ops/index_candidates.hpp"
 #include "ttnn_compat/indexer_ops.hpp"
 #include "drivers.hpp"
 #include "fixture.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 
 namespace ttiom::test::dense::indexer_golden {
 

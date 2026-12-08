@@ -23,7 +23,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "alloc_check.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "attn_golden.hpp"
 #include "block_checks.hpp"
 #include "models/deepseek/dense/testing.hpp"

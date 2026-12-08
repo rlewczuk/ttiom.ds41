@@ -16,9 +16,9 @@
 #include <tt-metalium/bfloat16.hpp>
 
 #include "attn_golden.hpp"
-#include "dense/stages/attention/common.hpp"
-#include "dense/stages/attention/output.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/stages/attention/common.hpp"
+#include "models/deepseek/dense/stages/attention/output.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "fixture.hpp"
 #include "golden.hpp"
 #include "metrics.hpp"

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// A Session's KV as plain host bytes through LayerStack (006-CACHE/KV-IO/KV-DENSE): read_rows, write_rows,
-// read_point and restore over src/dense/kv_io. On identity stages: random bytes round trip through the copies, the
-// other Sessions untouched, the TILE copy rebuilt at restore against attn::tile_index_keys of the same keys, the
-// bounds checks change nothing, and a stale TILE copy stops a step. On dense_blocks' layers with zero MoE: a Session
-// restored from another's rows and point (even and odd call ends, and a mid-call R cut in place from the chunk ring)
-// continues with bitwise the logits of the run it is compared with. Opt-in: the every-layer ring reach of
-// KV-ROUNDTRIP (dense_kv_io_reach) and the copy rates and Copy cost (dense_kv_io_rates). Expected values come from
-// the Spec's rules and independent reference op chains, never from kv_io's code.
+// A Session's KV as plain host bytes through LayerStack (006-CACHE/KV-IO/KV-DENSE): read_rows, write_rows, read_point
+// and restore over src/models/deepseek/dense/kv_io. On identity stages: random bytes round trip through the copies, the
+// other Sessions untouched, the TILE copy rebuilt at restore against attn::tile_index_keys of the same keys, the bounds
+// checks change nothing, and a stale TILE copy stops a step. On dense_blocks' layers with zero MoE: a Session restored
+// from another's rows and point (even and odd call ends, and a mid-call R cut in place from the chunk ring) continues
+// with bitwise the logits of the run it is compared with. Opt-in: the every-layer ring reach of KV-ROUNDTRIP
+// (dense_kv_io_reach) and the copy rates and Copy cost (dense_kv_io_rates). Expected values come from the Spec's rules
+// and independent reference op chains, never from kv_io's code.
 
 #include <doctest/doctest.h>
 
@@ -39,10 +39,10 @@
 
 #include "alloc_check.hpp"
 #include "dense/embedding.hpp"
-#include "dense/kv_io.hpp"
-#include "dense/kv_state.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/stages/attention/indexer.hpp"
+#include "models/deepseek/dense/kv_io.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/stages/attention/indexer.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"

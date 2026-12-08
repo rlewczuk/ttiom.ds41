@@ -21,7 +21,7 @@
 
 #include "block_checks.hpp"
 #include "models/deepseek/dense/eager_state.hpp"
-#include "dense/layer_table.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "drivers.hpp"
 #include "fixture.hpp"

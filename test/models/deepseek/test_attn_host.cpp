@@ -16,11 +16,11 @@
 #include <span>
 #include <vector>
 
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
-#include "dense/stages/attention/index_list.hpp"
-#include "dense/stages/attention/rope.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
+#include "models/deepseek/dense/stages/attention/index_list.hpp"
+#include "models/deepseek/dense/stages/attention/rope.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "dense_model_config.hpp"
 
 using ttiom::dense::compute_step_tables;

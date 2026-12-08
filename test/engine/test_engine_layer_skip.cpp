@@ -23,8 +23,8 @@
 #include <tuple>
 #include <vector>
 
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "device_fixture.hpp"
 #include "engine/scheduler.hpp"
 #include "moe_stack.hpp"

@@ -16,7 +16,7 @@
 #include <ttnn/tensor/tensor.hpp>
 
 #include "dense/dram_sharded.hpp"
-#include "dense/model_args.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 
 namespace ttiom::models::deepseek {

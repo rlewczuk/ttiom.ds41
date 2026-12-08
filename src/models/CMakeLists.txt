@@ -11,12 +11,55 @@ target_sources(libttiom
         deepseek/dense/engram_add.cpp
         deepseek/dense/engram_add.hpp
         deepseek/dense/engram_testing.hpp
+        deepseek/dense/hc.cpp
+        deepseek/dense/hc.hpp
+        deepseek/dense/kv_io.cpp
+        deepseek/dense/kv_io.hpp
+        deepseek/dense/kv_state.cpp
+        deepseek/dense/kv_state.hpp
+        deepseek/dense/kv_write.cpp
+        deepseek/dense/kv_write.hpp
+        deepseek/dense/layer_table.cpp
+        deepseek/dense/layer_table.hpp
+        deepseek/dense/model_args.cpp
+        deepseek/dense/model_args.hpp
         deepseek/dense/program.cpp
         deepseek/dense/program.hpp
         deepseek/dense/recipe.cpp
         deepseek/dense/recipe.hpp
+        deepseek/dense/ring_copy.cpp
+        deepseek/dense/ring_copy.hpp
         deepseek/dense/session_state.cpp
         deepseek/dense/session_state.hpp
+        deepseek/dense/stages/attention.cpp
+        deepseek/dense/stages/attention/candidates.cpp
+        deepseek/dense/stages/attention/candidates.hpp
+        deepseek/dense/stages/attention/common.hpp
+        deepseek/dense/stages/attention/compressor.cpp
+        deepseek/dense/stages/attention/compressor.hpp
+        deepseek/dense/stages/attention/index_list.cpp
+        deepseek/dense/stages/attention/index_list.hpp
+        deepseek/dense/stages/attention/indexer.cpp
+        deepseek/dense/stages/attention/indexer.hpp
+        deepseek/dense/stages/attention/output.cpp
+        deepseek/dense/stages/attention/output.hpp
+        deepseek/dense/stages/attention/rope.cpp
+        deepseek/dense/stages/attention/rope.hpp
+        deepseek/dense/stages/ffn_add.cpp
+        deepseek/dense/stages/ffn_hc_post.cpp
+        deepseek/dense/stages/hc_attn.cpp
+        deepseek/dense/stages/hc_ffn.cpp
+        deepseek/dense/stages/hc_shared.cpp
+        deepseek/dense/stages/hc_shared.hpp
+        deepseek/dense/stages/head.cpp
+        deepseek/dense/stages/identity.cpp
+        deepseek/dense/stages/identity.hpp
+        deepseek/dense/stages/layer_stages.hpp
+        deepseek/dense/stages/router.cpp
+        deepseek/dense/stages/shared_expert.cpp
+        deepseek/dense/stages/stage.hpp
+        deepseek/dense/step_tables.cpp
+        deepseek/dense/step_tables.hpp
         deepseek/dense/testing.cpp
         deepseek/dense/testing.hpp
         deepseek/fake_kv.cpp

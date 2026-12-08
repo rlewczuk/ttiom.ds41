@@ -19,8 +19,8 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "dense/tensor_helpers.hpp"
-#include "dense/kv_state.hpp"
-#include "dense/layer_table.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
 #include "models/deepseek/dense/testing.hpp"
 
 namespace ttiom::test::dense {

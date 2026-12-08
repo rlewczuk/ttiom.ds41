@@ -12,8 +12,8 @@
 #include <vector>
 
 #include "dense/runtime.hpp"
-#include "dense/stages/attention/indexer.hpp"
-#include "dense/stages/layer_stages.hpp"
+#include "models/deepseek/dense/stages/attention/indexer.hpp"
+#include "models/deepseek/dense/stages/layer_stages.hpp"
 #include "models/deepseek/dense/program.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/loader/model_dir.hpp"

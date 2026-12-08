@@ -19,7 +19,7 @@
 #include "dense/buffers.hpp"
 #include "dense/eager_mode.hpp"
 #include "models/deepseek/dense/eager_state.hpp"
-#include "dense/layer_table.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
 #include "models/deepseek/dense/testing.hpp"
 
 namespace ttiom::test::dense {

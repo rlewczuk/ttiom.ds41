@@ -13,9 +13,9 @@
 #include <ttnn/operations/eltwise/binary/binary.hpp>
 
 #include "dense/embedding.hpp"
-#include "dense/kv_write.hpp"
+#include "models/deepseek/dense/kv_write.hpp"
 #include "dense/points.hpp"
-#include "dense/stages/identity.hpp"
+#include "models/deepseek/dense/stages/identity.hpp"
 #include "models/deepseek/dense/recipe.hpp"
 
 namespace ttiom::models::deepseek {

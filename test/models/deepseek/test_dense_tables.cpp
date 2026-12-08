@@ -25,11 +25,11 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 #include <ttnn/types.hpp>
 
-#include "dense/kv_state.hpp"
-#include "dense/kv_write.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/kv_write.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "dense_model_config.hpp"
 #include "device_fixture.hpp"
 

@@ -9,7 +9,8 @@ add_subdirectory(blocks)
 add_subdirectory(model)
 add_subdirectory(engram)
 
-# TABLES: the layer table, the step tables and the state writes (src/dense/), on the host and on the device.
+# TABLES: the layer table, the step tables and the state writes (src/models/deepseek/dense/), on the host and on the
+# device.
 add_executable(test_dense_tables_host
         test_dense_tables_host.cpp
 )
@@ -242,7 +243,8 @@ target_link_libraries(test_dense_rows
 
 ttiom_add_test(NAME dense_rows COMMAND test_dense_rows LABEL device NEEDS TTIOM_MODEL_DIR)
 
-# KV-DENSE (006-CACHE/KV-IO): LayerStack's read_rows, write_rows, read_point and restore over src/dense/kv_io.
+# KV-DENSE (006-CACHE/KV-IO): LayerStack's read_rows, write_rows, read_point and restore over
+# src/models/deepseek/dense/kv_io.
 # dense_kv_io: on identity stages (context 8,192, chunk 2,048, 1 and 4 Sessions) the byte round trip, the TILE copy
 # rebuilt at restore, the bounds checks and the stale TILE mark; on dense_blocks' layers with zero MoE the restore
 # exactness. The Restore cases share one upload of dense_blocks' layers and every open one embedding table

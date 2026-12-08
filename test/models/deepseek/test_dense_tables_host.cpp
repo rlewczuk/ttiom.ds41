@@ -21,14 +21,14 @@
 
 #include <nlohmann/json.hpp>
 
-#include "dense/kv_io.hpp"
-#include "dense/kv_state.hpp"
-#include "dense/kv_write.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
-#include "dense/ring_copy.hpp"
+#include "models/deepseek/dense/kv_io.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/kv_write.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
+#include "models/deepseek/dense/ring_copy.hpp"
 #include "dense/step_checks.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "dense_model_config.hpp"
 #include "selection.hpp"
 #include "ttiom/dense/step.hpp"
@@ -92,8 +92,8 @@ namespace v1 {
 
 using namespace ttiom::dense;  // NOLINT(google-build-using-namespace): the frozen copy keeps its names
 
-// Frozen: v1's compute_step_tables as of 72a2ca6 (src/dense/step_tables.cpp:37-127), copied verbatim but for its
-// name. Never edit it: at one Session the code under test must equal it byte for byte.
+// Frozen: v1's compute_step_tables as of 72a2ca6 (step_tables.cpp:37-127, since moved to src/models/deepseek/dense/),
+// copied verbatim but for its name. Never edit it: at one Session the code under test must equal it byte for byte.
 HostStepTables v1_step_tables(const LayerTable& table, std::int64_t start_pos, int rows, int R) {
     if (R < 1 || rows < 0 || rows > R) {
         throw std::invalid_argument("step tables: rows must be in [0, R]");

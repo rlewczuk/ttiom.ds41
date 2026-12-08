@@ -14,7 +14,7 @@
 #include <ttnn/operations/eltwise/ternary/ternary.hpp>
 #include <ttnn/operations/matmul/matmul.hpp>
 
-#include "dense/hc.hpp"
+#include "models/deepseek/dense/hc.hpp"
 #include "dense/tensor_helpers.hpp"
 #include "dense/compute_config.hpp"
 

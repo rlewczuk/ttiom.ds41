@@ -124,7 +124,8 @@ def bfp8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 def bfp8tc(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """As bfp8, but ties round up in magnitude (half away from zero): the device's ttnn::typecast to BFLOAT8_B from
-    a FLOAT32 or BFLOAT16 tile, bit-exact on test/data/rtn's fixtures (DeepSeek's KV path, src/dense/kv_io.cpp)."""
+    a FLOAT32 or BFLOAT16 tile, bit-exact on test/data/rtn's fixtures (DeepSeek's KV path,
+    src/models/deepseek/dense/kv_io.cpp)."""
     return _bfp8(x, "bfp8tc", ties_up=True)
 
 

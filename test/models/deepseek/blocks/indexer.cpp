@@ -19,9 +19,9 @@
 
 #include "attn_golden.hpp"
 #include "block_checks.hpp"
-#include "dense/kv_state.hpp"
-#include "dense/stages/attention/common.hpp"
-#include "dense/stages/attention/indexer.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/stages/attention/common.hpp"
+#include "models/deepseek/dense/stages/attention/indexer.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "fixture.hpp"
 #include "indexer_golden.hpp"

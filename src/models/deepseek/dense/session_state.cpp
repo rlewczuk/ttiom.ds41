@@ -12,9 +12,9 @@
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/mesh_device.hpp>
 
-#include "dense/kv_io.hpp"
-#include "dense/kv_write.hpp"
-#include "dense/stages/attention/compressor.hpp"
+#include "models/deepseek/dense/kv_io.hpp"
+#include "models/deepseek/dense/kv_write.hpp"
+#include "models/deepseek/dense/stages/attention/compressor.hpp"
 
 namespace ttiom::models::deepseek {
 

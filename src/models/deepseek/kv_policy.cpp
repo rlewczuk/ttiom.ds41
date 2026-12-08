@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "dense/kv_io.hpp"
+#include "models/deepseek/dense/kv_io.hpp"
 #include "models/deepseek/model.hpp"
 
 namespace ttiom::models::deepseek {

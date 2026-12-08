@@ -30,11 +30,11 @@
 #include <ttnn/tensor/tensor.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
-#include "dense/layer_table.hpp"
-#include "dense/model_args.hpp"
-#include "dense/stages/attention/common.hpp"
-#include "dense/stages/attention/index_list.hpp"
-#include "dense/step_tables.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
+#include "models/deepseek/dense/stages/attention/common.hpp"
+#include "models/deepseek/dense/stages/attention/index_list.hpp"
+#include "models/deepseek/dense/step_tables.hpp"
 #include "dense_model_config.hpp"
 #include "device_fixture.hpp"
 #include "ops/index_list/partition.hpp"

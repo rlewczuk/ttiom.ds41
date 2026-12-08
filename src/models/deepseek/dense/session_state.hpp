@@ -12,9 +12,9 @@
 
 #include <ttnn/device.hpp>
 
-#include "dense/kv_state.hpp"
-#include "dense/layer_table.hpp"
-#include "dense/ring_copy.hpp"
+#include "models/deepseek/dense/kv_state.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/ring_copy.hpp"
 #include "ttiom/dense/session_state.hpp"
 
 namespace ttiom::models::deepseek {
