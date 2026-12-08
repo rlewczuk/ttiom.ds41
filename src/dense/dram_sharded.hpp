@@ -14,7 +14,7 @@
 #include <ttnn/operations/matmul/device/config/matmul_program_config_types.hpp>
 #include <ttnn/tensor/tensor.hpp>
 
-// DRAM-sharded dense weight matmuls (docs/architecture.md § 4.2): the weights of the table below are width-sharded
+// DRAM-sharded dense weight matmuls (docs/architecture.md § 4.2): the weights of a table of Entries are width-sharded
 // over the DRAM banks at load (the grouped wo_a height-sharded, one group per bank), N padded with zero tiles at its
 // end to a multiple of banks × readers (× chunks). At R = 32 a call reshards x to L1, runs tt-metal's DRAM-sharded
 // program and copies the L1 output back into an interleaved DRAM tensor. At R > 32 (a prefill chunk) a call copies
@@ -33,7 +33,7 @@ struct Entry {
     bool pads;              // its stage reads a padded output (the router, the head, weights_proj); no other may pad
 };
 
-const Entry* entry(std::string_view name);  // nullptr: the weight stays interleaved
+const Entry* entry(std::span<const Entry> table, std::string_view name);  // nullptr: the weight stays interleaved
 
 // What a plan depends on: the DRAM bank count and the compute cores in0 may use.
 struct Device {
@@ -105,6 +105,7 @@ public:
     // entry's.
     static Linear of(
         ttnn::MeshDevice&,
+        std::span<const Entry> table,
         std::string_view name,
         const ttnn::Tensor& weight,
         std::uint32_t rows,
@@ -141,6 +142,7 @@ public:
     // The weight's memory config picks the program.
     static BatchedLinear of(
         ttnn::MeshDevice&,
+        std::span<const Entry> table,
         std::string_view name,
         const ttnn::Tensor& weight,
         std::uint32_t rows,

@@ -11,8 +11,6 @@
 #include <ttnn/device.hpp>
 #include <ttnn/tensor/tensor.hpp>
 
-#include "dense/kv_state.hpp"
-
 namespace ttiom::dense {
 
 inline constexpr int kStreams = 4;  // hc_mult
@@ -21,14 +19,13 @@ inline constexpr int kStreams = 4;  // hc_mult
 // scores the rest. The scores start at fp32 column W/2.
 constexpr int staging_width(int W, int experts) { return (W / 2) + experts; }
 
-// One shape's role buffers (RUNTIME spec § Buffers), zero-filled, and a reference to the session's KvState.
+// One shape's role buffers (RUNTIME spec § Buffers), zero-filled.
 // W = ModelArgs::dim, experts = ModelArgs::n_routed_experts.
 class Buffers {
 public:
-    Buffers(ttnn::MeshDevice&, int R, int W, int experts, KvState&);
+    Buffers(ttnn::MeshDevice&, int R, int W, int experts);
 
     int R() const { return R_; }
-    KvState& kv;
     ttnn::Tensor embed_rows;                                // [1,1,R,W] bf16 ROW_MAJOR
     ttnn::Tensor streams;                                   // [1,1,R,4W] fp32 TILE; stream s in columns s·W ..
     ttnn::Tensor streams_mid, attn_in, attn_out, x, x_fp8;  // streams' shape; the rest [1,1,R,W] bf16 TILE

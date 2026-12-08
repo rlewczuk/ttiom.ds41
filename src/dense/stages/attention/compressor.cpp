@@ -25,6 +25,7 @@
 #include "ttiom/ops/block_norm.hpp"
 #include "ttiom/ops/rounding.hpp"
 #include "ttiom/ops/row_write.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::dense::attn {
 
@@ -72,9 +73,9 @@ Compressor::Compressor(StageEnv& env) :
             continue;
         }
         if (info.compress_ratio == 2 && !pool_) {
-            pool_.emplace(ds::Linear::of(d, wkv, env.weights.at(L, wkv), R, hifi4));
+            pool_.emplace(ds::Linear::of(d, kDramShardedTable, wkv, env.weights.at(L, wkv), R, hifi4));
         } else if (info.compress_ratio == 1 && !wkv1_) {
-            wkv1_.emplace(ds::Linear::of(d, wkv, env.weights.at(L, wkv), R, hifi4, bf16));
+            wkv1_.emplace(ds::Linear::of(d, kDramShardedTable, wkv, env.weights.at(L, wkv), R, hifi4, bf16));
         }
     }
 }

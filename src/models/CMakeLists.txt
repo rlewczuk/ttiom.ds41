@@ -5,6 +5,9 @@
 target_sources(libttiom
     PRIVATE
         registry.cpp
+        deepseek/dense/eager_state.cpp
+        deepseek/dense/eager_state.hpp
+        deepseek/dense/dram_sharded_table.hpp
         deepseek/dense/engram_add.cpp
         deepseek/dense/engram_add.hpp
         deepseek/dense/engram_testing.hpp
@@ -15,6 +18,7 @@ target_sources(libttiom
         deepseek/dense/session_state.cpp
         deepseek/dense/session_state.hpp
         deepseek/dense/testing.cpp
+        deepseek/dense/testing.hpp
         deepseek/fake_kv.cpp
         deepseek/kv_policy.cpp
         deepseek/kv_policy.hpp

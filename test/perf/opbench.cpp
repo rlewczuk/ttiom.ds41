@@ -71,8 +71,9 @@
 #include "dense/layer_table.hpp"
 #include "dense/model_args.hpp"
 #include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/stages/attention/rope.hpp"
-#include "dense/stages/compute_config.hpp"
+#include "dense/compute_config.hpp"
 #include "dense/stages/hc_shared.hpp"
 #include "dense/step_tables.hpp"
 #include "dense_model_config.hpp"
@@ -238,14 +239,14 @@ double rel_l2(const Tensor& a, const Tensor& b) {
 }
 
 // A view of t's DRAM-interleaved TILE buffer with another logical shape of the same pages in the same order (as
-// hc::page_view): [1,1,32,20480]'s pages are its 640 tile columns, [1,S,32,20480/S]'s batch-major, the same order.
-// The view carries its parent, so a Case that captures the view keeps the borrowed buffer alive.
+// ttiom::dense::page_view): [1,1,32,20480]'s pages are its 640 tile columns, [1,S,32,20480/S]'s batch-major, the same
+// order. The view carries its parent, so a Case that captures the view keeps the borrowed buffer alive.
 struct PageView {
     Tensor view, parent;
 };
 
 PageView page_view(const Tensor& t, const std::vector<std::uint32_t>& d, Layout layout = Layout::TILE) {
-    return {hc::page_view(t, shape(d), 0, layout), t};
+    return {ttiom::dense::page_view(t, shape(d), 0, layout), t};
 }
 
 // max |a - b| over the values on the host (∞ where either is NaN); 0 is bitwise equal for bf16 values.
@@ -524,11 +525,11 @@ void add_head(Table& t) {
                  std::vector<Tensor> outs;
                  outs.reserve(p.chunks);
                  for (std::uint32_t c = 0; c < p.chunks; ++c) {
-                     outs.push_back(
-                         hc::page_view(logits, shape({R, p.chunk_tiles * 32}), std::uint64_t{c} * p.chunk_tiles));
+                     outs.push_back(ttiom::dense::page_view(
+                         logits, shape({R, p.chunk_tiles * 32}), std::uint64_t{c} * p.chunk_tiles));
                  }
                  lin->run(x, ws, outs);
-                 ttnn::untilize(hc::page_view(logits, shape({R, kVocab})));
+                 ttnn::untilize(ttiom::dense::page_view(logits, shape({R, kVocab})));
              }};
          }});
 }
@@ -537,19 +538,20 @@ void add_head(Table& t) {
 
 constexpr std::uint32_t kStreamsW = 4 * kDim;  // 20480
 constexpr auto kMixes = static_cast<std::uint32_t>(hc::kMixes);
-constexpr auto kPitch = static_cast<std::uint32_t>(hc::kColumnPitch);  // the mixes' column pitch (sinkhorn.hpp)
+constexpr auto kPitch =
+    static_cast<std::uint32_t>(ttiom::dense::kColumnPitch);  // the mixes' column pitch (sinkhorn.hpp)
 
 float bf16_value(std::uint16_t bits) { return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16); }
 
-// x and fn split into bf16 halves on the host (hc::split_bf16), as hc_reference::mix_projection and the loader do;
-// kept as the fp32 values of the halves so that they can be stacked and padded.
+// x and fn split into bf16 halves on the host (ttiom::dense::split_bf16), as hc_reference::mix_projection and the
+// loader do; kept as the fp32 values of the halves so that they can be stacked and padded.
 struct MixOperands {
     std::vector<float> x_hi, x_lo, fn_hi, fn_lo;  // [R, 20480], [20480, 24]
 
     MixOperands() {
         const auto halves = [](const std::vector<float>& v, std::vector<float>& hi, std::vector<float>& lo) {
             std::vector<std::uint16_t> h(v.size()), l(v.size());
-            hc::split_bf16(v, h, l);
+            ttiom::dense::split_bf16(v, h, l);
             hi.resize(v.size());
             lo.resize(v.size());
             std::transform(h.begin(), h.end(), hi.begin(), bf16_value);
@@ -1132,7 +1134,7 @@ void add_sdpa_glue(Table& t) {
                              Tensor o = tilize(o_rm, in_l1);
                              attn::rope(o, r.cos, r.sin, r.trans, {});
                              ttiom::ops::round_fp8_e4m3(o, o);
-                             lin->run(hc::page_view(o, shape({1, 8, R, 4096})), w, oa);
+                             lin->run(ttiom::dense::page_view(o, shape({1, 8, R, 4096})), w, oa);
                              o.deallocate();
                          };
                          const Tensor oa = zeros(d, {1, 8, R, 1024}, DataType::BFLOAT16);

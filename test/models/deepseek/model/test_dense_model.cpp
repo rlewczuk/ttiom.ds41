@@ -26,7 +26,7 @@
 #include "dense/step_tables.hpp"
 #include "attn_golden.hpp"
 #include "block_checks.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "indexer_golden.hpp"
 #include "padding_hooks.hpp"

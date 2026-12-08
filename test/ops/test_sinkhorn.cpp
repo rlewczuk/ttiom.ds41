@@ -33,7 +33,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 #include <ttnn/types.hpp>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"
 #include "ops/sinkhorn/partition.hpp"
@@ -189,7 +189,7 @@ using ttnn::DataType;
 using Floats = std::vector<float>;
 
 constexpr std::uint32_t mix_width = 24;
-constexpr std::uint32_t pitch = ttiom::dense::hc::kColumnPitch;
+constexpr std::uint32_t pitch = ttiom::dense::kColumnPitch;
 constexpr double bound = 1e-4;  // acceptance.md: max abs against golden and against the host reference
 
 const MemoryConfig dram{};
@@ -350,7 +350,7 @@ struct Read {
 };
 
 Read read(const Site& s) {
-    using ttiom::dense::hc::from_columns;
+    using ttiom::dense::from_columns;
     return {
         from_columns(s.pre.to_vector<float>(), 4),
         from_columns(s.post.to_vector<float>(), 4),

@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "dense/step_tables.hpp"
+#include "dense/step_checks.hpp"
 #include "dense/trace.hpp"
 
 using ttiom::dense::check_step;

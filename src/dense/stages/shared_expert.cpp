@@ -18,6 +18,7 @@
 #include "dense/dram_sharded.hpp"
 #include "dense/stages/stage.hpp"
 #include "ttiom/ops/rounding.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::dense {
 
@@ -53,8 +54,10 @@ public:
                 if (!w13_) {
                     const auto R = static_cast<std::uint32_t>(env.R);
                     const auto lofi = tt::tt_metal::MathFidelity::LoFi;
-                    w13_.emplace(ds::Linear::of(env.device, "ffn.shared_experts.w1.weight", *w.w1, R, lofi));
-                    w2_.emplace(ds::Linear::of(env.device, "ffn.shared_experts.w2.weight", *w.w2, R, lofi));
+                    w13_.emplace(
+                        ds::Linear::of(env.device, kDramShardedTable, "ffn.shared_experts.w1.weight", *w.w1, R, lofi));
+                    w2_.emplace(
+                        ds::Linear::of(env.device, kDramShardedTable, "ffn.shared_experts.w2.weight", *w.w2, R, lofi));
                 }
             }
         }

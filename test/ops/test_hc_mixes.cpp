@@ -36,6 +36,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/model_args.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
@@ -318,7 +319,7 @@ Weight pack_weight(const char* name, int layer = 1) {
 // fn's halves from fp32 values on the host, [1, 1, 20480, 24] bf16 TILE.
 Weight host_weight(Floats fn) {
     std::vector<std::uint16_t> h(fn.size()), l(fn.size());
-    hc::split_bf16(fn, h, l);
+    ttiom::dense::split_bf16(fn, h, l);
     const auto half = [&](const std::vector<std::uint16_t>& bits) {
         Floats v(bits.size());
         std::transform(bits.begin(), bits.end(), v.begin(), [](std::uint16_t b) {
@@ -582,7 +583,7 @@ TEST_CASE("device: golden s2 at R = 32 against fp64 and the composite") {
         Floats hi_only = x;
         for (float& v : hi_only) {
             std::uint16_t h = 0, l = 0;
-            hc::split_bf16(
+            ttiom::dense::split_bf16(
                 std::span<const float>(&v, 1), std::span<std::uint16_t>(&h, 1), std::span<std::uint16_t>(&l, 1));
             v = std::bit_cast<float>(std::uint32_t{h} << 16);
         }

@@ -34,7 +34,7 @@
 #include <utility>
 #include <vector>
 
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "drivers.hpp"
 #include "golden.hpp"

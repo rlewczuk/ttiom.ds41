@@ -12,7 +12,7 @@
 namespace ttiom::test::hc_reference {
 
 // Mix column c, [1,1,R,1] fp32 TILE: the tile-aligned slice of element columns [32c, 32c + 1).
-// std::invalid_argument unless mix's width is a multiple of hc::kColumnPitch.
+// std::invalid_argument unless mix's width is a multiple of ttiom::dense::kColumnPitch.
 ttnn::Tensor column(const ttnn::Tensor& mix, std::uint32_t c);
 
 // hc::pre: a multiply and 3 addcmuls, s = 0..3 in that order.

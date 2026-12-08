@@ -15,7 +15,8 @@
 #include <ttnn/operations/matmul/matmul.hpp>
 
 #include "dense/hc.hpp"
-#include "dense/stages/compute_config.hpp"
+#include "dense/tensor_helpers.hpp"
+#include "dense/compute_config.hpp"
 
 namespace ttiom::test::hc_reference {
 
@@ -45,10 +46,10 @@ void split(const ttnn::Tensor& x, const ttnn::Tensor& hi, const ttnn::Tensor& lo
 
 ttnn::Tensor column(const ttnn::Tensor& mix, std::uint32_t c) {
     const auto R = mix.logical_shape()[-2];
-    if (mix.logical_shape()[-1] % dense::hc::kColumnPitch != 0) {
+    if (mix.logical_shape()[-1] % ttiom::dense::kColumnPitch != 0) {
         throw std::invalid_argument("hc_reference::column: the mix's width is not a multiple of the column pitch");
     }
-    const std::uint32_t e = c * dense::hc::kColumnPitch;
+    const std::uint32_t e = c * ttiom::dense::kColumnPitch;
     return ttnn::slice(
         mix,
         ttsl::SmallVector<std::uint32_t>{0, 0, 0, e},

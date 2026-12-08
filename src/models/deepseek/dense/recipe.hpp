@@ -18,7 +18,7 @@
 #include "dense/layer_table.hpp"
 #include "dense/model_args.hpp"
 #include "dense/stages/stage.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "models/deepseek/dense/engram_add.hpp"
 #include "models/deepseek/dense/session_state.hpp"

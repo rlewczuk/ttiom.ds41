@@ -23,6 +23,7 @@
 
 #include "block_checks.hpp"
 #include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "fixture.hpp"
 #include "hc_checks.hpp"
 
@@ -71,7 +72,7 @@ void check_pre_post(const Golden& g, ttnn::MeshDevice& device) {
     std::vector<float> x = g.rows(1, "attn.out", 0, rows).data;
     {
         std::vector<std::uint16_t> hi(x.size()), lo(x.size());
-        hc::split_bf16(x, hi, lo);
+        ttiom::dense::split_bf16(x, hi, lo);
         for (std::size_t i = 0; i < x.size(); ++i) {
             x[i] = std::bit_cast<float>(std::uint32_t{hi[i]} << 16);
         }
@@ -92,7 +93,8 @@ void check_pre_post(const Golden& g, ttnn::MeshDevice& device) {
     const ttnn::Tensor d_streams = fp32_tile(streams, rows, S * W, device);
     const ttnn::Tensor d_pre = fp32_tile(std::vector<float>(R * W), rows, W, device);
     const auto mix_tile = [&](const std::vector<float>& m, std::size_t n) {
-        return fp32_tile(hc::to_columns(m, static_cast<int>(n)), rows, n * hc::kColumnPitch, device);
+        return fp32_tile(
+            ttiom::dense::to_columns(m, static_cast<int>(n)), rows, n * ttiom::dense::kColumnPitch, device);
     };
     hc::pre(d_streams, mix_tile(pre_mix, S), d_pre);
     const double pre_worst = worst_rel(d_pre.to_vector<float>(), want, scale);

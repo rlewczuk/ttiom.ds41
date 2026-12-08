@@ -2,8 +2,8 @@
 
 // ttiom::ops::hc_pre on the device, bit for bit against hc_reference::pre (the composite it replaced) on the same
 // device tensors, and within 1e-6 · Σ|terms| of a host double reference. Inputs from fixed seeds: full-mantissa fp32
-// streams of both signs across exponents with zeros of both signs, and the mix columns placed by hc::to_columns, its
-// other elements junk unless a case says otherwise.
+// streams of both signs across exponents with zeros of both signs, and the mix columns placed by
+// ttiom::dense::to_columns, its other elements junk unless a case says otherwise.
 
 #include <doctest/doctest.h>
 
@@ -27,7 +27,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 #include <ttnn/types.hpp>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"
 #include "hc_reference.hpp"
@@ -46,7 +46,7 @@ using ttnn::DataType;
 using Floats = std::vector<float>;
 
 constexpr std::uint32_t W = 5120;
-constexpr std::uint32_t pitch = ttiom::dense::hc::kColumnPitch;
+constexpr std::uint32_t pitch = ttiom::dense::kColumnPitch;
 constexpr std::uint32_t mix_width = 4 * pitch;
 
 const MemoryConfig dram{};
@@ -97,7 +97,7 @@ Host make_host(std::uint32_t rows, std::uint64_t seed, std::optional<std::uint64
     for (float& v : columns) {
         v = rng.uniform(0, 1);
     }
-    h.mix = ttiom::dense::hc::to_columns(columns, 4);
+    h.mix = ttiom::dense::to_columns(columns, 4);
     if (junk_seed) {
         Random junk{*junk_seed};
         for (std::size_t i = 0; i < h.mix.size(); ++i) {
@@ -348,7 +348,7 @@ TEST_CASE("rows: a real row copied into 32 rows gives every row the same bits, a
                     site.write(Host{
                         site.rows,
                         copies(streams, src, std::size_t{4} * W, n),
-                        ttiom::dense::hc::to_columns(copies(mix, src, 4, n), 4)});
+                        ttiom::dense::to_columns(copies(mix, src, 4, n), 4)});
                     site.call();
                     got[i] = site.out.to_vector<float>();
                 }

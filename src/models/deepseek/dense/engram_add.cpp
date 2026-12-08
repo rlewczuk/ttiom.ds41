@@ -24,8 +24,10 @@
 #include <ttnn/operations/reduction/generic/generic_reductions.hpp>
 
 #include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"
 #include "ttiom/ops/rounding.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::models::deepseek {
 
@@ -64,7 +66,7 @@ EngramAdd::EngramAdd(const dense::Context& ctx, const dense::ModelArgs& args, st
     }
     for (const int L : layers) {
         const std::string prefix = "layers." + std::to_string(L) + ".engram.";
-        Weights w{.wkv = ctx.upload_sharded(prefix + "wkv.weight"), .qk = ttnn::Tensor()};
+        Weights w{.wkv = ctx.upload_sharded(dense::kDramShardedTable, prefix + "wkv.weight"), .qk = ttnn::Tensor()};
         // bf16 × bf16 is exact in fp32, so the product does not depend on the device's multiply fidelity.
         const std::vector<float> q = to_floats(ctx.upload(prefix + "q_weight"));
         const std::vector<float> k = to_floats(ctx.upload(prefix + "k_weight"));
@@ -109,8 +111,8 @@ void EngramAdd::allocate(int R) {
     s->R = R;
     const auto r = static_cast<std::uint32_t>(R);
     const Weights& w0 = layers_.begin()->second;
-    s->wkv.emplace(
-        dense::ds::Linear::of(device_, "engram.wkv.weight", w0.wkv.front(), r, tt::tt_metal::MathFidelity::LoFi));
+    s->wkv.emplace(dense::ds::Linear::of(
+        device_, dense::kDramShardedTable, "engram.wkv.weight", w0.wkv.front(), r, tt::tt_metal::MathFidelity::LoFi));
     const std::uint32_t chunk = s->wkv->plan().chunk_tiles * 32;
     const auto chunks = static_cast<std::uint32_t>(w0.wkv.size());
     if (chunk * chunks != kKvWidth) {
@@ -122,7 +124,7 @@ void EngramAdd::allocate(int R) {
     }
     for (std::uint32_t c = 0; c < chunks; ++c) {
         s->wkv_out.push_back(
-            r == 32 ? hc::page_view(s->kv.front(), ttnn::Shape({1, 1, r, chunk}), std::uint64_t{c} * (chunk / 32))
+            r == 32 ? dense::page_view(s->kv.front(), ttnn::Shape({1, 1, r, chunk}), std::uint64_t{c} * (chunk / 32))
                     : s->kv[c]);
     }
     for (std::uint32_t b = 0; b < r / 32; ++b) {
@@ -170,28 +172,29 @@ void EngramAdd::add(int layer, const ttnn::Tensor& rows, ttnn::Tensor& streams) 
     const ttnn::Shape four({1, kStreams, 32, kDim});
     const ttnn::Shape one({1, 1, 32, kDim});
     const auto parts = static_cast<std::uint32_t>(s.kv.size());
-    const ttnn::Tensor k = hc::page_view(parts == 1 ? s.kv.front() : kv32_, four);
-    const ttnn::Tensor v = hc::page_view(kv32_, one, kStreamsPages);
-    const ttnn::Tensor ph = hc::page_view(P_, four, 0);
-    const ttnn::Tensor pk = hc::page_view(P_, four, kStreamsPages);
-    const ttnn::Tensor pd = hc::page_view(P_, four, 2 * kStreamsPages);
+    const ttnn::Tensor k = dense::page_view(parts == 1 ? s.kv.front() : kv32_, four);
+    const ttnn::Tensor v = dense::page_view(kv32_, one, kStreamsPages);
+    const ttnn::Tensor ph = dense::page_view(P_, four, 0);
+    const ttnn::Tensor pk = dense::page_view(P_, four, kStreamsPages);
+    const ttnn::Tensor pd = dense::page_view(P_, four, 2 * kStreamsPages);
     const ttnn::Shape gates({1, kStreams, 32, 1});
     const float inv_sqrt_dim = 1.0f / std::sqrt(static_cast<float>(kDim));
     const std::uint64_t part_pages = kKvPages / parts;
     const ttnn::Shape part({1, 1, 32, kKvWidth / parts});
     for (std::uint32_t b = 0; b < static_cast<std::uint32_t>(R) / 32; ++b) {
-        const ttnn::Tensor h = hc::page_view(streams, four, kStreamsPages * b);  // the output, in place
+        const ttnn::Tensor h = dense::page_view(streams, four, kStreamsPages * b);  // the output, in place
         if (parts == 1) {
             // R = 32, so b = 0: value only.
-            ttnn::typecast(hc::page_view(s.kv.front(), one, kStreamsPages), ttnn::DataType::FLOAT32, std::nullopt, v);
+            ttnn::typecast(
+                dense::page_view(s.kv.front(), one, kStreamsPages), ttnn::DataType::FLOAT32, std::nullopt, v);
         } else {
             // Block b of each kv part into its columns of kv32.
             for (std::uint32_t c = 0; c < parts; ++c) {
                 ttnn::typecast(
-                    hc::page_view(s.kv[c], part, part_pages * b),
+                    dense::page_view(s.kv[c], part, part_pages * b),
                     ttnn::DataType::FLOAT32,
                     std::nullopt,
-                    hc::page_view(kv32_, part, part_pages * c));
+                    dense::page_view(kv32_, part, part_pages * c));
             }
         }
         // fast_and_approximate_mode = false keeps the two multiplies of bf16 key on the SFPU, should MUL's default
@@ -206,12 +209,12 @@ void EngramAdd::add(int layer, const ttnn::Tensor& rows, ttnn::Tensor& streams) 
         // sequence in every column lane. The fp32 transposes unpack to Dest, exact.
         const ttnn::Tensor sums = ttnn::transpose(ttnn::sum(ttnn::transpose(P_, -2, -1), -2, true), -2, -1);
         // rsqrt(sum / 5120 + eps) of sh and sk in place, as hc::rms_scale computes it.
-        const ttnn::Tensor norms = hc::page_view(sums, ttnn::Shape({1, 2 * kStreams, 32, 1}));
+        const ttnn::Tensor norms = dense::page_view(sums, ttnn::Shape({1, 2 * kStreams, 32, 1}));
         ttnn::multiply(norms, 1.0f / static_cast<float>(kDim), std::nullopt, std::nullopt, norms);
         ttnn::add(norms, eps_, std::nullopt, std::nullopt, norms);
         ttnn::rsqrt(norms, false, std::nullopt, norms);
-        const ttnn::Tensor sh = hc::page_view(sums, gates);
-        const ttnn::Tensor d = hc::page_view(sums, gates, std::uint64_t{2} * kStreams);
+        const ttnn::Tensor sh = dense::page_view(sums, gates);
+        const ttnn::Tensor d = dense::page_view(sums, gates, std::uint64_t{2} * kStreams);
         // Page 4 is not bank-aligned, so sk is a copy.
         const ttnn::Tensor sk = ttnn::slice(
             sums,

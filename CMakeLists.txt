@@ -64,8 +64,12 @@ add_library(libttiom STATIC
         src/dense/routing.hpp
         src/dense/sampling.cpp
         src/dense/sampling.hpp
+        src/dense/step_checks.cpp
+        src/dense/step_checks.hpp
         src/dense/step_tables.cpp
         src/dense/step_tables.hpp
+        src/dense/tensor_helpers.cpp
+        src/dense/tensor_helpers.hpp
         src/dense/weights.cpp
         src/dense/weights.hpp
         src/dense/buffers.cpp
@@ -79,7 +83,7 @@ add_library(libttiom STATIC
         src/dense/trace.cpp
         src/dense/trace.hpp
         src/dense/stages/stage.hpp
-        src/dense/stages/compute_config.hpp
+        src/dense/compute_config.hpp
         src/dense/stages/identity.cpp
         src/dense/stages/identity.hpp
         src/dense/stages/layer_stages.hpp

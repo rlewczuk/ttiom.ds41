@@ -9,7 +9,7 @@
 
 #include <ttnn/tensor/tensor_ops.hpp>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "ttiom/ops/row_write.hpp"
 
 namespace ttiom::dense {
@@ -29,7 +29,7 @@ void write_table(const std::vector<std::uint32_t>& host, ttnn::Tensor& table) {
 ttnn::Tensor ring_view(const LayerTable& table, KvState& kv, int j, std::int64_t first, std::int64_t n) {
     const ttnn::Tensor& group = kv.kv_group.at(table[j].kv_group);
     const auto& shape = group.logical_shape();
-    return hc::page_view(
+    return dense::page_view(
         group,
         ttnn::Shape({1, 1, u32(n), shape[-1]}),
         static_cast<std::uint64_t>(table[j].ring_base + first),

@@ -19,8 +19,8 @@
 #include <string>
 #include <vector>
 
-#include "dense/step_tables.hpp"
-#include "dense/testing.hpp"
+#include "dense/step_checks.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"
 #include "model_stack.hpp"

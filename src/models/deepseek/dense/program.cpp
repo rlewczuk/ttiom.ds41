@@ -52,7 +52,7 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
     shape_(shape),
     recipe_(recipe),
     last_(recipe.args().n_layers - 1),
-    b_(shape.device, shape.R, recipe.args().dim, recipe.args().n_routed_experts, recipe.kv()),
+    b_(shape.device, shape.R, recipe.args().dim, recipe.args().n_routed_experts),
     tables_(shape.device, shape.R, recipe.layers().sessions()),
     env_{
         .device = shape.device,

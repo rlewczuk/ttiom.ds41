@@ -51,7 +51,7 @@
 
 #include "dense/layer_table.hpp"
 #include "dense/model_args.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense/trace.hpp"
 #include "golden.hpp"
 #include "model_stack.hpp"

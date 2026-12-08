@@ -41,7 +41,7 @@
 #include "dense/kv_state.hpp"
 #include "dense/layer_table.hpp"
 #include "dense/points.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "fixture.hpp"
 #include "sweep_hooks.hpp"

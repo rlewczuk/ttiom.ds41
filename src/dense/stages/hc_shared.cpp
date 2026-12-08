@@ -12,6 +12,8 @@
 #include <ttnn/operations/eltwise/binary/binary.hpp>
 #include <ttnn/types.hpp>
 
+#include "dense/tensor_helpers.hpp"
+
 namespace ttiom::dense {
 
 namespace {
@@ -37,10 +39,10 @@ ttnn::Tensor one_hot(StageEnv& env) {
         rows[static_cast<std::size_t>(r) * kStreams] = 1.0f;
     }
     const tt::tt_metal::TensorSpec spec(
-        ttnn::Shape({1, 1, static_cast<std::uint32_t>(env.R), kStreams * hc::kColumnPitch}),
+        ttnn::Shape({1, 1, static_cast<std::uint32_t>(env.R), kStreams * dense::kColumnPitch}),
         tt::tt_metal::TensorLayout(
             ttnn::DataType::FLOAT32, tt::tt_metal::PageConfig(ttnn::Layout::TILE), mix_memory(env)));
-    return ttnn::Tensor::from_vector(hc::to_columns(rows, kStreams), spec, &env.device);
+    return ttnn::Tensor::from_vector(dense::to_columns(rows, kStreams), spec, &env.device);
 }
 
 ops::SinkhornParams sinkhorn_params(
@@ -68,10 +70,10 @@ HcBuffers hc_buffers(StageEnv& env) {
         b.get("pre_mix");
     } catch (const std::out_of_range&) {
         for (const char* name : {"attn_mix_pre", "attn_mix_post", "ffn_mix_post", "pre_mix"}) {
-            b.add(name, zeros(env, kStreams * hc::kColumnPitch, mix_memory(env)));
+            b.add(name, zeros(env, kStreams * dense::kColumnPitch, mix_memory(env)));
         }
         for (const char* name : {"attn_mix_comb", "ffn_mix_comb"}) {
-            b.add(name, zeros(env, kStreams * kStreams * hc::kColumnPitch, mix_memory(env)));
+            b.add(name, zeros(env, kStreams * kStreams * dense::kColumnPitch, mix_memory(env)));
         }
         b.add("one_hot_pre_mix", one_hot(env));
         // DRAM at every R: in L1 the norm is ≈ 0.5 µs faster (opbench block_norm/op-r32-l1in), not worth L1 at R = 32.
@@ -92,9 +94,9 @@ HcBuffers hc_buffers(StageEnv& env) {
 
 const PointMap* mix_point_map(int golden_width) {
     static const PointMap four{
-        .golden_width = kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = hc::kColumnPitch};
+        .golden_width = kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = dense::kColumnPitch};
     static const PointMap sixteen{
-        .golden_width = kStreams * kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = hc::kColumnPitch};
+        .golden_width = kStreams * kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = dense::kColumnPitch};
     if (golden_width == four.golden_width) {
         return &four;
     }

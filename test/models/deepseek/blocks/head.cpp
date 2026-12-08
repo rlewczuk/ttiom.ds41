@@ -21,7 +21,7 @@
 #include "block_checks.hpp"
 #include "dense/eager_mode.hpp"
 #include "dense/sampling.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "drivers.hpp"
 #include "fixture.hpp"
 #include "head_checks.hpp"

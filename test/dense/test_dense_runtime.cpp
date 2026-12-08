@@ -46,10 +46,10 @@
 #include "dense/layer_table.hpp"
 #include "dense/memory_report.hpp"
 #include "dense/runtime.hpp"
-#include "dense/stages/compute_config.hpp"
+#include "dense/compute_config.hpp"
 #include "dense/step_tables.hpp"
-#include "dense/hc.hpp"
-#include "dense/testing.hpp"
+#include "dense/tensor_helpers.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
@@ -59,6 +59,7 @@
 #include "ttiom/loader/device_pack.hpp"
 #include "ttiom/loader/io.hpp"
 #include "ttiom/loader/model_dir.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 using ttiom::DevicePack;
 using ttiom::ModelDir;
@@ -138,7 +139,7 @@ std::string_view table_name(std::string_view name) {
 
 // A width-sharded entry's plan for a Pack tensor, nullopt for any other tensor.
 std::optional<ttiom::dense::ds::Plan> ds_plan(const PackTensor& t) {
-    const ttiom::dense::ds::Entry* e = ttiom::dense::ds::entry(table_name(t.name));
+    const ttiom::dense::ds::Entry* e = ttiom::dense::ds::entry(ttiom::dense::kDramShardedTable, table_name(t.name));
     if (e == nullptr || e->readers == 0) {
         return std::nullopt;
     }
@@ -155,7 +156,7 @@ std::size_t padding_bytes(const PackTensor& t) {
 // the payload's tile columns, zero past N). Other tensors: check_upload.
 void check_weight(const PackTensor& t, std::span<const ttnn::Tensor> chunks) {
     CAPTURE(t.name);
-    const ttiom::dense::ds::Entry* e = ttiom::dense::ds::entry(table_name(t.name));
+    const ttiom::dense::ds::Entry* e = ttiom::dense::ds::entry(ttiom::dense::kDramShardedTable, table_name(t.name));
     if (e == nullptr) {
         REQUIRE(chunks.size() == 1);
         check_upload(t, chunks.front());
@@ -216,7 +217,7 @@ void check_split_upload(const PackTensor& t, const ttnn::Tensor& hi, const ttnn:
     std::vector<float> values(payload.size() / sizeof(float));
     std::memcpy(values.data(), payload.data(), payload.size());
     std::vector<std::uint16_t> want_hi(values.size()), want_lo(values.size());
-    ttiom::dense::hc::split_bf16(values, want_hi, want_lo);
+    ttiom::dense::split_bf16(values, want_hi, want_lo);
     for (const auto& [d, want] : {std::pair{&hi, &want_hi}, std::pair{&lo, &want_lo}}) {
         CHECK(d->dtype() == ttnn::DataType::BFLOAT16);
         CHECK(d->layout() == ttnn::Layout::TILE);
@@ -583,8 +584,8 @@ TEST_CASE("open uploads exactly the dense tensors of the chosen layers, pages un
     CHECK_THROWS_AS(s.engram.context->upload("layers.1.no_such_tensor"), std::out_of_range);
     // Context::upload_sharded: Engram's wkv as ds's width-sharded chunks; a tensor outside the table refused.
     const PackTensor& wkv = pack_tensor("layers.1.engram.wkv.weight");
-    check_weight(wkv, s.engram.context->upload_sharded(wkv.name));
-    CHECK_THROWS_AS(s.engram.context->upload_sharded(q.name), std::invalid_argument);
+    check_weight(wkv, s.engram.context->upload_sharded(ttiom::dense::kDramShardedTable, wkv.name));
+    CHECK_THROWS_AS(s.engram.context->upload_sharded(ttiom::dense::kDramShardedTable, q.name), std::invalid_argument);
 }
 
 // Regression: a prefill chunk of another size than 2,048 (moe_repro's 256 rows) must run ds's R > 32 path. ttnn's own
@@ -622,7 +623,7 @@ TEST_CASE("ds::Linear at a 256-row chunk: wq_a and w1 as today's interleaved cal
             std::ref(device()),
             tt::tt_metal::MemoryConfig{});
         const auto lofi = tt::tt_metal::MathFidelity::LoFi;
-        ds::Linear::of(device(), name, w, kRows, lofi).run(x, w, out);
+        ds::Linear::of(device(), ttiom::dense::kDramShardedTable, name, w, kRows, lofi).run(x, w, out);
         const ttnn::Tensor want = ttnn::linear(
             x,
             ttnn::to_memory_config(w, tt::tt_metal::MemoryConfig{}),
@@ -640,7 +641,7 @@ TEST_CASE("ds::Linear at a 256-row chunk: wq_a and w1 as today's interleaved cal
 
 // attention.cpp's o at R = 32 in L1: its wo_a groups and attn::rope's ROW_MAJOR rows are page views of it.
 TEST_CASE("hc::page_view of an L1-interleaved tensor: the same pages as of a DRAM copy; sharded refused") {
-    namespace hc = ttiom::dense::hc;
+    namespace dense = ttiom::dense;
     constexpr std::uint32_t H = 64, R = 32, D = 512, G = 8;
     std::vector<bfloat16> v(std::size_t{H} * R * D);
     for (std::size_t i = 0; i < v.size(); ++i) {  // finite normal bf16 bit patterns, no period of a power of two
@@ -663,7 +664,7 @@ TEST_CASE("hc::page_view of an L1-interleaved tensor: the same pages as of a DRA
     REQUIRE(l1.memory_config() == ttnn::L1_MEMORY_CONFIG);
 
     // wo_a's groups [1,8,32,4096]: group g's row r is heads 8g .. 8g+7's row r, side by side.
-    const ttnn::Tensor groups = hc::page_view(l1, ttnn::Shape({1, G, R, H / G * D}));
+    const ttnn::Tensor groups = dense::page_view(l1, ttnn::Shape({1, G, R, H / G * D}));
     CHECK(groups.memory_config() == ttnn::L1_MEMORY_CONFIG);
     std::vector<std::uint16_t> want(v.size());
     for (std::uint32_t h = 0; h < H; ++h) {
@@ -679,8 +680,8 @@ TEST_CASE("hc::page_view of an L1-interleaved tensor: the same pages as of a DRA
     // attn::rope's rows [1,64,16,1024] ROW_MAJOR: as of the DRAM copy.
     const ttnn::Shape rows({1, H * R / 32, D / 32, 1024});
     CHECK(
-        bits(hc::page_view(l1, rows, 0, ttnn::Layout::ROW_MAJOR)) ==
-        bits(hc::page_view(dram, rows, 0, ttnn::Layout::ROW_MAJOR)));
+        bits(dense::page_view(l1, rows, 0, ttnn::Layout::ROW_MAJOR)) ==
+        bits(dense::page_view(dram, rows, 0, ttnn::Layout::ROW_MAJOR)));
 
     const tt::tt_metal::MemoryConfig sharded(
         tt::tt_metal::TensorMemoryLayout::HEIGHT_SHARDED,
@@ -689,7 +690,7 @@ TEST_CASE("hc::page_view of an L1-interleaved tensor: the same pages as of a DRA
             tt::tt_metal::CoreRangeSet(tt::tt_metal::CoreRange({0, 0}, {7, 7})),
             {H * R / 64, D},
             tt::tt_metal::ShardOrientation::ROW_MAJOR));
-    CHECK_THROWS_AS(hc::page_view(make(sharded), ttnn::Shape({1, G, R, H / G * D})), std::invalid_argument);
+    CHECK_THROWS_AS(dense::page_view(make(sharded), ttnn::Shape({1, G, R, H / G * D})), std::invalid_argument);
 }
 
 TEST_CASE("The memory report at open: every class, weights, the default uploads' bound, the hook lines") {

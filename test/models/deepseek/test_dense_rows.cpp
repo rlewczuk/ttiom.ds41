@@ -41,7 +41,7 @@
 #include <ttnn/types.hpp>
 
 #include "alloc_check.hpp"
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/kv_state.hpp"
 #include "dense/layer_table.hpp"
 #include "dense/model_args.hpp"
@@ -49,7 +49,7 @@
 #include "dense/stages/attention/candidates.hpp"
 #include "dense/stages/attention/common.hpp"
 #include "dense/step_tables.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense_model_config.hpp"
 #include "device_fixture.hpp"
 #include "fixture.hpp"
@@ -715,7 +715,7 @@ SessionState session_state(int slot, std::int64_t P) {
         out.compressed.push_back(rows_of(group_kv, group.compressed_base + (slot * group.stride), valid));
         out.index_keys.push_back(rows_of(kv.index_keys.at(layer), slot * group.stride, valid));
         const ttnn::Tensor& tiles = kv.index_key_tiles.at(layer);
-        const ttnn::Tensor view = hc::page_view(
+        const ttnn::Tensor view = ttiom::dense::page_view(
             tiles,
             ttnn::Shape({1, 1, static_cast<std::uint32_t>(group.stride + 32), 128}),
             static_cast<std::uint64_t>(slot * group.stride / 8));

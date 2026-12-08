@@ -42,7 +42,7 @@
 #include "alloc_check.hpp"
 #include "dense/eager_mode.hpp"
 #include "dense/memory_report.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense/trace.hpp"
 #include "device_fixture.hpp"
 #include "replay_check.hpp"

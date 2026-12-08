@@ -38,7 +38,7 @@
 #include "dense/stages/attention/common.hpp"
 #include "dense/stages/attention/indexer.hpp"
 #include "dense/step_tables.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "fixture.hpp"
 #include "indexer_golden.hpp"
 #include "ttiom/ops/tile_row_write.hpp"

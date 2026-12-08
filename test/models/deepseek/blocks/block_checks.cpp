@@ -16,7 +16,8 @@
 
 #include "alloc_check.hpp"
 #include "dense/eager_mode.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/eager_state.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "replay_check.hpp"
 
 namespace ttiom::test::dense {

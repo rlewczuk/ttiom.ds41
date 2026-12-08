@@ -18,10 +18,10 @@
 #include <ttnn/tensor/tensor.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/kv_state.hpp"
 #include "dense/layer_table.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 
 namespace ttiom::test::dense {
 
@@ -283,7 +283,7 @@ Snapshot session_state(ttiom::dense::LayerStack& stack, int slot, std::int64_t p
         const ttnn::Tensor& keys = kv.index_keys.at(layer);
         out.emplace_back(std::format("index_keys L{}", layer), rows_of(keys, slot * group.stride, n));
         // The region's tiles as a page view at the region's first page (8 pages per 64 rows), as a chunk reads them.
-        const ttnn::Tensor view = hc::page_view(
+        const ttnn::Tensor view = ttiom::dense::page_view(
             kv.index_key_tiles.at(layer),
             ttnn::Shape({1, 1, static_cast<std::uint32_t>(group.stride + 32), 128}),
             static_cast<std::uint64_t>(slot * group.stride / 8));

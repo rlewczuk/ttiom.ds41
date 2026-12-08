@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "dense/dram_sharded.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ds = ttiom::dense::ds;
 using ttnn::DataType;
@@ -20,6 +21,7 @@ using ttnn::DataType;
 namespace {
 
 constexpr ds::Device kBlackhole{.banks = 8, .cores = 110};
+constexpr const auto& kTable = ttiom::dense::kDramShardedTable;  // DeepSeek's, the table the configs were measured on
 
 struct Row {
     const char* name;
@@ -50,7 +52,7 @@ TEST_CASE("plan: every table row as opbench ran it") {
     };
     for (const Row& r : rows) {
         CAPTURE(r.name);
-        const ds::Entry* e = ds::entry(r.name);
+        const ds::Entry* e = ds::entry(kTable, r.name);
         REQUIRE(e != nullptr);
         REQUIRE(e->readers > 0);
         CHECK(e->out == r.out);
@@ -63,15 +65,15 @@ TEST_CASE("plan: every table row as opbench ran it") {
         CHECK(p.in0_block_w == r.in0_block_w);
         CHECK(p.cb_bytes <= ds::kCbBudget);
     }
-    const ds::Entry* wo_a = ds::entry("attn.wo_a.weight");
+    const ds::Entry* wo_a = ds::entry(kTable, "attn.wo_a.weight");
     REQUIRE(wo_a != nullptr);
     CHECK(wo_a->readers == 0);
     const ds::BatchedPlan b = ds::plan_batched(8, 4096, 1024, kBlackhole);
     CHECK(b.groups_per_bank == 1);
     CHECK(b.in0_block_w == 4);
     CHECK(b.n_tiles == 32);
-    CHECK(ds::entry("attn.q_norm.weight") == nullptr);
-    CHECK(ds::entry("attn.indexer.wk.weight") == nullptr);
+    CHECK(ds::entry(kTable, "attn.q_norm.weight") == nullptr);
+    CHECK(ds::entry(kTable, "attn.indexer.wk.weight") == nullptr);
 }
 
 TEST_CASE("plan: the circular-buffer limit refuses what tt-metal refused") {
@@ -111,32 +113,32 @@ TEST_CASE("plan: other bank counts, and shapes no plan fits") {
 
 TEST_CASE(
     "plan(entry): only the router, the head and weights_proj may pad; any other entry that would pad fails at open") {
-    CHECK(ds::entry("ffn.gate.weight")->pads);
-    CHECK(ds::entry("head.weight")->pads);
-    CHECK(ds::entry("attn.indexer.weights_proj.weight")->pads);
-    CHECK_FALSE(ds::entry("attn.wq_a.weight")->pads);
-    CHECK_FALSE(ds::entry("attn.compressor.wkv.weight")->pads);
+    CHECK(ds::entry(kTable, "ffn.gate.weight")->pads);
+    CHECK(ds::entry(kTable, "head.weight")->pads);
+    CHECK(ds::entry(kTable, "attn.indexer.weights_proj.weight")->pads);
+    CHECK_FALSE(ds::entry(kTable, "attn.wq_a.weight")->pads);
+    CHECK_FALSE(ds::entry(kTable, "attn.compressor.wkv.weight")->pads);
     // 8 banks: nothing but the router, the head and weights_proj pads.
-    CHECK(ds::plan(*ds::entry("attn.wq_a.weight"), 5120, 1280, kBlackhole).chunk_tiles == 40);
-    CHECK(ds::plan(*ds::entry("ffn.gate.weight"), 5120, 384, kBlackhole).chunk_tiles == 16);
+    CHECK(ds::plan(*ds::entry(kTable, "attn.wq_a.weight"), 5120, 1280, kBlackhole).chunk_tiles == 40);
+    CHECK(ds::plan(*ds::entry(kTable, "ffn.gate.weight"), 5120, 384, kBlackhole).chunk_tiles == 16);
     // 12 banks: wq_a would pad 40 → 48 tiles.
     const ds::Device d12{.banks = 12, .cores = 110};
-    CHECK(ds::plan(*ds::entry("ffn.gate.weight"), 5120, 384, d12).chunk_tiles == 24);
-    CHECK(ds::plan(*ds::entry("head.weight"), 5120, 129280, d12).chunk_tiles == 528);
-    CHECK(ds::plan(*ds::entry("attn.indexer.weights_proj.weight"), 5120, 32, d12).chunk_tiles == 24);
+    CHECK(ds::plan(*ds::entry(kTable, "ffn.gate.weight"), 5120, 384, d12).chunk_tiles == 24);
+    CHECK(ds::plan(*ds::entry(kTable, "head.weight"), 5120, 129280, d12).chunk_tiles == 528);
+    CHECK(ds::plan(*ds::entry(kTable, "attn.indexer.weights_proj.weight"), 5120, 32, d12).chunk_tiles == 24);
     try {
-        (void)ds::plan(*ds::entry("attn.wq_a.weight"), 5120, 1280, d12);
+        (void)ds::plan(*ds::entry(kTable, "attn.wq_a.weight"), 5120, 1280, d12);
         FAIL("wq_a padded at 12 banks without a throw");
     } catch (const std::invalid_argument& e) {
         const std::string what = e.what();
         CHECK(what.find("attn.wq_a.weight") != std::string::npos);
         CHECK(what.find("12 banks") != std::string::npos);
     }
-    CHECK_THROWS_AS(ds::plan(*ds::entry("attn.wkv.weight"), 5120, 512, d12), std::invalid_argument);
-    CHECK_THROWS_AS(ds::plan(*ds::entry("attn.compressor.wkv.weight"), 5120, 512, d12), std::invalid_argument);
-    REQUIRE(ds::entry("engram.wkv.weight") != nullptr);
-    CHECK_THROWS_AS(ds::plan(*ds::entry("engram.wkv.weight"), 6144, 25600, d12), std::invalid_argument);
-    CHECK_THROWS_AS(ds::plan(*ds::entry("attn.wo_b.weight"), 8192, 5120, d12), std::invalid_argument);
+    CHECK_THROWS_AS(ds::plan(*ds::entry(kTable, "attn.wkv.weight"), 5120, 512, d12), std::invalid_argument);
+    CHECK_THROWS_AS(ds::plan(*ds::entry(kTable, "attn.compressor.wkv.weight"), 5120, 512, d12), std::invalid_argument);
+    REQUIRE(ds::entry(kTable, "engram.wkv.weight") != nullptr);
+    CHECK_THROWS_AS(ds::plan(*ds::entry(kTable, "engram.wkv.weight"), 6144, 25600, d12), std::invalid_argument);
+    CHECK_THROWS_AS(ds::plan(*ds::entry(kTable, "attn.wo_b.weight"), 8192, 5120, d12), std::invalid_argument);
 }
 
 TEST_CASE("column_pages: a column range of every tile row, zero past the end") {

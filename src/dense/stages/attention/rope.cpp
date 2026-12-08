@@ -16,7 +16,7 @@
 #include <ttnn/operations/experimental/slice_write/slice_write.hpp>
 #include <ttnn/operations/experimental/transformer/rotary_embedding_llama/rotary_embedding_llama.hpp>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/stages/attention/common.hpp"
 
 namespace ttiom::dense::attn {
@@ -152,7 +152,7 @@ void rope(
     const std::uint32_t tiles = shape[3] / 32;              // tile columns per head
     constexpr std::uint32_t rope_tiles = kRopeDim / 32;
     const auto rows = [&](const ttnn::Tensor& t, std::uint32_t n) {
-        return hc::page_view(t, ttnn::Shape({1, groups, n, kRow}), 0, ttnn::Layout::ROW_MAJOR);
+        return dense::page_view(t, ttnn::Shape({1, groups, n, kRow}), 0, ttnn::Layout::ROW_MAJOR);
     };
     const ttsl::SmallVector<std::uint32_t> begin{0, 0, tiles - rope_tiles, 0}, end{1, groups, tiles, kRow};
     const ttsl::SmallVector<std::uint32_t> step{1, 1, 1, 1};
@@ -162,7 +162,7 @@ void rope(
         rot = *scratch.rot;
     } else {  // a fresh interleaved tensor in x's memory (DRAM or L1): its page 0 is in bank 0, as page_view needs
         rot_rows = ttnn::slice(rows(x, tiles), begin, end, step);
-        rot = hc::page_view(rot_rows, ttnn::Shape({1, shape[1], shape[2], kRopeDim}));
+        rot = dense::page_view(rot_rows, ttnn::Shape({1, shape[1], shape[2], kRopeDim}));
     }
     const ttnn::Tensor rotated = ttnn::experimental::rotary_embedding_llama(
         rot, cos, sin, trans_mat, false, std::nullopt, compute_config(tt::tt_metal::MathFidelity::HiFi4));

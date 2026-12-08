@@ -28,7 +28,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 #include <ttnn/types.hpp>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"
 #include "hc_reference.hpp"
@@ -47,7 +47,7 @@ using ttnn::DataType;
 using Floats = std::vector<float>;
 
 constexpr std::uint32_t W = 5120;
-constexpr std::uint32_t pitch = ttiom::dense::hc::kColumnPitch;
+constexpr std::uint32_t pitch = ttiom::dense::kColumnPitch;
 constexpr std::uint32_t post_width = 4 * pitch, comb_width = 16 * pitch;
 
 const MemoryConfig dram{};
@@ -383,8 +383,8 @@ TEST_CASE("rows: a real row copied into 32 rows gives every row the same bits, a
                         true,
                         copies(x, src, W, n),
                         copies(residual, src, std::size_t{4} * W, n),
-                        ttiom::dense::hc::to_columns(copies(post, src, 4, n), 4),
-                        ttiom::dense::hc::to_columns(copies(comb, src, 16, n), 16)});
+                        ttiom::dense::to_columns(copies(post, src, 4, n), 4),
+                        ttiom::dense::to_columns(copies(comb, src, 16, n), 16)});
                     site.call();
                     got[i] = site.out.to_vector<float>();
                 }

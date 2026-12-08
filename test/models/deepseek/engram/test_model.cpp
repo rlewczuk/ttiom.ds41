@@ -24,7 +24,7 @@
 
 #include "add_checks.hpp"
 #include "block_checks.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"
 #include "models/deepseek/dense/engram_testing.hpp"

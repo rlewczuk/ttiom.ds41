@@ -19,7 +19,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "dense/embedding.hpp"
-#include "dense/step_tables.hpp"
+#include "dense/step_checks.hpp"
 #include "engram/lookup_source.hpp"
 
 namespace ttiom::engram {

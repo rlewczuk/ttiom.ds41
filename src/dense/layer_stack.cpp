@@ -29,9 +29,10 @@
 #include "dense/points.hpp"
 #include "dense/runtime.hpp"
 #include "dense/sampling.hpp"
-#include "dense/step_tables.hpp"
+#include "dense/step_checks.hpp"
 #include "dense/testing.hpp"
 #include "dense/trace.hpp"
+#include "dense/weights.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/dense/session_state.hpp"
 #include "ttiom/engine/model.hpp"
@@ -206,12 +207,12 @@ Runtime::Runtime(
                 return upload_pack_tensor(device, pack, *t);
             },
         .upload_sharded =
-            [&device = device, &pack](std::string_view name) {
+            [&device = device, &pack](std::span<const ds::Entry> table, std::string_view name) {
                 const PackTensor* t = pack.find(name);
                 if (t == nullptr) {
                     throw std::out_of_range("upload_sharded: the Device Pack has no tensor " + std::string(name));
                 }
-                return upload_sharded(device, pack, *t);
+                return upload_sharded(device, pack, table, *t);
             },
         .sweep_tokens = sweep_rows(config),
         .engram_layers = engram != nullptr ? engram_layers : std::vector<int>{}});

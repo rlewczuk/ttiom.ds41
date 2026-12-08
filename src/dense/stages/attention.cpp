@@ -27,7 +27,7 @@
 
 #include "dense/dram_sharded.hpp"
 #include "dense/eager_mode.hpp"
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/stages/attention/common.hpp"
 #include "dense/stages/attention/compressor.hpp"
 #include "dense/stages/attention/index_list.hpp"
@@ -37,6 +37,7 @@
 #include "dense/stages/stage.hpp"
 #include "ttiom/ops/block_norm.hpp"
 #include "ttiom/ops/rounding.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::dense {
 
@@ -101,7 +102,7 @@ public:
         kv_a_ = zeros(env.device, R, env.args.head_dim, bf16, tile);
         const auto r = static_cast<std::uint32_t>(R);
         const ttnn::Shape heads({1, kHeads, r, kHeadDim});
-        q_heads_ = R == 32 ? hc::page_view(q_flat_, heads)
+        q_heads_ = R == 32 ? dense::page_view(q_flat_, heads)
                            : ttnn::zeros(heads, bf16, tile, std::ref(env.device), tt::tt_metal::MemoryConfig{});
         heads_rope_ = attn::rope_scratch(env.device, kHeads, r);  // q's and o's
         kv_rope_ = attn::rope_scratch(env.device, 1, r);
@@ -134,13 +135,15 @@ public:
             if (!wq_a_) {  // every layer's weights have these shapes
                 const auto R = static_cast<std::uint32_t>(env.R);
                 const auto ds = [&](const char* name) {
-                    return ds::Linear::of(env.device, name, env.weights.at(L, name), R, MathFidelity::LoFi);
+                    return ds::Linear::of(
+                        env.device, kDramShardedTable, name, env.weights.at(L, name), R, MathFidelity::LoFi);
                 };
                 wq_a_.emplace(ds("attn.wq_a.weight"));
                 wkv_.emplace(ds("attn.wkv.weight"));
                 wq_b_.emplace(ds("attn.wq_b.weight"));
                 wo_b_.emplace(ds("attn.wo_b.weight"));
-                wo_a_ds_.emplace(ds::BatchedLinear::of(env.device, "attn.wo_a.weight", view, R, MathFidelity::LoFi));
+                wo_a_ds_.emplace(ds::BatchedLinear::of(
+                    env.device, kDramShardedTable, "attn.wo_a.weight", view, R, MathFidelity::LoFi));
             }
         }
     }
@@ -224,9 +227,10 @@ public:
         {
             const auto G = static_cast<std::uint32_t>(env_.args.o_groups);
             if (R == 32) {
-                wo_a_ds_->run(hc::page_view(o, ttnn::Shape({1, G, R, kHeads / G * kHeadDim})), wo_a_.at(L), oa_heads_);
+                wo_a_ds_->run(
+                    dense::page_view(o, ttnn::Shape({1, G, R, kHeads / G * kHeadDim})), wo_a_.at(L), oa_heads_);
                 o.deallocate();  // after wo_a: its input viewed o's pages
-                o_a = hc::page_view(oa_heads_, ttnn::Shape({1, 1, R, G * oa_heads_.logical_shape()[3]}));
+                o_a = dense::page_view(oa_heads_, ttnn::Shape({1, 1, R, G * oa_heads_.logical_shape()[3]}));
             } else {
                 const ttnn::Tensor groups = concat_heads(ttnn::reshape(o, ttnn::Shape({G, kHeads / G, R, kHeadDim})));
                 o.deallocate();

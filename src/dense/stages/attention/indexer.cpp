@@ -20,10 +20,11 @@
 #include <ttnn/operations/eltwise/binary/binary.hpp>
 #include <ttnn/operations/matmul/matmul.hpp>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/stages/attention/common.hpp"
 #include "ttiom/ops/block_norm.hpp"
 #include "ttiom/ops/rounding.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::dense::attn {
 
@@ -110,8 +111,13 @@ Indexer::Indexer(StageEnv& env) :
         const LayerInfo& info = t[L];
         candidates = candidates || info.candidates != Candidates::none;
         if (info.computes_topk && env.real.layer(L) && !weights_proj_) {  // every index source's has this shape
-            weights_proj_.emplace(
-                ds::Linear::of(d, weights_proj, env.weights.at(L, weights_proj), R, tt::tt_metal::MathFidelity::HiFi4));
+            weights_proj_.emplace(ds::Linear::of(
+                d,
+                kDramShardedTable,
+                weights_proj,
+                env.weights.at(L, weights_proj),
+                R,
+                tt::tt_metal::MathFidelity::HiFi4));
         }
         if (info.computes_topk && groups.insert(info.kv_group).second) {
             env.buffers.add(
@@ -134,13 +140,13 @@ Indexer::Indexer(StageEnv& env) :
     }
     q_flat_ = zeros(d, 1, R, kHeadsI * kDimI, bf16);
     q_heads_ =
-        R == 32 ? hc::page_view(q_flat_, ttnn::Shape({1, kHeadsI, R, kDimI})) : zeros(d, kHeadsI, R, kDimI, bf16);
+        R == 32 ? dense::page_view(q_flat_, ttnn::Shape({1, kHeadsI, R, kDimI})) : zeros(d, kHeadsI, R, kDimI, bf16);
     q8_ = zeros(d, kHeadsI, R, kDimI, ttnn::DataType::BFLOAT8_B);
     // The padding sits at the end of N: the weights are the padded output's first 32 columns.
     const std::uint32_t padded = weights_proj_ ? weights_proj_->plan().chunk_tiles * 32 : kHeadsI;
     weights_padded_ = zeros(d, 1, R, padded, bf16);
     weights_ =
-        R == 32 ? hc::page_view(weights_padded_, ttnn::Shape({1, 1, R, kHeadsI})) : zeros(d, 1, R, kHeadsI, bf16);
+        R == 32 ? dense::page_view(weights_padded_, ttnn::Shape({1, 1, R, kHeadsI})) : zeros(d, 1, R, kHeadsI, bf16);
     k_ = zeros(d, 1, R, kDimI, bf16);
     k32_ = zeros(d, 1, R, kDimI, ttnn::DataType::FLOAT32);
     q_rope_ = rope_scratch(d, kHeadsI, R);

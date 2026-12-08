@@ -31,7 +31,8 @@
 #include "alloc_check.hpp"
 #include "block_checks.hpp"
 #include "dense/eager_mode.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/eager_state.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "ref_report.hpp"
@@ -40,6 +41,7 @@
 #include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/dense/device.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::test::dense {
 
@@ -81,7 +83,8 @@ std::shared_ptr<const ttiom::dense::Weights> stack_weights() {
         static const ttiom::ModelDir dir = ttiom::ModelDir::open(
             ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
         const auto t0 = std::chrono::steady_clock::now();
-        auto w = std::make_shared<const ttiom::dense::Weights>(device(), dir.device_pack(), std::nullopt, true);
+        auto w = std::make_shared<const ttiom::dense::Weights>(
+            device(), dir.device_pack(), ttiom::dense::kDramShardedTable, std::nullopt, true);
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - t0;
         std::clog << std::format("dense_stack weights (40 layers, every case): {:.1f} s\n", took.count());
         before_device_close([] { weights.reset(); });
@@ -123,7 +126,7 @@ WeightBytes weight_bytes(ttiom::dense::LayerStack& stack, const ttiom::DevicePac
 }
 
 std::size_t kv_alignment(ttiom::dense::LayerStack& stack) {
-    const ttiom::dense::KvState& kv = testing::buffers(stack, 32).kv;
+    const ttiom::dense::KvState& kv = testing::kv_state(stack);
     const std::size_t banks = stack.device().allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
     std::size_t sum = 0;
     const auto add = [&](const ttnn::Tensor& t) {
@@ -656,7 +659,7 @@ std::vector<std::byte> raw_rows(const ttnn::Tensor& t, std::int64_t first, std::
 // The state a run to `end` can write: each KV Group's rings and its compressed rows [0, ceil(end / ratio)), the
 // index keys' rows as many, the whole compressor state; read as slices, not the 131,072-position tensors.
 State read_state(ttiom::dense::LayerStack& stack, std::int64_t end) {
-    ttiom::dense::KvState& kv = testing::buffers(stack, 32).kv;
+    ttiom::dense::KvState& kv = testing::kv_state(stack);
     const ttiom::dense::LayerTable& table = testing::layer_table(stack);
     State out;
     for (std::size_t g = 0; g < kv.kv_group.size(); ++g) {

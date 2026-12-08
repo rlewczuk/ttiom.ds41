@@ -16,7 +16,7 @@
 #include "dense/buffers.hpp"
 #include "dense/eager_mode.hpp"
 #include "dense/kv_state.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 
 namespace ttiom::test::dense {
 

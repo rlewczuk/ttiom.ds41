@@ -39,10 +39,11 @@
 #include <ttnn/types.hpp>
 
 #include "dense/eager_mode.hpp"
+#include "models/deepseek/dense/eager_state.hpp"
 #include "dense/kv_state.hpp"
 #include "dense/layer_table.hpp"
 #include "dense/step_tables.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"

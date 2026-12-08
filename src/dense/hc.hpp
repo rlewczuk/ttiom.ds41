@@ -2,11 +2,6 @@
 
 #pragma once
 
-#include <cstdint>
-#include <optional>
-#include <span>
-#include <vector>
-
 #include <ttnn/device.hpp>
 #include <ttnn/tensor/tensor.hpp>
 
@@ -21,22 +16,6 @@ namespace ttiom::dense::hc {
 
 inline constexpr int kMixes = 24;  // (2 + 4) · 4
 
-// The mixes' column pitch on the device: column c is column 0 of tile c of its tile row, the other elements 0, so
-// each column is a tile-aligned slice. pre and post are [1,1,R,128], comb [1,1,R,512].
-inline constexpr int kColumnPitch = 32;
-
-// Host: [rows × n] → [rows × 32n] at the column pitch, zeros elsewhere; throws std::invalid_argument unless n > 0
-// and v's size is a multiple of n.
-std::vector<float> to_columns(std::span<const float> v, int n);
-
-// Host: [rows × 32n] → [rows × n], element column 32c of each row; throws std::invalid_argument unless n > 0 and
-// v's size is a multiple of 32n.
-std::vector<float> from_columns(std::span<const float> v, int n);
-
-// Host: hi = bf16(v) and lo = bf16(v − hi), each rounded to nearest even, as bf16 bit patterns; v − hi is exact in
-// fp32, so hi + lo carries 16 of v's 24 significand bits and lo's rounding the rest.
-void split_bf16(std::span<const float> v, std::span<std::uint16_t> hi, std::span<std::uint16_t> lo);
-
 // out [1,1,R,5120] fp32 = Σ_s mix[:, s] · stream s, for s = 0..3 in that order; mix [1,1,R,128] fp32
 // (ttiom::ops::hc_pre).
 void pre(const ttnn::Tensor& streams, const ttnn::Tensor& mix, const ttnn::Tensor& out);
@@ -49,19 +28,6 @@ void post(
     const ttnn::Tensor& post,
     const ttnn::Tensor& comb,
     const ttnn::Tensor& out);
-
-// A non-owning view of a DRAM- or L1-interleaved tensor's pages [first_page, first_page + n), in order, in t's memory
-// config, with another 4-D shape of t's page size in `layout` and `dtype` (t's when absent) whose n pages fit;
-// first_page a multiple of that buffer type's bank count (the view's page 0 must sit in bank 0). std::invalid_argument
-// otherwise. `t` must outlive it. A bf16 TILE page and a ROW_MAJOR row of 1,024 bf16 are both 2,048 B, so a bf16 TILE
-// [1,H,R,D] is the ROW_MAJOR [1, H·R/32, D/32, 1024] whose row (g, c) is tile column c of tile row g (attn::rope's
-// view).
-ttnn::Tensor page_view(
-    const ttnn::Tensor& t,
-    const ttnn::Shape& shape,
-    std::uint64_t first_page = 0,
-    ttnn::Layout layout = ttnn::Layout::TILE,
-    std::optional<ttnn::DataType> dtype = std::nullopt);
 
 // Σ over the last dimension, [1,1,R,1] fp32: x [1,1,R,W] fp32 TILE. For W a multiple of 1024 above 1024, R a
 // multiple of 32 and x in DRAM (interleaved), the sums of the 1024-wide chunks of page_view [R/32, W/1024, 32, 1024],

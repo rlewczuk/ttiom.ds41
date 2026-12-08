@@ -35,7 +35,7 @@
 #include "add_checks.hpp"
 #include "alloc_check.hpp"
 #include "dense/buffers.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "drivers.hpp"
 #include "engram/lookup_source.hpp"
 #include "engram/testing_lookup.hpp"

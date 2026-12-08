@@ -18,7 +18,7 @@
 #include <ttnn/types.hpp>
 
 #include "dense/dram_sharded.hpp"
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "ttiom/loader/io.hpp"
 
 namespace ttiom::dense {
@@ -150,7 +150,7 @@ std::pair<ttnn::Tensor, ttnn::Tensor> upload_pack_tensor_split(
     std::vector<float> values(n);
     std::memcpy(values.data(), bytes.data(), bytes.size());
     std::vector<std::uint16_t> hi(n), lo(n);
-    hc::split_bf16(values, hi, lo);
+    split_bf16(values, hi, lo);
     std::pair<ttnn::Tensor, ttnn::Tensor> out{
         ttnn::create_device_tensor(spec, &device), ttnn::create_device_tensor(spec, &device)};
     auto& queue = device.mesh_command_queue(0);
@@ -216,16 +216,21 @@ static std::vector<ttnn::Tensor> upload_chunks(
     return out;
 }
 
-std::vector<ttnn::Tensor> upload_sharded(ttnn::MeshDevice& device, const DevicePack& pack, const PackTensor& t) {
-    const ds::Entry* e = ds::entry(table_name(t.name, t.name.starts_with("layers.") ? 0 : -1));
+std::vector<ttnn::Tensor> upload_sharded(
+    ttnn::MeshDevice& device, const DevicePack& pack, std::span<const ds::Entry> table, const PackTensor& t) {
+    const ds::Entry* e = ds::entry(table, table_name(t.name, t.name.starts_with("layers.") ? 0 : -1));
     if (e == nullptr || e->readers == 0) {
-        throw std::invalid_argument("upload_sharded: " + t.name + " is not a width-sharded weight of ds's table");
+        throw std::invalid_argument("upload_sharded: " + t.name + " is not a width-sharded weight of the table");
     }
     return upload_chunks(device, pack, t, ds::plan(*e, t.shape[1], t.shape[2], ds::device_facts(device)));
 }
 
 Weights::Weights(
-    ttnn::MeshDevice& device, const DevicePack& pack, const std::optional<std::vector<int>>& layers, bool top) {
+    ttnn::MeshDevice& device,
+    const DevicePack& pack,
+    std::span<const ds::Entry> table,
+    const std::optional<std::vector<int>>& layers,
+    bool top) {
     const ds::Device facts = ds::device_facts(device);
     std::vector<const PackTensor*> picked;
     std::vector<tt::tt_metal::MemoryConfig> memory;
@@ -249,7 +254,7 @@ Weights::Weights(
             continue;
         }
         tt::tt_metal::MemoryConfig mc;
-        if (const ds::Entry* e = ds::entry(table_name(t.name, *layer)); e != nullptr && e->readers == 0) {
+        if (const ds::Entry* e = ds::entry(table, table_name(t.name, *layer)); e != nullptr && e->readers == 0) {
             // Batched: one group per bank where the groups divide over the banks, else interleaved.
             if (t.shape[0] % facts.banks == 0) {
                 mc = ds::batched_weight_memory_config(

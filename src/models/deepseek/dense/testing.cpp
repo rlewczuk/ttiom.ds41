@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The DeepSeek part of src/dense/testing.hpp: open over DeepSeek's recipe with test options, and the accessors of
+// src/models/deepseek/dense/testing.hpp: open over DeepSeek's recipe with test options, and the accessors of
 // its recipe's and programs' internals, and models::deepseek::testing::engram_add.
 
 #include <functional>
@@ -11,7 +11,7 @@
 #include <utility>
 
 #include "dense/runtime.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "models/deepseek/dense/engram_testing.hpp"
 #include "models/deepseek/dense/program.hpp"
 #include "models/deepseek/dense/recipe.hpp"

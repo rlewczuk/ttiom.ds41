@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "ttiom/ops/row_write.hpp"
 #include "ttiom/ops/tile_row_write.hpp"
 
@@ -50,7 +50,7 @@ ttnn::Tensor tile_copy(const KvWrite& kv, int source) {
     }
     const std::int64_t stride = kv.layers.groups()[kv.layers[source].kv_group].stride;
     // A tile row of 128 bfp8_b values is 4 pages, and stride a multiple of 64: the first page sits in bank 0.
-    return hc::page_view(
+    return dense::page_view(
         t,
         ttnn::Shape({1, 1, u32(stride + 32), t.logical_shape()[-1]}),
         static_cast<std::uint64_t>(session_key_rows(kv.layers, source, kv.chunk_session) / 8));

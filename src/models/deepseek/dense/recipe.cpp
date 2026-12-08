@@ -17,6 +17,7 @@
 #include "models/deepseek/dense/program.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::models::deepseek {
 
@@ -96,10 +97,13 @@ Recipe::Recipe(
 void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
     ttnn::MeshDevice& device = ctx.device;
     report.weights = dense::detail::measure(device, [&] {
-        weights_ = options_.weights
-                       ? options_.weights
-                       : std::make_shared<const dense::Weights>(
-                             device, ctx.model_dir.device_pack(), options_.weight_layers, options_.top_weights);
+        weights_ = options_.weights ? options_.weights
+                                    : std::make_shared<const dense::Weights>(
+                                          device,
+                                          ctx.model_dir.device_pack(),
+                                          dense::kDramShardedTable,
+                                          options_.weight_layers,
+                                          options_.top_weights);
         if (!ctx.engram_layers.empty() && options_.engram == dense::testing::EngramChoice::wkv) {
             engram_.emplace(ctx, args_, ctx.engram_layers);
         }

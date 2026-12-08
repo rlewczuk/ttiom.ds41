@@ -3,7 +3,6 @@
 #include "dense/dram_sharded.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -13,7 +12,7 @@
 #include <ttnn/operations/core/core.hpp>
 #include <ttnn/operations/matmul/matmul.hpp>
 
-#include "dense/stages/compute_config.hpp"
+#include "dense/compute_config.hpp"
 
 namespace ttiom::dense::ds {
 
@@ -30,29 +29,6 @@ using tt::tt_metal::TensorMemoryLayout;
 
 constexpr std::uint32_t kTile = 32;
 constexpr std::uint64_t kBf16Tile = 2048, kFp32Tile = 4096;
-constexpr ttnn::DataType kBf16 = ttnn::DataType::BFLOAT16, kFp32 = ttnn::DataType::FLOAT32;
-
-// Readers per bank from opbench (docs/PERF.md § Op microbenchmarks): 2 where 1 overflows a circular buffer (wq_b,
-// the head) or 2 is faster. `pads`: the router's scores, the head's logits and the indexer's weights (N 1 → 16 tiles)
-// are page views of a padded output; every other stage writes into a buffer of the model's N. The compressor's wkv is
-// fp32 for its ratio-2 calls; its ratio-1 call asks Linear::of for bf16. Engram's wkv in 2 chunks (1 overflows the
-// circular buffers, 4 is slower), uploaded by its hook (Context::upload_sharded), not by Weights.
-constexpr std::array kTable{
-    Entry{.name = "attn.wq_a.weight", .readers = 1, .chunks = 1, .out = kBf16, .pads = false},
-    Entry{.name = "attn.wkv.weight", .readers = 2, .chunks = 1, .out = kBf16, .pads = false},
-    Entry{.name = "attn.wq_b.weight", .readers = 2, .chunks = 1, .out = kBf16, .pads = false},
-    Entry{.name = "attn.wo_b.weight", .readers = 1, .chunks = 1, .out = kBf16, .pads = false},
-    Entry{.name = "attn.wo_a.weight", .readers = 0, .chunks = 1, .out = kBf16, .pads = false},
-    Entry{.name = "ffn.gate.weight", .readers = 2, .chunks = 1, .out = kFp32, .pads = true},
-    Entry{.name = "ffn.shared_experts.w1.weight", .readers = 1, .chunks = 1, .out = kBf16, .pads = false},
-    Entry{.name = "ffn.shared_experts.w3.weight", .readers = 1, .chunks = 1, .out = kBf16, .pads = false},
-    Entry{.name = "ffn.shared_experts.w2.weight", .readers = 2, .chunks = 1, .out = kBf16, .pads = false},
-    Entry{.name = "head.weight", .readers = 2, .chunks = 8, .out = kFp32, .pads = true},
-    Entry{.name = "attn.compressor.wkv.weight", .readers = 2, .chunks = 1, .out = kFp32, .pads = false},
-    Entry{.name = "attn.compressor.wgate.weight", .readers = 2, .chunks = 1, .out = kFp32, .pads = false},
-    Entry{.name = "attn.indexer.weights_proj.weight", .readers = 2, .chunks = 1, .out = kBf16, .pads = true},
-    Entry{.name = "engram.wkv.weight", .readers = 2, .chunks = 2, .out = kBf16, .pads = false},
-};
 
 std::uint64_t tile_bytes(ttnn::DataType t) {
     switch (t) {
@@ -140,9 +116,9 @@ ttnn::Tensor linear(
 
 }  // namespace
 
-const Entry* entry(std::string_view name) {
-    const auto it = std::find_if(kTable.begin(), kTable.end(), [&](const Entry& e) { return e.name == name; });
-    return it == kTable.end() ? nullptr : &*it;
+const Entry* entry(std::span<const Entry> table, std::string_view name) {
+    const auto it = std::find_if(table.begin(), table.end(), [&](const Entry& e) { return e.name == name; });
+    return it == table.end() ? nullptr : &*it;
 }
 
 Device device_facts(ttnn::MeshDevice& dev) {
@@ -279,12 +255,13 @@ Linear::Linear(
 
 Linear Linear::of(
     ttnn::MeshDevice& dev,
+    std::span<const Entry> table,
     std::string_view name,
     const ttnn::Tensor& weight,
     std::uint32_t rows,
     tt::tt_metal::MathFidelity fidelity,
     std::optional<ttnn::DataType> out) {
-    const Entry* e = entry(name);
+    const Entry* e = entry(table, name);
     if (e == nullptr || e->readers == 0) {
         throw std::invalid_argument("ds::Linear: " + std::string(name) + " is not a width-sharded entry");
     }
@@ -355,11 +332,12 @@ BatchedLinear::BatchedLinear(tt::tt_metal::MathFidelity f) : compute_(matmul_con
 
 BatchedLinear BatchedLinear::of(
     ttnn::MeshDevice& dev,
+    std::span<const Entry> table,
     std::string_view name,
     const ttnn::Tensor& weight,
     std::uint32_t rows,
     tt::tt_metal::MathFidelity f) {
-    const Entry* e = entry(name);
+    const Entry* e = entry(table, name);
     if (e == nullptr || e->readers != 0) {
         throw std::invalid_argument("ds::BatchedLinear: " + std::string(name) + " is not a batched entry");
     }

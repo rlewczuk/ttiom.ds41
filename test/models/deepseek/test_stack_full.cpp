@@ -31,10 +31,11 @@
 
 #include "block_checks.hpp"
 #include "dense/dram_sharded.hpp"
-#include "dense/stages/compute_config.hpp"
-#include "dense/testing.hpp"
+#include "dense/compute_config.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense/trace.hpp"
 #include "stack_cases.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 using namespace ttiom::test::dense;
 namespace testing = ttiom::dense::testing;
@@ -209,14 +210,16 @@ TEST_SUITE("stack") {
                                  const char* name,
                                  std::span<const ttnn::Tensor> weights,
                                  tt::tt_metal::MathFidelity fidelity) {
-            const ttiom::dense::ds::Linear lin =
-                ttiom::dense::ds::Linear::of(device, name, weights.front(), 32, fidelity);
+            const ttiom::dense::ds::Linear lin = ttiom::dense::ds::Linear::of(
+                device, ttiom::dense::kDramShardedTable, name, weights.front(), 32, fidelity);
             const auto& s = weights.front().logical_shape();
             const ttnn::Tensor x = zeros(ttnn::Shape({1, 1, 32, s[-2]}), ttnn::DataType::BFLOAT16);
             std::vector<ttnn::Tensor> outs;
             outs.reserve(weights.size());
             for (std::size_t c = 0; c < weights.size(); ++c) {
-                outs.push_back(zeros(ttnn::Shape({1, 1, 32, s[-1]}), ttiom::dense::ds::entry(name)->out));
+                outs.push_back(zeros(
+                    ttnn::Shape({1, 1, 32, s[-1]}),
+                    ttiom::dense::ds::entry(ttiom::dense::kDramShardedTable, name)->out));
             }
             measure(what, weights.front(), [&] { lin.run(x, weights, outs); });
         };
@@ -240,7 +243,12 @@ TEST_SUITE("stack") {
                 const ttnn::Tensor x = zeros(ttnn::Shape({1, s[0], 32, s[1]}), ttnn::DataType::BFLOAT16);
                 ttnn::Tensor out = zeros(ttnn::Shape({1, s[0], 32, s[2]}), ttnn::DataType::BFLOAT16);
                 const ttiom::dense::ds::BatchedLinear lin = ttiom::dense::ds::BatchedLinear::of(
-                    device, "attn.wo_a.weight", view, 32, tt::tt_metal::MathFidelity::LoFi);
+                    device,
+                    ttiom::dense::kDramShardedTable,
+                    "attn.wo_a.weight",
+                    view,
+                    32,
+                    tt::tt_metal::MathFidelity::LoFi);
                 measure(l + "attn.wo_a.weight (grouped)", wo_a, [&] { lin.run(x, view, out); });
             }
             if (has(L, "attn.indexer.wq_b.weight")) {

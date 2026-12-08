@@ -15,7 +15,7 @@
 #include <ttnn/operations/core/core.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 
 namespace ttiom::dense::kv_io {
 
@@ -170,13 +170,13 @@ std::pair<ttnn::Tensor, ttnn::Tensor> key_views(const LayerTable& table, KvState
     const ttnn::Tensor& tiles = kv.index_key_tiles.at(source);
     const auto width = keys.logical_shape()[-1];
     return {
-        hc::page_view(
+        dense::page_view(
             keys,
             ttnn::Shape({1, 1, u32(stride), width}),
             static_cast<std::uint64_t>(s * stride),
             ttnn::Layout::ROW_MAJOR),
         // A tile row of 128 bfp8_b values is 4 pages, and stride a multiple of 64 at N > 1: page 0 in bank 0.
-        hc::page_view(tiles, ttnn::Shape({1, 1, u32(stride), width}), static_cast<std::uint64_t>(s * stride / 8))};
+        dense::page_view(tiles, ttnn::Shape({1, 1, u32(stride), width}), static_cast<std::uint64_t>(s * stride / 8))};
 }
 
 }  // namespace

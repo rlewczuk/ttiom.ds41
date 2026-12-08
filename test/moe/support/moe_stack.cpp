@@ -16,7 +16,7 @@
 #include <string_view>
 #include <utility>
 
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "engine/scheduler.hpp"
 #include "host_pack_map.hpp"
 #include "moe/adapters.hpp"

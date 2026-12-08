@@ -22,7 +22,7 @@
 #include "dense/kv_state.hpp"
 #include "dense/stages/attention/common.hpp"
 #include "dense/stages/attention/indexer.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "fixture.hpp"
 #include "indexer_golden.hpp"
 

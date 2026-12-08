@@ -18,6 +18,7 @@
 
 #include "block_checks.hpp"
 #include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "device_fixture.hpp"
 #include "fixture.hpp"
 #include "golden.hpp"
@@ -55,7 +56,7 @@ TEST_SUITE("hc") {
         ttiom::ops::SinkhornParams params{.scale = {}, .base = {}, .iters = 20, .eps = 1e-6f};
         std::copy(scale.begin(), scale.end(), params.scale.begin());
         std::copy(base.begin(), base.end(), params.base.begin());
-        constexpr std::uint32_t pitch = hc::kColumnPitch;
+        constexpr std::uint32_t pitch = ttiom::dense::kColumnPitch;
         const auto output = [&](std::uint32_t n) {
             return fp32_tile(std::vector<float>(std::size_t{rows} * n * pitch), rows, n * pitch, dev);
         };
@@ -66,7 +67,7 @@ TEST_SUITE("hc") {
         for (const auto& [name, got, n] :
              {std::tuple{"pre", &pre, 4}, std::tuple{"post", &post, 4}, std::tuple{"comb", &comb, 16}}) {
             CAPTURE(name);
-            const std::vector<float> values = hc::from_columns(got->to_vector<float>(), n);
+            const std::vector<float> values = ttiom::dense::from_columns(got->to_vector<float>(), n);
             const Metrics m = compare(values, dump.data<float>(name));
             std::clog << "HC full: Sinkhorn " << name << ": max_abs " << m.max_abs << " rel_l2 " << m.rel_l2 << "\n";
             CHECK(m.max_abs <= 1e-3);

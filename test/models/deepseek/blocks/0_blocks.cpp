@@ -29,7 +29,7 @@
 
 #include "alloc_check.hpp"
 #include "dense/eager_mode.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "block_checks.hpp"
 #include "fixture.hpp"

@@ -19,6 +19,10 @@
 
 namespace ttiom::dense {
 
+namespace ds {
+struct Entry;
+}  // namespace ds
+
 // A DRAM-interleaved TILE tensor of the Pack's dtype and logical shape [R, C] ([B, R, C] when B > 1), its
 // payload written as raw pages (the Pack's tile order is the device page order, docs/formats.md § Layout).
 // Throws std::invalid_argument for a row-major tensor or one whose device buffer differs from its payload.
@@ -27,25 +31,32 @@ ttnn::Tensor upload_pack_tensor(ttnn::MeshDevice&, const DevicePack&, const Pack
 // upload_pack_tensor of each, in input order, with every check made before the first upload. The next piece is
 // read, across tensor boundaries, while one is copied to the device.
 std::vector<ttnn::Tensor> upload_pack_tensors(ttnn::MeshDevice&, const DevicePack&, std::span<const PackTensor* const>);
-// An fp32 tiled tensor as two bf16 TILE tensors of its logical shape, hi and lo of hc::split_bf16, made from its
+// An fp32 tiled tensor as two bf16 TILE tensors of its logical shape, hi and lo of split_bf16, made from its
 // pages (an fp32 tile and a bf16 tile hold their elements in the same order). std::invalid_argument for another
 // format or shape.
 std::pair<ttnn::Tensor, ttnn::Tensor> upload_pack_tensor_split(ttnn::MeshDevice&, const DevicePack&, const PackTensor&);
 
-// A Pack tensor of ds's width-sharded table (by its name without "layers.L.") as Weights loads one: its chunk tensors,
+// A Pack tensor of the width-sharded table (by its name without "layers.L.") as Weights loads one: its chunk tensors,
 // [K, chunk_tiles·32] each, width-sharded over the DRAM banks. std::invalid_argument for any other tensor.
-std::vector<ttnn::Tensor> upload_sharded(ttnn::MeshDevice&, const DevicePack&, const PackTensor&);
+std::vector<ttnn::Tensor> upload_sharded(
+    ttnn::MeshDevice&, const DevicePack&, std::span<const ds::Entry> table, const PackTensor&);
 
 // Dense device tensors by checkpoint name: every Pack tensor layers.L.* but ffn.experts.* and engram.*, plus
-// head.weight and norm.weight. The weights of ds's table are loaded DRAM-sharded (src/dense/dram_sharded.hpp), the
+// head.weight and norm.weight. The weights of the given table are loaded DRAM-sharded (src/dense/dram_sharded.hpp), the
 // Pack's pages in logical order; a padded one ([K, N] with N padded) has its padded logical shape and zero pages in
 // the padding, and the head is ds's chunks, top_chunks("head.weight"). layers.L.hc_attn_fn and hc_ffn_fn are uploaded
-// as their bf16 halves only, hc_*_fn.hi and hc_*_fn.lo (hc::split_bf16 of the Pack's fp32 pages, element for element;
+// as their bf16 halves only, hc_*_fn.hi and hc_*_fn.lo (split_bf16 of the Pack's fp32 pages, element for element;
 // docs/architecture.md § 3.9), so the fp32 tensor never reaches the device.
 class Weights {
 public:
-    // layers: only these layers' tensors (default all); top: head and norm.
-    Weights(ttnn::MeshDevice&, const DevicePack&, const std::optional<std::vector<int>>& layers, bool top);
+    // table: the DRAM-sharded weights, used here only; layers: only these layers' tensors (default all); top: head
+    // and norm.
+    Weights(
+        ttnn::MeshDevice&,
+        const DevicePack&,
+        std::span<const ds::Entry> table,
+        const std::optional<std::vector<int>>& layers,
+        bool top);
 
     const ttnn::Tensor& at(int layer, std::string_view name) const;  // "attn.wq_a.weight"; std::out_of_range if absent
     const ttnn::Tensor& top(std::string_view name) const;            // "norm.weight"; throws for a chunked name

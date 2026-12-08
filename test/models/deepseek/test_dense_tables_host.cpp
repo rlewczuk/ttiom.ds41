@@ -27,6 +27,7 @@
 #include "dense/layer_table.hpp"
 #include "dense/model_args.hpp"
 #include "dense/ring_copy.hpp"
+#include "dense/step_checks.hpp"
 #include "dense/step_tables.hpp"
 #include "dense_model_config.hpp"
 #include "selection.hpp"

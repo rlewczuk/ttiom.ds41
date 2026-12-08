@@ -36,6 +36,7 @@
 
 #include "dense/dram_sharded.hpp"
 #include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/sampling.hpp"
 #include "dense/stages/hc_shared.hpp"
 #include "dense/stages/identity.hpp"
@@ -43,6 +44,7 @@
 #include "ttiom/ops/block_norm.hpp"
 #include "ttiom/ops/row_write.hpp"
 #include "ttiom/ops/tile_row_write.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::dense {
 
@@ -103,8 +105,13 @@ public:
         chunk_row_(env.R == kHeadRows ? ttnn::Tensor() : chunk_row_table(env)),
         host_(static_cast<std::size_t>(env.R == kHeadRows ? kHeadRows : 1) * vocab_),
         chunks_(env.weights.top_chunks("head.weight")),
-        matmul_(
-            ds::Linear::of(env.device, "head.weight", chunks_.front(), kHeadRows, tt::tt_metal::MathFidelity::HiFi4)) {}
+        matmul_(ds::Linear::of(
+            env.device,
+            kDramShardedTable,
+            "head.weight",
+            chunks_.front(),
+            kHeadRows,
+            tt::tt_metal::MathFidelity::HiFi4)) {}
 
     void run(int layer) override {
         Buffers& b = env_.buffers;
@@ -143,11 +150,11 @@ public:
             outs.reserve(chunks_.size());
             for (std::size_t c = 0; c < chunks_.size(); ++c) {
                 outs.push_back(
-                    hc::page_view(logits, ttnn::Shape({1, 1, kHeadRows, chunk}), c * matmul_.plan().chunk_tiles));
+                    dense::page_view(logits, ttnn::Shape({1, 1, kHeadRows, chunk}), c * matmul_.plan().chunk_tiles));
             }
             matmul_.run(head_x_, chunks_, outs);
             const auto vocab = static_cast<std::uint32_t>(vocab_);
-            ttnn::copy(ttnn::untilize(hc::page_view(logits, ttnn::Shape({1, 1, kHeadRows, vocab}))), logits_rm_);
+            ttnn::copy(ttnn::untilize(dense::page_view(logits, ttnn::Shape({1, 1, kHeadRows, vocab}))), logits_rm_);
         }
         top_point("logits", logits_rm_);
         ops::write_rows(logits_rm_, env_.R == kHeadRows ? env_.tables.head_row() : chunk_row_, head_logits_, 0);

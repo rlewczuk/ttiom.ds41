@@ -37,7 +37,7 @@
 #include "dense/kv_state.hpp"
 #include "dense/stages/attention/common.hpp"
 #include "dense/stages/attention/rope.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "drivers.hpp"
 #include "fixture.hpp"
 #include "replay_check.hpp"

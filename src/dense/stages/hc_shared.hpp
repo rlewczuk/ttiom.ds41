@@ -16,7 +16,7 @@
 namespace ttiom::dense {
 
 // HC's tensors in Buffers, added by whichever HC factory runs first (zero-filled; one_hot_pre_mix's rows [1,0,0,0]),
-// the mixes at hc::kColumnPitch ([1,1,R,128], comb [1,1,R,512]),
+// the mixes at dense::kColumnPitch ([1,1,R,128], comb [1,1,R,512]),
 // plus the scratch hc_pre_out ([1,1,R,5120] fp32, the norms' input) and hc_mixes ([1,1,R,24] fp32, the projection).
 // The mixes and hc_mixes are L1-interleaved at R = 32 and DRAM-interleaved otherwise; hc_pre_out is always in DRAM.
 struct HcBuffers {
@@ -29,7 +29,7 @@ struct HcBuffers {
 HcBuffers hc_buffers(StageEnv&);
 
 // The probe points' map of a mix of golden width 4 or 16 (attn.pre_mix, attn.mix.*, ffn.mix.*): its columns at
-// hc::kColumnPitch. A static map; std::invalid_argument for another width.
+// dense::kColumnPitch. A static map; std::invalid_argument for another width.
 const PointMap* mix_point_map(int golden_width);
 
 // One sublayer's data at a real layer: hc_*_fn's halves, its Sinkhorn split's parameters and its norm's weight.

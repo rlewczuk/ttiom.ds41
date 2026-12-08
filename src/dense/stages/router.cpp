@@ -18,10 +18,11 @@
 #include <ttnn/operations/matmul/matmul.hpp>
 
 #include "dense/dram_sharded.hpp"
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "dense/routing.hpp"
 #include "dense/stages/stage.hpp"
 #include "ttiom/ops/rounding.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 namespace ttiom::dense {
 
@@ -45,6 +46,7 @@ public:
                 if (!matmul_) {
                     matmul_.emplace(ds::Linear::of(
                         env.device,
+                        kDramShardedTable,
                         "ffn.gate.weight",
                         *gate_[static_cast<std::size_t>(L)],
                         R,
@@ -65,7 +67,7 @@ public:
                 tt::tt_metal::MemoryConfig{});
         };
         padded_ = fp32_tile(padded);
-        scores_ = R == 32 ? hc::page_view(padded_, ttnn::Shape({1, 1, R, experts})) : fp32_tile(experts);
+        scores_ = R == 32 ? dense::page_view(padded_, ttnn::Shape({1, 1, R, experts})) : fp32_tile(experts);
     }
 
     void run(int layer) override {

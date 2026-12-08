@@ -9,7 +9,7 @@
 #include <iostream>
 #include <utility>
 
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
 #include "ttiom/engine/model.hpp"

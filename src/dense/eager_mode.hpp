@@ -27,13 +27,13 @@
 namespace ttiom::dense {
 
 // A point whose device form differs from the golden form: an int32 index list through the two functions, or a
-// floating point at hc::kColumnPitch (HC's mixes: golden column c is device column 32c, the other device columns of
-// a valid row written 0 by an override; hc::to_columns and from_columns).
+// floating point at kColumnPitch (HC's mixes: golden column c is device column 32c, the other device columns of
+// a valid row written 0 by an override; to_columns and from_columns).
 struct PointMap {
     int golden_width;  // 640 for attn.topk, 4 or 16 for the mixes
     std::function<void(std::span<const std::int32_t> device_row, std::span<std::int32_t> golden_row)> to_golden;
     std::function<void(std::span<const std::int32_t> golden_row, std::span<std::int32_t> device_row)> from_golden;
-    int column_pitch = 0;  // hc::kColumnPitch: a floating point's map, the functions unused; any other > 0 throws
+    int column_pitch = 0;  // kColumnPitch: a floating point's map, the functions unused; any other > 0 throws
 };
 
 class EagerMode : public PointSink {
@@ -80,17 +80,6 @@ private:
 namespace testing {
 
 void set_eager(LayerStack&, EagerMode*);  // null: normal path
-
-// The cache.* state by layer (PROBES spec § State access) of Session 0; between steps, blocking on CQ0, fp32 on the
-// host. window: positions q in [max(0, position() - S), position()), at row ring_base + q mod S (S: Session 0's ring
-// slots), width 512; compressed (512) and index_key (128): Session 0's region of the layer's KV source (its stride
-// rows); compressor: slots 0-1 of a ratio-2
-// KV source, width 1024 (kv ‖ score). std::invalid_argument for a layer without the state or a size that is
-// not a multiple of the width; std::out_of_range for rows or positions outside it.
-// NOLINTNEXTLINE(performance-enum-size): the Spec's declaration
-enum class State { window, compressed, index_key, compressor };
-std::vector<float> read_state(LayerStack&, State, int layer, std::int64_t first, std::int64_t count);
-void write_state(LayerStack&, State, int layer, std::int64_t first, std::span<const float> rows);
 
 }  // namespace testing
 

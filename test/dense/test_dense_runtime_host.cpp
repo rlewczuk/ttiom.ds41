@@ -21,7 +21,7 @@
 #include "dense/embedding.hpp"
 #include "dense/model_args.hpp"
 #include "dense/stages/layer_stages.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense_model_config.hpp"
 #include "loader_test.hpp"
 #include "ttiom/loader/device_pack.hpp"

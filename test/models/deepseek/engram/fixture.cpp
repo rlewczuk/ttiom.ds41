@@ -20,7 +20,7 @@
 #include "dense/buffers.hpp"
 #include "dense/eager_mode.hpp"
 #include "dense/embedding.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "models/deepseek/dense/engram_testing.hpp"
 #include "models/deepseek/engram/hash_policy.hpp"

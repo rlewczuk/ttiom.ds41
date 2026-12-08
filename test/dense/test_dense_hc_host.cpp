@@ -14,9 +14,9 @@
 #include <stdexcept>
 #include <vector>
 
-#include "dense/hc.hpp"
+#include "dense/tensor_helpers.hpp"
 
-namespace hc = ttiom::dense::hc;
+namespace dense = ttiom::dense;
 
 namespace {
 
@@ -28,7 +28,7 @@ struct Split {
 
 Split split_one(float v) {
     std::array<std::uint16_t, 1> hi{}, lo{};
-    hc::split_bf16(std::span(&v, 1), hi, lo);
+    dense::split_bf16(std::span(&v, 1), hi, lo);
     return {hi[0], lo[0]};
 }
 
@@ -89,7 +89,7 @@ TEST_CASE("split_bf16 rounds hi and lo to nearest even") {
 TEST_CASE("to_columns and from_columns map mix column c to element column 32c") {
     // Two rows of n = 3 columns: value 10·row + c.
     const std::vector<float> mix{0.0f, 1.0f, 2.0f, 10.0f, 11.0f, 12.0f};
-    const std::vector<float> wide = hc::to_columns(mix, 3);
+    const std::vector<float> wide = dense::to_columns(mix, 3);
     REQUIRE(wide.size() == 2U * 3U * 32U);
     for (std::size_t r = 0; r < 2; ++r) {
         for (std::size_t e = 0; e < 96; ++e) {
@@ -98,21 +98,21 @@ TEST_CASE("to_columns and from_columns map mix column c to element column 32c") 
             CHECK(std::bit_cast<std::uint32_t>(wide[(r * 96) + e]) == std::bit_cast<std::uint32_t>(want));
         }
     }
-    CHECK(hc::from_columns(wide, 3) == mix);
+    CHECK(dense::from_columns(wide, 3) == mix);
     // from_columns ignores the other elements.
     std::vector<float> junk = wide;
     junk[1] = 7.0f;
     junk[96 + 33] = -3.0f;
-    CHECK(hc::from_columns(junk, 3) == mix);
-    CHECK(hc::kColumnPitch == 32);
+    CHECK(dense::from_columns(junk, 3) == mix);
+    CHECK(dense::kColumnPitch == 32);
 }
 
 TEST_CASE("to_columns and from_columns refuse sizes that are not whole rows") {
     const std::vector<float> v(5, 1.0f);
-    CHECK_THROWS_AS(hc::to_columns(v, 4), std::invalid_argument);
-    CHECK_THROWS_AS(hc::to_columns(v, 0), std::invalid_argument);
+    CHECK_THROWS_AS(dense::to_columns(v, 4), std::invalid_argument);
+    CHECK_THROWS_AS(dense::to_columns(v, 0), std::invalid_argument);
     const std::vector<float> w(128 + 1, 1.0f);
-    CHECK_THROWS_AS(hc::from_columns(w, 4), std::invalid_argument);
-    CHECK_THROWS_AS(hc::from_columns(std::vector<float>(64, 1.0f), 4), std::invalid_argument);
-    CHECK(hc::to_columns(std::vector<float>{}, 4).empty());
+    CHECK_THROWS_AS(dense::from_columns(w, 4), std::invalid_argument);
+    CHECK_THROWS_AS(dense::from_columns(std::vector<float>(64, 1.0f), 4), std::invalid_argument);
+    CHECK(dense::to_columns(std::vector<float>{}, 4).empty());
 }

@@ -21,15 +21,19 @@
 
 namespace ttiom::dense {
 
+namespace ds {
+struct Entry;  // src/dense/dram_sharded.hpp
+}  // namespace ds
+
 struct Context {  // given to hooks once, after the dense weights are uploaded
     ttnn::MeshDevice& device;
     const ttiom::ModelDir& model_dir;
     int decode_rows;                                            // 32
     int chunk_tokens;                                           // Config::chunk_tokens
     std::function<ttnn::Tensor(std::string_view name)> upload;  // a Device Pack tensor, pages unchanged
-    // A Device Pack tensor of ds's width-sharded table (src/dense/dram_sharded.hpp), as Weights loads one: its chunk
-    // tensors. std::invalid_argument for any other tensor.
-    std::function<std::vector<ttnn::Tensor>(std::string_view name)> upload_sharded;
+    // A Device Pack tensor of the given width-sharded table (src/dense/dram_sharded.hpp), as Weights loads one: its
+    // chunk tensors. std::invalid_argument for any other tensor.
+    std::function<std::vector<ttnn::Tensor>(std::span<const ds::Entry> table, std::string_view name)> upload_sharded;
     // The most rows of a run(): Config::sweep_tokens resolved, chunk_tokens without sweeps (docs/architecture.md
     // § 3.2 Prefill Sweep). A sweep has up to sweep_tokens / chunk_tokens chunks.
     int sweep_tokens = chunk_tokens;

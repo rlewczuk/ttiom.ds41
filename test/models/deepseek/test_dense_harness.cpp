@@ -28,7 +28,8 @@
 #include <vector>
 
 #include "dense/eager_mode.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/eager_state.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "drivers.hpp"
 #include "golden.hpp"

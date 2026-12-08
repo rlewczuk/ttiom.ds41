@@ -43,7 +43,7 @@
 #include "dense/kv_state.hpp"
 #include "dense/layer_table.hpp"
 #include "dense/stages/attention/indexer.hpp"
-#include "dense/testing.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "fixture.hpp"
@@ -51,6 +51,7 @@
 #include "stack_hooks.hpp"
 #include "sweep_hooks.hpp"
 #include "ttiom/dense/layer_stack.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
 
 using ttiom::dense::Config;
 using ttiom::dense::KvRingSel;
@@ -139,7 +140,11 @@ LayerStack& stack_for(const Config& config, Weights weights) {
             what = "dense_blocks' layers (shared, uploaded before)";
             if (!o.blocks) {
                 o.blocks = std::make_shared<const ttiom::dense::Weights>(
-                    device(), model_dir().device_pack(), ttiom::test::dense::kBlocksLayers, true);
+                    device(),
+                    model_dir().device_pack(),
+                    ttiom::dense::kDramShardedTable,
+                    ttiom::test::dense::kBlocksLayers,
+                    true);
                 what = "dense_blocks' layers (shared, uploaded now)";
             }
             options.weights = o.blocks;
