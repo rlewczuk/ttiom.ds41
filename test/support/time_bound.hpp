@@ -11,8 +11,12 @@
 // build fail there, while a scaled bound still catches the exponential blow-up it is there for. Measured (wall time)
 // 2026-11-24 on host_chat's 1 s grammar builds (plain ~58 ms): the ASan + UBSan build takes ~0.45-0.5 s at load 11,
 // ~1.0-1.2 s at load 33 and up to 5.4 s while the load climbed past 24 to 50, so 20 keeps a margin of ~4x there.
-// Plain build, CPU time, 2026-11-24: quiet (load 7, io full avg60 4.5) the parse-stack steps take <= 3.9 ms of 50,
-// the 1 s builds <= 63 ms; at load 45-128 (cpu some avg10 up to 99 %; SMT and cache contention) <= 7.7 ms, <= 0.16 s.
+// Plain build, CPU time, 2026-11-24: quiet (load 7, io full avg60 4.5) the parse-stack steps take <= 3.9 ms (then
+// of 50), the 1 s builds <= 63 ms; at load 45-128 (cpu some avg10 up to 99 %; SMT and cache contention) <= 7.7 ms,
+// <= 0.16 s.
+// RelWithDebInfo, CPU time, 2026-12-08: the parse-stack steps (accept, mask, compile refusal) <= 4.4 ms quiet (load
+// 8.5-9, io full avg60 <= 4.1) and <= 15.7 ms at load 38-48 (io full avg60 13-15), in spikes at scattered levels, so
+// their bound is now 100 ms (the blow-up with the cap raised passes it at level 14-15; test_ambiguity.cpp).
 // An -O0 build (no __OPTIMIZE__; a build dir configured without a build type), CPU time, 2026-12-07: the 1 s builds
 // 0.88-1.33 s at load 23-34 and the parse-stack mask ~51 ms at load 11.5, against 59-66 ms and <= 3.9 ms optimized
 // (~14x), so it gets the sanitizers' 20.

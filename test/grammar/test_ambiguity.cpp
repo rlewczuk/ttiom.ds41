@@ -103,7 +103,8 @@ TEST_CASE("parse-stack cap: an initial set over 4096 stacks is refused at compil
         CAPTURE(n);
         const ttiom::test::CpuTimer cpu;
         CHECK_THROWS_WITH_AS(compile(doubling_chain(n), v), doctest::Contains("4096"), GrammarError);
-        CHECK(cpu.ms() < 50.0 * ttiom::test::time_scale());
+        // 100 ms, as in the growing case below: <= 4.4 ms quiet, <= 15.7 ms at load 38-48 (2026-12-08).
+        CHECK(cpu.ms() < 100.0 * ttiom::test::time_scale());
     }
     // n = 12: exactly 4096 stacks, not capped.
     Matcher m(compile(doubling_chain(12), v));
@@ -124,11 +125,15 @@ TEST_CASE("parse-stack cap: a set growing with the output is pruned, the mask st
         CAPTURE(level);
         const ttiom::test::CpuTimer accept_cpu;
         REQUIRE(m.accept(open));
-        CHECK(accept_cpu.ms() < 50.0 * ttiom::test::time_scale());
+        // A fixed 100 ms (accept and mask), 2026-12-08, RelWithDebInfo: per level <= 2.4 / 4.0 ms quiet (load 8.5-9,
+        // io full avg60 <= 4.1), <= 12.3 / 13.2 ms at load 38-48 (io full avg60 13-15; spikes of 3-6x the median at
+        // scattered levels 25-40), so >= 7.5x headroom. With the cap raised to 2^22 the blow-up passes 100 ms at
+        // level 14 (mask) and 15 (accept). A growth ratio over level 10 was not taken: the spikes hit it the same way.
+        CHECK(accept_cpu.ms() < 100.0 * ttiom::test::time_scale());
         CHECK(m.pruned() == (level >= 11));
         const ttiom::test::CpuTimer mask_cpu;
         const auto bits = tg::mask_of(m, v);
-        CHECK(mask_cpu.ms() < 50.0 * ttiom::test::time_scale());
+        CHECK(mask_cpu.ms() < 100.0 * ttiom::test::time_scale());
         CHECK(tg::count(bits) > 0);
         if (level == 11 || level == 20 || level == 40) {
             CHECK(bits == tg::brute_mask(m, v));
