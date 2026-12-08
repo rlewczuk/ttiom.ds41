@@ -38,16 +38,17 @@ _seconds = {}
 # "<name> (generated)" the same way. write_bytes leaves out tmpfs (pytest_host's TMPDIR): there, each item and shared
 # fixture also gets "<its case> (tmpfs)", the blocks it holds under the base temp directory and TMPDIR at the end of
 # its call (an item: before the teardown, which removes a passing test's tmp_path) or setup (a shared fixture): the
-# directories made meanwhile and the growth of those a shared fixture made. Files removed before then freed their
-# RAM and are not counted. A cache entry written there (cache_root() under a tmpfs TMPDIR, with TTIOM_TMP_DIR unset)
-# is a generated input all the same: its blocks go to its "(generated)" line, and the tmpfs lines leave it out.
+# directories made meanwhile and the growth of those a shared fixture made. Each byte counts once: a shared
+# fixture's directory as it grows, by the case that measures it first (a measured process's, by its reap), and a hard
+# link to a file another directory holds adds nothing. Files removed before then freed their RAM and are not counted.
+# A cache entry written there (cache_root() under a tmpfs TMPDIR, with TTIOM_TMP_DIR unset) is a generated input all
+# the same: its blocks go to its "(generated)" line, and the tmpfs lines leave it out.
 WRITES = os.environ.get("TTIOM_TEST_WRITES", "")
 _lock = threading.Lock()  # a snapshot, against fixture_writes.reap in another thread
 _measured = set()  # live children whose bytes their fixture reports (fixture_writes), left out of the snapshots
 _fixture_bytes = 0  # the bytes of every fixture line so far
-_tmpfs_nested = 0  # the bytes of every shared fixture's tmpfs line so far
 _tmpfs_roots = None  # [the base temp directory, TMPDIR] where on tmpfs, found at the first snapshot
-_shared_dirs = set()  # the directories under them that shared fixtures made: their growth counts
+_shared_dirs = {}  # a directory under them that a shared fixture made: its bytes on tmpfs lines so far
 _background = {}  # a directory a measured process writes into: its size then (FixtureWrites.measured)
 
 
@@ -126,8 +127,6 @@ def _nested_line(case: str, n: int, tmpfs: int = 0) -> None:
 
 def _tmpfs_line(case: str, n: int) -> None:
     """Under _lock, or in the main thread."""
-    global _tmpfs_nested
-    _tmpfs_nested += n
     with open(WRITES, "a") as writes:
         writes.write(f"{n}\t{TEST_NAME}\t{case} (tmpfs)\n")
 
@@ -136,7 +135,7 @@ def _under(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
-_shared_files = set()  # (st_dev, st_ino) of the files in shared fixtures' directories: a test's hard link adds nothing
+_shared_files = {}  # (st_dev, st_ino) of a file in a shared fixture's directory: that directory (_size's path)
 _generated = set()  # (st_dev, st_ino) of the cache entries written on tmpfs: on their "(generated)" lines, not in _size
 
 
@@ -150,8 +149,9 @@ def _is_generated(name) -> bool:
 
 def _size(path: Path, shared: bool = False) -> int:
     """The bytes path's blocks take, a directory's with everything under it; symlinks are not followed. shared: path
-    is a shared fixture's, whose files are remembered; otherwise a hard link to one of those adds nothing (a test's
-    link to a shared copy). A cache entry written on tmpfs (_generated) adds nothing: its bytes are on its own line."""
+    is a shared fixture's, whose files are remembered as its own unless another one's already; a hard link to a file
+    another directory owns adds nothing (a link to a shared copy, made by a test or another shared fixture). A cache
+    entry written on tmpfs (_generated) adds nothing: its bytes are on its own line."""
     if _generated and _is_generated(path):
         return 0
     paths = [path]
@@ -167,10 +167,11 @@ def _size(path: Path, shared: bool = False) -> int:
         except FileNotFoundError:
             continue
         if stat.S_ISREG(st.st_mode):
-            if shared:
-                _shared_files.add((st.st_dev, st.st_ino))
-            elif st.st_nlink > 1 and (st.st_dev, st.st_ino) in _shared_files:
+            owner = _shared_files.get((st.st_dev, st.st_ino))
+            if st.st_nlink > 1 and owner is not None and owner != path:
                 continue
+            if shared and owner is None:
+                _shared_files[(st.st_dev, st.st_ino)] = path
         total += st.st_blocks * 512
     return total
 
@@ -191,22 +192,27 @@ def _tmpfs_snapshot(config):
         _tmpfs_roots = [root for root in roots if _on_tmpfs(root)]
     if not _tmpfs_roots:
         return None
-    with _lock:
-        sizes = {d: _size(d, True) for d in _shared_dirs if d not in _background}
-        return _tops(_tmpfs_roots), sizes, _tmpfs_nested
+    return _tops(_tmpfs_roots)
 
 
-def _tmpfs_since(config, before, shared: bool = False) -> tuple[int, set[Path]]:
-    """(the bytes left on tmpfs since `before`, less the tmpfs lines made since; the top directories made). shared:
-    for a shared fixture, whose directories' files a test may hard-link."""
+def _tmpfs_since(config, before, shared: bool = False) -> int:
+    """The bytes left on tmpfs since `before` that no tmpfs line has counted yet: the top directories made since that
+    are not a shared fixture's, and the growth of every shared fixture's directory (_shared_dirs). shared: for a
+    shared fixture, whose new directories enter _shared_dirs."""
     if before is None:
-        return 0, set()
-    tops, sizes, nested = before
-    made = _tops(_tmpfs_roots) - tops
+        return 0
+    made = _tops(_tmpfs_roots) - before
     with _lock:
-        left = sum(_size(p, shared) for p in made)
-        left += sum(max(0, _size(d, True) - n) for d, n in sizes.items() if d not in _background)
-        return left - (_tmpfs_nested - nested), made
+        if shared:
+            for p in made:
+                _shared_dirs.setdefault(p, 0)
+        left = sum(_size(p) for p in made if p not in _shared_dirs and p not in _background)
+        for d, counted in _shared_dirs.items():
+            if d not in _background:
+                n = _size(d, True)
+                left += max(0, n - counted)
+                _shared_dirs[d] = n
+        return left
 
 
 class _FixtureLines:
@@ -222,8 +228,7 @@ class _FixtureLines:
         before, tmpfs = _written_tree(), _tmpfs_snapshot(request.config)
         yield
         n = _written_since(before)
-        left, made = _tmpfs_since(request.config, tmpfs, shared=True)
-        _shared_dirs.update(made)
+        left = _tmpfs_since(request.config, tmpfs, shared=True)
         case = f"{fixturedef.baseid or '.'}::{fixturedef.argname} (fixture)"
         with _lock:
             if n:
@@ -256,9 +261,11 @@ class FixtureWrites:
                 _nested_line(case, written() - own)
             for dir, start in list(_background.items()):
                 del _background[dir]
-                if WRITES and (left := max(0, _size(dir) - start)):
+                # Counted here, once: the shared fixture's directory, if it is one, adds only its growth from now. A
+                # dir below a shared fixture's top would count twice, here and in the top's growth: pass the top.
+                n = _shared_dirs[dir] = _size(dir, True)
+                if WRITES and (left := max(0, n - start)):
                     _tmpfs_line(case, left)
-                _size(dir, True)  # a test's hard link to its files adds nothing
         return status
 
 
@@ -373,7 +380,7 @@ def pytest_runtest_call(item):
     # On tmpfs, before the teardown: a passing test's tmp_path goes in its teardown (retention policy "failed").
     yield
     if WRITES:
-        item.stash[_TMPFS_LEFT] = _tmpfs_since(item.config, item.stash.get(_TMPFS_BEFORE, None))[0]
+        item.stash[_TMPFS_LEFT] = _tmpfs_since(item.config, item.stash.get(_TMPFS_BEFORE, None))
 
 
 ROOT = Path(__file__).resolve().parents[2]

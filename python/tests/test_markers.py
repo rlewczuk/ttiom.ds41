@@ -555,11 +555,86 @@ def test_on_tmpfs_each_item_and_shared_fixture_gets_a_tmpfs_line_for_what_it_lef
         rows[key] = rows.get(key, 0) + int(written)
     mib, slack = 1 << 20, 64 * 1024
     assert 2 * mib <= rows["test_writes_2_mib (tmpfs)"] < 2 * mib + slack
-    assert rows.get("test_writes_and_removes_a_file (tmpfs)", 0) < slack
+    assert abs(rows.get("test_writes_and_removes_a_file (tmpfs)", 0)) < slack
     assert mib <= rows["shared (fixture) (tmpfs)"] < mib + slack
-    assert rows.get("test_sets_up_the_shared_fixture (tmpfs)", 0) < slack
+    assert abs(rows.get("test_sets_up_the_shared_fixture (tmpfs)", 0)) < slack
     assert 3 * mib <= rows["background (fixture) (tmpfs)"] < 3 * mib + slack
-    assert rows.get("test_waits_for_the_background_process (tmpfs)", 0) < slack
+    assert abs(rows.get("test_waits_for_the_background_process (tmpfs)", 0)) < slack
+
+
+# In units of 256 KiB, so that the outer item's own tmpfs line (the inner session's files) stays ~3 MiB.
+TMPFS_NESTED_TESTS = r"""
+import os, sys
+import pytest
+
+UNIT = 256 << 10
+WRITE = "import sys; open(sys.argv[1], 'wb').write(b'x' * (3 * (256 << 10)))"
+
+@pytest.fixture(scope="module")
+def base(tmp_path_factory):
+    root = tmp_path_factory.mktemp("base")
+    (root / "two.bin").write_bytes(b"x" * (2 * UNIT))
+    return root
+
+@pytest.fixture(scope="module")
+def linked(base, tmp_path_factory):
+    root = tmp_path_factory.mktemp("linked")
+    os.link(base / "two.bin", root / "two.bin")
+    (root / "one.bin").write_bytes(b"x" * UNIT)
+    return root
+
+@pytest.fixture(scope="module")
+def writable(tmp_path_factory):
+    root = tmp_path_factory.mktemp("writable")
+    (root / "three.bin").write_bytes(b"x" * (3 * UNIT))
+    return root
+
+@pytest.fixture(scope="module")
+def background(request, fixture_writes, tmp_path_factory):
+    root = tmp_path_factory.mktemp("background")
+    pid = os.posix_spawn(sys.executable, [sys.executable, "-B", "-c", WRITE, str(root / "three.bin")], os.environ)
+    fixture_writes.measured(pid, root)
+    return lambda: fixture_writes.reap(request, pid)
+
+@pytest.fixture(scope="module")
+def waited(background):
+    assert os.waitstatus_to_exitcode(background()) == 0
+
+def test_uses_a_fixture_that_links_another_s_file(linked):
+    pass
+
+def test_links_a_shared_fixture_s_file(writable, tmp_path):
+    os.link(writable / "three.bin", tmp_path / "three.bin")
+
+def test_sets_up_a_fixture_that_reaps_another_s_process(waited):
+    pass
+"""
+
+
+def test_on_tmpfs_a_shared_fixture_set_up_inside_an_item_is_counted_once(
+    inner, monkeypatch, disk_tmp_path, tmpfs_tmp_path
+):
+    # A shared fixture's bytes on tmpfs count once, on its own line: no item or fixture line comes out negative for
+    # them, whether a test or another shared fixture hard-links its files, or its process is reaped in another case
+    # (docs/TESTING_MANUAL.md § Test disk writes).
+    writes = disk_tmp_path / "writes.tsv"
+    monkeypatch.setenv("TTIOM_TEST_WRITES", str(writes))
+    inner.makepyfile(test_nested=TMPFS_NESTED_TESTS)
+    inner.runpytest(
+        f"--basetemp={tmpfs_tmp_path / 'base'}", "-p", "no:cacheprovider", "test_nested.py"
+    ).assert_outcomes(passed=3)
+    rows = {}
+    for line in writes.read_text().splitlines():
+        written, _, case = line.split("\t")
+        if case.endswith(" (tmpfs)"):
+            key = case.removeprefix("test_nested.py::")
+            rows[key] = rows.get(key, 0) + int(written)
+    unit, slack = 256 << 10, 64 * 1024
+    expected = {"base": 2 * unit, "linked": unit, "writable": 3 * unit, "background": 3 * unit}
+    for name, n in expected.items():
+        assert n <= rows.pop(f"{name} (fixture) (tmpfs)", 0) < n + slack, (name, rows)
+    assert all(abs(n) < slack for n in rows.values()), rows
+    assert abs(sum(rows.values())) < slack, rows
 
 
 TMPFS_GENERATING_TESTS = """
