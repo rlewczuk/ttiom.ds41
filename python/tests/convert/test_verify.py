@@ -25,6 +25,8 @@ from ttiom.convert.testing import LINKED, copy_sparse, hollow_copy, restore_bloc
 from ttiom.convert.verify import ModelShape, VerifyError, full_check, quick_check, replica_check
 from ttiom.deepseek.convert.rules import RULES
 
+from . import checks
+
 ROOT = Path(__file__).resolve().parents[3]
 PACK, ENGRAM, PROFILE, CODED = "device-pack.gguf", "engram.gguf", "usage-profile.shipped", "coded-pack.gguf"
 HOST = "host-pack.gguf"
@@ -170,7 +172,7 @@ def filler_offset(path: Path, key: str, d: int) -> int:
 
 def raises(fn, file: str, *parts: str, tensor: str | None = None) -> VerifyError:
     """fn raises VerifyError about file (and tensor, if given) whose message holds every one of parts."""
-    with pytest.raises(VerifyError) as info:
+    with checks.raised(VerifyError) as info:
         fn()
     e = info.value
     assert e.file == file, str(e)
@@ -649,7 +651,7 @@ def test_full_check_stops_at_the_first_mismatch(copy, shape, record):
     first = record["pack"]["tensors"][0]
     flip(copy / PACK, first["offset"])
     calls: dict[str, list[float]] = {}
-    with pytest.raises(VerifyError) as info:
+    with checks.raised(VerifyError) as info:
         full_check(copy, threads=1, shape=shape, progress=lambda f, d: calls.setdefault(f, []).append(d))
     assert (info.value.file, info.value.tensor) == (PACK, first["name"])
     assert set(calls) <= {PACK}

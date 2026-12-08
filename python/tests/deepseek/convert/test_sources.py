@@ -22,6 +22,7 @@ from ttiom.ref.engram import EngramLayout, NgramHash
 from ttiom.ref.ista import shard_files
 from ttiom.ref.weights import CheckpointSource
 
+from ...convert import checks
 from ...convert.source_files import fds_on as _fds_on
 from ...convert.source_files import linked_copy as _linked_copy
 from ...convert.source_files import replace as _replace
@@ -49,13 +50,13 @@ def test_ista_index_matches_gguf_reader(mini_ista, ista):
     assert ista.tensor_count == testing.model_shape(MiniShape())["ista_tensors"]
     seen = {}
     for i, name in enumerate(ista.files):
-        reader = gguf.GGUFReader(mini_ista / name)
         data = (mini_ista / name).read_bytes()
-        assert ista.header_bytes(i) == data[: reader.data_offset]
-        for t in reader.tensors:
-            ne = tuple(int(x) for x in t.shape)
-            seen[t.name] = IstaTensor(i, t.tensor_type, ne, int(t.data_offset), int(t.n_bytes))
-        del reader
+        with checks.gguf_reader(mini_ista / name) as reader:
+            assert ista.header_bytes(i) == data[: reader.data_offset]
+            seen |= {
+                t.name: IstaTensor(i, t.tensor_type, tuple(int(x) for x in t.shape), int(t.data_offset), int(t.n_bytes))
+                for t in reader.tensors
+            }
     assert ista.tensors == seen
     assert all(type(t.type) is Q for t in ista.tensors.values())
 
@@ -134,11 +135,11 @@ def test_ista_missing_shard(mini_ista, tmp_path):
 def _patch_field(root, shard: int, key: str, value: int):
     """Rewrite one scalar field's value in place (same type, same length)."""
     path = root / shard_files("IQ2_XS")[shard]
-    reader = gguf.GGUFReader(path)
-    field = reader.fields[key]
-    at = field.offset + sum(part.nbytes for part in field.parts[:-1])
-    raw = field.parts[-1].dtype.type(value).tobytes()
-    del reader, field
+    with checks.gguf_reader(path) as reader:
+        field = reader.fields[key]
+        at = field.offset + sum(part.nbytes for part in field.parts[:-1])
+        raw = field.parts[-1].dtype.type(value).tobytes()
+        del field
     data = bytearray(path.read_bytes())
     data[at : at + len(raw)] = raw
     _replace(path, bytes(data))

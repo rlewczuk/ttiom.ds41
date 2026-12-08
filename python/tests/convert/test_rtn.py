@@ -104,17 +104,6 @@ def test_mxfp4s_sse_is_the_better_of_two_scales():
     assert (s_up < s_floor).any() and (s_up > s_floor).any()  # both choices happen
 
 
-@pytest.fixture
-def one_thread():
-    """Many small elementwise ops: torch's threads mostly spin in their barriers (3x the CPU time of one thread), so
-    on a loaded machine (load ~100) 16 concurrent copies of the case took 24-27 s each at 4 threads and 0.5-1.1 s at
-    one. The thread count is process-wide, so it is restored."""
-    n = torch.get_num_threads()
-    torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(n)
-
-
 def test_mxfp4s_beats_mxfp4_on_gaussian_matrices_and_pages_accept_both(one_thread):
     """16 bf16 64 × 2048 Gaussian matrices at the weights' scales (std 0.005 … 0.05, research
     quant-error-by-format.md): mxfp4s has the lower relative RMS error on every one; coded.pages takes both.

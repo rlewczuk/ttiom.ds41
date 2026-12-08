@@ -4,11 +4,15 @@ GGUFReader, the sources with safetensors and decoded with ttiom.ref.quant (torch
 ttiom.convert.tiles. Never imports pack, engram or build. Each check raises AssertionError naming the first bad tensor
 or row. Run on the mini directory by test_build.py and on the real one by REAL-BUILD."""
 
+import contextlib
 import json
+import sys
+import types
 from pathlib import Path
 
 import gguf
 import numpy as np
+import pytest
 import torch
 from safetensors import safe_open
 
@@ -25,6 +29,64 @@ _HASH_TABLES = ("engram_token_map.weight", "engram_primes.weight", "engram_offse
 _ROWS_PER_BLOCK, _ROW_BYTES, _BLOCK_BYTES, _ROW_VALUES = 15, 264, 4096, 256
 
 
+def _lone_local_refs() -> int:
+    obj = object()
+    return sys.getrefcount(obj)
+
+
+# What sys.getrefcount reports for an object only a local holds: 2 on CPython 3.12 (the local and the argument), but
+# the interpreter may count differently (3.14 documents smaller values), so it is measured, not assumed.
+_LONE_LOCAL_REFS = _lone_local_refs()
+
+
+@contextlib.contextmanager
+def gguf_reader(path, mode="r"):
+    """A gguf.GGUFReader of path whose mapping, and so its fd, is closed when the block ends. gguf-py's reader has
+    no close(): its np.memmap stays mapped until the last view is freed, which a reference cycle defers to a garbage
+    collection (FLAKY-CHECKPOINT-FD-COUNT). Copy out (int(), .copy(), .contents(), .tolist()) what the test uses
+    after the block: a view of the file still alive at its end fails here, since closing would unmap it under the
+    view. After an error in the block the mapping is only released, never closed, and the error passes on."""
+    reader = gguf.GGUFReader(path, mode)
+    try:
+        yield reader
+    except BaseException:
+        reader.__dict__.clear()
+        raise
+    mm = reader.data._mmap
+    reader.__dict__.clear()
+    # Any reference beyond a lone local's are views (each references the mmap) the block kept alive.
+    if sys.getrefcount(mm) != _LONE_LOCAL_REFS:
+        raise AssertionError(f"{path}: views of the file outlive the gguf_reader block; copy them out")
+    mm.close()
+
+
+def _drop_tracebacks(exc: BaseException) -> None:
+    """__traceback__ cleared on exc and every exception its __cause__ and __context__ reach (cycles included)."""
+    seen, todo = set(), [exc]
+    while todo:
+        e = todo.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        e.__traceback__ = None
+        todo += [e.__cause__, e.__context__]
+
+
+@contextlib.contextmanager
+def raised(exc, match=None):
+    """pytest.raises(exc, match=match) whose result keeps no traceback: after the block, `.value` is the exception
+    with __traceback__ cleared along its __cause__ and __context__. A `pytest.raises(...) as e` keeps e's traceback,
+    whose first frame is the test's, which holds e: a cycle that keeps the raising frames' objects (verify's open
+    readers) alive until a garbage collection."""
+    holder = types.SimpleNamespace(value=None)
+    with pytest.raises(exc, match=match) as info:
+        yield holder
+    value = info.value
+    del info  # this generator's frame is in the traceback too
+    _drop_tracebacks(value)
+    holder.value = value
+
+
 def _array(reader: gguf.GGUFReader, key: str) -> list:
     field = reader.get_field(key)
     assert field is not None, f"no key {key}"
@@ -38,8 +100,8 @@ def _payload(tensor) -> np.ndarray:
 class _Pack:
     """The Pack's tensors with the per-tensor keys of docs/formats.md § Device Pack § Keys."""
 
-    def __init__(self, model_dir: Path):
-        self.reader = gguf.GGUFReader(model_dir / PACK)
+    def __init__(self, reader: gguf.GGUFReader):
+        self.reader = reader
         k = "ttiom-pack."
         n = len(self.reader.tensors)
         self.format = [FORMATS[int(f)] for f in _array(self.reader, k + "tensor.format")]
@@ -99,7 +161,11 @@ def _expected_bits(ckpt: _Checkpoint, sources: list[str], file: str, fmt: str) -
 def dense(model_dir, checkpoint_dir) -> None:
     """Every dense Pack tensor and embed.weight, untiled and unpadded, equals the dequantized checkpoint values bit
     for bit (−0 as +0)."""
-    p, ckpt = _Pack(Path(model_dir)), _Checkpoint(checkpoint_dir)
+    with gguf_reader(Path(model_dir) / PACK) as reader:
+        _dense(_Pack(reader), _Checkpoint(checkpoint_dir))
+
+
+def _dense(p: _Pack, ckpt: _Checkpoint) -> None:
     for i, t in enumerate(p.reader.tensors):
         fmt = p.format[i]
         np_bits = _BITS[fmt][0]
@@ -123,7 +189,11 @@ def dense(model_dir, checkpoint_dir) -> None:
 def engram_rows(model_dir, checkpoint_dir, n: int, seed: int) -> None:
     """n seeded random rows per Engram layer (all rows if it has fewer) equal the checkpoint's weight and scale
     bytes at their block and slot (docs/formats.md § Rows and blocks)."""
-    reader, ckpt = gguf.GGUFReader(Path(model_dir) / ENGRAM), _Checkpoint(checkpoint_dir)
+    with gguf_reader(Path(model_dir) / ENGRAM) as reader:
+        _engram_rows(reader, _Checkpoint(checkpoint_dir), n, seed)
+
+
+def _engram_rows(reader: gguf.GGUFReader, ckpt: _Checkpoint, n: int, seed: int) -> None:
     layers = [int(x) for x in _array(reader, "ttiom-engram.layer_ids")]
     counts = [int(x) for x in _array(reader, "ttiom-engram.num_embeddings")]
     by_name = {t.name: t for t in reader.tensors}
@@ -144,10 +214,13 @@ def engram_rows(model_dir, checkpoint_dir, n: int, seed: int) -> None:
 
 def hash_tables(model_dir, ista_dir) -> None:
     """The Engram File's 4 hash tables equal ISTA shard 1's engram_* tensors: type, shape and bytes."""
-    ours = {t.name: t for t in gguf.GGUFReader(Path(model_dir) / ENGRAM).tensors}
     shard1 = sorted(Path(ista_dir).glob("*-IQ2_XS-00001-of-00004.gguf"))
     assert len(shard1) == 1, f"{ista_dir}: ISTA shard 1 found {len(shard1)} times"
-    theirs = {t.name: t for t in gguf.GGUFReader(shard1[0]).tensors}
+    with gguf_reader(Path(model_dir) / ENGRAM) as ours, gguf_reader(shard1[0]) as theirs:
+        _same_tables({t.name: t for t in ours.tensors}, {t.name: t for t in theirs.tensors})
+
+
+def _same_tables(ours: dict, theirs: dict) -> None:
     for name in _HASH_TABLES:
         assert name in ours, f"{ENGRAM}: no tensor {name}"
         a, b = ours[name], theirs[name]

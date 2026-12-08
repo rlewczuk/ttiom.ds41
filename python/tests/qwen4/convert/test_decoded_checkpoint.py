@@ -6,7 +6,6 @@ byte and file is the checkpoint's, and a value not exact in bf16 is refused."""
 import json
 import os
 
-import gguf
 import numpy as np
 import pytest
 import torch
@@ -17,7 +16,7 @@ from ttiom.convert import gguf as ttgguf
 from ttiom.convert.testing import write_hollow_header
 from ttiom.qwen4.convert import testing
 
-from ...convert import coded_decode, forked
+from ...convert import checks, coded_decode, forked
 from . import decoded_checkpoint as dc
 
 S = testing.DEFAULT_SHAPE
@@ -50,8 +49,9 @@ def model(tmp_path_factory):
 
 
 def _pages(pack, name: str) -> np.ndarray:
-    t = next(t for t in gguf.GGUFReader(pack).tensors if t.name == name)
-    return np.array(t.data).view(np.uint8)
+    with checks.gguf_reader(pack) as r:
+        (pages,) = [np.array(t.data).view(np.uint8) for t in r.tensors if t.name == name]
+    return pages
 
 
 @pytest.mark.parametrize(

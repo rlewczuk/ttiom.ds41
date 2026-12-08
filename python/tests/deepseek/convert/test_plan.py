@@ -2,6 +2,7 @@
 """ttiom.convert.plan on the mini sources and, as `model` tests, on the real headers. Expected values are written
 here from docs/formats.md (§ Device Pack, § Engram File), never taken from plan.py."""
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -27,6 +28,7 @@ from ttiom.deepseek.convert.sources import INFERENCE_CONFIG, METADATA, Ista, Sou
 from ttiom.deepseek.convert.testing import MiniShape
 from ttiom.ref.weights import config
 
+from ...convert import checks
 from ...ref.formats_doc import section
 
 Q = gguf.GGMLQuantizationType
@@ -387,15 +389,17 @@ ENGRAM_KEYS = [  # § Engram File § Keys
 ]
 
 
-def _written(tmp_path, arch: str, d: int, kvs, entries) -> gguf.GGUFReader:
+@contextlib.contextmanager
+def _written(tmp_path, arch: str, d: int, kvs, entries):
+    """The header written for entries, read back with a checks.gguf_reader open for the block."""
     path = tmp_path / f"{arch}.gguf"
     offsets = write_header(path, arch, d, kvs, [(e.name, e.ggml_type, e.ne, e.bytes) for e in entries])
     assert offsets == [e.offset for e in entries]
-    reader = gguf.GGUFReader(path)
-    assert reader.data_offset == d
-    assert [t.name for t in reader.tensors] == [e.name for e in entries]
-    assert [int(t.data_offset) for t in reader.tensors] == [e.offset for e in entries]
-    return reader
+    with checks.gguf_reader(path) as reader:
+        assert reader.data_offset == d
+        assert [t.name for t in reader.tensors] == [e.name for e in entries]
+        assert [int(t.data_offset) for t in reader.tensors] == [e.offset for e in entries]
+        yield reader
 
 
 def _keys(reader: gguf.GGUFReader) -> list[str]:
@@ -410,61 +414,61 @@ def _header_without_filler(reader: gguf.GGUFReader, arch: str, d: int) -> int:
 
 # 16 MiB written: the Pack header is D bytes by the format (docs/formats.md).
 def test_mini_pack_header(mini_plan, mini_checkpoint, checkpoint, tmp_path):
-    reader = _written(tmp_path, "ttiom-pack", D_PACK, mini_plan.pack_kvs, mini_plan.pack)
-    assert _keys(reader) == PACK_KEYS and len(PACK_KEYS) == 20
-    f = {k: reader.fields[k].contents() for k in PACK_KEYS}
-    n, p = len(mini_plan.pack), "ttiom-pack."
-    assert (f["general.architecture"], f["general.alignment"], f["general.name"]) == (
-        "ttiom-pack",
-        4096,
-        "DeepSeek-V4.1-Flash-1017",
-    )
-    assert (f[p + "version_major"], f[p + "version_minor"], f[p + "converter"]) == (2, 0, mini_plan.converter)
-    assert f[p + "config.hf"] == (mini_checkpoint / "config.json").read_text()
-    assert f[p + "config.inference"] == (mini_checkpoint / "inference" / "config.json").read_text()
-    assert (f[p + "expert.layers"], f[p + "expert.count"]) == (4, 8)
-    assert f[p + "source.files"] == [f"model-{i:05d}-of-00009.safetensors" for i in range(1, 10)]
-    lengths = {"format": n, "orientation": n, "tile": 4 * n, "shape": 3 * n, "padded_shape": 3 * n}
-    lengths |= {"source": n, "source_file": n, "checksum": 2 * n}
-    assert {k: len(f[p + "tensor." + k]) for k in lengths} == lengths
-    assert f[p + "tensor.checksum"] == [0] * (2 * n)
-    assert f[p + "tensor.format"] == [int(e.format) for e in mini_plan.pack]
-    assert f[p + "tensor.orientation"] == [int(e.orientation) for e in mini_plan.pack]
-    assert f[p + "tensor.tile"] == [v for e in mini_plan.pack for v in e.tile]
-    assert f[p + "tensor.shape"] == [v for e in mini_plan.pack for v in e.shape]
-    assert f[p + "tensor.padded_shape"] == [v for e in mini_plan.pack for v in e.padded_shape]
-    assert f[p + "tensor.source"][:2] == ["layers.0.attn.attn_sink", "layers.0.attn.kv_norm.weight"]
-    assert f[p + "tensor.source"][-1] == "embed.weight"
-    assert f[p + "tensor.source_file"] == [e.source_file for e in mini_plan.pack]
-    types = {k: (reader.fields[k].types[0], reader.fields[k].types[1:]) for k in PACK_KEYS}
-    assert types[p + "tensor.format"] == (V.ARRAY, [V.UINT8])
-    assert types[p + "tensor.shape"] == (V.ARRAY, [V.UINT32])
-    assert types[p + "tensor.source_file"] == (V.ARRAY, [V.UINT16])
-    assert types[p + "tensor.checksum"] == (V.ARRAY, [V.UINT64])
-    assert _header_without_filler(reader, "ttiom-pack", D_PACK) == mini_plan.pack_header
+    with _written(tmp_path, "ttiom-pack", D_PACK, mini_plan.pack_kvs, mini_plan.pack) as reader:
+        assert _keys(reader) == PACK_KEYS and len(PACK_KEYS) == 20
+        f = {k: reader.fields[k].contents() for k in PACK_KEYS}
+        n, p = len(mini_plan.pack), "ttiom-pack."
+        assert (f["general.architecture"], f["general.alignment"], f["general.name"]) == (
+            "ttiom-pack",
+            4096,
+            "DeepSeek-V4.1-Flash-1017",
+        )
+        assert (f[p + "version_major"], f[p + "version_minor"], f[p + "converter"]) == (2, 0, mini_plan.converter)
+        assert f[p + "config.hf"] == (mini_checkpoint / "config.json").read_text()
+        assert f[p + "config.inference"] == (mini_checkpoint / "inference" / "config.json").read_text()
+        assert (f[p + "expert.layers"], f[p + "expert.count"]) == (4, 8)
+        assert f[p + "source.files"] == [f"model-{i:05d}-of-00009.safetensors" for i in range(1, 10)]
+        lengths = {"format": n, "orientation": n, "tile": 4 * n, "shape": 3 * n, "padded_shape": 3 * n}
+        lengths |= {"source": n, "source_file": n, "checksum": 2 * n}
+        assert {k: len(f[p + "tensor." + k]) for k in lengths} == lengths
+        assert f[p + "tensor.checksum"] == [0] * (2 * n)
+        assert f[p + "tensor.format"] == [int(e.format) for e in mini_plan.pack]
+        assert f[p + "tensor.orientation"] == [int(e.orientation) for e in mini_plan.pack]
+        assert f[p + "tensor.tile"] == [v for e in mini_plan.pack for v in e.tile]
+        assert f[p + "tensor.shape"] == [v for e in mini_plan.pack for v in e.shape]
+        assert f[p + "tensor.padded_shape"] == [v for e in mini_plan.pack for v in e.padded_shape]
+        assert f[p + "tensor.source"][:2] == ["layers.0.attn.attn_sink", "layers.0.attn.kv_norm.weight"]
+        assert f[p + "tensor.source"][-1] == "embed.weight"
+        assert f[p + "tensor.source_file"] == [e.source_file for e in mini_plan.pack]
+        types = {k: (reader.fields[k].types[0], reader.fields[k].types[1:]) for k in PACK_KEYS}
+        assert types[p + "tensor.format"] == (V.ARRAY, [V.UINT8])
+        assert types[p + "tensor.shape"] == (V.ARRAY, [V.UINT32])
+        assert types[p + "tensor.source_file"] == (V.ARRAY, [V.UINT16])
+        assert types[p + "tensor.checksum"] == (V.ARRAY, [V.UINT64])
+        assert _header_without_filler(reader, "ttiom-pack", D_PACK) == mini_plan.pack_header
 
 
 def test_mini_engram_header(mini_plan, tmp_path):
-    reader = _written(tmp_path, "ttiom-engram", D_ENGRAM, mini_plan.engram_kvs, mini_plan.engram)
-    assert _keys(reader) == ENGRAM_KEYS and len(ENGRAM_KEYS) == 22
-    p = "ttiom-engram."
-    f = {k: reader.fields[k].contents() for k in ENGRAM_KEYS}
-    assert (f["general.architecture"], f["general.name"], f[p + "converter"]) == (
-        "ttiom-engram",
-        "DeepSeek-V4.1-Flash-1017",
-        mini_plan.converter,
-    )
-    assert f[p + "tensor.source"] == [
-        "layers.0.engram.embed.weight,layers.0.engram.embed.scale",
-        "layers.1.engram.embed.weight,layers.1.engram.embed.scale",
-        "engram_token_map.weight",
-        "engram_primes.weight",
-        "engram_offsets.weight",
-        "engram_multipliers.weight",
-    ]
-    assert f[p + "tensor.source_file"] == [0, 1, 2, 2, 2, 2]
-    assert f[p + "tensor.checksum"] == [0] * 12
-    assert _header_without_filler(reader, "ttiom-engram", D_ENGRAM) == mini_plan.engram_header
+    with _written(tmp_path, "ttiom-engram", D_ENGRAM, mini_plan.engram_kvs, mini_plan.engram) as reader:
+        assert _keys(reader) == ENGRAM_KEYS and len(ENGRAM_KEYS) == 22
+        p = "ttiom-engram."
+        f = {k: reader.fields[k].contents() for k in ENGRAM_KEYS}
+        assert (f["general.architecture"], f["general.name"], f[p + "converter"]) == (
+            "ttiom-engram",
+            "DeepSeek-V4.1-Flash-1017",
+            mini_plan.converter,
+        )
+        assert f[p + "tensor.source"] == [
+            "layers.0.engram.embed.weight,layers.0.engram.embed.scale",
+            "layers.1.engram.embed.weight,layers.1.engram.embed.scale",
+            "engram_token_map.weight",
+            "engram_primes.weight",
+            "engram_offsets.weight",
+            "engram_multipliers.weight",
+        ]
+        assert f[p + "tensor.source_file"] == [0, 1, 2, 2, 2, 2]
+        assert f[p + "tensor.checksum"] == [0] * 12
+        assert _header_without_filler(reader, "ttiom-engram", D_ENGRAM) == mini_plan.engram_header
 
 
 # QWEN-ENGRAM-FILE's pin of DeepSeek's version-1 Engram plan, taken on the code before version 2: a change of a v1

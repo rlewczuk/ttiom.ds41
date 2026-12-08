@@ -31,6 +31,8 @@ from ttiom.deepseek.convert import sources as ds_sources
 from ttiom.deepseek.convert.rules import RULES
 from ttiom.deepseek.convert.sources import KV, Checkpoint, Ista, Sources
 
+from ...convert import checks
+
 
 @pytest.fixture(scope="module")
 def sources(mini_checkpoint, mini_ista):
@@ -181,9 +183,9 @@ def test_hash_tables_are_computed_once_per_sources(mini_checkpoint, mini_ista, t
 def test_write_header_writes_a_sparse_file_of_the_planned_size(mini_plan, sources, tmp_path):
     path = tmp_path / "engram.gguf"
     engram.write_header(path, mini_plan, RULES, sources)
-    reader = gguf.GGUFReader(path)
-    assert int(reader.data_offset) == 65536
-    assert [t.name for t in reader.tensors] == [e.name for e in mini_plan.engram]
+    with checks.gguf_reader(path) as reader:
+        assert int(reader.data_offset) == 65536
+        assert [t.name for t in reader.tensors] == [e.name for e in mini_plan.engram]
     assert path.stat().st_size == mini_plan.engram_bytes
     assert path.stat().st_blocks * 512 < mini_plan.engram_bytes // 4
 
@@ -326,40 +328,41 @@ def mini_file(mini_plan, sources, tmp_path_factory):
 
 def test_mini_file_keys(mini_plan, mini_file):
     path, digests = mini_file
-    reader = gguf.GGUFReader(path)
-    assert int(reader.data_offset) == 65536
-    fields = {k: f for k, f in reader.fields.items() if not k.startswith("GGUF.")}
-    a = "ttiom-engram"
-    assert list(fields) == [
-        "general.architecture",
-        "general.alignment",
-        *[kv[0] for kv in mini_plan.engram_kvs],
-        f"{a}.header_pad",
-    ]
-    assert len(fields) == 22
-    assert fields["general.architecture"].contents() == a
-    assert fields["general.alignment"].contents() == 4096
-    for key, vtype, value, *sub in mini_plan.engram_kvs:
-        field = fields[key]
-        assert field.types[0] == vtype, key
-        if vtype == gguf.GGUFValueType.ARRAY:
-            assert field.types[1] == sub[0], key
-        found = field.contents()
-        if key == f"{a}.tensor.checksum":
-            value = [v for e in mini_plan.engram for v in lohi(digests[e.name])]
-            assert any(value)
-        assert (list(found) if vtype == gguf.GGUFValueType.ARRAY else found) == value, key
-    pad = fields[f"{a}.header_pad"]
-    assert pad.types == [gguf.GGUFValueType.STRING] and set(pad.contents()) == {" "}
+    with checks.gguf_reader(path) as reader:
+        assert int(reader.data_offset) == 65536
+        fields = {k: f for k, f in reader.fields.items() if not k.startswith("GGUF.")}
+        a = "ttiom-engram"
+        assert list(fields) == [
+            "general.architecture",
+            "general.alignment",
+            *[kv[0] for kv in mini_plan.engram_kvs],
+            f"{a}.header_pad",
+        ]
+        assert len(fields) == 22
+        assert fields["general.architecture"].contents() == a
+        assert fields["general.alignment"].contents() == 4096
+        for key, vtype, value, *sub in mini_plan.engram_kvs:
+            field = fields[key]
+            assert field.types[0] == vtype, key
+            if vtype == gguf.GGUFValueType.ARRAY:
+                assert field.types[1] == sub[0], key
+            found = field.contents()
+            if key == f"{a}.tensor.checksum":
+                value = [v for e in mini_plan.engram for v in lohi(digests[e.name])]
+                assert any(value)
+            assert (list(found) if vtype == gguf.GGUFValueType.ARRAY else found) == value, key
+        pad = fields[f"{a}.header_pad"]
+        assert pad.types == [gguf.GGUFValueType.STRING] and set(pad.contents()) == {" "}
+        del fields, field, pad
 
 
 def test_mini_file_tensors_and_payloads(mini_plan, mini_file, sources):
     path, digests = mini_file
-    reader = gguf.GGUFReader(path)
-    infos = [
-        (t.name, t.tensor_type, tuple(int(x) for x in t.shape), int(t.data_offset), int(t.n_bytes))
-        for t in reader.tensors
-    ]
+    with checks.gguf_reader(path) as reader:
+        infos = [
+            (t.name, t.tensor_type, tuple(int(x) for x in t.shape), int(t.data_offset), int(t.n_bytes))
+            for t in reader.tensors
+        ]
     assert infos == [(e.name, e.ggml_type, e.ne, e.offset, e.bytes) for e in mini_plan.engram]
     assert all(e.offset % 4096 == 0 for e in mini_plan.engram)
     assert path.stat().st_size == mini_plan.engram_bytes

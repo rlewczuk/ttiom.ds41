@@ -28,7 +28,7 @@ from ttiom.qwen4.convert import testing
 from ttiom.qwen4.convert.rules import FORMATS, RULES, read, transform_of, weight_class
 from ttiom.qwen4.convert.unpack import unpack
 
-from ...convert import coded_decode, forked
+from ...convert import checks, coded_decode, forked
 
 S = testing.DEFAULT_SHAPE
 CODED = "coded-pack.gguf"
@@ -74,13 +74,16 @@ def reference(checkpoint, tmp_path_factory):
 
 
 def _version(model: Path) -> tuple[int, int]:
-    r = gguf.GGUFReader(model / PACK_FILE)
-    return tuple(r.fields[f"ttiom-pack.version_{k}"].parts[-1][0].item() for k in ("major", "minor"))
+    with checks.gguf_reader(model / PACK_FILE) as r:
+        return tuple(r.fields[f"ttiom-pack.version_{k}"].parts[-1][0].item() for k in ("major", "minor"))
 
 
 def _formats(model: Path) -> list[int]:
-    f = gguf.GGUFReader(model / PACK_FILE).fields["ttiom-pack.tensor.format"]
-    return [f.parts[i][0].item() for i in f.data]
+    with checks.gguf_reader(model / PACK_FILE) as r:
+        f = r.fields["ttiom-pack.tensor.format"]
+        formats = [f.parts[i][0].item() for i in f.data]
+        del f
+    return formats
 
 
 def test_the_build_is_qwens_version_3_and_passes_the_full_check(reference):
@@ -99,17 +102,18 @@ def test_the_build_is_qwens_version_3_and_passes_the_full_check(reference):
 def test_the_header_has_config_hf_and_the_tokenizer_keys(reference, checkpoint):
     from ttiom.convert import qwen4_tokenizer
 
-    r = gguf.GGUFReader(reference / PACK_FILE)
-    assert bytes(r.fields["ttiom-pack.config.hf"].parts[-1]) == (checkpoint / "config.json").read_bytes()
-    assert "ttiom-pack.config.inference" not in r.fields
-    with testing.pinned(checkpoint):
-        want = qwen4_tokenizer.metadata(checkpoint)
-    for key, _, value, *_ in want:
-        f = r.fields[key]
-        items = value if isinstance(value, list) else [value]
-        got = [bytes(f.parts[i]).decode() if isinstance(items[0], str) else f.parts[i][0].item() for i in f.data]
-        got = got if isinstance(value, list) else got[0]
-        assert got == value, key
+    with checks.gguf_reader(reference / PACK_FILE) as r:
+        assert bytes(r.fields["ttiom-pack.config.hf"].parts[-1]) == (checkpoint / "config.json").read_bytes()
+        assert "ttiom-pack.config.inference" not in r.fields
+        with testing.pinned(checkpoint):
+            want = qwen4_tokenizer.metadata(checkpoint)
+        for key, _, value, *_ in want:
+            f = r.fields[key]
+            items = value if isinstance(value, list) else [value]
+            got = [bytes(f.parts[i]).decode() if isinstance(items[0], str) else f.parts[i][0].item() for i in f.data]
+            got = got if isinstance(value, list) else got[0]
+            assert got == value, key
+        del f
 
 
 def test_unpack_gives_the_checkpoint_bf16_exactly_and_bfp8_b_by_rtn_along_n(reference, checkpoint):
@@ -163,11 +167,13 @@ def test_an_interrupted_build_resumes_to_the_same_bytes(reference, checkpoint, t
         t.name not in {n for f, n in journaled if f == CODED} for t in gguf.GGUFReader(reference / CODED).tensors
     )
     for file in (PACK_FILE, ENGRAM_FILE, CODED):
+        with checks.gguf_reader(reference / file) as r:
+            spans = [(t.name, int(t.data_offset), int(t.n_bytes)) for t in r.tensors]
         with open(model / file, "r+b") as f:  # the unjournaled tensors' bytes as a kill leaves them: not written
-            for t in gguf.GGUFReader(reference / file).tensors:
-                if (file, t.name) not in journaled:
-                    f.seek(int(t.data_offset))
-                    f.write(bytes(int(t.n_bytes)))
+            for name, offset, n in spans:
+                if (file, name) not in journaled:
+                    f.seek(offset)
+                    f.write(bytes(n))
     summary = _build(checkpoint, model)
     assert summary.converted == tensors - tensors // 2
     assert _snapshot(model) | {"manifest.json": b""} == _snapshot(reference) | {"manifest.json": b""}
@@ -227,35 +233,35 @@ def _sources(name: str) -> str:
 
 def test_the_coded_pack_is_version_2_of_mxfp4_with_its_keys_and_layout(reference, checkpoint):
     path = reference / CODED
-    r = gguf.GGUFReader(path)
-    a = "ttiom-coded"
-    assert [k for k in r.fields if not k.startswith("GGUF.")] == [
-        "general.architecture",
-        "general.alignment",
-        "general.name",
-        *(f"{a}.{k}" for k in ("version_major", "version_minor", "converter", "form", "quant", "config.hf")),
-        *(f"{a}.{k}" for k in ("expert.layers", "expert.count", "source.files", "tensor.shape", "tensor.source")),
-        *(f"{a}.{k}" for k in ("tensor.source_file", "tensor.checksum", "header_pad")),
-    ]
+    with checks.gguf_reader(path) as r:
+        a = "ttiom-coded"
+        assert [k for k in r.fields if not k.startswith("GGUF.")] == [
+            "general.architecture",
+            "general.alignment",
+            "general.name",
+            *(f"{a}.{k}" for k in ("version_major", "version_minor", "converter", "form", "quant", "config.hf")),
+            *(f"{a}.{k}" for k in ("expert.layers", "expert.count", "source.files", "tensor.shape", "tensor.source")),
+            *(f"{a}.{k}" for k in ("tensor.source_file", "tensor.checksum", "header_pad")),
+        ]
 
-    def value(k):
-        return r.get_field(f"{a}.{k}").contents()
+        def value(k):
+            return r.get_field(f"{a}.{k}").contents()
 
-    sha = hashlib.sha256((_stats(checkpoint) / "manifest.json").read_bytes()).hexdigest()
-    assert (value("version_major"), value("version_minor"), value("form")) == (2, 0, "mxfp4")
-    assert value("quant") == f"m2 damp=1.0 stats={sha}"
-    assert value("config.hf") == (checkpoint / "config.json").read_text()
-    assert (value("expert.layers"), value("expert.count")) == (S.layers, S.experts)
-    assert value("source.files") == ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
-    assert set(value("tensor.source_file")) == {1}
-    names = _names()
-    assert [t.name for t in r.tensors] == names
-    assert value("tensor.shape") == [64, 64] * 48
-    assert value("tensor.source") == [_sources(n) for n in names]
-    assert [(t.tensor_type, t.shape.tolist(), int(t.data_offset)) for t in r.tensors] == [
-        (gguf.GGMLQuantizationType.I8, [1088, 2], D + 4096 * i) for i in range(48)
-    ]
-    assert path.stat().st_size == 16_973_824 == D + 48 * 4096
+        sha = hashlib.sha256((_stats(checkpoint) / "manifest.json").read_bytes()).hexdigest()
+        assert (value("version_major"), value("version_minor"), value("form")) == (2, 0, "mxfp4")
+        assert value("quant") == f"m2 damp=1.0 stats={sha}"
+        assert value("config.hf") == (checkpoint / "config.json").read_text()
+        assert (value("expert.layers"), value("expert.count")) == (S.layers, S.experts)
+        assert value("source.files") == ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
+        assert set(value("tensor.source_file")) == {1}
+        names = _names()
+        assert [t.name for t in r.tensors] == names
+        assert value("tensor.shape") == [64, 64] * 48
+        assert value("tensor.source") == [_sources(n) for n in names]
+        assert [(t.tensor_type, t.shape.tolist(), int(t.data_offset)) for t in r.tensors] == [
+            (gguf.GGMLQuantizationType.I8, [1088, 2], D + 4096 * i) for i in range(48)
+        ]
+        assert path.stat().st_size == 16_973_824 == D + 48 * 4096
 
 
 def test_every_coded_page_is_m2_of_the_checkpoint_and_the_statistics_bitwise(reference, checkpoint):
@@ -263,8 +269,10 @@ def test_every_coded_page_is_m2_of_the_checkpoint_and_the_statistics_bitwise(ref
     n = torch.get_num_threads()
     torch.set_num_threads(1)
     try:
-        for t in gguf.GGUFReader(reference / CODED).tensors:
-            _, la, _, _, e, w, _ = t.name.split(".")
+        with checks.gguf_reader(reference / CODED) as r:
+            tensors = [(t.name, np.array(t.data)) for t in r.tensors]
+        for name, data in tensors:
+            _, la, _, _, e, w, _ = name.split(".")
             p = f"{testing.PREFIX}layers.{la}.mlp.experts."
             gate_up, down = weights[p + "gate_up_proj"][int(e)], weights[p + "down_proj"][int(e)]
             W = {"w1": gate_up[:INTER], "w3": gate_up[INTER:], "w2": down}[w]
@@ -272,8 +280,8 @@ def test_every_coded_page_is_m2_of_the_checkpoint_and_the_statistics_bitwise(ref
             Hm = h[f"experts.{e}.{'down' if w == 'w2' else 'gate_up'}"]
             codes, scales = quant.m2(W, Hm)
             want = coded_decode.plus_zero(quant.dequant_fp4(codes.numpy(), scales.numpy()))
-            got = coded_decode.to_values(np.array(t.data), *W.shape)
-            assert np.array_equal(got.view(np.uint32), want.view(np.uint32)), t.name
+            got = coded_decode.to_values(data, *W.shape)
+            assert np.array_equal(got.view(np.uint32), want.view(np.uint32)), name
     finally:
         torch.set_num_threads(n)
 

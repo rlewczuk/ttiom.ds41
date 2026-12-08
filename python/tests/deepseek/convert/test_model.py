@@ -10,7 +10,6 @@ docs/formats.md, never from plan, pack or build. Each test skips while the direc
 import os
 from pathlib import Path
 
-import gguf
 import pytest
 
 from ttiom import paths
@@ -61,17 +60,20 @@ def test_layout(model_dir):
     assert os.stat(model_dir / PACK).st_size == PACK_BYTES
     assert os.stat(model_dir / ENGRAM).st_size == 209_722_044_416
 
-    reader = gguf.GGUFReader(model_dir / PACK)
-    assert reader.get_field("ttiom-pack.version_major").contents() == 2
-    assert set(reader.get_field("ttiom-pack.tensor.format").contents()) == {0, 1}
-    tensors = reader.tensors
-    assert len(tensors) == 884 and tensors[-1].name == "embed.weight"
-    assert [t.name for t in tensors[-3:-1]] == ["head.weight", "norm.weight"]
-    assert not [t.name for t in tensors if ".ffn.experts." in t.name]
-    at = D
-    for t in tensors:
-        assert int(t.data_offset) == at, f"{t.name}: at {t.data_offset}, expected {at}"
-        at += -(-int(t.n_bytes) // 4096) * 4096
-        if t.name == "norm.weight":
-            assert at == EMBED_AT
-    assert at == PACK_BYTES
+    from ...convert import checks
+
+    with checks.gguf_reader(model_dir / PACK) as reader:
+        assert reader.get_field("ttiom-pack.version_major").contents() == 2
+        assert set(reader.get_field("ttiom-pack.tensor.format").contents()) == {0, 1}
+        tensors = reader.tensors
+        assert len(tensors) == 884 and tensors[-1].name == "embed.weight"
+        assert [t.name for t in tensors[-3:-1]] == ["head.weight", "norm.weight"]
+        assert not [t.name for t in tensors if ".ffn.experts." in t.name]
+        at = D
+        for t in tensors:
+            assert int(t.data_offset) == at, f"{t.name}: at {t.data_offset}, expected {at}"
+            at += -(-int(t.n_bytes) // 4096) * 4096
+            if t.name == "norm.weight":
+                assert at == EMBED_AT
+        assert at == PACK_BYTES
+        del tensors, t

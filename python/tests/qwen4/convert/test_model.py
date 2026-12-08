@@ -42,12 +42,13 @@ Each test skips while the directory has no manifest.json; the full check reads t
 import json
 from pathlib import Path
 
-import gguf
 import pytest
 
 from ttiom import paths
 from ttiom.convert import qwen4_tokenizer, verify
 from ttiom.convert.plan import ENGRAM_FILE, PACK_FILE
+
+from ...convert import checks
 
 pytestmark = [pytest.mark.model, pytest.mark.needs("TTIOM_QWEN4_CHECKPOINT_DIR", "TTIOM_QWEN4_MODEL_DIR")]
 
@@ -87,12 +88,13 @@ def test_the_manifest_lists_the_four_files_at_their_versions_and_the_sizes_forma
 
 
 def test_the_tokenizer_keys_are_the_checkpoints(model_dir):
-    r = gguf.GGUFReader(model_dir / PACK_FILE)
-    want = qwen4_tokenizer.metadata(paths.require("TTIOM_QWEN4_CHECKPOINT_DIR"))
-    got_keys = sorted(k for k in r.fields if k.startswith("tokenizer.ggml."))
-    assert got_keys == sorted(k for k, *_ in want)
-    for key, _, value, *_ in want:
-        f = r.fields[key]
-        items = value if isinstance(value, list) else [value]
-        got = [bytes(f.parts[i]).decode() if isinstance(items[0], str) else f.parts[i][0].item() for i in f.data]
-        assert got == items, key
+    with checks.gguf_reader(model_dir / PACK_FILE) as r:
+        want = qwen4_tokenizer.metadata(paths.require("TTIOM_QWEN4_CHECKPOINT_DIR"))
+        got_keys = sorted(k for k in r.fields if k.startswith("tokenizer.ggml."))
+        assert got_keys == sorted(k for k, *_ in want)
+        for key, _, value, *_ in want:
+            f = r.fields[key]
+            items = value if isinstance(value, list) else [value]
+            got = [bytes(f.parts[i]).decode() if isinstance(items[0], str) else f.parts[i][0].item() for i in f.data]
+            assert got == items, key
+        del f

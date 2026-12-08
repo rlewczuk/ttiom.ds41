@@ -20,7 +20,7 @@ from ttiom.convert.sources import Checkpoint
 from ttiom.convert.testing import restore_blocks
 from ttiom.deepseek.convert import testing
 
-from . import coded_decode
+from . import checks, coded_decode
 
 # test_build.py's shape: two experts, hidden and intermediate 256, so each matrix is 32 pages of 34,816 B, padded to
 # 36,864 B in the file (pad4096 exercised). The Coded Pack is D + 24 × 36,864 B ≈ 16.8 MiB, its header D most of it.
@@ -88,82 +88,84 @@ def _nk(name: str) -> tuple[int, int]:
 
 
 def test_the_layout_and_keys_follow_formats_md(result, base, checkpoint):
-    reader = gguf.GGUFReader(result / CODED)
-    assert int(reader.data_offset) == D
-    names = _names()
-    assert [t.name for t in reader.tensors] == names
-    at = D
-    for t in reader.tensors:
-        n, k = _nk(t.name)
-        pages = n * k // 2048
-        assert (t.tensor_type, t.shape.tolist(), int(t.n_bytes)) == (
-            gguf.GGMLQuantizationType.I8,
-            [PAGE, pages],
-            pages * PAGE,
+    with checks.gguf_reader(result / CODED) as reader:
+        assert int(reader.data_offset) == D
+        names = _names()
+        assert [t.name for t in reader.tensors] == names
+        at = D
+        for t in reader.tensors:
+            n, k = _nk(t.name)
+            pages = n * k // 2048
+            assert (t.tensor_type, t.shape.tolist(), int(t.n_bytes)) == (
+                gguf.GGMLQuantizationType.I8,
+                [PAGE, pages],
+                pages * PAGE,
+            )
+            assert int(t.data_offset) == at, t.name
+            at += _pad4096(pages * PAGE)
+        assert pages * PAGE == 34_816 and at == D + N_TENSORS * 36_864
+        assert (result / CODED).stat().st_size == at
+
+        a = "ttiom-coded"
+        keys = [k for k in reader.fields if not k.startswith("GGUF.")]
+        assert keys == [
+            "general.architecture",
+            "general.alignment",
+            "general.name",
+            *(f"{a}.{k}" for k in ("version_major", "version_minor", "converter", "config.hf", "config.inference")),
+            *(f"{a}.{k}" for k in ("expert.layers", "expert.count", "source.files", "tensor.shape", "tensor.source")),
+            *(f"{a}.{k}" for k in ("tensor.source_file", "tensor.checksum", "header_pad")),
+        ]
+
+        def value(k):
+            return reader.get_field(k).contents()
+
+        ckpt = base / "checkpoint"
+        files = sorted(set(json.loads((ckpt / "model.safetensors.index.json").read_text())["weight_map"].values()))
+        assert (value("general.architecture"), value("general.alignment"), value("general.name")) == (
+            a,
+            4096,
+            "DeepSeek-V4.1-Flash-1017",
         )
-        assert int(t.data_offset) == at, t.name
-        at += _pad4096(pages * PAGE)
-    assert pages * PAGE == 34_816 and at == D + N_TENSORS * 36_864
-    assert (result / CODED).stat().st_size == at
-
-    a = "ttiom-coded"
-    keys = [k for k in reader.fields if not k.startswith("GGUF.")]
-    assert keys == [
-        "general.architecture",
-        "general.alignment",
-        "general.name",
-        *(f"{a}.{k}" for k in ("version_major", "version_minor", "converter", "config.hf", "config.inference")),
-        *(f"{a}.{k}" for k in ("expert.layers", "expert.count", "source.files", "tensor.shape", "tensor.source")),
-        *(f"{a}.{k}" for k in ("tensor.source_file", "tensor.checksum", "header_pad")),
-    ]
-
-    def value(k):
-        return reader.get_field(k).contents()
-
-    ckpt = base / "checkpoint"
-    files = sorted(set(json.loads((ckpt / "model.safetensors.index.json").read_text())["weight_map"].values()))
-    assert (value("general.architecture"), value("general.alignment"), value("general.name")) == (
-        a,
-        4096,
-        "DeepSeek-V4.1-Flash-1017",
-    )
-    assert (value(f"{a}.version_major"), value(f"{a}.version_minor"), value(f"{a}.converter")) == (
-        1,
-        0,
-        plan.converter(),
-    )
-    assert value(f"{a}.config.hf") == (ckpt / "config.json").read_text()
-    assert value(f"{a}.config.inference") == (ckpt / "inference" / "config.json").read_text()
-    assert (value(f"{a}.expert.layers"), value(f"{a}.expert.count")) == (SHAPE.layers, SHAPE.experts)
-    assert value(f"{a}.source.files") == files
-    assert value(f"{a}.tensor.shape") == [v for name in names for v in _nk(name)]
-    assert value(f"{a}.tensor.source") == [f"{n},{n.removesuffix('weight')}scale" for n in names]
-    index = json.loads((ckpt / "model.safetensors.index.json").read_text())["weight_map"]
-    assert value(f"{a}.tensor.source_file") == [files.index(index[n]) for n in names]
-    checksums = value(f"{a}.tensor.checksum")
-    for i, t in enumerate(reader.tensors):
-        lo, hi = checksums[2 * i], checksums[2 * i + 1]
-        assert f"{hi:016x}{lo:016x}" == cs(np.asarray(t.data)).hex(), t.name
-    assert set(value(f"{a}.header_pad")) == {" "}
+        assert (value(f"{a}.version_major"), value(f"{a}.version_minor"), value(f"{a}.converter")) == (
+            1,
+            0,
+            plan.converter(),
+        )
+        assert value(f"{a}.config.hf") == (ckpt / "config.json").read_text()
+        assert value(f"{a}.config.inference") == (ckpt / "inference" / "config.json").read_text()
+        assert (value(f"{a}.expert.layers"), value(f"{a}.expert.count")) == (SHAPE.layers, SHAPE.experts)
+        assert value(f"{a}.source.files") == files
+        assert value(f"{a}.tensor.shape") == [v for name in names for v in _nk(name)]
+        assert value(f"{a}.tensor.source") == [f"{n},{n.removesuffix('weight')}scale" for n in names]
+        index = json.loads((ckpt / "model.safetensors.index.json").read_text())["weight_map"]
+        assert value(f"{a}.tensor.source_file") == [files.index(index[n]) for n in names]
+        checksums = value(f"{a}.tensor.checksum")
+        for i, t in enumerate(reader.tensors):
+            lo, hi = checksums[2 * i], checksums[2 * i + 1]
+            assert f"{hi:016x}{lo:016x}" == cs(np.asarray(t.data)).hex(), t.name
+        assert set(value(f"{a}.header_pad")) == {" "}
+        del t
 
 
 def test_every_tensor_decodes_to_the_checkpoint_bitwise_and_inverts_to_its_bytes(result, checkpoint):
-    reader = gguf.GGUFReader(result / CODED)
-    minus_zero = np.arange(256, dtype=np.uint8)
-    lo, hi = minus_zero & 15, minus_zero >> 4
-    minus_zero = (np.where(lo == 8, 0, lo) | (np.where(hi == 8, 0, hi) << 4)).astype(np.uint8)  # -0 codes as +0
-    negative_zeros = 0
-    for t in reader.tensors:
-        n, k = _nk(t.name)
-        pages = np.asarray(t.data)
-        weight = checkpoint.read(t.name)
-        scale = checkpoint.read(t.name.removesuffix("weight") + "scale")
-        ref = coded_decode.plus_zero(quant.dequant_fp4(weight, scale))
-        assert np.array_equal(coded_decode.to_values(pages, n, k).view(np.uint32), ref.view(np.uint32)), t.name
-        got_w, got_s = coded_decode.to_checkpoint(pages, n, k)
-        assert np.array_equal(got_w, minus_zero[weight]), t.name
-        assert np.array_equal(got_s, scale), t.name
-        negative_zeros += int(np.count_nonzero(weight != minus_zero[weight]))
+    with checks.gguf_reader(result / CODED) as reader:
+        minus_zero = np.arange(256, dtype=np.uint8)
+        lo, hi = minus_zero & 15, minus_zero >> 4
+        minus_zero = (np.where(lo == 8, 0, lo) | (np.where(hi == 8, 0, hi) << 4)).astype(np.uint8)  # -0 codes as +0
+        negative_zeros = 0
+        for t in reader.tensors:
+            n, k = _nk(t.name)
+            pages = np.asarray(t.data)
+            weight = checkpoint.read(t.name)
+            scale = checkpoint.read(t.name.removesuffix("weight") + "scale")
+            ref = coded_decode.plus_zero(quant.dequant_fp4(weight, scale))
+            assert np.array_equal(coded_decode.to_values(pages, n, k).view(np.uint32), ref.view(np.uint32)), t.name
+            got_w, got_s = coded_decode.to_checkpoint(pages, n, k)
+            assert np.array_equal(got_w, minus_zero[weight]), t.name
+            assert np.array_equal(got_s, scale), t.name
+            negative_zeros += int(np.count_nonzero(weight != minus_zero[weight]))
+        del t, pages
     assert negative_zeros  # the mini checkpoint has -0 codes: their mapping to +0 is exercised
 
 
@@ -174,9 +176,9 @@ def test_quick_and_full_check_pass_and_cover_every_coded_pack_tensor(result, bas
     shape = _shape()
     verify.quick_check(result, shape=shape)
     report = verify.full_check(result, shape=shape, threads=4)
-    pack = gguf.GGUFReader(result / "device-pack.gguf")
-    engram = gguf.GGUFReader(result / "engram.gguf")
-    assert (report.files, report.tensors) == (8, len(pack.tensors) + len(engram.tensors) + N_TENSORS)
+    with checks.gguf_reader(result / "device-pack.gguf") as pack, checks.gguf_reader(result / "engram.gguf") as engram:
+        tensors = len(pack.tensors) + len(engram.tensors)
+    assert (report.files, report.tensors) == (8, tensors + N_TENSORS)
 
 
 @pytest.fixture(scope="module")
@@ -209,24 +211,25 @@ def _flip(path: Path, offset: int) -> None:
 
 
 def test_a_flipped_payload_byte_fails_the_full_check_naming_file_and_tensor(writable):
-    t = gguf.GGUFReader(writable / CODED).tensors[7]
-    _flip(writable / CODED, int(t.data_offset) + 100)
+    with checks.gguf_reader(writable / CODED) as r:
+        offset, name = int(r.tensors[7].data_offset), r.tensors[7].name
+    _flip(writable / CODED, offset + 100)
     verify.quick_check(writable, shape=_shape())
-    with pytest.raises(verify.VerifyError) as e:
+    with checks.raised(verify.VerifyError) as e:
         verify.full_check(writable, shape=_shape(), threads=2)
-    assert (e.value.file, e.value.tensor) == (CODED, t.name)
+    assert (e.value.file, e.value.tensor) == (CODED, name)
 
 
 def test_a_flipped_header_byte_fails_the_quick_check_naming_the_file(writable):
     _flip(writable / CODED, D - 10)  # in the filler
-    with pytest.raises(verify.VerifyError, match="checksum") as e:
+    with checks.raised(verify.VerifyError, match="checksum") as e:
         verify.quick_check(writable, shape=_shape())
     assert (e.value.file, e.value.tensor) == (CODED, None)
 
 
 def test_a_wrong_size_fails_the_quick_check_naming_the_file(writable):
     os.truncate(writable / CODED, (writable / CODED).stat().st_size - 4096)
-    with pytest.raises(verify.VerifyError, match="size") as e:
+    with checks.raised(verify.VerifyError, match="size") as e:
         verify.quick_check(writable, shape=_shape())
     assert e.value.file == CODED
 
@@ -234,15 +237,15 @@ def test_a_wrong_size_fails_the_quick_check_naming_the_file(writable):
 def test_tensors_beyond_the_expert_matrices_fail_the_quick_check_naming_the_file(writable):
     # expert.layers one less: the last layer's matrices are then tensors beyond the expert matrices (§ Coded Pack: the
     # Routed Experts "and nothing else"). The manifest's header checksum follows, so only that rule can fail.
-    r = gguf.GGUFReader(writable / CODED, "r+")
-    field = r.get_field("ttiom-coded.expert.layers")
-    field.parts[field.data[0]][0] = SHAPE.layers - 1
-    r.data.flush()
-    del r
+    with checks.gguf_reader(writable / CODED, "r+") as r:
+        field = r.get_field("ttiom-coded.expert.layers")
+        field.parts[field.data[0]][0] = SHAPE.layers - 1
+        r.data.flush()
+        del field
     m = json.loads((writable / MANIFEST).read_text())
     m["files"][-1]["checksum"] = cs_file(writable / CODED, 0, D).hex()
     (writable / MANIFEST).write_text(json.dumps(m))
-    with pytest.raises(verify.VerifyError, match="nothing else") as e:
+    with checks.raised(verify.VerifyError, match="nothing else") as e:
         verify.quick_check(writable, shape=_shape())
     assert e.value.file == CODED
 
@@ -257,7 +260,7 @@ def test_a_coded_pack_of_another_model_fails_the_same_model_check(writable):
     size = source["size"]
     source["size"] += 1
     (writable / MANIFEST).write_text(json.dumps(m))
-    with pytest.raises(verify.VerifyError, match="another model") as e:
+    with checks.raised(verify.VerifyError, match="another model") as e:
         verify.quick_check(writable, shape=_shape())
     assert e.value.file == CODED
     for part in (MANIFEST, source["name"], f"{size + 1} B", f"lists it at {pack['size']} B"):

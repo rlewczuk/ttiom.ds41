@@ -13,7 +13,6 @@ from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
 
-import gguf
 import pytest
 
 from ttiom import paths
@@ -78,44 +77,47 @@ def test_the_12_probe_matrices_decode_through_the_device_path(model_dir, monkeyp
 def test_the_real_layout_follows_formats_md(model_dir):
     """§ Coded Pack § File layout, Tensor order and names, Expert regions and example 2, Sizes."""
     assert os.stat(model_dir / CODED).st_size == 288_794_607_616 == D + 288_777_830_400
-    reader = gguf.GGUFReader(model_dir / CODED)
-    assert int(reader.data_offset) == D
-    assert len(reader.tensors) == 3 * LAYERS * EXPERTS == 46_080
-    for i, t in enumerate(reader.tensors):
-        name, offset, n, k = _matrix(i // (3 * EXPERTS), i // 3 % EXPERTS, i % 3)
-        assert (t.name, int(t.data_offset), t.shape.tolist(), int(t.n_bytes)) == (
-            name,
-            offset,
-            [1088, 5760],
-            MATRIX_BYTES,
-        ), i
-    last = reader.tensors[-3:]
-    assert [int(t.data_offset) for t in last] == [288_775_806_976, 288_782_073_856, 288_788_340_736]  # example 2
-    shape = reader.get_field("ttiom-coded.tensor.shape").contents()
-    assert shape[:6] == [2304, 5120, 2304, 5120, 5120, 2304] and len(shape) == 2 * 46_080
-    a = "ttiom-coded"
-    keys = [k for k in reader.fields if not k.startswith("GGUF.")]
-    assert keys == [  # § Keys, in order
-        "general.architecture",
-        "general.alignment",
-        "general.name",
-        *(f"{a}.{k}" for k in ("version_major", "version_minor", "converter", "config.hf", "config.inference")),
-        *(f"{a}.{k}" for k in ("expert.layers", "expert.count", "source.files", "tensor.shape", "tensor.source")),
-        *(f"{a}.{k}" for k in ("tensor.source_file", "tensor.checksum", "header_pad")),
-    ]
+    from ...convert import checks
 
-    def value(k):
-        return reader.get_field(k).contents()
+    with checks.gguf_reader(model_dir / CODED) as reader:
+        assert int(reader.data_offset) == D
+        assert len(reader.tensors) == 3 * LAYERS * EXPERTS == 46_080
+        for i, t in enumerate(reader.tensors):
+            name, offset, n, k = _matrix(i // (3 * EXPERTS), i // 3 % EXPERTS, i % 3)
+            assert (t.name, int(t.data_offset), t.shape.tolist(), int(t.n_bytes)) == (
+                name,
+                offset,
+                [1088, 5760],
+                MATRIX_BYTES,
+            ), i
+        last = reader.tensors[-3:]
+        assert [int(t.data_offset) for t in last] == [288_775_806_976, 288_782_073_856, 288_788_340_736]  # example 2
+        shape = reader.get_field("ttiom-coded.tensor.shape").contents()
+        assert shape[:6] == [2304, 5120, 2304, 5120, 5120, 2304] and len(shape) == 2 * 46_080
+        a = "ttiom-coded"
+        keys = [k for k in reader.fields if not k.startswith("GGUF.")]
+        assert keys == [  # § Keys, in order
+            "general.architecture",
+            "general.alignment",
+            "general.name",
+            *(f"{a}.{k}" for k in ("version_major", "version_minor", "converter", "config.hf", "config.inference")),
+            *(f"{a}.{k}" for k in ("expert.layers", "expert.count", "source.files", "tensor.shape", "tensor.source")),
+            *(f"{a}.{k}" for k in ("tensor.source_file", "tensor.checksum", "header_pad")),
+        ]
 
-    assert (value("general.architecture"), value("general.alignment"), value("general.name")) == (
-        a,
-        4096,
-        "DeepSeek-V4.1-Flash-1017",
-    )
-    assert (value(f"{a}.version_major"), value(f"{a}.version_minor")) == (1, 0)
-    assert (value(f"{a}.expert.layers"), value(f"{a}.expert.count")) == (40, 384)
-    index = json.loads((paths.checkpoint_dir() / "model.safetensors.index.json").read_text())["weight_map"]
-    files = sorted(set(index.values()))
-    assert value(f"{a}.source.files") == files and len(files) == 48
-    assert len(value(f"{a}.tensor.source")) == len(value(f"{a}.tensor.source_file")) == 46_080
-    assert len(value(f"{a}.tensor.checksum")) == 2 * 46_080
+        def value(k):
+            return reader.get_field(k).contents()
+
+        assert (value("general.architecture"), value("general.alignment"), value("general.name")) == (
+            a,
+            4096,
+            "DeepSeek-V4.1-Flash-1017",
+        )
+        assert (value(f"{a}.version_major"), value(f"{a}.version_minor")) == (1, 0)
+        assert (value(f"{a}.expert.layers"), value(f"{a}.expert.count")) == (40, 384)
+        index = json.loads((paths.checkpoint_dir() / "model.safetensors.index.json").read_text())["weight_map"]
+        files = sorted(set(index.values()))
+        assert value(f"{a}.source.files") == files and len(files) == 48
+        assert len(value(f"{a}.tensor.source")) == len(value(f"{a}.tensor.source_file")) == 46_080
+        assert len(value(f"{a}.tensor.checksum")) == 2 * 46_080
+        del t, last

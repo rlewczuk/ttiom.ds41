@@ -25,7 +25,7 @@ from ttiom.deepseek.convert import host
 from ttiom.deepseek.convert import testing as ds_testing
 from ttiom.deepseek.convert.sources import shard_name
 
-from ...convert import forked
+from ...convert import checks, forked
 from ...convert.forked import fork_cli, unlink_semaphores
 
 Q = gguf.GGMLQuantizationType
@@ -186,23 +186,26 @@ def _shape() -> verify.ModelShape:
 def _expected(model: Path) -> list[dict]:
     """Per record, in (layer, expert) order: name, rec, off and its three slices' bytes, from gguf-py's shards and
     § Host Variants' slice formula."""
-    readers = [gguf.GGUFReader(model / name) for name in SHARDS]
-    tensors = {t.name: (i, t) for i, r in enumerate(readers) for t in r.tensors}
-    out, at = [], D
-    for layer in range(SHAPE.layers):
-        parts = []
-        for m in ("gate", "up", "down"):
-            shard, t = tensors[f"blk.{layer}.ffn_{m}_exps.weight"]
-            k, n = int(t.shape[0]), int(t.shape[1])
-            size = n * (k // 256 * S[t.tensor_type])
-            parts.append((shard, int(t.data_offset), size, t.tensor_type))
-        rec = sum(p[2] for p in parts)
-        for e in range(SHAPE.experts):
-            data = b"".join(
-                bytes(np.asarray(readers[shard].data[a + e * size : a + (e + 1) * size])) for shard, a, size, _ in parts
-            )
-            out.append({"name": f"blk.{layer}.ffn_exps.{e}", "rec": rec, "off": at, "data": data, "types": parts})
-            at += _pad(rec)
+    with contextlib.ExitStack() as stack:
+        readers = [stack.enter_context(checks.gguf_reader(model / name)) for name in SHARDS]
+        tensors = {t.name: (i, t) for i, r in enumerate(readers) for t in r.tensors}
+        out, at = [], D
+        for layer in range(SHAPE.layers):
+            parts = []
+            for m in ("gate", "up", "down"):
+                shard, t = tensors[f"blk.{layer}.ffn_{m}_exps.weight"]
+                k, n = int(t.shape[0]), int(t.shape[1])
+                size = n * (k // 256 * S[t.tensor_type])
+                parts.append((shard, int(t.data_offset), size, t.tensor_type))
+            rec = sum(p[2] for p in parts)
+            for e in range(SHAPE.experts):
+                data = b"".join(
+                    bytes(np.asarray(readers[shard].data[a + e * size : a + (e + 1) * size]))
+                    for shard, a, size, _ in parts
+                )
+                out.append({"name": f"blk.{layer}.ffn_exps.{e}", "rec": rec, "off": at, "data": data, "types": parts})
+                at += _pad(rec)
+        del tensors, t
     return out
 
 
@@ -216,58 +219,63 @@ def test_every_record_is_its_three_slices_and_every_padding_byte_is_zero(result)
 
 
 def test_the_header_follows_formats_md(result, result_root):
-    reader = gguf.GGUFReader(result / HOST)
-    expected = _expected(result)
-    assert int(reader.data_offset) == D and len(reader.tensors) == N_RECORDS
-    for t, x in zip(reader.tensors, expected, strict=True):
-        assert (t.name, t.tensor_type, t.shape.tolist(), int(t.data_offset)) == (
-            x["name"],
-            Q.I8,
-            [x["rec"], 1],
-            x["off"],
+    with (
+        checks.gguf_reader(result / HOST) as reader,
+        checks.gguf_reader(result / "device-pack.gguf") as pack,
+        checks.gguf_reader(result / SHARDS[0]) as shard1,
+    ):
+        expected = _expected(result)
+        assert int(reader.data_offset) == D and len(reader.tensors) == N_RECORDS
+        for t, x in zip(reader.tensors, expected, strict=True):
+            assert (t.name, t.tensor_type, t.shape.tolist(), int(t.data_offset)) == (
+                x["name"],
+                Q.I8,
+                [x["rec"], 1],
+                x["off"],
+            )
+        a = "ttiom-host"
+        keys = [k for k in reader.fields if not k.startswith("GGUF.")]
+        assert keys == [
+            "general.architecture",
+            "general.alignment",
+            "general.name",
+            *(f"{a}.{k}" for k in ("version_major", "version_minor", "converter", "config.hf", "config.inference")),
+            *(f"{a}.{k}" for k in ("expert.layers", "expert.count", "block_count", "expert_used_count")),
+            *(f"{a}.{k}" for k in ("swiglu_clamp_exp", "layer.types", "source.files", "source.checksum")),
+            *(f"{a}.{k}" for k in ("tensor.checksum", "header_pad")),
+        ]
+
+        def value(k):
+            return reader.get_field(k).contents()
+
+        manifest = json.loads((result / MANIFEST).read_text())
+        by_name = {f["name"]: f for f in manifest["files"]}
+        assert (value("general.architecture"), value("general.alignment")) == (a, 4096)
+        assert value("general.name") == pack.get_field("general.name").contents()
+        assert (value(f"{a}.version_major"), value(f"{a}.version_minor"), value(f"{a}.converter")) == (
+            1,
+            0,
+            plan.converter(),
         )
-    a = "ttiom-host"
-    keys = [k for k in reader.fields if not k.startswith("GGUF.")]
-    assert keys == [
-        "general.architecture",
-        "general.alignment",
-        "general.name",
-        *(f"{a}.{k}" for k in ("version_major", "version_minor", "converter", "config.hf", "config.inference")),
-        *(f"{a}.{k}" for k in ("expert.layers", "expert.count", "block_count", "expert_used_count")),
-        *(f"{a}.{k}" for k in ("swiglu_clamp_exp", "layer.types", "source.files", "source.checksum")),
-        *(f"{a}.{k}" for k in ("tensor.checksum", "header_pad")),
-    ]
-
-    def value(k):
-        return reader.get_field(k).contents()
-
-    pack = gguf.GGUFReader(result / "device-pack.gguf")
-    shard1 = gguf.GGUFReader(result / SHARDS[0])
-    manifest = json.loads((result / MANIFEST).read_text())
-    by_name = {f["name"]: f for f in manifest["files"]}
-    assert (value("general.architecture"), value("general.alignment")) == (a, 4096)
-    assert value("general.name") == pack.get_field("general.name").contents()
-    assert (value(f"{a}.version_major"), value(f"{a}.version_minor"), value(f"{a}.converter")) == (
-        1,
-        0,
-        plan.converter(),
-    )
-    for k in ("config.hf", "config.inference"):
-        assert value(f"{a}.{k}") == pack.get_field(f"ttiom-pack.{k}").contents()
-    assert (value(f"{a}.expert.layers"), value(f"{a}.expert.count")) == (SHAPE.layers, SHAPE.experts)
-    for k in ("block_count", "expert_used_count", "swiglu_clamp_exp"):
-        assert value(f"{a}.{k}") == shard1.get_field(f"deepseek41.{k}").contents(), k
-    assert len(value(f"{a}.swiglu_clamp_exp")) == SHAPE.layers
-    first = [x for x in expected if x["name"].endswith(".0")]
-    assert value(f"{a}.layer.types") == [int(p[3]) for x in first for p in x["types"]]
-    assert value(f"{a}.source.files") == SHARDS
-    sums = value(f"{a}.source.checksum")
-    assert [f"{sums[2 * i + 1]:016x}{sums[2 * i]:016x}" for i in range(4)] == [by_name[n]["checksum"] for n in SHARDS]
-    sums = value(f"{a}.tensor.checksum")
-    assert [f"{sums[2 * i + 1]:016x}{sums[2 * i]:016x}" for i in range(N_RECORDS)] == [
-        cs(x["data"]).hex() for x in expected
-    ]
-    assert set(value(f"{a}.header_pad")) == {" "}
+        for k in ("config.hf", "config.inference"):
+            assert value(f"{a}.{k}") == pack.get_field(f"ttiom-pack.{k}").contents()
+        assert (value(f"{a}.expert.layers"), value(f"{a}.expert.count")) == (SHAPE.layers, SHAPE.experts)
+        for k in ("block_count", "expert_used_count", "swiglu_clamp_exp"):
+            assert value(f"{a}.{k}") == shard1.get_field(f"deepseek41.{k}").contents(), k
+        assert len(value(f"{a}.swiglu_clamp_exp")) == SHAPE.layers
+        first = [x for x in expected if x["name"].endswith(".0")]
+        assert value(f"{a}.layer.types") == [int(p[3]) for x in first for p in x["types"]]
+        assert value(f"{a}.source.files") == SHARDS
+        sums = value(f"{a}.source.checksum")
+        assert [f"{sums[2 * i + 1]:016x}{sums[2 * i]:016x}" for i in range(4)] == [
+            by_name[n]["checksum"] for n in SHARDS
+        ]
+        sums = value(f"{a}.tensor.checksum")
+        assert [f"{sums[2 * i + 1]:016x}{sums[2 * i]:016x}" for i in range(N_RECORDS)] == [
+            cs(x["data"]).hex() for x in expected
+        ]
+        assert set(value(f"{a}.header_pad")) == {" "}
+        del t
 
 
 def test_other_files_are_unchanged_and_the_manifest_gains_exactly_the_entry(result, result_root, coded_base):

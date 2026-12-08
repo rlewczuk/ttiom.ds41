@@ -28,7 +28,7 @@ from ttiom.convert.step import BuildError
 from ttiom.convert.testing import write_hollow_header
 from ttiom.qwen4.convert import testing
 
-from ...convert import coded_decode, forked
+from ...convert import checks, coded_decode, forked
 from ...convert.forked import fork_cli, unlink_semaphores
 
 
@@ -169,33 +169,37 @@ def result(result_root) -> Path:
 
 def test_the_file_is_version_2_of_bfp8_b_with_the_coded_packs_tensors(result):
     assert (result / FILE).stat().st_size == 17_170_432 == D + N * 8192
-    r, mx = gguf.GGUFReader(result / FILE), gguf.GGUFReader(result / CODED)
-    a = "ttiom-coded"
+    with checks.gguf_reader(result / FILE) as r, checks.gguf_reader(result / CODED) as mx:
+        a = "ttiom-coded"
 
-    def value(k):
-        return r.get_field(f"{a}.{k}").contents()
+        def value(k):
+            return r.get_field(f"{a}.{k}").contents()
 
-    assert (value("version_major"), value("version_minor"), value("form"), value("quant")) == (
-        2,
-        0,
-        "bfp8_b",
-        "rtn bfp8",
-    )
-    assert [t.name for t in r.tensors] == [t.name for t in mx.tensors] and len(r.tensors) == N
-    assert value("tensor.shape") == mx.get_field(f"{a}.tensor.shape").contents()
-    assert {(t.tensor_type, tuple(t.shape.tolist())) for t in r.tensors} == {(gguf.GGMLQuantizationType.I8, (1088, 4))}
+        assert (value("version_major"), value("version_minor"), value("form"), value("quant")) == (
+            2,
+            0,
+            "bfp8_b",
+            "rtn bfp8",
+        )
+        assert [t.name for t in r.tensors] == [t.name for t in mx.tensors] and len(r.tensors) == N
+        assert value("tensor.shape") == mx.get_field(f"{a}.tensor.shape").contents()
+        assert {(t.tensor_type, tuple(t.shape.tolist())) for t in r.tensors} == {
+            (gguf.GGMLQuantizationType.I8, (1088, 4))
+        }
 
 
 def test_every_matrix_decodes_to_rtn_bfp8_of_the_checkpoint_bitwise(result, checkpoint):
     weights = load_file(checkpoint / "model-00002-of-00002.safetensors")
-    for t in gguf.GGUFReader(result / FILE).tensors:
-        _, la, _, _, e, w, _ = t.name.split(".")
+    with checks.gguf_reader(result / FILE) as r:
+        tensors = [(t.name, np.array(t.data)) for t in r.tensors]
+    for name, data in tensors:
+        _, la, _, _, e, w, _ = name.split(".")
         p = f"{testing.PREFIX}layers.{la}.mlp.experts."
         gate_up, down = weights[p + "gate_up_proj"][int(e)], weights[p + "down_proj"][int(e)]
         W = {"w1": gate_up[:INTER], "w3": gate_up[INTER:], "w2": down}[w]
         want = rtn.decode_bfp8(*rtn.bfp8(W.float())).numpy()  # blocks of 16 along K, the last dimension
-        got = coded_decode.bfp8_to_values(np.array(t.data).view(np.uint8), *W.shape)
-        assert np.array_equal(got.view(np.uint32), want.view(np.uint32)), t.name
+        got = coded_decode.bfp8_to_values(data.view(np.uint8), *W.shape)
+        assert np.array_equal(got.view(np.uint32), want.view(np.uint32)), name
 
 
 def test_other_files_are_unchanged_and_the_manifest_gains_exactly_the_entry(result, result_root, base):
@@ -231,15 +235,16 @@ def test_other_files_are_unchanged_and_the_manifest_gains_exactly_the_entry(resu
 def test_a_flipped_payload_byte_fails_the_full_check_naming_file_and_tensor(result, tmp_path):
     model = _link_model(tmp_path / "model", result, skip=(FILE,))
     testing_c.copy_sparse(result / FILE, model / FILE)
-    t = gguf.GGUFReader(model / FILE).tensors[7]
+    with checks.gguf_reader(model / FILE) as r:
+        offset, name = int(r.tensors[7].data_offset), r.tensors[7].name
     with open(model / FILE, "r+b") as f:
-        f.seek(int(t.data_offset) + 100)
+        f.seek(offset + 100)
         byte = f.read(1)[0]
-        f.seek(int(t.data_offset) + 100)
+        f.seek(offset + 100)
         f.write(bytes([byte ^ 1]))
-    with pytest.raises(verify.VerifyError) as raised:
+    with checks.raised(verify.VerifyError) as raised:
         verify.full_check(model, shape=SHAPE, threads=2)
-    assert (raised.value.file, raised.value.tensor) == (FILE, t.name)
+    assert (raised.value.file, raised.value.tensor) == (FILE, name)
 
 
 def test_a_listed_bfp8_b_pack_holding_mxfp4_fails_the_quick_check_naming_the_key(result, tmp_path):
@@ -250,7 +255,7 @@ def test_a_listed_bfp8_b_pack_holding_mxfp4_fails_the_quick_check_naming_the_key
     entry["size"] = (result / CODED).stat().st_size
     entry["checksum"] = cs_file(result / CODED, 0, D).hex()
     (model / MANIFEST).write_text(json.dumps(m))
-    with pytest.raises(verify.VerifyError, match="ttiom-coded.form: mxfp4, but its role holds bfp8_b") as raised:
+    with checks.raised(verify.VerifyError, match="ttiom-coded.form: mxfp4, but its role holds bfp8_b") as raised:
         verify.quick_check(model, shape=SHAPE)
     assert raised.value.file == FILE
 

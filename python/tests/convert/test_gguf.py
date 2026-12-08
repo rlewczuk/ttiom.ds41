@@ -11,6 +11,8 @@ import xxhash
 
 from ttiom.convert import gguf as tg
 
+from . import checks
+
 P = 1 << 28
 
 # docs/formats.md § Checksum, test vectors.
@@ -192,30 +194,30 @@ def test_write_header_data_offset_is_d(header):
 
 def test_write_header_keys_in_order(header):
     path, _ = header
-    reader = gguf.GGUFReader(path)
-    assert user_keys(reader) == [
-        "general.architecture",
-        "general.alignment",
-        *[kv[0] for kv in KVS],
-        "tst.header_pad",
-    ]
-    assert reader.get_field("general.architecture").contents() == ARCH
-    assert reader.get_field("general.alignment").contents() == 4096
-    assert reader.get_field("tst.name").contents() == "fixture"
-    assert reader.get_field("tst.flags").contents() == [1, 2, 3]
-    assert reader.get_field("tst.labels").contents() == ["a", "bc"]
-    assert reader.get_field("tst.empty").contents() == []
-    assert set(reader.get_field("tst.header_pad").contents()) == {" "}
+    with checks.gguf_reader(path) as reader:
+        assert user_keys(reader) == [
+            "general.architecture",
+            "general.alignment",
+            *[kv[0] for kv in KVS],
+            "tst.header_pad",
+        ]
+        assert reader.get_field("general.architecture").contents() == ARCH
+        assert reader.get_field("general.alignment").contents() == 4096
+        assert reader.get_field("tst.name").contents() == "fixture"
+        assert reader.get_field("tst.flags").contents() == [1, 2, 3]
+        assert reader.get_field("tst.labels").contents() == ["a", "bc"]
+        assert reader.get_field("tst.empty").contents() == []
+        assert set(reader.get_field("tst.header_pad").contents()) == {" "}
 
 
 def test_write_header_tensors_and_offsets(header):
     path, offsets = header
-    reader = gguf.GGUFReader(path)
-    assert [t.name for t in reader.tensors] == [t[0] for t in TENSORS]
-    assert [t.tensor_type for t in reader.tensors] == [t[1] for t in TENSORS]
-    assert [[int(n) for n in t.shape] for t in reader.tensors] == [t[2] for t in TENSORS]
-    assert [int(t.n_bytes) for t in reader.tensors] == [t[3] for t in TENSORS]
-    assert [int(t.data_offset) for t in reader.tensors] == offsets == OFFSETS
+    with checks.gguf_reader(path) as reader:
+        assert [t.name for t in reader.tensors] == [t[0] for t in TENSORS]
+        assert [t.tensor_type for t in reader.tensors] == [t[1] for t in TENSORS]
+        assert [[int(n) for n in t.shape] for t in reader.tensors] == [t[2] for t in TENSORS]
+        assert [int(t.n_bytes) for t in reader.tensors] == [t[3] for t in TENSORS]
+        assert [int(t.data_offset) for t in reader.tensors] == offsets == OFFSETS
     assert path.stat().st_size == SIZE
 
 
@@ -228,8 +230,8 @@ def test_write_header_leaves_the_data_zero(header):
 
 def test_header_size_excludes_the_filler_record(header):
     path, _ = header
-    pad = gguf.GGUFReader(path).get_field("tst.header_pad")
-    record = sum(int(part.nbytes) for part in pad.parts)
+    with checks.gguf_reader(path) as reader:
+        record = sum(int(part.nbytes) for part in reader.get_field("tst.header_pad").parts)
     assert tg.header_size(ARCH, KVS, TENSORS) == D - record
 
 
@@ -262,9 +264,11 @@ def test_write_header_raises_for_a_wrong_nbytes(tmp_path):
 
 def element_span(path, key: str) -> range:
     """The element bytes of an array field, located from GGUFReader alone."""
-    field = gguf.GGUFReader(path).get_field(key)
-    end = field.offset + sum(int(part.nbytes) for part in field.parts)
-    elements = sum(int(field.parts[i].nbytes) for i in field.data)
+    with checks.gguf_reader(path) as reader:
+        field = reader.get_field(key)
+        end = field.offset + sum(int(part.nbytes) for part in field.parts)
+        elements = sum(int(field.parts[i].nbytes) for i in field.data)
+        del field
     return range(end - elements, end)
 
 
@@ -276,9 +280,9 @@ def test_patch_array_changes_only_the_elements(header):
     tg.patch_array(path, "tst.flags", [9, 255, 0])
     after = path.read_bytes()
 
-    reader = gguf.GGUFReader(path)
-    assert reader.get_field("tst.checksums").contents() == checksums
-    assert reader.get_field("tst.flags").contents() == [9, 255, 0]
+    with checks.gguf_reader(path) as reader:
+        assert reader.get_field("tst.checksums").contents() == checksums
+        assert reader.get_field("tst.flags").contents() == [9, 255, 0]
     assert len(after) == len(before)
     allowed = set(element_span(path, "tst.checksums")) | set(element_span(path, "tst.flags"))
     changed = {i for i in range(len(before)) if before[i] != after[i]}
@@ -313,13 +317,14 @@ def test_write_fixed_d_writes_payloads_and_checksums(tmp_path):
     offsets = tg.write_fixed_d(path, ARCH, D, KVS, tensors, "tst.checksums")
 
     data = path.read_bytes()
-    reader = gguf.GGUFReader(path)
-    assert offsets == OFFSETS == [int(t.data_offset) for t in reader.tensors]
+    with checks.gguf_reader(path) as reader:
+        assert offsets == OFFSETS == [int(t.data_offset) for t in reader.tensors]
+        checksums = reader.get_field("tst.checksums").contents()
     for offset, payload in zip(offsets, payloads, strict=True):
         assert data[offset : offset + len(payload)] == payload
     expected = []
     for payload in payloads:
         digest = xxhash.xxh3_128_digest(payload)
         expected += [int.from_bytes(digest[8:], "big"), int.from_bytes(digest[:8], "big")]
-    assert reader.get_field("tst.checksums").contents() == expected
+    assert checksums == expected
     assert len(data) == SIZE

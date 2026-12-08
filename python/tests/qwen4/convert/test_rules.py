@@ -185,14 +185,6 @@ def with_stats(mini, stats_dir):
     return RULES.open(mini.checkpoint, {"expert-stats": stats_dir})
 
 
-@pytest.fixture
-def one_thread():
-    n = torch.get_num_threads()
-    torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(n)
-
-
 def _entries(src, form):
     return coded.make_plan(RULES, src, "conv", form).entries
 

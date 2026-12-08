@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The mini source generators, checked through their outputs with independent readers."""
 
+import contextlib
 import dataclasses
 import filecmp
 import json
@@ -25,6 +26,7 @@ from ttiom.ref.engram import EngramLayout, build_compressed_token_map
 from ttiom.ref.ista import shard_files
 from ttiom.ref.weights import CheckpointSource, checkpoint_layout
 
+from ...convert import checks
 from ...ref.formats_doc import section
 
 
@@ -306,8 +308,11 @@ SPLIT_KEYS = ["split.no", "split.count", "split.tensors.count"]
 DEFAULT_TYPES = [(Q.IQ2_XXS, Q.IQ2_XXS), (Q.IQ2_XXS, Q.IQ2_XS), (Q.IQ2_S, Q.IQ2_XXS), (Q.IQ3_XXS, Q.IQ2_S)]
 
 
+@contextlib.contextmanager
 def _readers(root):
-    return [gguf.GGUFReader(root / name) for name in shard_files("IQ2_XS")]
+    """A checks.gguf_reader of each IQ2_XS shard, open for the block."""
+    with contextlib.ExitStack() as stack:
+        yield [stack.enter_context(checks.gguf_reader(root / name)) for name in shard_files("IQ2_XS")]
 
 
 def _keys(reader) -> list[str]:
@@ -316,16 +321,16 @@ def _keys(reader) -> list[str]:
 
 def test_mini_ista_shards(mini_ista):
     assert sorted(p.name for p in mini_ista.iterdir()) == shard_files("IQ2_XS")
-    readers = _readers(mini_ista)
-    total = testing.model_shape(MiniShape())["ista_tensors"]
-    assert total == 4 + 4 * 4 + 1 == sum(len(r.tensors) for r in readers)
-    for i, reader in enumerate(readers):
-        split = [reader.fields[k].contents() for k in SPLIT_KEYS]
-        assert split == [i, 4, total]
-        assert [reader.fields[k].types for k in SPLIT_KEYS] == [[V.UINT16], [V.UINT16], [V.INT32]]
-        if i:
-            assert _keys(reader) == SPLIT_KEYS
-    names = [[t.name for t in r.tensors] for r in readers]
+    with _readers(mini_ista) as readers:
+        total = testing.model_shape(MiniShape())["ista_tensors"]
+        assert total == 4 + 4 * 4 + 1 == sum(len(r.tensors) for r in readers)
+        for i, reader in enumerate(readers):
+            split = [reader.fields[k].contents() for k in SPLIT_KEYS]
+            assert split == [i, 4, total]
+            assert [reader.fields[k].types for k in SPLIT_KEYS] == [[V.UINT16], [V.UINT16], [V.INT32]]
+            if i:
+                assert _keys(reader) == SPLIT_KEYS
+        names = [[t.name for t in r.tensors] for r in readers]
     engram = ["engram_token_map.weight", "engram_primes.weight", "engram_offsets.weight", "engram_multipliers.weight"]
 
     def layer(n, matrices=("gate", "down", "up"), norm=True):
@@ -341,37 +346,40 @@ def test_mini_ista_shards(mini_ista):
 
 def test_mini_ista_shard1_keys(mini_ista, mini_checkpoint):
     args = mini_args()
-    reader = _readers(mini_ista)[0]
-    tok = tokenizer.load(mini_checkpoint / "tokenizer.json").backend_tokenizer
-    expected = {
-        "general.architecture": ([V.STRING], "deepseek41"),
-        "deepseek41.block_count": ([V.UINT32], 4),
-        "deepseek41.expert_count": ([V.UINT32], 8),
-        "deepseek41.embedding_length": ([V.UINT32], 512),
-        "deepseek41.expert_feed_forward_length": ([V.UINT32], 256),
-        "deepseek41.expert_used_count": ([V.UINT32], 2),
-        "deepseek41.swiglu_clamp_exp": ([V.ARRAY, V.FLOAT32], [args.swiglu_limit] * 4),
-        "deepseek41.engram.layer_ids": ([V.ARRAY, V.INT32], [0, 1]),
-        "deepseek41.engram.num_embeddings": ([V.ARRAY, V.INT32], list(MiniShape().engram_rows)),
-        "deepseek41.engram_n_heads": ([V.UINT32], 8),
-        "deepseek41.engram_head_dim": ([V.UINT32], 256),
-        "deepseek41.engram_max_ngram_size": ([V.UINT32], 4),
-        "deepseek41.engram_vocab_size": ([V.UINT32], 64),
-        "deepseek41.engram_compressed_vocab_size": ([V.UINT32], args.engram_compressed_vocab_size),
-        "deepseek41.engram_pad_token_id": ([V.UINT32], 2),
-        "tokenizer.ggml.model": ([V.STRING], "gpt2"),
-        "tokenizer.ggml.pre": ([V.STRING], "joyai-llm"),
-        "tokenizer.ggml.tokens": ([V.ARRAY, V.STRING], [tok.id_to_token(i) for i in range(args.vocab_size)]),
-    }
-    keys = [k for k in _keys(reader) if k not in SPLIT_KEYS]
-    assert sorted(keys) == sorted(expected)
-    for key, (types, value) in expected.items():
-        field = reader.fields[key]
-        assert (field.types, field.contents()) == (types, value), key
+    with _readers(mini_ista) as readers:
+        reader = readers[0]
+        tok = tokenizer.load(mini_checkpoint / "tokenizer.json").backend_tokenizer
+        expected = {
+            "general.architecture": ([V.STRING], "deepseek41"),
+            "deepseek41.block_count": ([V.UINT32], 4),
+            "deepseek41.expert_count": ([V.UINT32], 8),
+            "deepseek41.embedding_length": ([V.UINT32], 512),
+            "deepseek41.expert_feed_forward_length": ([V.UINT32], 256),
+            "deepseek41.expert_used_count": ([V.UINT32], 2),
+            "deepseek41.swiglu_clamp_exp": ([V.ARRAY, V.FLOAT32], [args.swiglu_limit] * 4),
+            "deepseek41.engram.layer_ids": ([V.ARRAY, V.INT32], [0, 1]),
+            "deepseek41.engram.num_embeddings": ([V.ARRAY, V.INT32], list(MiniShape().engram_rows)),
+            "deepseek41.engram_n_heads": ([V.UINT32], 8),
+            "deepseek41.engram_head_dim": ([V.UINT32], 256),
+            "deepseek41.engram_max_ngram_size": ([V.UINT32], 4),
+            "deepseek41.engram_vocab_size": ([V.UINT32], 64),
+            "deepseek41.engram_compressed_vocab_size": ([V.UINT32], args.engram_compressed_vocab_size),
+            "deepseek41.engram_pad_token_id": ([V.UINT32], 2),
+            "tokenizer.ggml.model": ([V.STRING], "gpt2"),
+            "tokenizer.ggml.pre": ([V.STRING], "joyai-llm"),
+            "tokenizer.ggml.tokens": ([V.ARRAY, V.STRING], [tok.id_to_token(i) for i in range(args.vocab_size)]),
+        }
+        keys = [k for k in _keys(reader) if k not in SPLIT_KEYS]
+        assert sorted(keys) == sorted(expected)
+        for key, (types, value) in expected.items():
+            field = reader.fields[key]
+            assert (field.types, field.contents()) == (types, value), key
+        del field
 
 
 def _tensor_types(root) -> dict[str, tuple]:
-    return {t.name: (t.tensor_type, t.shape.tolist(), t.n_bytes) for r in _readers(root) for t in r.tensors}
+    with _readers(root) as readers:
+        return {t.name: (t.tensor_type, t.shape.tolist(), int(t.n_bytes)) for r in readers for t in r.tensors}
 
 
 def test_mini_ista_tensor_types(mini_ista):
@@ -396,20 +404,21 @@ def test_mini_ista_custom_types_and_cycle(mini_checkpoint, tmp_path):
     custom = {(1, "up"): Q.Q8_0, (5, "down"): Q.IQ3_XXS}
     root = testing.write_mini_ista(tmp_path / "i", checkpoint, types=custom)
     tensors = _tensor_types(root)
-    assert sum(len(r.tensors) for r in _readers(root)) == testing.model_shape(shape)["ista_tensors"] == 29
+    with _readers(root) as readers:
+        names = [[t.name for t in r.tensors] for r in readers]
+    assert sum(len(n) for n in names) == testing.model_shape(shape)["ista_tensors"] == 29
     for layer in range(6):
         gate, down = DEFAULT_TYPES[layer % 4]
         for matrix, t in (("gate", gate), ("up", gate), ("down", down)):
             want = custom.get((layer, matrix), t)
             assert tensors[f"blk.{layer}.ffn_{matrix}_exps.weight"][0] == want, (layer, matrix)
-    readers = _readers(root)
-    assert [t.name for t in readers[2].tensors][:5] == [
+    assert names[2][:5] == [
         "blk.1.ffn_up_exps.weight",
         *(f"blk.{n}.{m}" for n in [2] for m in ("attn_norm.weight", "ffn_gate_exps.weight", "ffn_down_exps.weight")),
         "blk.2.ffn_up_exps.weight",
     ]
-    assert [t.name for t in readers[2].tensors][-1] == "blk.3.ffn_up_exps.weight"
-    assert readers[3].tensors[0].name == "blk.4.attn_norm.weight"
+    assert names[2][-1] == "blk.3.ffn_up_exps.weight"
+    assert names[3][0] == "blk.4.attn_norm.weight"
 
 
 def test_mini_ista_rejects_blocks_that_do_not_divide_k(mini_checkpoint, tmp_path):

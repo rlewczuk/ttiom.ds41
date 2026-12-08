@@ -34,6 +34,8 @@ from ttiom.deepseek.convert import sources
 from ttiom.deepseek.convert.rules import RULES
 from ttiom.ref import quant as ref_quant
 
+from . import checks
+
 ROOT = Path(__file__).resolve().parents[3]
 CHECKSUM_KEY = "ttiom-pack.tensor.checksum"
 
@@ -75,36 +77,38 @@ def _value(field: gguf.ReaderField):
 
 
 def test_header_opens(header, mini_plan):
-    reader = gguf.GGUFReader(header)
-    assert reader.data_offset == 16_777_216 == PACK_D
-    fields = _fields(reader)
-    names = list(fields)
-    assert names[:2] == ["general.architecture", "general.alignment"]
-    assert _value(fields["general.architecture"]) == "ttiom-pack"
-    assert _value(fields["general.alignment"]) == 4096
-    assert names[-1] == "ttiom-pack.header_pad"
-    assert set(_value(fields["ttiom-pack.header_pad"])) == {" "}
-    kvs = mini_plan.pack_kvs
-    assert names[2:-1] == [kv[0] for kv in kvs]
-    for key, vtype, value, *sub in kvs:
-        field = fields[key]
-        assert field.types[0] == vtype, key
-        if sub:
-            assert field.types[1] == sub[0], key
-        assert _value(field) == (list(value) if isinstance(value, list) else value), key
-    assert all(v == 0 for v in _value(fields[CHECKSUM_KEY]))
+    with checks.gguf_reader(header) as reader:
+        assert reader.data_offset == 16_777_216 == PACK_D
+        fields = _fields(reader)
+        names = list(fields)
+        assert names[:2] == ["general.architecture", "general.alignment"]
+        assert _value(fields["general.architecture"]) == "ttiom-pack"
+        assert _value(fields["general.alignment"]) == 4096
+        assert names[-1] == "ttiom-pack.header_pad"
+        assert set(_value(fields["ttiom-pack.header_pad"])) == {" "}
+        kvs = mini_plan.pack_kvs
+        assert names[2:-1] == [kv[0] for kv in kvs]
+        for key, vtype, value, *sub in kvs:
+            field = fields[key]
+            assert field.types[0] == vtype, key
+            if sub:
+                assert field.types[1] == sub[0], key
+            assert _value(field) == (list(value) if isinstance(value, list) else value), key
+        assert all(v == 0 for v in _value(fields[CHECKSUM_KEY]))
+        del fields, field
 
 
 def test_header_tensor_infos(header, mini_plan):
-    reader = gguf.GGUFReader(header)
-    assert len(reader.tensors) == len(mini_plan.pack)
-    for t, e in zip(reader.tensors, mini_plan.pack, strict=True):
-        assert t.name == e.name
-        assert t.tensor_type == gguf.GGMLQuantizationType.I8
-        assert tuple(int(x) for x in t.shape) == tuple(e.ne)
-        assert int(t.data_offset) == e.offset
-        assert int(t.n_bytes) == e.bytes
-        assert e.offset % 4096 == 0
+    with checks.gguf_reader(header) as reader:
+        assert len(reader.tensors) == len(mini_plan.pack)
+        for t, e in zip(reader.tensors, mini_plan.pack, strict=True):
+            assert t.name == e.name
+            assert t.tensor_type == gguf.GGMLQuantizationType.I8
+            assert tuple(int(x) for x in t.shape) == tuple(e.ne)
+            assert int(t.data_offset) == e.offset
+            assert int(t.n_bytes) == e.bytes
+            assert e.offset % 4096 == 0
+        del t
     last = mini_plan.pack[-1]
     assert os.path.getsize(header) == mini_plan.pack_bytes == last.offset + -(-last.bytes // 4096) * 4096
 
@@ -444,25 +448,30 @@ def test_other_dtype_raises(mini_plan, checkpoint):
 def test_mini_pack_reader(mini_pack, pack_plan):
     mini_plan = pack_plan  # whose header the cached mini Pack has
     path, digests = mini_pack
-    reader = gguf.GGUFReader(path)
-    assert reader.data_offset == 16_777_216
-    fields = _fields(reader)
-    assert list(fields) == [
-        "general.architecture",
-        "general.alignment",
-        *(kv[0] for kv in mini_plan.pack_kvs),
-        "ttiom-pack.header_pad",
-    ]
-    for key, vtype, value, *sub in mini_plan.pack_kvs:
-        assert fields[key].types == [vtype, *sub], key
-        if key == CHECKSUM_KEY:
-            value = [v for e in mini_plan.pack for v in lohi(digests[e.name])]
-        assert _value(fields[key]) == value, key
-    assert len(reader.tensors) == len(mini_plan.pack)
-    for t, e in zip(reader.tensors, mini_plan.pack, strict=True):
-        assert (t.name, t.tensor_type, tuple(int(x) for x in t.shape)) == (e.name, gguf.GGMLQuantizationType.I8, e.ne)
-        assert (int(t.data_offset), int(t.n_bytes)) == (e.offset, e.bytes)
-        assert e.offset % 4096 == 0
+    with checks.gguf_reader(path) as reader:
+        assert reader.data_offset == 16_777_216
+        fields = _fields(reader)
+        assert list(fields) == [
+            "general.architecture",
+            "general.alignment",
+            *(kv[0] for kv in mini_plan.pack_kvs),
+            "ttiom-pack.header_pad",
+        ]
+        for key, vtype, value, *sub in mini_plan.pack_kvs:
+            assert fields[key].types == [vtype, *sub], key
+            if key == CHECKSUM_KEY:
+                value = [v for e in mini_plan.pack for v in lohi(digests[e.name])]
+            assert _value(fields[key]) == value, key
+        assert len(reader.tensors) == len(mini_plan.pack)
+        for t, e in zip(reader.tensors, mini_plan.pack, strict=True):
+            assert (t.name, t.tensor_type, tuple(int(x) for x in t.shape)) == (
+                e.name,
+                gguf.GGMLQuantizationType.I8,
+                e.ne,
+            )
+            assert (int(t.data_offset), int(t.n_bytes)) == (e.offset, e.bytes)
+            assert e.offset % 4096 == 0
+        del fields, t
     assert os.path.getsize(path) == mini_plan.pack_bytes
 
 

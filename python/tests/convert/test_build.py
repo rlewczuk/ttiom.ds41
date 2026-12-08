@@ -20,7 +20,6 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-import gguf
 import numpy as np
 import pytest
 
@@ -38,7 +37,7 @@ from ttiom.deepseek.convert.rules import RULES, DeepSeekRules
 from ttiom.deepseek.convert.sources import MODEL_NAME, shard_name
 from ttiom.ref import usage_profile
 
-from . import forked
+from . import checks, forked
 from .forked import fork_cli, unlink_semaphores
 
 SHARDS = [shard_name(i) for i in range(4)]
@@ -394,20 +393,20 @@ def test_the_directory_holds_the_eight_files_the_manifest_and_the_journal(refere
 def test_gguf_py_lists_every_planned_tensor_at_its_offset(reference, mini_plan_, coded_plan_):
     files = ((PACK_FILE, mini_plan_.pack), (ENGRAM_FILE, mini_plan_.engram), (CODED_FILE, coded_plan_.entries))
     for name, entries in files:
-        reader = gguf.GGUFReader(reference / name)
-        assert [(t.name, int(t.data_offset)) for t in reader.tensors] == [(e.name, e.offset) for e in entries]
+        with checks.gguf_reader(reference / name) as reader:
+            assert [(t.name, int(t.data_offset)) for t in reader.tensors] == [(e.name, e.offset) for e in entries]
 
 
 def test_the_pack_is_major_2_without_routed_experts_in_bf16_and_fp32(reference):
-    reader = gguf.GGUFReader(reference / PACK_FILE)
+    with checks.gguf_reader(reference / PACK_FILE) as reader:
 
-    def value(key):
-        return reader.get_field(f"ttiom-pack.{key}").contents()
+        def value(key):
+            return reader.get_field(f"ttiom-pack.{key}").contents()
 
-    assert value("version_major") == 2
-    assert [t.name for t in reader.tensors if ".ffn.experts." in t.name] == []
-    assert set(value("tensor.format")) == {0, 1}
-    assert (value("expert.layers"), value("expert.count")) == (SHAPE.layers, SHAPE.experts)
+        assert value("version_major") == 2
+        assert [t.name for t in reader.tensors if ".ffn.experts." in t.name] == []
+        assert set(value("tensor.format")) == {0, 1}
+        assert (value("expert.layers"), value("expert.count")) == (SHAPE.layers, SHAPE.experts)
 
 
 def test_the_manifest_follows_formats_md(reference, sources, mini_plan_):
@@ -436,9 +435,9 @@ def test_the_manifest_follows_formats_md(reference, sources, mini_plan_):
             d,
         )
         assert e["checksum"] == cs_file(reference / e["name"], 0, d).hex()
-    reader = gguf.GGUFReader(reference / PACK_FILE)
-    source_files = reader.get_field("ttiom-pack.source.files").contents()
-    used = sorted({source_files[int(i)] for i in reader.get_field("ttiom-pack.tensor.source_file").contents()})
+    with checks.gguf_reader(reference / PACK_FILE) as reader:
+        source_files = reader.get_field("ttiom-pack.source.files").contents()
+        used = sorted({source_files[int(i)] for i in reader.get_field("ttiom-pack.tensor.source_file").contents()})
     shards = [s for s in source_files if s in used]
     assert pack_entry["sources"] == [{"name": s, "size": (ckpt / s).stat().st_size, "checksum": None} for s in shards]
     # § Manifest, The Coded Pack's entry: the checkpoint shards that hold the expert matrices, in checkpoint order
@@ -450,8 +449,8 @@ def test_the_manifest_follows_formats_md(reference, sources, mini_plan_):
         {"name": s, "size": (ckpt / s).stat().st_size, "checksum": None} for s in expert_shards
     ]
     assert list(coded_entry) == list(pack_entry)
-    engram_reader = gguf.GGUFReader(reference / ENGRAM_FILE)
-    engram_files = engram_reader.get_field("ttiom-engram.source.files").contents()
+    with checks.gguf_reader(reference / ENGRAM_FILE) as engram_reader:
+        engram_files = engram_reader.get_field("ttiom-engram.source.files").contents()
     assert [s["name"] for s in engram_entry["sources"]] == engram_files
     assert engram_files[-1] == SHARDS[0]
     for s in engram_entry["sources"][:-1]:
@@ -535,8 +534,6 @@ def test_an_unsupported_reservation_leaves_the_file_at_its_size(tmp_path, monkey
 
 
 def test_the_content_checks_pass_on_the_mini_directory(reference, sources):
-    from . import checks
-
     checks.dense(reference, sources / "checkpoint")
     checks.engram_rows(reference, sources / "checkpoint", n=10**9, seed=0)
     checks.hash_tables(reference, sources / "ista")
@@ -676,8 +673,8 @@ def _journal_lines(model: Path) -> list[str]:
 def _overwrite(model: Path, line: str) -> str:
     """Flips the first byte of the tensor that journal line names; returns '<file>: <tensor>'."""
     _, file, _, name, _ = line.split()
-    (t,) = [t for t in gguf.GGUFReader(model / file).tensors if t.name == name]
-    offset = int(t.data_offset)
+    with checks.gguf_reader(model / file) as reader:
+        (offset,) = [int(t.data_offset) for t in reader.tensors if t.name == name]
     with open(model / file, "r+b") as f:
         f.seek(offset)
         b = f.read(1)

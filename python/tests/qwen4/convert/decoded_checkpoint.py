@@ -29,13 +29,13 @@ import struct
 import sys
 from pathlib import Path
 
-import gguf
 import numpy as np
 
 try:
-    from ...convert import coded_decode
+    from ...convert import checks, coded_decode
 except ImportError:  # run as a script
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "convert"))
+    import checks
     import coded_decode
 
 PREFIX = "model.language_model."
@@ -68,12 +68,13 @@ def read_header(path: Path) -> tuple[int, dict]:
 
 def pack_matrices(pack: Path) -> tuple[str, str, dict]:
     """(form, quant, name -> (file offset, bytes)) of a Coded Pack."""
-    r = gguf.GGUFReader(pack)
-    form = r.get_field("ttiom-coded.form").contents()
-    quant = r.get_field("ttiom-coded.quant").contents()
+    with checks.gguf_reader(pack) as r:
+        form = r.get_field("ttiom-coded.form").contents()
+        quant = r.get_field("ttiom-coded.quant").contents()
+        matrices = {t.name: (int(t.data_offset), int(t.n_bytes)) for t in r.tensors}
     if form not in _DECODE:
         raise DecodeError(f"{pack}: ttiom-coded.form {form!r}, expected one of {sorted(_DECODE)}")
-    return form, quant, {t.name: (int(t.data_offset), int(t.n_bytes)) for t in r.tensors}
+    return form, quant, matrices
 
 
 def _items(pack: Path, checkpoint: Path, matrices: dict) -> dict[str, list]:

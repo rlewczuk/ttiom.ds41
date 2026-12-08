@@ -18,7 +18,7 @@ from ttiom.convert.step import BuildError
 from ttiom.convert.testing import write_hollow_header
 from ttiom.qwen4.convert import testing
 
-from ...convert import forked
+from ...convert import checks, forked
 from .test_coded_bfp8 import _cli, _link_model
 
 S = testing.DEFAULT_SHAPE
@@ -112,7 +112,7 @@ def test_a_shared_source_of_another_size_fails_the_quick_check_naming_both_sizes
     for s in _entry(m, CODED)["sources"]:
         if s["name"] == MIXED:
             s["size"] += 1
-    with pytest.raises(verify.VerifyError) as e:
+    with checks.raised(verify.VerifyError) as e:
         verify.quick_check(base, manifest=m, shape=SHAPE)
     assert e.value.file == CODED
     for part in (MANIFEST, MIXED, f"{size + 1} B", f"{size} B", "another model"):
@@ -158,7 +158,7 @@ def test_belongs_refuses_a_shard_listed_by_neither_or_at_another_size(base, chec
     shard = words[0]
     size = (checkpoint / shard).stat().st_size
     before = _snapshot(model)
-    with pytest.raises(BuildError) as e, testing.pinned(checkpoint):
+    with checks.raised(BuildError) as e, testing.pinned(checkpoint):
         coded_bfp8.coded_pack_bfp8(model, checkpoint, 2)
     for w in words:
         w = w.format(size=size, size1=size + 1)

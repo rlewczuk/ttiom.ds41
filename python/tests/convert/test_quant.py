@@ -122,15 +122,6 @@ def test_dequant_rejects_float_inputs():
 # M2
 
 
-@pytest.fixture
-def one_thread():
-    """m2's bits are claimed at one torch thread; the thread count is process-wide, so it is restored."""
-    n = torch.get_num_threads()
-    torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(n)
-
-
 @pytest.fixture(scope="module")
 def m2_cases():
     return quant_fixtures.load(DATA)

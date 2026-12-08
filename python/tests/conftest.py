@@ -607,3 +607,17 @@ def coded_base(cached_dir):
         lambda out: testing.build_mini_dir(out, shape, host_pack=False),
         extra=f"{shape!r} {plan.converter()}",
     )
+
+
+@pytest.fixture
+def one_thread():
+    """torch at one thread for the test. Many small elementwise ops: torch's threads mostly spin in their barriers (3x
+    the CPU time of one thread), so on a loaded machine (load ~100) 16 concurrent copies of an rtn case took 24-27 s
+    each at 4 threads and 0.5-1.1 s at one; m2's bits are also claimed at one thread. The thread count is
+    process-wide, so it is restored. torch is imported here, not by this conftest, which every pytest run loads."""
+    import torch
+
+    n = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(n)

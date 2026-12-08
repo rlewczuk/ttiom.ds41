@@ -26,7 +26,7 @@ from ttiom.convert.testing import write_hollow_header
 from ttiom.qwen4.convert import testing
 from ttiom.qwen4.convert.rules import RULES
 
-from ...convert import forked
+from ...convert import checks, forked
 
 S = testing.DEFAULT_SHAPE
 SHAPE = verify.ModelShape(
@@ -75,36 +75,36 @@ def _value(reader: gguf.GGUFReader, key: str):
 
 
 def test_the_keys_are_version_2s_in_the_specs_order(model):
-    r = gguf.GGUFReader(model / ENGRAM_FILE)
-    a = "ttiom-engram."
-    keys = [k for k in r.fields if not k.startswith("GGUF.")]
-    assert keys == [
-        "general.architecture",
-        "general.alignment",
-        "general.name",
-        *(a + k for k in ("version_major", "version_minor", "converter", "layer_ids", "num_embeddings")),
-        *(a + k for k in ("hash_family", "row_values", "row_format", "row_bytes", "rows_per_block", "block_bytes")),
-        *(a + k for k in ("source.files", "tensor.source", "tensor.source_file", "tensor.checksum", "header_pad")),
-    ]
-    want = {
-        "general.name": "Qwen4-35B-A3B",
-        a + "version_major": 2,
-        a + "version_minor": 0,
-        a + "layer_ids": [S.engram_layer],
-        a + "num_embeddings": [ROWS],
-        a + "hash_family": "qwen4",
-        a + "row_values": 128,
-        a + "row_format": "q8_0",
-        a + "row_bytes": ROW_BYTES,
-        a + "rows_per_block": RPB,
-        a + "block_bytes": 4096,
-        a + "source.files": ["model-00002-of-00002.safetensors"],
-        a + "tensor.source_file": [0, 0, 0, 0],
-    }
-    assert {k: _value(r, k) for k in want} == want
-    shards = ",".join(f"{STEM}ngram_embedding.shard_{i}.weight" for i in range(S.engram_shards))
-    buffers = [f"{STEM}{b}" for b in ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")]
-    assert _value(r, a + "tensor.source") == [shards, *buffers]
+    with checks.gguf_reader(model / ENGRAM_FILE) as r:
+        a = "ttiom-engram."
+        keys = [k for k in r.fields if not k.startswith("GGUF.")]
+        assert keys == [
+            "general.architecture",
+            "general.alignment",
+            "general.name",
+            *(a + k for k in ("version_major", "version_minor", "converter", "layer_ids", "num_embeddings")),
+            *(a + k for k in ("hash_family", "row_values", "row_format", "row_bytes", "rows_per_block", "block_bytes")),
+            *(a + k for k in ("source.files", "tensor.source", "tensor.source_file", "tensor.checksum", "header_pad")),
+        ]
+        want = {
+            "general.name": "Qwen4-35B-A3B",
+            a + "version_major": 2,
+            a + "version_minor": 0,
+            a + "layer_ids": [S.engram_layer],
+            a + "num_embeddings": [ROWS],
+            a + "hash_family": "qwen4",
+            a + "row_values": 128,
+            a + "row_format": "q8_0",
+            a + "row_bytes": ROW_BYTES,
+            a + "rows_per_block": RPB,
+            a + "block_bytes": 4096,
+            a + "source.files": ["model-00002-of-00002.safetensors"],
+            a + "tensor.source_file": [0, 0, 0, 0],
+        }
+        assert {k: _value(r, k) for k in want} == want
+        shards = ",".join(f"{STEM}ngram_embedding.shard_{i}.weight" for i in range(S.engram_shards))
+        buffers = [f"{STEM}{b}" for b in ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")]
+        assert _value(r, a + "tensor.source") == [shards, *buffers]
     manifest = json.loads((model / "manifest.json").read_text())
     assert [(f["name"], f["version"]) for f in manifest["files"]] == [
         ("device-pack.gguf", [3, 0]),
@@ -114,9 +114,9 @@ def test_the_keys_are_version_2s_in_the_specs_order(model):
 
 
 def test_the_four_tensors_and_their_offsets(model):
-    r = gguf.GGUFReader(model / ENGRAM_FILE)
-    blocks = -(-ROWS // RPB)
-    got = [(t.name, t.tensor_type, t.shape.tolist(), int(t.data_offset)) for t in r.tensors]
+    with checks.gguf_reader(model / ENGRAM_FILE) as r:
+        blocks = -(-ROWS // RPB)
+        got = [(t.name, t.tensor_type, t.shape.tolist(), int(t.data_offset)) for t in r.tensors]
     assert got == [
         (f"layers.{S.engram_layer}.engram.rows", gguf.GGMLQuantizationType.I8, [4096, blocks], D),
         ("engram_multipliers.weight", gguf.GGMLQuantizationType.I64, [3, 1], D + blocks * 4096),
@@ -148,8 +148,8 @@ def test_every_row_is_rtns_q8_0_of_the_checkpoint_row_at_the_formulas_offset(mod
 
 def test_the_hash_tensors_are_the_buffers(model, checkpoint):
     t = _checkpoint_tensors(checkpoint)
-    r = gguf.GGUFReader(model / ENGRAM_FILE)
-    tensors = {x.name: np.asarray(x.data).reshape(-1).tolist() for x in r.tensors}
+    with checks.gguf_reader(model / ENGRAM_FILE) as r:
+        tensors = {x.name: np.asarray(x.data).reshape(-1).tolist() for x in r.tensors}
     assert tensors["engram_multipliers.weight"] == t[f"{STEM}layer_multipliers"].tolist() == [3, 5, 7]
     assert tensors["engram_primes.weight"] == t[f"{STEM}ngram_heads_vocab_sizes"].tolist()
     assert tensors["engram_offsets.weight"] == t[f"{STEM}ngram_heads_offsets"].tolist()
@@ -256,9 +256,10 @@ def test_a_shard_gap_is_refused(checkpoint, tmp_path):
 def _header_patch(model: Path, key: str, value: int) -> None:
     """The UINT32 key's value in engram.gguf set, and the manifest's header checksum with it."""
     path = model / ENGRAM_FILE
-    field = gguf.GGUFReader(path).fields[key]
+    with checks.gguf_reader(path) as r:
+        offset = int(r.fields[key].offset)
     with open(path, "r+b") as f:
-        f.seek(field.offset + 8 + len(key.encode()) + 4)
+        f.seek(offset + 8 + len(key.encode()) + 4)
         f.write(np.uint32(value).tobytes())
     m = json.loads((model / "manifest.json").read_text())
     entry = next(e for e in m["files"] if e["name"] == ENGRAM_FILE)
