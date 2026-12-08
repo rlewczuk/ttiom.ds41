@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -75,6 +76,12 @@ TEST_CASE("plan: every table row as opbench ran it") {
     CHECK(b.n_tiles == 32);
     CHECK(ds::entry(kTable, "attn.q_norm.weight") == nullptr);
     CHECK(ds::entry(kTable, "attn.indexer.wk.weight") == nullptr);
+    // entry reads the table it is given: a local one-row table, not DeepSeek's.
+    static constexpr std::array<ds::Entry, 1> local{
+        {{.name = "x.weight", .readers = 1, .chunks = 1, .out = DataType::BFLOAT16, .pads = false}}};
+    CHECK(ds::entry(local, "x.weight") == &local[0]);
+    CHECK(ds::entry(local, "attn.wq_a.weight") == nullptr);  // only DeepSeek's table has it
+    CHECK(ds::entry({}, "attn.wq_a.weight") == nullptr);
 }
 
 TEST_CASE("plan: the circular-buffer limit refuses what tt-metal refused") {

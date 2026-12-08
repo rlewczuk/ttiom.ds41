@@ -205,7 +205,8 @@ TEST_SUITE("stack") {
                     out);
             });
         };
-        // A weight of ds's table, the stage's ds::Linear (the head: its chunks, x resharded once).
+        // A weight of DeepSeek's table (`kDramShardedTable`), the stage's ds::Linear (the head: its chunks, x resharded
+        // once).
         const auto sharded = [&](const std::string& what,
                                  const char* name,
                                  std::span<const ttnn::Tensor> weights,

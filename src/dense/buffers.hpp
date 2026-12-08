@@ -20,7 +20,7 @@ inline constexpr int kStreams = 4;  // hc_mult
 constexpr int staging_width(int W, int experts) { return (W / 2) + experts; }
 
 // One shape's role buffers (RUNTIME spec § Buffers), zero-filled.
-// W = ModelArgs::dim, experts = ModelArgs::n_routed_experts.
+// W: the Model's hidden width, experts: its routed-expert count (DeepSeek's ModelArgs::dim, n_routed_experts).
 class Buffers {
 public:
     Buffers(ttnn::MeshDevice&, int R, int W, int experts);

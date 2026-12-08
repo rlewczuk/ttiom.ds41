@@ -127,7 +127,7 @@ add_executable(test_moe_layers
         test_moe_layers.cpp
 )
 
-# src/dense/testing.hpp: the stack opened with a RefEngramHook (MoeStack passes Engram null).
+# src/models/deepseek/dense/testing.hpp: the stack opened with a RefEngramHook (MoeStack passes Engram null).
 target_include_directories(test_moe_layers
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
@@ -148,7 +148,7 @@ add_executable(test_moe_repro
         test_moe_repro.cpp
 )
 
-# src/dense/testing.hpp: the fast layers' stack opened with a RefEngramHook.
+# src/models/deepseek/dense/testing.hpp: the fast layers' stack opened with a RefEngramHook.
 target_include_directories(test_moe_repro
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src

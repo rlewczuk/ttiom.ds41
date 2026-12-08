@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // src/models/deepseek/dense/testing.hpp: open over DeepSeek's recipe with test options, and the accessors of
-// its recipe's and programs' internals, and models::deepseek::testing::engram_add.
+// its recipe's and programs' internals.
 
 #include <functional>
 #include <map>
@@ -30,19 +30,17 @@ R& deepseek_recipe(auto& recipe) {
     return *r;
 }
 
-models::deepseek::Recipe& deepseek(dense::LayerStack& stack) {
-    return deepseek_recipe<models::deepseek::Recipe>(dense::detail::recipe(stack));
-}
+Recipe& deepseek(dense::LayerStack& stack) { return deepseek_recipe<Recipe>(dense::detail::recipe(stack)); }
 
-const models::deepseek::Recipe& deepseek(const dense::LayerStack& stack) {
-    return deepseek_recipe<const models::deepseek::Recipe>(dense::detail::recipe(stack));
+const Recipe& deepseek(const dense::LayerStack& stack) {
+    return deepseek_recipe<const Recipe>(dense::detail::recipe(stack));
 }
 
 }  // namespace
 
 void check_open(const dense::Config& config, const ModelArgs& args) {
     dense::detail::check_config(config, args.n_routed_experts, args.n_activated_experts);
-    models::deepseek::check_recipe(config, args, models::deepseek::model());
+    check_recipe(config, args, model());
 }
 
 std::unique_ptr<dense::LayerStack> open(
@@ -55,12 +53,12 @@ std::unique_ptr<dense::LayerStack> open(
     const ModelArgs args =
         ModelArgs::parse(model_dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
     check_open(config, args);
-    auto recipe = std::make_unique<models::deepseek::Recipe>(args, config, models::deepseek::model(), options);
+    auto recipe = std::make_unique<Recipe>(args, config, model(), options);
     return dense::detail::open(device, model_dir, config, std::move(recipe), moe, engram, options.embedding);
 }
 
 dense::Buffers& buffers(dense::LayerStack& stack, int R) {
-    return dynamic_cast<models::deepseek::Program&>(dense::detail::program(stack, R)).buffers();
+    return dynamic_cast<Program&>(dense::detail::program(stack, R)).buffers();
 }
 
 const LayerTable& layer_table(const dense::LayerStack& stack) { return deepseek(stack).layers(); }

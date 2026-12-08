@@ -34,8 +34,8 @@ void split_bf16(std::span<const float> v, std::span<std::uint16_t> hi, std::span
 // config, with another 4-D shape of t's page size in `layout` and `dtype` (t's when absent) whose n pages fit;
 // first_page a multiple of that buffer type's bank count (the view's page 0 must sit in bank 0). std::invalid_argument
 // otherwise. `t` must outlive it. A bf16 TILE page and a ROW_MAJOR row of 1,024 bf16 are both 2,048 B, so a bf16 TILE
-// [1,H,R,D] is the ROW_MAJOR [1, H·R/32, D/32, 1024] whose row (g, c) is tile column c of tile row g (attn::rope's
-// view).
+// [1,H,R,D] is the ROW_MAJOR [1, H·R/32, D/32, 1024] whose row (g, c) is tile column c of tile row g (DeepSeek's
+// attn::rope's view).
 ttnn::Tensor page_view(
     const ttnn::Tensor& t,
     const ttnn::Shape& shape,

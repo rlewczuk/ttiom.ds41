@@ -153,8 +153,8 @@ std::size_t padding_bytes(const PackTensor& t) {
     return p ? t.bytes.size / p->n_tiles * (std::size_t{p->chunk_tiles} * p->chunks - p->n_tiles) : 0;
 }
 
-// A loaded weight of ds's table: sharded as ds plans it, its logical pages the payload's (a padded or chunked one's
-// the payload's tile columns, zero past N). Other tensors: check_upload.
+// A loaded weight of DeepSeek's table (`kDramShardedTable`): sharded as ds plans it, its logical pages the payload's (a
+// padded or chunked one's the payload's tile columns, zero past N). Other tensors: check_upload.
 void check_weight(const PackTensor& t, std::span<const ttnn::Tensor> chunks) {
     CAPTURE(t.name);
     const ttiom::dense::ds::Entry* e =
@@ -642,7 +642,7 @@ TEST_CASE("ds::Linear at a 256-row chunk: wq_a and w1 as today's interleaved cal
     }
 }
 
-// attention.cpp's o at R = 32 in L1: its wo_a groups and attn::rope's ROW_MAJOR rows are page views of it.
+// DeepSeek's attention.cpp's o at R = 32 in L1: its wo_a groups and attn::rope's ROW_MAJOR rows are page views of it.
 TEST_CASE("hc::page_view of an L1-interleaved tensor: the same pages as of a DRAM copy; sharded refused") {
     namespace dense = ttiom::dense;
     constexpr std::uint32_t H = 64, R = 32, D = 512, G = 8;
@@ -680,7 +680,7 @@ TEST_CASE("hc::page_view of an L1-interleaved tensor: the same pages as of a DRA
         }
     }
     CHECK(bits(groups) == want);
-    // attn::rope's rows [1,64,16,1024] ROW_MAJOR: as of the DRAM copy.
+    // DeepSeek's attn::rope's rows [1,64,16,1024] ROW_MAJOR: as of the DRAM copy.
     const ttnn::Shape rows({1, H * R / 32, D / 32, 1024});
     CHECK(
         bits(dense::page_view(l1, rows, 0, ttnn::Layout::ROW_MAJOR)) ==
