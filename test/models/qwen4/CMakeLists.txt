@@ -81,3 +81,19 @@ if(UV_EXECUTABLE)
   set_tests_properties(model_qwen4_engram PROPERTIES FIXTURES_REQUIRED qwen4_engram_sample)
   target_compile_definitions(test_qwen4_engram PRIVATE TTIOM_QWEN4_ENGRAM_SAMPLE="${engram_sample}")
 endif()
+
+# GR/SKELETON: Qwen's recipe and program skeleton on $TTIOM_QWEN4_MODEL_DIR (layers {0, 3} and the top: ≈ 0.8 GB read
+# and uploaded once), placeholders, GR's step tables at R 32 and 512, chunk sets; writes nothing. GR/STAGES adds its
+# stage cases (and NEEDS TTIOM_DATA_DIR), GR/HEAD the head's.
+add_executable(test_qwen4_gr
+        test_gr.cpp
+)
+target_include_directories(test_qwen4_gr
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test_qwen4_gr
+    PRIVATE
+        ttiom_dense_test_support
+)
+ttiom_add_test(NAME qwen4_gr COMMAND test_qwen4_gr LABEL device NEEDS TTIOM_QWEN4_MODEL_DIR)

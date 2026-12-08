@@ -18,6 +18,7 @@
 #include "models/deepseek/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
+#include "models/deepseek/dense/upload_rule.hpp"
 
 namespace ttiom::models::deepseek {
 
@@ -100,6 +101,7 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
                                           device,
                                           ctx.model_dir.device_pack(),
                                           kDramShardedTable,
+                                          upload_rule(),
                                           options_.weight_layers,
                                           options_.top_weights);
         if (!ctx.engram_layers.empty() && options_.engram == testing::EngramChoice::wkv) {

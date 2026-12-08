@@ -41,38 +41,48 @@ std::pair<ttnn::Tensor, ttnn::Tensor> upload_pack_tensor_split(ttnn::MeshDevice&
 std::vector<ttnn::Tensor> upload_sharded(
     ttnn::MeshDevice&, const DevicePack&, std::span<const ds::Entry> table, const PackTensor&);
 
-// Dense device tensors by checkpoint name: every Pack tensor layers.L.* but ffn.experts.* and engram.*, plus
-// head.weight and norm.weight. The weights of the given table are loaded DRAM-sharded (src/dense/dram_sharded.hpp), the
-// Pack's pages in logical order; a padded one ([K, N] with N padded) has its padded logical shape and zero pages in
-// the padding, and the head is ds's chunks, top_chunks("head.weight"). layers.L.hc_attn_fn and hc_ffn_fn are uploaded
-// as their bf16 halves only, hc_*_fn.hi and hc_*_fn.lo (split_bf16 of the Pack's fp32 pages, element for element;
-// docs/architecture.md § 3.9), so the fp32 tensor never reaches the device.
+// Which Pack tensors a Model's recipe uploads (its own, beside its DRAM-sharded table).
+struct UploadRule {
+    // The layer of an uploaded name, -1 for a top one (outside the layers), nullopt: not uploaded.
+    std::function<std::optional<int>(std::string_view)> layer;
+    std::vector<std::string> top;  // the top names has_top requires, whole or in chunks
+    // Uploaded as its bf16 halves only (name.hi, name.lo: split_bf16 of the Pack's fp32 pages, element for element),
+    // so the fp32 tensor never reaches the device; null: none.
+    std::function<bool(std::string_view)> split;
+};
+
+// "layers.L.<rest>": L and rest; nullopt for any other name.
+std::optional<std::pair<int, std::string_view>> pack_layer(std::string_view name);
+
+// Dense device tensors by Pack name: the tensors the rule uploads, of the chosen layers, and the top ones when asked.
+// The weights of the given table are loaded DRAM-sharded (src/dense/dram_sharded.hpp), the Pack's pages in logical
+// order and dtype; a padded one ([K, N] with N padded) has its padded logical shape and zero pages in the padding,
+// and a chunked one is ds's chunks, top_chunks(name).
 class Weights {
 public:
-    // table: the DRAM-sharded weights, used here only; layers: only these layers' tensors (default all); top: head
-    // and norm.
+    // table: the DRAM-sharded weights, used here only; layers: only these layers' tensors (default all); top: the
+    // rule's top tensors.
     Weights(
         ttnn::MeshDevice&,
         const DevicePack&,
         std::span<const ds::Entry> table,
+        const UploadRule& rule,
         const std::optional<std::vector<int>>& layers,
         bool top);
 
-    const ttnn::Tensor& at(int layer, std::string_view name) const;  // "attn.wq_a.weight"; std::out_of_range if absent
-    const ttnn::Tensor& top(std::string_view name) const;            // "norm.weight"; throws for a chunked name
-    std::span<const ttnn::Tensor> top_chunks(std::string_view name) const;  // "head.weight": [K, chunk] each
+    const ttnn::Tensor& at(int layer, std::string_view name) const;  // name without "layers.L."; std::out_of_range
+    const ttnn::Tensor& top(std::string_view name) const;            // throws for a chunked name
+    std::span<const ttnn::Tensor> top_chunks(std::string_view name) const;  // a chunked weight: [K, chunk] each
     std::size_t size() const { return tensors_.size() + chunks_.size(); }   // names
-    bool has_layer(int layer) const;  // the Pack has layers.L.* tensors to upload, and every one was uploaded
-    bool has_top() const;             // head.weight and norm.weight were uploaded
-
-    // The Pack names open uploads by default; the layer of a layers.L.* name, -1 for head and norm.
-    static std::optional<int> uploaded_layer(std::string_view name);
+    bool has_layer(int layer) const;  // the Pack has tensors of the layer to upload, and every one was uploaded
+    bool has_top() const;             // every one of the rule's top names was uploaded
 
 private:
     const ttnn::Tensor& find(const std::string& name) const;
     std::map<std::string, ttnn::Tensor, std::less<>> tensors_;
     std::map<std::string, std::vector<ttnn::Tensor>, std::less<>> chunks_;
     std::map<int, std::pair<int, int>> layer_counts_;  // by layer: the Pack's uploadable tensors, those uploaded
+    std::vector<std::string> top_names_;               // the rule's
 };
 
 }  // namespace ttiom::dense

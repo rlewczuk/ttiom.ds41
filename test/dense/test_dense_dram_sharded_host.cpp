@@ -96,6 +96,21 @@ TEST_CASE("plan: the circular-buffer limit refuses what tt-metal refused") {
     CHECK_NOTHROW(ds::plan(5120, 129280, 2, 10, kBlackhole, fp32));
 }
 
+TEST_CASE("plan: a bfp8_b weight's circular buffer counts its own 1,088-B tiles") {
+    // Qwen's lm_head [2,048, 248,320] (docs/formats.md), 2 readers, fp32 out: 7,760 tiles.
+    const DataType fp32 = DataType::FLOAT32, bf16 = DataType::BFLOAT16, bfp8 = DataType::BFLOAT8_B;
+    CHECK_THROWS_AS(ds::plan(2048, 248320, 2, 5, kBlackhole, fp32, bf16), std::invalid_argument);
+    const ds::Plan p = ds::plan(2048, 248320, 2, 5, kBlackhole, fp32, bfp8);
+    CHECK(p.chunk_tiles == 1552);
+    CHECK(p.in0_block_w == 2);
+    CHECK(p.cb_bytes == 1038720);
+    const ds::Plan w = ds::plan(2048, 248320, 2, 7, kBlackhole, fp32, bf16);
+    CHECK(w.chunk_tiles == 1120);
+    CHECK(w.cb_bytes == 1155072);
+    CHECK(ds::plan(2048, 248320, 2, 7, kBlackhole, fp32).cb_bytes == w.cb_bytes);  // bf16 by default
+    CHECK_THROWS_AS(ds::plan(2048, 248320, 2, 7, kBlackhole, fp32, fp32), std::invalid_argument);
+}
+
 TEST_CASE("plan: other bank counts, and shapes no plan fits") {
     for (const std::uint32_t banks : {4U, 12U}) {
         CAPTURE(banks);

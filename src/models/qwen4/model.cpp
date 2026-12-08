@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "models/qwen4/dense/recipe.hpp"
 #include "models/qwen4/fake_kv.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/loader/gguf.hpp"
@@ -137,8 +138,8 @@ std::vector<std::int32_t> Model::end_ids(const engine::Codec& codec) const {
     return ids;
 }
 
-std::unique_ptr<dense::LayerRecipe> Model::open_recipe(const ModelDir&, const dense::Config&) const {
-    not_built("open_recipe");
+std::unique_ptr<dense::LayerRecipe> Model::open_recipe(const ModelDir& dir, const dense::Config& config) const {
+    return std::make_unique<Recipe>(dir, config, Precision{});
 }
 
 std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir&) const { not_built("engram_policy"); }

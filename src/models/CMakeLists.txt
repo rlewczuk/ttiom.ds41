@@ -62,6 +62,8 @@ target_sources(libttiom
         deepseek/dense/step_tables.hpp
         deepseek/dense/testing.cpp
         deepseek/dense/testing.hpp
+        deepseek/dense/upload_rule.cpp
+        deepseek/dense/upload_rule.hpp
         deepseek/fake_kv.cpp
         deepseek/kv_policy.cpp
         deepseek/kv_policy.hpp
@@ -75,8 +77,25 @@ target_sources(libttiom
         deepseek/engram/row_format.hpp
         qwen4/dense/args.cpp
         qwen4/dense/args.hpp
+        qwen4/dense/buffers.cpp
+        qwen4/dense/buffers.hpp
+        qwen4/dense/dram_sharded_table.hpp
         qwen4/dense/precision.cpp
         qwen4/dense/precision.hpp
+        qwen4/dense/program.cpp
+        qwen4/dense/program.hpp
+        qwen4/dense/recipe.cpp
+        qwen4/dense/recipe.hpp
+        qwen4/dense/session_state.cpp
+        qwen4/dense/session_state.hpp
+        qwen4/dense/stage.cpp
+        qwen4/dense/stage.hpp
+        qwen4/dense/step_tables.cpp
+        qwen4/dense/step_tables.hpp
+        qwen4/dense/testing.cpp
+        qwen4/dense/testing.hpp
+        qwen4/dense/upload_rule.cpp
+        qwen4/dense/upload_rule.hpp
         qwen4/engram/row_format.cpp
         qwen4/engram/row_format.hpp
         qwen4/fake_kv.cpp

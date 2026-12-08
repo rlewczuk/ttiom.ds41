@@ -42,6 +42,7 @@
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/dense/device.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
+#include "models/deepseek/dense/upload_rule.hpp"
 
 namespace ttiom::test::dense {
 
@@ -84,7 +85,12 @@ std::shared_ptr<const ttiom::dense::Weights> stack_weights() {
             ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
         const auto t0 = std::chrono::steady_clock::now();
         auto w = std::make_shared<const ttiom::dense::Weights>(
-            device(), dir.device_pack(), ttiom::models::deepseek::kDramShardedTable, std::nullopt, true);
+            device(),
+            dir.device_pack(),
+            ttiom::models::deepseek::kDramShardedTable,
+            ttiom::models::deepseek::upload_rule(),
+            std::nullopt,
+            true);
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - t0;
         std::clog << std::format("dense_stack weights (40 layers, every case): {:.1f} s\n", took.count());
         before_device_close([] { weights.reset(); });
@@ -101,7 +107,7 @@ WeightBytes weight_bytes(ttiom::dense::LayerStack& stack, const ttiom::DevicePac
     const auto device_bytes = [&](const ttnn::Tensor& t) { return t.buffer()->aligned_size_per_bank() * banks; };
     WeightBytes out;
     for (const ttiom::PackTensor& t : pack.tensors()) {
-        const std::optional<int> layer = ttiom::dense::Weights::uploaded_layer(t.name);
+        const std::optional<int> layer = ttiom::models::deepseek::uploaded_layer(t.name);
         if (!layer) {
             continue;
         }

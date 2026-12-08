@@ -48,7 +48,8 @@ Device device_facts(ttnn::MeshDevice&);
 // at 1, the head unchunked, batched wo_a at in0_block_w 8).
 inline constexpr std::uint64_t kCbBudget = std::uint64_t{1280} << 10;
 
-// A width-sharded weight [K, N] (bf16 in, `out` dtype out, fp32 accumulation): all counts in tiles.
+// A width-sharded weight [K, N] (bf16 x, a bf16 or bfp8_b weight, `out` dtype out, fp32 accumulation): all counts
+// in tiles.
 struct Plan {
     std::uint32_t k_tiles;
     std::uint32_t n_tiles;      // the weight's N
@@ -72,12 +73,20 @@ struct BatchedPlan {
 
 // in0 cores: the first of {8, 16, 10, 4, 5, 2, 20, 40} dividing K's tiles and a chunk's, at most the device's cores;
 // in0_block_w: the largest divisor of K tiles / in0 cores that is ≤ max(1, that / 4). std::invalid_argument when
-// no core count fits, a dimension is not whole tiles, or the circular buffers exceed kCbBudget.
+// no core count fits, a dimension is not whole tiles, the weight's dtype `in1` is neither bf16 nor bfp8_b (its
+// circular buffer counted at its own tile size: 2,048 B, 1,088 B), or the circular buffers exceed kCbBudget.
 Plan plan(
-    std::uint32_t K, std::uint32_t N, std::uint32_t readers, std::uint32_t chunks, const Device&, ttnn::DataType out);
-// A table entry's weight [K, N]: plan() at the entry's readers and chunks, and std::invalid_argument naming the weight
-// and the bank count when an entry that may not pad would (its stage's output is sized from the model's N).
-Plan plan(const Entry&, std::uint32_t K, std::uint32_t N, const Device&);
+    std::uint32_t K,
+    std::uint32_t N,
+    std::uint32_t readers,
+    std::uint32_t chunks,
+    const Device&,
+    ttnn::DataType out,
+    ttnn::DataType in1 = ttnn::DataType::BFLOAT16);
+// A table entry's weight [K, N] of dtype `in1`: plan() at the entry's readers and chunks, and std::invalid_argument
+// naming the weight and the bank count when an entry that may not pad would (its stage's output is sized from the
+// model's N).
+Plan plan(const Entry&, std::uint32_t K, std::uint32_t N, const Device&, ttnn::DataType in1 = ttnn::DataType::BFLOAT16);
 // in0_block_w 4. std::invalid_argument when G is not a multiple of the banks or the buffers exceed kCbBudget.
 BatchedPlan plan_batched(std::uint32_t G, std::uint32_t K, std::uint32_t N, const Device&);
 

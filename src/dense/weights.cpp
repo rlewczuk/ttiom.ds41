@@ -37,8 +37,6 @@ tt::tt_metal::TensorSpec tile_spec(
         shape, tt::tt_metal::TensorLayout(dtype, tt::tt_metal::PageConfig(ttnn::Layout::TILE), memory));
 }
 
-bool split_on_upload(std::string_view name) { return name.ends_with(".hc_attn_fn") || name.ends_with(".hc_ffn_fn"); }
-
 void check_tiled(const PackTensor& t) {
     if (t.layout.row_major() || t.shape.size() != 3) {
         throw std::invalid_argument("upload: " + t.name + " is not a tiled [B, R, C] tensor");
@@ -160,10 +158,7 @@ std::pair<ttnn::Tensor, ttnn::Tensor> upload_pack_tensor_split(
     return out;
 }
 
-std::optional<int> Weights::uploaded_layer(std::string_view name) {
-    if (name == "head.weight" || name == "norm.weight") {
-        return -1;
-    }
+std::optional<std::pair<int, std::string_view>> pack_layer(std::string_view name) {
     constexpr std::string_view prefix = "layers.";
     if (!name.starts_with(prefix)) {
         return std::nullopt;
@@ -171,21 +166,18 @@ std::optional<int> Weights::uploaded_layer(std::string_view name) {
     int layer = -1;
     const char* first = name.data() + prefix.size();
     const auto [end, ec] = std::from_chars(first, name.data() + name.size(), layer);
-    if (ec != std::errc{} || end == first || *end != '.') {
+    if (ec != std::errc{} || end == first || end == name.data() + name.size() || *end != '.') {
         return std::nullopt;
     }
-    const std::string_view rest(end + 1, name.data() + name.size() - (end + 1));
-    if (rest.starts_with("ffn.experts.") || rest.starts_with("engram.")) {
-        return std::nullopt;
-    }
-    return layer;
+    return std::pair{layer, std::string_view(end + 1, name.data() + name.size() - (end + 1))};
 }
 
 namespace {
 
-// The checkpoint name's table key: without "layers.L.".
-std::string_view table_name(std::string_view name, int layer) {
-    return layer < 0 ? name : name.substr(name.find('.', 7) + 1);
+// The Pack name's table key: without "layers.L.".
+std::string_view table_name(std::string_view name) {
+    const auto layer = pack_layer(name);
+    return layer ? layer->second : name;
 }
 
 }  // namespace
@@ -218,25 +210,28 @@ static std::vector<ttnn::Tensor> upload_chunks(
 
 std::vector<ttnn::Tensor> upload_sharded(
     ttnn::MeshDevice& device, const DevicePack& pack, std::span<const ds::Entry> table, const PackTensor& t) {
-    const ds::Entry* e = ds::entry(table, table_name(t.name, t.name.starts_with("layers.") ? 0 : -1));
+    const ds::Entry* e = ds::entry(table, table_name(t.name));
     if (e == nullptr || e->readers == 0) {
         throw std::invalid_argument("upload_sharded: " + t.name + " is not a width-sharded weight of the table");
     }
-    return upload_chunks(device, pack, t, ds::plan(*e, t.shape[1], t.shape[2], ds::device_facts(device)));
+    return upload_chunks(
+        device, pack, t, ds::plan(*e, t.shape[1], t.shape[2], ds::device_facts(device), to_data_type(t.format)));
 }
 
 Weights::Weights(
     ttnn::MeshDevice& device,
     const DevicePack& pack,
     std::span<const ds::Entry> table,
+    const UploadRule& rule,
     const std::optional<std::vector<int>>& layers,
-    bool top) {
+    bool top) :
+    top_names_(rule.top) {
     const ds::Device facts = ds::device_facts(device);
     std::vector<const PackTensor*> picked;
     std::vector<tt::tt_metal::MemoryConfig> memory;
     std::vector<std::pair<const PackTensor*, ds::Plan>> padded;
     for (const PackTensor& t : pack.tensors()) {
-        const std::optional<int> layer = uploaded_layer(t.name);
+        const std::optional<int> layer = rule.layer(t.name);
         if (layer && *layer >= 0) {
             ++layer_counts_[*layer].first;
         }
@@ -247,21 +242,22 @@ Weights::Weights(
         if (*layer >= 0) {
             ++layer_counts_[*layer].second;
         }
-        if (split_on_upload(t.name)) {
+        if (rule.split && rule.split(t.name)) {
             auto [hi, lo] = upload_pack_tensor_split(device, pack, t);
             tensors_.emplace(t.name + ".hi", std::move(hi));
             tensors_.emplace(t.name + ".lo", std::move(lo));
             continue;
         }
         tt::tt_metal::MemoryConfig mc;
-        if (const ds::Entry* e = ds::entry(table, table_name(t.name, *layer)); e != nullptr && e->readers == 0) {
+        if (const ds::Entry* e = ds::entry(table, table_name(t.name)); e != nullptr && e->readers == 0) {
             // Batched: one group per bank where the groups divide over the banks, else interleaved.
             if (t.shape[0] % facts.banks == 0) {
                 mc = ds::batched_weight_memory_config(
                     ds::plan_batched(t.shape[0], t.shape[1], t.shape[2], facts), device);
             }
         } else if (e != nullptr) {
-            const ds::Plan p = ds::plan(*e, t.shape[1], t.shape[2], facts);  // throws where only a pads entry may pad
+            // Throws where only a pads entry may pad.
+            const ds::Plan p = ds::plan(*e, t.shape[1], t.shape[2], facts, to_data_type(t.format));
             if (p.chunks > 1 || p.chunk_tiles != p.n_tiles) {
                 padded.emplace_back(&t, p);
                 continue;
@@ -291,7 +287,9 @@ bool Weights::has_layer(int layer) const {
 }
 
 bool Weights::has_top() const {
-    return (tensors_.contains("head.weight") || chunks_.contains("head.weight")) && tensors_.contains("norm.weight");
+    return std::all_of(top_names_.begin(), top_names_.end(), [&](const std::string& name) {
+        return tensors_.contains(name) || chunks_.contains(name);
+    });
 }
 
 const ttnn::Tensor& Weights::find(const std::string& name) const {

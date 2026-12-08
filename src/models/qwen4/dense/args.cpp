@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -37,8 +38,15 @@ template <typename T>
 bool holds(const json& v) {
     if constexpr (std::is_same_v<T, bool>) {
         return v.is_boolean();
-    } else if constexpr (std::is_same_v<T, int>) {
-        return v.is_number_integer();
+    } else if constexpr (std::is_same_v<T, int>) {  // and within int's range: get<int> would wrap
+        if (v.is_number_unsigned()) {
+            return v.get<std::uint64_t>() <= static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+        }
+        if (!v.is_number_integer()) {
+            return false;
+        }
+        const auto i = v.get<std::int64_t>();
+        return i >= std::numeric_limits<int>::min() && i <= std::numeric_limits<int>::max();
     } else if constexpr (std::is_same_v<T, double>) {
         return v.is_number();
     } else if constexpr (std::is_same_v<T, std::string>) {
@@ -68,11 +76,7 @@ T get(const json& o, const std::string& path, const char* key) {
     if (!holds<T>(*it)) {
         throw std::invalid_argument("qwen4 config: text_config." + path + key + " has the wrong type");
     }
-    try {
-        return it->get<T>();
-    } catch (const json::exception&) {  // an integer out of int's range
-        throw std::invalid_argument("qwen4 config: text_config." + path + key + " has the wrong type");
-    }
+    return it->get<T>();
 }
 
 [[noreturn]] void refuse(const std::string& what) { throw std::invalid_argument("qwen4: " + what); }

@@ -52,6 +52,7 @@
 #include "sweep_hooks.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
+#include "models/deepseek/dense/upload_rule.hpp"
 
 using ttiom::dense::Config;
 using ttiom::dense::LayerStack;
@@ -143,6 +144,7 @@ LayerStack& stack_for(const Config& config, Weights weights) {
                     device(),
                     model_dir().device_pack(),
                     ttiom::models::deepseek::kDramShardedTable,
+                    ttiom::models::deepseek::upload_rule(),
                     ttiom::test::dense::kBlocksLayers,
                     true);
                 what = "dense_blocks' layers (shared, uploaded now)";

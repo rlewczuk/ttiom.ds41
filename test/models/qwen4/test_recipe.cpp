@@ -13,17 +13,20 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "models/qwen4/dense/args.hpp"
+#include "models/qwen4/dense/dram_sharded_table.hpp"
 #include "models/qwen4/dense/precision.hpp"
 #include "models/qwen4/model.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/dense/step.hpp"
 #include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/model_dir.hpp"
 
 namespace {
 
@@ -239,6 +242,10 @@ TEST_SUITE("host") {
         CHECK(mistyped("rms_norm_eps", "1e-6") == wrong("rms_norm_eps"));
         CHECK(mistyped("output_gate_type", 1) == wrong("output_gate_type"));
         CHECK(mistyped("rope_parameters", 1) == wrong("rope_parameters"));
+        // Out of int's range: get<int> would wrap 4,294,967,336 to 40.
+        CHECK(mistyped("num_hidden_layers", std::uint64_t{4294967336}) == wrong("num_hidden_layers"));
+        CHECK(mistyped("ple_layer_ids", json::array({std::int64_t{-3000000000}})) == wrong("ple_layer_ids"));
+        CHECK(mistyped("hidden_size", std::int64_t{-2147483649}) == wrong("hidden_size"));
         json j = copy();
         j["text_config"]["rope_parameters"]["rope_theta"] = "1e7";
         CHECK(refusal([&] { parse(j); }) == wrong("rope_parameters.rope_theta"));
@@ -303,6 +310,40 @@ TEST_SUITE("host") {
         CHECK(a.layer_types.size() == 4);
         CHECK(a.qsa_layers == std::vector<int>{3});
         CHECK(a.engram_layers == std::vector<int>{1});
+    }
+
+    TEST_CASE("open_recipe: the mini Qwen directory is refused for its 4 layers, before any device work") {
+        const std::filesystem::path fixtures = TTIOM_LOADER_FIXTURES;
+        std::ifstream f(fixtures / "record.json");
+        REQUIRE(f);
+        const json record = json::parse(f);
+        const json& shape = record["qwen4"]["shape"];
+        ttiom::ModelFiles files = ttiom::models::qwen4::model().files();
+        files.shape.layers = shape["layers"].get<int>();
+        files.shape.experts = shape["experts"].get<int>();
+        files.shape.hidden = shape["hidden"].get<std::uint32_t>();
+        files.shape.intermediate = shape["intermediate"].get<std::uint32_t>();
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(fixtures / record["qwen4"]["dir"].get<std::string>(), files);
+        CHECK(refusal([&] {
+                  (void)ttiom::models::qwen4::model().open_recipe(dir, ttiom::dense::Config{});
+              }) == "qwen4: the Device Pack's num_hidden_layers is 4, the Model's 40");
+    }
+
+    TEST_CASE("dram_sharded_table: lm_head's chunks fit its dtype, bfp8_b and bf16 (the full-16-bit dense option)") {
+        namespace ds = ttiom::dense::ds;
+        constexpr ds::Device kBlackhole{.banks = 8, .cores = 110};
+        for (const auto [dtype, chunks, chunk_tiles] :
+             {std::tuple{ttnn::DataType::BFLOAT8_B, 5U, 1552U}, std::tuple{ttnn::DataType::BFLOAT16, 7U, 1120U}}) {
+            CAPTURE(chunks);
+            const auto table = ttiom::models::qwen4::dram_sharded_table(dtype);
+            const ds::Entry* e = ds::entry(table, "lm_head.weight");
+            REQUIRE(e != nullptr);
+            CHECK(e->chunks == chunks);
+            const ds::Plan p = ds::plan(*e, 2048, 248320, kBlackhole, dtype);  // throws when it does not fit
+            CHECK(p.chunks == chunks);
+            CHECK(p.chunk_tiles == chunk_tiles);
+            CHECK(p.cb_bytes <= ds::kCbBudget);
+        }
     }
 
     TEST_CASE("Precision: every subset round-trips") {
