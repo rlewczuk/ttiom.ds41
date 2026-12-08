@@ -11,6 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
     "accelerate",  # from_pretrained(device_map="cpu") refuses without it; its placement is not used
     "numpy",
+    "pyarrow==26.0.1",  # python/'s pin: ttiom.ref.calibration (expert-stats) imports sample.py, which imports pyarrow.parquet
     "safetensors>=0.7",
     "tokenizers",
     "torch==2.11.0",

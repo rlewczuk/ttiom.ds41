@@ -30,7 +30,7 @@ Each timer is a scope on the Step Thread; an inner scope pauses the outer one, s
 
 - **`engram_ms` in Decode** is layer 1's wait. `begin` issues both layers' reads at the step's head, and layer 1's rows are due at its `upload`, after A_0, routing, B_0 and `cold(0)` (≈ 2.3 ms); layer 14's come ≈ 40 ms later and never wait. The 48 rows a step reads are in the page cache or come from the SSD (nvme0) that also holds the pack the Promotions read with O_DIRECT (≈ 0.6–0.9 GB/s over the first ≈ 190 steps after an 8,192-token prefill). Each reader hints all rows of its task with `POSIX_FADV_WILLNEED` before its preads, so a cold step's rows are in flight at once, and `reader.part_kib` caps each Promotion read (a part, 4,177,920 B at the default 4096: 32 requests of 128 KiB; `cache.staging_mib` 1 gave 8 until PROMOTION-READS) queued ahead of them. With 16 MiB reads and serial preads a cold step waited ≈ 11.5 ms (decode 7.52 tok/s), with the hint alone 3.75 ms, with both 0.11 ms (8.42 tok/s; ENGRAM-DECODE-WAIT's `runs-log.md`). With 4,177,920 B parts it is ≈ 1 ms, with no change in decode tok/s (§ Promotions through the reader).
 - **A speed run repeated back to back finds its rows cached** (the greedy tokens are the same up to step ≈ 140–190), so its `engram_ms` is ≈ 0 whatever the reads cost. New prompts read new rows: a run after a file-scoped `POSIX_FADV_DONTNEED` on `engram.gguf` is the honest one. Prefill `engram_ms` tells them apart: ≈ 15 ms when the prompt's rows are cached, hundreds of ms when they are not.
-- **`cold_ms` and the pool size.** Decode `cold_ms` is DRAM-bound from 8 workers up: 44.7 ms per step at 14, 46.1 at 8, 48–49 at 6, 65–66 at 4 (ac0c34b), 42.0 at the default 16 against 42.7 at 14 (64fa5a7); prefill's scales with the workers (§ Host kernels, Pool size and placement).
+- **`cold_ms` and the pool size.** Decode `cold_ms` is DRAM-bound from 8 workers up: 44.7 ms per step at 14, 46.1 at 8, 48–49 at 6, 65–66 at 4 (the branch squashed into 83772b5), 42.0 at the default 16 against 42.7 at 14 (64fa5a7); prefill's scales with the workers (§ Host kernels, Pool size and placement).
 
 - **`stall_ms`** (MOE's miss path, `docs/engine.md` § Request statistics) lies inside `cold_ms`: the part of each layer's Cold wait spent past the job's resident work, waiting for Offline Experts' reads. It is not a component of its own, so `other_ms` does not subtract it; `cold_ms` − `stall_ms` is the wait the Cold Experts' compute alone would give. At the default cap with the fill done it is ≈ 0.
 
@@ -49,7 +49,7 @@ Counts beside them: `writes`, `readbacks` (blocking reads) and `replays`. A deco
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-09, ttiom f532b88 on the RelWithDebInfo tt-metal packages 9d0df20ca0, this machine (PCIe Gen4 x4), quiet (1-min load under 8 before each engine); reports in `$TTIOM_DATA_DIR/eval/`.
+2026-11-09, ttiom (the branch squashed into bcc48f6) on the RelWithDebInfo tt-metal packages 9d0df20ca0, this machine (PCIe Gen4 x4), quiet (1-min load under 8 before each engine); reports in `$TTIOM_DATA_DIR/eval/`.
 
 - `20261109-004653-speed` (default): prefill **70.5 tok/s**, decode **3.52 tok/s**, p50 284.1 ms. Per decode step: `device_a_ms` 231.1 (81 %), `cold_ms` 46.6 (16 %), `device_h_ms` 6.1, `sync_ms` 1.3, everything else under 0.2 each, `other_ms` 0.05; 139 writes, 41 readbacks, 81 replays. Prefill (8,192 tokens, 116.2 s): `cold_ms` 92.4 s (80 %), `device_a_ms` 15.5 s, `dispatch_ms` 7.4 s.
 - `20261109-003640-speed` (`perf.breakdown=false`, two engines): decode p50 284.25 ms, so the timers cost < 1 % (×0.9995).
@@ -613,7 +613,7 @@ Engine, base 985eb1c against the change (2026-11-14, one engine each, alone on t
 
 ### Many sessions in decode (`002-ENGINE/BATCH/MOE-ROWS`)
 
-Every Cold row takes the vec_dots, so a row's bits do not depend on the other Sessions' rows (`docs/architecture.md` § 8.2.7 row 1); the `G=` cases measure what n decode rows of n Sessions cost on that one path. Recorded (commit `d9090a8`, 2026-11-14, `--cpus 2-15`, both kernel sets, 2 s per case; load 5.92 at start and 14.70 at end, io full avg60 2.80 and 2.37; its `R=7`–`R=256` own-row times agree with the HOSTEXP-TILED-THRESHOLD table above within 1 %, its `decode` within 3 % of the first table):
+Every Cold row takes the vec_dots, so a row's bits do not depend on the other Sessions' rows (`docs/architecture.md` § 8.2.7 row 1); the `G=` cases measure what n decode rows of n Sessions cost on that one path. Recorded (the branch squashed into `93141c5`, 2026-11-14, `--cpus 2-15`, both kernel sets, 2 s per case; load 5.92 at start and 14.70 at end, io full avg60 2.80 and 2.37; its `R=7`–`R=256` own-row times agree with the HOSTEXP-TILED-THRESHOLD table above within 1 %, its `decode` within 3 % of the first table):
 
 | core set | threads | case | rows | distinct experts | ms ggml | ms own | rows/s ggml | rows/s own | GB/s ggml | GB/s own |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -631,7 +631,7 @@ Every Cold row takes the vec_dots, so a row's bits do not depend on the other Se
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-13, ttiom ac0c34b, this machine; each job alone on a quiet machine (1-min load < 2 at its start, no other job during it); `.cswd/issues/002-ENGINE/PERF-EXTRAS/COLD-POOL-SIZE/runs-log.md`. The bench pools run one after another in one process (`--kernels own --stream`, 2 s per case; wake mode `--idle-us 5000 --spin-us 10000 --seconds 4`, the engine's decode spin); each speed run is one engine with `--set host.cpus=<set>`. L3 groups from sysfs: L3 0 (CCD0) = CPUs 0–7, 16–23; L3 1 (CCD1) = 8–15, 24–31; the Step Thread (0) and the I/O thread (1) are on CCD0.
+2026-11-13, ttiom (the branch squashed into 83772b5), this machine; each job alone on a quiet machine (1-min load < 2 at its start, no other job during it); `.cswd/issues/002-ENGINE/PERF-EXTRAS/COLD-POOL-SIZE/runs-log.md`. The bench pools run one after another in one process (`--kernels own --stream`, 2 s per case; wake mode `--idle-us 5000 --spin-us 10000 --seconds 4`, the engine's decode spin); each speed run is one engine with `--set host.cpus=<set>`. L3 groups from sysfs: L3 0 (CCD0) = CPUs 0–7, 16–23; L3 1 (CCD1) = 8–15, 24–31; the Step Thread (0) and the I/O thread (1) are on CCD0.
 
 | core set | threads | placement | decode ms | GB/s | stream ceiling GB/s | wake-mode cpu ms | R=256 ms | speed `cold_ms` / step | / layer | decode tok/s | prefill tok/s |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -659,9 +659,9 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
   | 2-15 | 121.87, 121.69, 121.57 / 9.811, 9.793, 9.726 | 121.69 | 52.2 s | 8.65 s | 9.793 | 42.67 | 0.217 | 0.849 | 103.32 |
   | 2-17 | 127.86, 127.84 / 9.712, 9.763 | 127.85 (+5.1 %) | 45.4 s | 12.16 s | 9.737 (−0.6 %) | 42.01 | 0.429 | 1.409 | 103.86 |
 
-  The two extra workers cut prefill's compute-bound Cold FFN by 13 % and decode's DRAM-bound one by 1.5 %. The step thread's own host time rises with a worker spinning on its sibling (decode `dispatch_ms` + `sync_ms` +0.77 ms per step, prefill `dispatch_ms` +3.5 s), which in decode cancels the Cold gain: `cold_ms` + `dispatch_ms` −1.0 %, decode tok/s −0.6 %. That meets the plan's rule for a new default (prefill ≥ +3 %, decode ≥ −1 %, `cold_ms` + `dispatch_ms` not worse). Earlier trees, one run each: ac0c34b's S7/S9 (table above, +6.2 % / −1.1 %); a17a9c2 (4 runs at 2-15, 2 at 2-17): +6.4 % prefill, −0.6 % decode.
+  The two extra workers cut prefill's compute-bound Cold FFN by 13 % and decode's DRAM-bound one by 1.5 %. The step thread's own host time rises with a worker spinning on its sibling (decode `dispatch_ms` + `sync_ms` +0.77 ms per step, prefill `dispatch_ms` +3.5 s), which in decode cancels the Cold gain: `cold_ms` + `dispatch_ms` −1.0 %, decode tok/s −0.6 %. That meets the plan's rule for a new default (prefill ≥ +3 %, decode ≥ −1 %, `cold_ms` + `dispatch_ms` not worse). Earlier trees, one run each: the table above's S7/S9 (the branch squashed into 83772b5, +6.2 % / −1.1 %); a17a9c2 (4 runs at 2-15, 2 at 2-17): +6.4 % prefill, −0.6 % decode.
 - **Placement.** At each size ≤ 8 the one-CCD, the two-CCD spread and the unpinned pool are within ≈ 3 % of each other in the engine-spin bench and in the speed runs (8 threads: 46.11 vs 46.07 ms; 6: 48.19 on CCD0 vs 49.27; 4: 66.46 on CCD1 vs 65.01), at noise level. A shared L3 brings nothing measurable, and the unpinned pool is never faster than both pinned ones by > 3 %, so the engine keeps pinned workers (the bench's `--unpinned` stays the way to check).
-- **An 8-core/16-thread Zen 5** (one CCD, siblings n + 8): ARCH § 2's rule gives it step 0, I/O 1, a pool of 6 on 2–7, the service CPUs 1 and 9 (the reader's pools and Engram's readers), aux 8 and 10–15 (`test_config`'s `smt8`). With 8 cores the rule adds no siblings to the pool. This machine's `2-7` (6 threads on CCD0 with step and I/O) is its proxy: decode 9.08 tok/s against 9.32 at 14, prefill 39.4 tok/s (ac0c34b).
+- **An 8-core/16-thread Zen 5** (one CCD, siblings n + 8): ARCH § 2's rule gives it step 0, I/O 1, a pool of 6 on 2–7, the service CPUs 1 and 9 (the reader's pools and Engram's readers), aux 8 and 10–15 (`test_config`'s `smt8`). With 8 cores the rule adds no siblings to the pool. This machine's `2-7` (6 threads on CCD0 with step and I/O) is its proxy: decode 9.08 tok/s against 9.32 at 14, prefill 39.4 tok/s (the branch squashed into 83772b5).
 
 ### Host Pack records (`005-SSD-STREAMING/HOST-TIER/HOST-FORM`)
 
@@ -906,7 +906,7 @@ TTIOM_OPBENCH_ARGS='w1/* wo_a/*' scripts/device-run --device --ram --timeout 135
 
 ### Recorded run
 
-2026-11-11, ttiom `24dbba1ec7`, tt-metal `0.81.0~dev20261013+1139.9d0df20ca0` RelWithDebInfo, all 75 benches in 21 s, load 0.22 → 1.45, io full avg60 0.04 → 0.02. µs per call (median); in brackets DEVICE-PROFILE's prototype runs (2026-11-10, ttiom `0a3ce705c4`, a 512 MiB trace region; `002-ENGINE/PERF/DEVICE-PROFILE` findings § Method).
+2026-11-11, ttiom (the branch squashed into `005162b`), tt-metal `0.81.0~dev20261013+1139.9d0df20ca0` RelWithDebInfo, all 75 benches in 21 s, load 0.22 → 1.45, io full avg60 0.04 → 0.02. µs per call (median); in brackets DEVICE-PROFILE's prototype runs (2026-11-10, ttiom `0a3ce705c4`, a 512 MiB trace region; `002-ENGINE/PERF/DEVICE-PROFILE` findings § Method).
 
 | family (K × N) | today | ds-w1 | ds-w1-reshard | ds-w2 | ds-w2-reshard |
 |---|---|---|---|---|---|
@@ -945,7 +945,7 @@ TTIOM_OPBENCH_ARGS='w1/* wo_a/*' scripts/device-run --device --ram --timeout 135
 
 ### DRAM-sharded weights (`002-ENGINE/PERF/DECODE-OPS/DRAM-SHARDED`)
 
-2026-11-11, ttiom `b85e907537`, 71 benches, load 8.8 → 7.6, io full avg60 4.5 → 3.7 (above the quiet threshold of 5 only at the start; every `today` within 1 % of the recorded run above). µs per call (median). Decode (R = 32), through `ds::Linear` with the output copied back; prefill (2,048 rows, reps 2). **Bold**: what `src/dense/dram_sharded.cpp` runs (its readers per bank; every prefill call unshards).
+2026-11-11, ttiom (the branch squashed into `88f3ea4`), 71 benches, load 8.8 → 7.6, io full avg60 4.5 → 3.7 (above the quiet threshold of 5 only at the start; every `today` within 1 % of the recorded run above). µs per call (median). Decode (R = 32), through `ds::Linear` with the output copied back; prefill (2,048 rows, reps 2). **Bold**: what `src/dense/dram_sharded.cpp` runs (its readers per bank; every prefill call unshards).
 
 | family (K × N) | today | ds-w1-reshard | ds-w2-reshard | prefill-today | prefill-direct | prefill-unshard |
 |---|---|---|---|---|---|---|
@@ -964,15 +964,15 @@ TTIOM_OPBENCH_ARGS='w1/* wo_a/*' scripts/device-run --device --ram --timeout 135
 | `head` 5120 × 129280, 8 chunks | 3375.1 | — | 2993.6; **3093.7** with the views and the untilize (`ds-8chunks-view`) | — | — | — |
 
 - `prefill-direct` FAILED: ttnn's own program config for a DRAM width-sharded in1 falls back to `MatmulMultiCoreProgramConfig`, which requires an interleaved in1 (`matmul_device_operation.cpp:1632`). Where it ran at 2,048 rows it still failed at other chunk sizes (at `moe_repro_full`'s 256-row chunk a `wq_a`, `w1` or `w3` call failed: ttnn picked a factory whose in1 dataflow buffer must be L1), so every R > 32 call unshards: ≈ 1.8 ms per layer more than today, ≈ 70 ms per 2,048-row chunk (≈ 0.25 % of a chunk). Captured as `002-ENGINE/PERF/DECODE-OPS/TTMETAL-MATMUL-SHARDED-IN1-AUTO`.
-- † Joined the table later (`002-ENGINE/PERF-EXTRAS/COMPRESSOR-INDEXER-DRAM-SHARDED`, below): 2026-11-13, ttiom `e859442` with `378e0bf`'s opbench rows, 18 benches, load 2.5, io full avg60 0.05. Calls per Decode step: `compressor_wkv` 4 (3 fp32 at ratio 2 beside `wgate`, x resharded once for the two; 1 bf16 at layer 20), `compressor_wgate` 3, `indexer_weights_proj` 8.
-- ‡ Joined the table later (`002-ENGINE/PERF-EXTRAS/ENGRAM-WKV-DRAM-SHARDED`, below): 2026-11-13, ttiom `f07c0eb`, 6 benches, load 9.8, io full avg60 1.0. 2 calls per Decode step (layers 1 and 14) and 2 per prefill chunk; one chunk overflows the circular buffers (`ds-w2-1chunks` FAILED in `ds::plan`), 4 chunks 697.4. Uploaded by Engram's hook (`Context::upload_sharded`).
+- † Joined the table later (`002-ENGINE/PERF-EXTRAS/COMPRESSOR-INDEXER-DRAM-SHARDED`, below): 2026-11-13, ttiom (the branch squashed into `5b0b6d8`; the opbench rows from a later state of it), 18 benches, load 2.5, io full avg60 0.05. Calls per Decode step: `compressor_wkv` 4 (3 fp32 at ratio 2 beside `wgate`, x resharded once for the two; 1 bf16 at layer 20), `compressor_wgate` 3, `indexer_weights_proj` 8.
+- ‡ Joined the table later (`002-ENGINE/PERF-EXTRAS/ENGRAM-WKV-DRAM-SHARDED`, below): 2026-11-13, ttiom (the branch squashed into `9fe2595`), 6 benches, load 9.8, io full avg60 1.0. 2 calls per Decode step (layers 1 and 14) and 2 per prefill chunk; one chunk overflows the circular buffers (`ds-w2-1chunks` FAILED in `ds::plan`), 4 chunks 697.4. Uploaded by Engram's hook (`Context::upload_sharded`).
 - Measured only (decode, today → ds-w2-reshard, calls per step): `indexer_wq_b` 28.8 → 28.6 (8), `indexer_wk` 8.7 → 8.7 (4). Neither saves 0.5 ms per step.
 
 ### Attention glue (`002-ENGINE/PERF/DECODE-OPS/ATTN-GLUE`)
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-12, ttiom `4ae758dde3`, `attn_glue/*` (26 benches), load 2.0 → 1.9, io full avg60 0.8 → 0.7. µs per call (median); every variant's `check max abs vs today` is 0. **Bold**: what the stage runs.
+2026-11-12, ttiom (the branch squashed into `efb93fb`), `attn_glue/*` (26 benches), load 2.0 → 1.9, io full avg60 0.8 → 0.7. µs per call (median); every variant's `check max abs vs today` is 0. **Bold**: what the stage runs.
 
 | bench | today | variant |
 |---|---|---|
@@ -987,12 +987,12 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 | `rope-prefill-q` [1,64,2048,512] | 2347.7 | **616.7** |
 
 - `inplace` is 4 programs, not 3: `ttnn::slice` into a preallocated output runs a slice and then a copy (`finalize_into_preallocated`, 4.2 + 2.2 µs at q). Without the output (`inplace-transient`, the stage's path at R = 32 since `002-ENGINE/PERF-EXTRAS/ROPE-SLICE-TRANSIENT`, below) it is 3; `full128` saves ≈ 0.08 ms (`002-ENGINE/PERF-EXTRAS/INDEXER-ROPE-FULL128`).
-- `segment_profile --profiler off --segments all`, Σ of the 81 best replay walls: 180.262 ms before (`4ae758dde3`, the stage as on main) → 175.395 ms after (`89b3d0ee4f`): −4.87 ms per Decode step. A_3's attention stage: 70 → 61 programs, 1326.8 → 1209.5 µs of device time + gaps (profiled, `layers=0,2,3,20`).
+- `segment_profile --profiler off --segments all`, Σ of the 81 best replay walls: 180.262 ms before (the stage as on main) → 175.395 ms after (both on the branch squashed into `efb93fb`): −4.87 ms per Decode step. A_3's attention stage: 70 → 61 programs, 1326.8 → 1209.5 µs of device time + gaps (profiled, `layers=0,2,3,20`).
 - `ttiom-eval speed`: decode 4.23 → 4.29 tok/s, `device_a_ms` 176.304 → 173.177 per step (DRAM-SHARDED's run `20261111-230118-speed` → `20261112-013553-speed`); prefill 71.5 → 62.6 tok/s with prefill `device_a_ms` 15,677 → 15,097 ms, the drop all in `cold_ms` (86.9 → 103.3 s, the Cold Experts on the CPU).
 
 ### hc_pre (`002-ENGINE/PERF/DECODE-OPS/OP-HC-PRE`)
 
-2026-11-12, ttiom `ac90d07`, load 1.3, io full avg60 1.9. µs per call (median), R = 32, every `hc_pre` line 0 values differing from `hc::pre`.
+2026-11-12, ttiom (the branch squashed into `d027423`), load 1.3, io full avg60 1.9. µs per call (median), R = 32, every `hc_pre` line 0 values differing from `hc::pre`.
 
 | bench | µs |
 |---|---|
@@ -1005,7 +1005,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### hc_post (`002-ENGINE/PERF/DECODE-OPS/OP-HC-POST`)
 
-2026-11-12, ttiom `061adf8e00`, load 2.5, io full avg60 0.4. µs per call (median), R = 32, every `hc_post` line 0 values differing from `hc::post`.
+2026-11-12, ttiom (the branch squashed into `51b497c`), load 2.5, io full avg60 0.4. µs per call (median), R = 32, every `hc_post` line 0 values differing from `hc::post`.
 
 | bench | µs | bench | µs |
 |---|---|---|---|
@@ -1018,7 +1018,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### HC mixes op (`002-ENGINE/PERF/DECODE-OPS/OP-HC-MIXES`)
 
-2026-11-12, ttiom `d7765f3`, `hc_mixes/op-r*` and `hc_mixes/composite-r*` (8 benches), load 1.9 → 1.9, io full avg60 0.3 → 0.3. µs per call (median); `check` is the op's rel L2 to the composite on the same random inputs.
+2026-11-12, ttiom (the branch squashed into `24ed5e2`), `hc_mixes/op-r*` and `hc_mixes/composite-r*` (8 benches), load 1.9 → 1.9, io full avg60 0.3 → 0.3. µs per call (median); `check` is the op's rel L2 to the composite on the same random inputs.
 
 | bench | µs | check |
 |---|---|---|
@@ -1028,7 +1028,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 | `composite-r2048` | 5345.0 | |
 | **`op-r2048`** (2,560 units on 110 cores) | **1006.7** | 5.6e-6 |
 
-2026-11-13, ttiom `567376f` (`002-ENGINE/PERF-EXTRAS/HC-MIXES-TREE`: row tile t's Σ x² slots reduced on core T + t when 2T ≤ the cores, the scale sent to the projection reducer, output bitwise unchanged), `hc_mixes/op-*`, load 2.3 → 2.3, io full avg60 3.8 → 3.6:
+2026-11-13, ttiom on the branch squashed into `26c2f53` (`002-ENGINE/PERF-EXTRAS/HC-MIXES-TREE`: row tile t's Σ x² slots reduced on core T + t when 2T ≤ the cores, the scale sent to the projection reducer, output bitwise unchanged), `hc_mixes/op-*`, load 2.3 → 2.3, io full avg60 3.8 → 3.6:
 
 | bench | µs | check |
 |---|---|---|
@@ -1043,7 +1043,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### Rounding (`002-ENGINE/PERF/DECODE-OPS/OP-ROUNDING`)
 
-2026-11-12, ttiom `99aca55`, load 2.8, io full avg60 2.0. µs per call (median), R = 32. Before: the RISC-loop kernels (ttiom `24ed5e2`, the same job as the first after-run; load 1.8, io 7.3, every line within 0.3 µs of the recorded run above).
+2026-11-12, ttiom (the branch squashed into `4299ef7`), load 2.8, io full avg60 2.0. µs per call (median), R = 32. Before: the RISC-loop kernels (ttiom `24ed5e2`, the same job as the first after-run; load 1.8, io 7.3, every line within 0.3 µs of the recorded run above).
 
 | bench | shape (call site) | before | after | typecast |
 |---|---|---|---|---|
@@ -1058,13 +1058,13 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 | `round_fp4_16/kv` | [32,512] (compressor) | 32.6 | **5.9** | 3.7 |
 
 - Before, the reader's three 1,024-element loops (widening, block amax, its broadcast) and the writer's narrowing loop took ≈ 21 µs a tile on the RISCs. Now a tile is one NoC read, an integer tile copy, the SFPU (widening, the amax butterfly, the rounding) and one NoC write: 1.3× the typecast at [1,64,32,512] (≈ 9.3 tiles a core, ≈ 2.4 µs a tile), within 0.3 µs of it or below from [32,5120] to [32,8192] and at [1,32,32,128], and 1.3–2.4 µs above it at the small shapes (≤ 40 tiles, one or two tiles a core), where a call's fixed cost dominates.
-- `segment_profile --segments all`, profiled (2026-11-12, ttiom `99aca55`, load 2.8–3.7, io full avg60 2.0–0.1, `20261112-062748`): Σ of the Rounding op's device time **2.22 ms per Decode step** (258 calls, step mode), against 18.08 ms in DEVICE-PROFILE's job 1. Per segment (replay, device + gap): plain A_L (A_3) 405.1 → 51.5 µs of Rounding (its 5 calls 6.3, 4.0, 23.8, 8.5, 6.4 µs device), B_L (B_3) 31.4 → 4.5 µs. The whole step from the replays 164.4 ms, step wall 167.2 ms (median), profiled, with every DECODE-OPS change merged so far.
+- `segment_profile --segments all`, profiled (2026-11-12, ttiom on the branch squashed into `4299ef7`, load 2.8–3.7, io full avg60 2.0–0.1, `20261112-062748`): Σ of the Rounding op's device time **2.22 ms per Decode step** (258 calls, step mode), against 18.08 ms in DEVICE-PROFILE's job 1. Per segment (replay, device + gap): plain A_L (A_3) 405.1 → 51.5 µs of Rounding (its 5 calls 6.3, 4.0, 23.8, 8.5, 6.4 µs device), B_L (B_3) 31.4 → 4.5 µs. The whole step from the replays 164.4 ms, step wall 167.2 ms (median), profiled, with every DECODE-OPS change merged so far.
 
 ### HC on its ops (`002-ENGINE/PERF/DECODE-OPS/HC-FUSED`)
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-12, `segment_profile` and `ttiom-eval speed`: `hc::pre`, `hc::post` and `hc::mixes` on `hc_pre`, `hc_post` and `hc_mixes` + `split_sinkhorn`, the R = 32 mixes in L1. Before: ATTN-GLUE's runs (`89b3d0ee4f`, the same engine source). After: this change on the same base, before OP-ROUNDING's merge (ttiom `555aead2cb`, load 0.2–3.5, io full avg60 ≤ 3.3). µs of device time + gap per segment replay (profiled, `layers=0,2,3,20`).
+2026-11-12, `segment_profile` and `ttiom-eval speed`: `hc::pre`, `hc::post` and `hc::mixes` on `hc_pre`, `hc_post` and `hc_mixes` + `split_sinkhorn`, the R = 32 mixes in L1. Before: ATTN-GLUE's runs (on its branch, squashed into `efb93fb`; the same engine source). After: this change on the same base, before OP-ROUNDING's merge (ttiom on the branch squashed into `493194f`, load 0.2–3.5, io full avg60 ≤ 3.3). µs of device time + gap per segment replay (profiled, `layers=0,2,3,20`).
 
 | | before | after |
 |---|---|---|
@@ -1191,7 +1191,7 @@ The same change as § mxfp4_matmul's record of this Issue, in `bfp8_slot_matmul`
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-12, `segment_profile --segments all` (profiled) and `ttiom-eval speed`: `indexer_score_dsa` takes the step tables as `kv_len_tensor` and `row_kv_len_tensor` (tt-metal `ttiom/main` 21dfb03a74), so it scores only ceil32(valid_len) columns and masks each row itself; the `ge`/`where` causal mask and the scores' tilize are gone at 2, 8, 14 and 24–36 (layer 20 keeps its mask for the block maxima). Before: the merge base `7591abb` (P1 `20261112-103709`, load 6.3–2.9, io full avg60 2.8–0.8, built clean before this change's edits, so `config.json` says `-dirty`; speed `20261112-103346-speed`). After: `c893e675c4` (P2 `20261112-105815`, load 3.0–3.5, io full avg60 ≤ 0.3; speed `20261112-110120-speed`, the engine binary stamped `4176995`, the same `src/`). µs per segment replay, device + gap, at positions 0–11.
+2026-11-12, `segment_profile --segments all` (profiled) and `ttiom-eval speed`: `indexer_score_dsa` takes the step tables as `kv_len_tensor` and `row_kv_len_tensor` (tt-metal `ttiom/main` 21dfb03a74), so it scores only ceil32(valid_len) columns and masks each row itself; the `ge`/`where` causal mask and the scores' tilize are gone at 2, 8, 14 and 24–36 (layer 20 keeps its mask for the block maxima). Before: the merge base `7591abb` (P1 `20261112-103709`, load 6.3–2.9, io full avg60 2.8–0.8, built clean before this change's edits, so `config.json` says `-dirty`; speed `20261112-103346-speed`). After: the branch squashed into `f4261bd` (P2 `20261112-105815`, load 3.0–3.5, io full avg60 ≤ 0.3; speed `20261112-110120-speed`, the engine binary stamped `4176995`, the same `src/`). µs per segment replay, device + gap, at positions 0–11.
 
 | | before | after |
 |---|---|---|
@@ -1211,7 +1211,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-12, `segment_profile --segments all` (profiled) and `ttiom-eval speed`: layer 20's candidate blocks and the candidate mask of 24–36 run on `ttiom::ops::candidate_block_maxima` and `mask_candidate_blocks` (`src/ops/index_candidates/`), dataflow kernels on the scorer's row-major output that read only the columns below ceil32(valid_len). Before: INDEXER-LENGTH's P2 (`20261112-105815`, `c893e675c4`) and its Verifier's speed run (`20261112-114050-speed`, `63a5d57`), whose `src/` equals this change's merge base `f4261bd`. After: `e061e6b` (P `20261112-124305`, load 2.1–1.4, io full avg60 ≤ 0.3; speed `20261112-124627-speed`). µs per segment replay, device + gap, at positions 0–11.
+2026-11-12, `segment_profile --segments all` (profiled) and `ttiom-eval speed`: layer 20's candidate blocks and the candidate mask of 24–36 run on `ttiom::ops::candidate_block_maxima` and `mask_candidate_blocks` (`src/ops/index_candidates/`), dataflow kernels on the scorer's row-major output that read only the columns below ceil32(valid_len). Before: INDEXER-LENGTH's P2 (`20261112-105815`) and its Verifier's speed run (`20261112-114050-speed`), both on its branch, squashed into this change's merge base `f4261bd`, whose `src/` equals the Verifier's run's. After: the branch squashed into `86618d1` (P `20261112-124305`, load 2.1–1.4, io full avg60 ≤ 0.3; speed `20261112-124627-speed`). µs per segment replay, device + gap, at positions 0–11.
 
 | | before | after |
 |---|---|---|
@@ -1236,7 +1236,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### block_norm (`002-ENGINE/PERF-EXTRAS/OP-BLOCK-NORM`)
 
-2026-11-13, ttiom `2fb6e8c`, `block_norm/*` (10 benches), load 2.1 → 1.9, io full avg60 0.1 → 0.1. µs per call (median); `differing` counts the bf16 values whose bits differ from the composite's on the same random inputs.
+2026-11-13, ttiom (the branch squashed into `31a5142`), `block_norm/*` (10 benches), load 2.1 → 1.9, io full avg60 0.1 → 0.1. µs per call (median); `differing` counts the bf16 values whose bits differ from the composite's on the same random inputs.
 
 | bench | µs | differing |
 |---|---|---|
@@ -1252,7 +1252,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### HC's block norms on block_norm (`002-ENGINE/PERF-EXTRAS/HC-BLOCK-NORM`)
 
-2026-11-13, `segment_profile --segments all`: `attn_norm`, `ffn_norm` and the final norm on `ttiom::ops::block_norm` instead of the 13-program composite `dense::block_norm`. Before: the base `31a5142` (profiler off `20261113-015249`, load 5.3–4.3, io full avg60 0.4–3.4). After: `6fef4bf` (profiler off `20261113-015316`, load 6.4–5.4, io full avg60 2.8–4.8; profiled `20261113-015345`, load 4.2, io full avg60 3.8), run back to back. µs of device time + gap per segment replay.
+2026-11-13, `segment_profile --segments all`: `attn_norm`, `ffn_norm` and the final norm on `ttiom::ops::block_norm` instead of the 13-program composite `dense::block_norm`. Before: the base `31a5142` (profiler off `20261113-015249`, load 5.3–4.3, io full avg60 0.4–3.4). After: the branch squashed into `28fb6f9` (profiler off `20261113-015316`, load 6.4–5.4, io full avg60 2.8–4.8; profiled `20261113-015345`, load 4.2, io full avg60 3.8), run back to back. µs of device time + gap per segment replay.
 
 | | before | after |
 |---|---|---|
@@ -1266,7 +1266,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### The attention norms on block_norm (`002-ENGINE/PERF-EXTRAS/ATTN-NORM-OPS`)
 
-2026-11-13, `segment_profile --segments all`: q_norm, kv_norm, the compressor's and the indexer's norms on `ttiom::ops::block_norm` (after their bf16 → fp32 `typecast`) instead of the 8-program composite `dense::block_norm`. Before: the base `28fb6f9` (profiler off `20261113-024420`, load 3.9–3.3, io full avg60 0.4–3.1). After: `89d411d` (profiler off `20261113-024455`, load 2.4–2.1, io full avg60 2.2–4.8; profiled `20261113-024540`, load 1.3–1.9, io full avg60 2.8–1.5), run back to back. µs of device time + gap.
+2026-11-13, `segment_profile --segments all`: q_norm, kv_norm, the compressor's and the indexer's norms on `ttiom::ops::block_norm` (after their bf16 → fp32 `typecast`) instead of the 8-program composite `dense::block_norm`. Before: the base `28fb6f9` (profiler off `20261113-024420`, load 3.9–3.3, io full avg60 0.4–3.1). After: the branch squashed into `61925f7` (profiler off `20261113-024455`, load 2.4–2.1, io full avg60 2.2–4.8; profiled `20261113-024540`, load 1.3–1.9, io full avg60 2.8–1.5), run back to back. µs of device time + gap.
 
 | | before | after |
 |---|---|---|
@@ -1281,7 +1281,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### block_norm per width (`002-ENGINE/PERF-EXTRAS/BLOCK-NORM-SPLIT-PER-WIDTH`)
 
-2026-11-13, tt-metal 0.81.0~dev20261013+1141.a80ac370e1, `block_norm/*` (47 benches, ttiom `c5384aa`, the op at the old C), load 1.0 → 1.1, io full avg60 7.7 → 6.5. The default C now comes from `kBlockNormChunksByWidth` (`src/ops/block_norm/partition.hpp`), the largest-divisor rule its fallback. µs per call (median), R = 32; `differing` against `dense::block_norm` on random inputs.
+2026-11-13, tt-metal 0.81.0~dev20261013+1141.a80ac370e1, `block_norm/*` (47 benches, ttiom on the branch squashed into `985eb1c`, the op at the old C), load 1.0 → 1.1, io full avg60 7.7 → 6.5. The default C now comes from `kBlockNormChunksByWidth` (`src/ops/block_norm/partition.hpp`), the largest-divisor rule its fallback. µs per call (median), R = 32; `differing` against `dense::block_norm` on random inputs.
 
 | W | Wt | C old → new | µs old → new | differing | R = 2048 µs, old C → new C |
 |---|---|---|---|---|---|
@@ -1291,7 +1291,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 | 5120 | 160 | 32 (kept) | 24.3 | 1 | 320.7 |
 
 - The new C changes the fp32 order of the statistic. On golden s2 rows both widths still equal the composite bitwise and fp64 (`dense_op_block_norm_long`); on 1,984 golden c1 rows W = 512 at C = 8 and at C = 2 both round as fp64 does but for rounding-boundary ties (12 and 18 ties; 8 values differ between them, all ties). Of the golden ATTN, COMPRESS and INDEXER cases' 156 metric lines one moved: `c1 L20 indexer.score` rel_l2 1.403e-02 → 1.402e-02.
-- `segment_profile --profiler off --segments all`, back to back on the same packages: Σ of the 81 best replay walls 60.334 ms at the base `83772b5` (`20261113-151230`, load 5.5–4.6, io full avg60 0.3–3.4) → **60.041 ms** (−0.29; A 49.23 → 48.94) at `84e4a74` (`20261113-151245`, load 4.6–3.7, io full avg60 3.4–5.4); step wall median 59.88 → 59.60 ms.
+- `segment_profile --profiler off --segments all`, back to back on the same packages: Σ of the 81 best replay walls 60.334 ms at the base `83772b5` (`20261113-151230`, load 5.5–4.6, io full avg60 0.3–3.4) → **60.041 ms** (−0.29; A 49.23 → 48.94) on the branch squashed into `985eb1c` (`20261113-151245`, load 4.6–3.7, io full avg60 3.4–5.4); step wall median 59.88 → 59.60 ms.
 
 ### block_norm groups (`007-QWEN4-35B/OP-BLOCK-NORM-GROUPS`)
 
@@ -1309,7 +1309,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### index_list (`002-ENGINE/PERF-EXTRAS/OP-INDEX-LIST`)
 
-2026-11-13, ttiom `4340d26`, `index_list/*` (10 benches), load 0.4 → 0.4, io full avg60 0.2 → 0.2. µs per call (median); `differing` counts the list entries whose bits differ from today's composite on the same inputs.
+2026-11-13, ttiom (the branch squashed into `048cb73`), `index_list/*` (10 benches), load 0.4 → 0.4, io full avg60 0.2 → 0.2. µs per call (median); `differing` counts the list entries whose bits differ from today's composite on the same inputs.
 
 | bench | µs | differing |
 |---|---|---|
@@ -1319,7 +1319,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 | `today-r2048` | 267.9 | |
 | **`op-r2048`** (C = 1, 2,048 rows on 110 cores) | **194.6** | 0 |
 
-- The sweep fits ≈ 4 µs fixed (the launch and one round of NoC reads and a write) + ≈ 13 ns per entry a core forms on its RISC-V (≈ 2.8 µs at C = 3); C = 4 has 128 units on 110 cores, so some cores run two. With volatile L1 loads (the first run, `02eb261`) the entry took ≈ 17 ns: 7.2 µs at R = 32, 224.5 at 2,048. The loop bounds R = 32 above the 4 µs target; splitting it over the second data-movement RISC would leave ≈ 5 µs, so it was not added.
+- The sweep fits ≈ 4 µs fixed (the launch and one round of NoC reads and a write) + ≈ 13 ns per entry a core forms on its RISC-V (≈ 2.8 µs at C = 3); C = 4 has 128 units on 110 cores, so some cores run two. With volatile L1 loads (the first run, on the branch squashed into `048cb73`) the entry took ≈ 17 ns: 7.2 µs at R = 32, 224.5 at 2,048. The loop bounds R = 32 above the 4 µs target; splitting it over the second data-movement RISC would leave ≈ 5 µs, so it was not added.
 
 ### qsa_index_list (`007-QWEN4-35B/OP-QSA-INDEX-LIST`)
 
@@ -1359,7 +1359,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### qsa_attention decode speed (`007-QWEN4-35B/OP-QSA-ATTENTION-SPEED/DECODE`)
 
-2026-12-06, ttiom `eb18bf8e57`, tt-metal `0.81.0~dev20261013+1143.670c211f1e` RelWithDebInfo; `qsa_attention/*` (29 benches) in 41 s, load 5.8 → 6.0, io full avg60 0.00. µs per call (median, traced, 20 reps), worst sampled row's rel L2 (every check `ok`). Split (`partition.hpp`): P = 128 (`kQsaPieceEntries`), combine tree of fan-in F = 3 (`kQsaCombineFanIn`) whose shape is a function of n alone; units (row, KV head, level-u node) dealt by slot s = r·2U + 2i + g to core s mod 110 (u = 0 at decode: decode-1's 17 pieces per head on 34 consecutive cores; u = the root's level at prefill-2048: no cross-core combine); a combine node runs on its first unit's core and pulls the other children's published records. Pieces compute the max of all their scores first (no running rescale). One core folding consecutive pieces is the same fold sequence as the cross-core tree (host partition case, long bits case R = 32 vs 2,048).
+2026-12-06, ttiom (the branch squashed into `df5ab8b`), tt-metal `0.81.0~dev20261013+1143.670c211f1e` RelWithDebInfo; `qsa_attention/*` (29 benches) in 41 s, load 5.8 → 6.0, io full avg60 0.00. µs per call (median, traced, 20 reps), worst sampled row's rel L2 (every check `ok`). Split (`partition.hpp`): P = 128 (`kQsaPieceEntries`), combine tree of fan-in F = 3 (`kQsaCombineFanIn`) whose shape is a function of n alone; units (row, KV head, level-u node) dealt by slot s = r·2U + 2i + g to core s mod 110 (u = 0 at decode: decode-1's 17 pieces per head on 34 consecutive cores; u = the root's level at prefill-2048: no cross-core combine); a combine node runs on its first unit's core and pulls the other children's published records. Pieces compute the max of all their scores first (no running rescale). One core folding consecutive pieces is the same fold sequence as the cross-core tree (host partition case, long bits case R = 32 vs 2,048).
 
 | case | BFP8_b K/V | rel L2 | bf16 K/V | rel L2 | before (`OP-QSA-ATTENTION`) |
 |---|---|---|---|---|---|
@@ -1459,7 +1459,7 @@ The program's CBs, semaphores and kernels had a `CoreRangeSet` of one-core range
 
 ### The index list on index_list (`002-ENGINE/PERF-EXTRAS/INDEX-LIST-OPS`)
 
-2026-11-13, `segment_profile --segments all`: `attn::build_index_list` as one `ttiom::ops::index_list` call instead of the five programs (two u32 adds, two `slice_write`s into the source `[R, 672]`, the gather). Before: the base `048cb73` (profiler off `20261113-052549`, load 3.6–3.1, io full avg60 0.4–4.1). After: `09e290d` (profiler off `20261113-052649`, load 3.3–2.8, io full avg60 1.9–5.3; profiled `20261113-052747`, load 1.4–3.4, io full avg60 2.6–1.7), run back to back.
+2026-11-13, `segment_profile --segments all`: `attn::build_index_list` as one `ttiom::ops::index_list` call instead of the five programs (two u32 adds, two `slice_write`s into the source `[R, 672]`, the gather). Before: the base `048cb73` (profiler off `20261113-052549`, load 3.6–3.1, io full avg60 0.4–4.1). After: the branch squashed into `234214e` (profiler off `20261113-052649`, load 3.3–2.8, io full avg60 1.9–5.3; profiled `20261113-052747`, load 1.4–3.4, io full avg60 2.6–1.7), run back to back.
 
 | | before | after |
 |---|---|---|
@@ -1486,7 +1486,7 @@ The program's CBs, semaphores and kernels had a `CoreRangeSet` of one-core range
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-13, `segment_profile --segments all --profiler off`: the compressor's `wkv` and `wgate` and the indexer's `weights_proj` through `ds::Linear` (2 readers per bank; opbench rows † above). Before: the base `61925f7` (`20261113-032718`, load 8.5–6.5, io full avg60 0.4–2.3). After: `378e0bf` (`20261113-032734`, load 6.5–5.3, io full avg60 2.3–4.6), run back to back. Best replay walls, µs.
+2026-11-13, `segment_profile --segments all --profiler off`: the compressor's `wkv` and `wgate` and the indexer's `weights_proj` through `ds::Linear` (2 readers per bank; opbench rows † above). Before: the base `61925f7` (`20261113-032718`, load 8.5–6.5, io full avg60 0.4–2.3). After: the branch squashed into `5b0b6d8` (`20261113-032734`, load 6.5–5.3, io full avg60 2.3–4.6), run back to back. Best replay walls, µs.
 
 | | before | after |
 |---|---|---|
@@ -1500,7 +1500,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### split_sinkhorn (`002-ENGINE/PERF-EXTRAS/SINKHORN-MULTICORE`)
 
-2026-11-13, opbench `sinkhorn/*` and `segment_profile --segments all` (profiled). `ttiom::ops::split_sinkhorn` splits a tile's outputs over S cores (one for pre and post from columns 0-7, S − 1 for shares of comb's planes from columns 8-23, each computing its part alone), and its reader's and writer's word moves are unrolled with compile-time offsets. Of the one-core call's ≈ 35 µs, ≈ 26 were these moves (reader ≈ 14.3, writer ≈ 14.9 after the pack, the SFPU ≈ 5.7). opbench (J1 before `0e45ff5`, J2 after `172133e`; load ≤ 0.7, io full avg60 ≤ 0.3), µs per call, median; every variant 0 values differing from S = 1:
+2026-11-13, opbench `sinkhorn/*` and `segment_profile --segments all` (profiled). `ttiom::ops::split_sinkhorn` splits a tile's outputs over S cores (one for pre and post from columns 0-7, S − 1 for shares of comb's planes from columns 8-23, each computing its part alone), and its reader's and writer's word moves are unrolled with compile-time offsets. Of the one-core call's ≈ 35 µs, ≈ 26 were these moves (reader ≈ 14.3, writer ≈ 14.9 after the pack, the SFPU ≈ 5.7). opbench (J1 before, J2 after, both on the branch squashed into `55c59a5`; load ≤ 0.7, io full avg60 ≤ 0.3), µs per call, median; every variant 0 values differing from S = 1:
 
 | bench | before | after |
 |---|---|---|
@@ -1509,7 +1509,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 | `op-r2048` (DRAM, S = 1, 64 cores) | 67.1 | **46.3** |
 | `hc/mixes` (hc_mixes + split_sinkhorn) | 83.8 | **58.0** |
 
-Profiled `--segments all`: before `20261113-055137` (ttiom `6c8588c`, the same sinkhorn code as `234214e`), after `20261113-062813` (`172133e`, load 3.0–1.5, io full avg60 0.3–1.1).
+Profiled `--segments all`: before `20261113-055137` (ttiom on the branch squashed into `55c59a5`, the same sinkhorn code as `234214e`), after `20261113-062813` (the same branch, load 3.0–1.5, io full avg60 0.3–1.1).
 
 | | before | after |
 |---|---|---|
@@ -1524,7 +1524,7 @@ Profiled `--segments all`: before `20261113-055137` (ttiom `6c8588c`, the same s
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-13, `segment_profile --segments layers=1,14 --profiler off --replays 20`: Engram's `wkv` through `ds::Linear` in 2 width-sharded chunks of 12,800 columns (2 readers per bank; opbench row ‡ above), its decode outputs page views of the one kv. Before: the base `55c59a5` (`20261113-070456`, load 6.2–5.1, io full avg60 1.1–3.7). After: `ac1e917` (`20261113-070512`, load 5.1–4.2, io full avg60 3.7–7.0), run back to back. Replay walls, µs, best (median).
+2026-11-13, `segment_profile --segments layers=1,14 --profiler off --replays 20`: Engram's `wkv` through `ds::Linear` in 2 width-sharded chunks of 12,800 columns (2 readers per bank; opbench row ‡ above), its decode outputs page views of the one kv. Before: the base `55c59a5` (`20261113-070456`, load 6.2–5.1, io full avg60 1.1–3.7). After: the branch squashed into `9fe2595` (`20261113-070512`, load 5.1–4.2, io full avg60 3.7–7.0), run back to back. Replay walls, µs, best (median).
 
 | | before | after |
 |---|---|---|
@@ -1548,7 +1548,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 | `rope-iq` | 20.5 | **16.1** |
 | `rope-prefill-q` | 616.4 | (scratch path) |
 
-`segment_profile --segments all --profiler off`, before the base `26c2f53` (`20261113-083537`), after `b86b2b1` (`20261113-083553`), back to back (load 14.2–8.5, io full avg60 3.6–9.3):
+`segment_profile --segments all --profiler off`, before the base `26c2f53` (`20261113-083537`), after the branch squashed into `d49ab90` (`20261113-083553`), back to back (load 14.2–8.5, io full avg60 3.6–9.3):
 
 | | before | after |
 |---|---|---|
@@ -1572,7 +1572,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 - **110 cores, dropped.** The bounds save at most 13.3 − 11.9 = 1.4 µs per untilize and nothing per tilize (its 110-core bound is slower): 40 × 1.4 = 0.056 ms per step, under 0.1 ms. Both calls already move ≈ 4 MiB in ≈ 12 µs (≈ 350 GB/s, near DRAM peak), so more cores buy little.
 - **o in L1, kept.** The chain saves 7.8 µs per layer (the tilize 2.7, its readers the rest): 40 × 7.8 = 0.31 ms per step.
 
-`segment_profile --segments all --profiler off`, before (`08049be` with its parent's `attention.cpp`, `20261114-003712`, load 5.0–4.3, io full avg60 0.6–2.0), after `08049be` (`20261114-003935`, load 2.1–1.9, io full avg60 3.7–5.8), back to back:
+`segment_profile --segments all --profiler off`, before (a commit of the branch squashed into `00ddede`, with its parent's `attention.cpp`, `20261114-003712`, load 5.0–4.3, io full avg60 0.6–2.0), after that commit (`20261114-003935`, load 2.1–1.9, io full avg60 3.7–5.8), back to back:
 
 | | before | after |
 |---|---|---|
@@ -1586,7 +1586,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 2026-11-13, tt-metal packages `a80ac370e1`. w1 and w3 share one `ds::Linear` plan, so the Shared Expert reshards x once and runs both matmuls from the same L1 shards. B_3's ops in step mode (profiled), µs device: before (`20261113-062813`, tt-metal `21dfb03a74`, for the op list) I2S 1.33, MM w1 51.1, S2I 1.34, **I2S 1.64** (gap 0.84), MM w3 50.2, S2I 1.59, then the GLU, rounding and w2 (11 ops); after (`20261113-145958`, load 3.7–3.9, io full avg60 4.3–3.1) I2S 1.32, MM w1 51.1, S2I 1.31, MM w3 50.1, S2I 1.60, … (10 ops).
 
-`segment_profile --segments all --profiler off`, before the base `83772b5` (`20261113-145842`, load 11.4–9.2, io full avg60 1.1–4.7), after `e07c301` (`20261113-145921`, load 6.8–5.6, io full avg60 3.7–6.1), back to back:
+`segment_profile --segments all --profiler off`, before the base `83772b5` (`20261113-145842`, load 11.4–9.2, io full avg60 1.1–4.7), after the branch squashed into `ca1e180` (`20261113-145921`, load 6.8–5.6, io full avg60 3.7–6.1), back to back:
 
 | | before | after |
 |---|---|---|
@@ -1647,7 +1647,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-13, `ttiom-eval speed`, back to back: segment A untilizes the bf16 `x` straight into a bf16 view of the staging (no fp32 typecast; the untilize and `slice_write` move half the bytes), so the L1 readback is 11,776 B a row instead of 22,016, and the host copies `x` instead of narrowing it. Before: the base `9debd38` (`20261113-083713-speed`, load 3.2–12.3, io full avg60 3.4–6.2; its directory was later overwritten by another worktree's run that started in the same second, so the numbers are from its `summary.md` as first written). After: `690bdce` (`20261113-084254-speed`, load 11.8–14.1, io full avg60 3.2–3.5).
+2026-11-13, `ttiom-eval speed`, back to back: segment A untilizes the bf16 `x` straight into a bf16 view of the staging (no fp32 typecast; the untilize and `slice_write` move half the bytes), so the L1 readback is 11,776 B a row instead of 22,016, and the host copies `x` instead of narrowing it. Before: the base `9debd38` (`20261113-083713-speed`, load 3.2–12.3, io full avg60 3.4–6.2; its directory was later overwritten by another worktree's run that started in the same second, so the numbers are from its `summary.md` as first written). After: the branch squashed into `7bed12d` (`20261113-084254-speed`, load 11.8–14.1, io full avg60 3.2–3.5).
 
 | | before | after |
 |---|---|---|
@@ -1664,7 +1664,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
-2026-11-13, tt-metal packages `0.81.0~dev20261013+1141.a80ac370e1`. ffn_add is one `ttnn::add` with `fast_and_approximate_mode = false` (binary_ng's SFPU kernel, every operand unpacked to fp32) instead of Typecast(shared_out → fp32) + BinaryNg: in each A_L (but A_0) and H, `segment_profile`'s zero-MoE trace runs Copy (moe_combine) → BinaryNg 5.8 µs → HcPost, 2 programs instead of 3 (the engine's real combine: 3 instead of 4); the gap after the Copy is 2.2 µs (profiled, `20261113-153033`). Bits unchanged. `segment_profile --segments all --profiler off`, before the base `83772b5` (`20261113-152918`, load 15.8–12.5, io full avg60 1.2–5.4), after `523f0d2` (`20261113-152940`, load 11.5–9.3, io 5.0–7.6), back to back:
+2026-11-13, tt-metal packages `0.81.0~dev20261013+1141.a80ac370e1`. ffn_add is one `ttnn::add` with `fast_and_approximate_mode = false` (binary_ng's SFPU kernel, every operand unpacked to fp32) instead of Typecast(shared_out → fp32) + BinaryNg: in each A_L (but A_0) and H, `segment_profile`'s zero-MoE trace runs Copy (moe_combine) → BinaryNg 5.8 µs → HcPost, 2 programs instead of 3 (the engine's real combine: 3 instead of 4); the gap after the Copy is 2.2 µs (profiled, `20261113-153033`). Bits unchanged. `segment_profile --segments all --profiler off`, before the base `83772b5` (`20261113-152918`, load 15.8–12.5, io full avg60 1.2–5.4), after the branch squashed into `2df5aa8` (`20261113-152940`, load 11.5–9.3, io 5.0–7.6), back to back:
 
 | | before | after |
 |---|---|---|
@@ -1675,7 +1675,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 ### Engram's key without a cast (`002-ENGINE/ENGRAM-FP32-CAST`)
 
-2026-11-13, tt-metal packages `0.81.0~dev20261013+1141.a80ac370e1`. At R = 32 `EngramStage::add` reads key straight from bf16 kv (multiply's SFPU kernel unpacks a bf16 operand to fp32 exactly) and casts only value to fp32 (addcmul needs one dtype): the Typecast is 160 tiles instead of 800. Bits unchanged (`engram_device`, `engram_full` metric lines identical). Before: the base `e41f6e8`, after: `1ae2e71` (the run directories' `ttiom_commit` says `1ae2e71` for both: the base binary ran from the Worktree). Per layer, profiled (`--segments layers=1,14`, before `20261113-230934`, after `20261113-230542`, load 13.2–6.1, io full avg60 1.6–3.5), device µs at A_1 (A_14 alike): Typecast 16.0 → **3.3**, `k·k` 22.3 → **15.2**, `h·k` 21.9 → **18.4**; stage `engram` device + gap 920.9 → **896.9** (A_14 921.6 → 898.7). `--segments layers=1,14 --profiler off --replays 20`, back to back, before `20261113-225939` (load 12.4–9.8, io 3.4–5.5), after `20261113-230248` (load 13.5–10.7, io 2.3–4.0), best (median) replay walls, µs:
+2026-11-13, tt-metal packages `0.81.0~dev20261013+1141.a80ac370e1`. At R = 32 `EngramStage::add` reads key straight from bf16 kv (multiply's SFPU kernel unpacks a bf16 operand to fp32 exactly) and casts only value to fp32 (addcmul needs one dtype): the Typecast is 160 tiles instead of 800. Bits unchanged (`engram_device`, `engram_full` metric lines identical). Before: the base `e41f6e8`, after: the branch squashed into `a17a9c2` (the run directories' `ttiom_commit` names that branch's commit for both: the base binary ran from the Worktree). Per layer, profiled (`--segments layers=1,14`, before `20261113-230934`, after `20261113-230542`, load 13.2–6.1, io full avg60 1.6–3.5), device µs at A_1 (A_14 alike): Typecast 16.0 → **3.3**, `k·k` 22.3 → **15.2**, `h·k` 21.9 → **18.4**; stage `engram` device + gap 920.9 → **896.9** (A_14 921.6 → 898.7). `--segments layers=1,14 --profiler off --replays 20`, back to back, before `20261113-225939` (load 12.4–9.8, io 3.4–5.5), after `20261113-230248` (load 13.5–10.7, io 2.3–4.0), best (median) replay walls, µs:
 
 | | before | after |
 |---|---|---|
@@ -1696,7 +1696,7 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 - **Grid** (10,800 configurations, 9.1 s, 57 MiB RSS on 8 threads): `decay` {0.5, 0.7, 0.8, 0.9, 0.95, 1.0} × `decay_tokens` {32, 64, 128, 256, 512} × `margin` {1.0, 1.05, 1.1, 1.25, 1.5, 2.0} × `bonus` {0, 0.5, 1, 2, 4} × `max_inflight` {2, 4, 8, 16} × `heat_scale` {128, 512, 2048}; then a refinement on both baselines' traces (480: `decay` {0.3, 0.5, 0.7, 0.9} × `decay_tokens` {8, 16, 32, 64, 256} × `margin` {1.1, 1.25} × `bonus` {0, 1} × `max_inflight` {8, 12, 16, 24, 32, 40}). Over all of them: whole Hot share 0.050–0.059, decode 0.08–0.37; decode swaps and Evictions 1.0–7.0 per token (8–57 per s); predicted decode `cpu_ms` −6.6 to +10.2 ms. `max_inflight` dominates (best row per value: 2 → +8.2, 4 → +3.3, 8 → −2.2, 16 → −4.8 ms), then a fast decay (≈ ×0.957 per token: 0.5 per 16, 0.3 per 32, 0.7 per 8, all within 0.2 ms of each other); `margin`, `bonus` and `heat_scale` move a row by under 0.3 ms. Top rows: (0.3/32, `margin` 1.1, `max_inflight` 40) −6.64 / −6.35 ms on base-1 / base-2, decode Hot share 0.367, 48 swaps per s; (0.5/16, 16) −6.18 / −6.06, 0.359, 49 per s; (Strata's constants but `max_inflight` 32) −3.49 / −3.25, 0.314, 21.6 per s.
 - **Chunk and reserve** (slot counts and prediction only, at the then-defaults): `cache.reserve_mib` 500 / 400 → 597 / 602 slots, all of the gain in layer 0 (Strata's leftover rule), decode Hot share +0.001; `prefill.chunk_tokens` 1,024 / 512 → 616 / 633 slots (15 per layer), +0.008 / +0.010, ≈ −0.45 ms predicted, under the plan's 1.0 ms for a chunk candidate (it costs prefill and a repro run). Neither was run; `cache.reserve_mib` stays 600 (no `engine_128k` grant).
 
-Speed runs (decode per step; `total − engram` is the decode breakdown's `total_ms − engram_ms`). The last two rows ran after the rebase, at `84467d3` on main `234214e`, with `cache.staging_mib` 1 and `ready.cache_slots` 595, on a quiet machine; the engine sits at another level there (decode ≈ 107–110 ms, `device_a_ms` ≈ 60.5–61, prefill ≈ 78 tok/s, the same in both):
+Speed runs (decode per step; `total − engram` is the decode breakdown's `total_ms − engram_ms`). The last two rows ran after the rebase, on the branch squashed into `9debd38`, based on main `234214e`, with `cache.staging_mib` 1 and `ready.cache_slots` 595, on a quiet machine; the engine sits at another level there (decode ≈ 107–110 ms, `device_a_ms` ≈ 60.5–61, prefill ≈ 78 tok/s, the same in both):
 
 | run | config | p50 ms | `total − engram` | `engram_ms` | `cold_ms` | `device_a_ms` | prefill tok/s | `hot_share` | decode Hot share (trace) | decode swaps per s |
 |---|---|---|---|---|---|---|---|---|---|---|
