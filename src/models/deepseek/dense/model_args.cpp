@@ -7,7 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -76,4 +76,4 @@ ModelArgs ModelArgs::parse(std::string_view json) {
     return args;
 }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

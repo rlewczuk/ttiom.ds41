@@ -20,7 +20,7 @@
 #include "ttiom/ops/rounding.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -30,7 +30,7 @@ struct LayerWeights {
     const ttnn::Tensor* w3 = nullptr;  // [5120, 2304] kn
 };
 
-class SharedExpert : public Stage {
+class SharedExpert : public dense::Stage {
 public:
     explicit SharedExpert(StageEnv& env) :
         env_(env),
@@ -54,10 +54,10 @@ public:
                 if (!w13_) {
                     const auto R = static_cast<std::uint32_t>(env.R);
                     const auto lofi = tt::tt_metal::MathFidelity::LoFi;
-                    w13_.emplace(
-                        ds::Linear::of(env.device, kDramShardedTable, "ffn.shared_experts.w1.weight", *w.w1, R, lofi));
-                    w2_.emplace(
-                        ds::Linear::of(env.device, kDramShardedTable, "ffn.shared_experts.w2.weight", *w.w2, R, lofi));
+                    w13_.emplace(dense::ds::Linear::of(
+                        env.device, kDramShardedTable, "ffn.shared_experts.w1.weight", *w.w1, R, lofi));
+                    w2_.emplace(dense::ds::Linear::of(
+                        env.device, kDramShardedTable, "ffn.shared_experts.w2.weight", *w.w2, R, lofi));
                 }
             }
         }
@@ -92,11 +92,11 @@ private:
     float limit_;
     std::vector<LayerWeights> weights_;  // by layer; null at identity layers
     // FP8 dense class: LoFi, bf16 out; unset without a real layer. w13_ runs w1 and w3.
-    std::optional<ds::Linear> w13_, w2_;
+    std::optional<dense::ds::Linear> w13_, w2_;
 };
 
 }  // namespace
 
-std::unique_ptr<Stage> make_shared_expert(StageEnv& env) { return std::make_unique<SharedExpert>(env); }
+std::unique_ptr<dense::Stage> make_shared_expert(StageEnv& env) { return std::make_unique<SharedExpert>(env); }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

@@ -15,7 +15,7 @@
 #include "ttiom/dense/step.hpp"
 #include "ttiom/ops/row_write.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 inline constexpr std::uint32_t kSentinel = 0xFFFFFFFF;  // write_rows' skip value and sparse_sdpa's tail (E1)
 static_assert(kSentinel == ttiom::ops::skip_row);
@@ -95,7 +95,7 @@ std::uint32_t changed_tables(const HostStepTables& last, const HostStepTables& n
 // out of range: throws std::invalid_argument for rows > R, per-row spans shorter than tokens, a session outside
 // [0, N), a position < 0 or with position + 1 > context_length, or a Session's rows + kWindow - 1 over its
 // ring's slots (no write overruns a slot the step reads).
-HostStepTables compute_step_tables(const LayerTable&, const Step&, int R);
+HostStepTables compute_step_tables(const LayerTable&, const dense::Step&, int R);
 
 // v1's step: rows rows of Session 0 at start_pos + i.
 HostStepTables compute_step_tables(const LayerTable&, std::int64_t start_pos, int rows, int R);
@@ -148,4 +148,4 @@ private:
     std::int64_t start_pos_ = 0;
 };
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

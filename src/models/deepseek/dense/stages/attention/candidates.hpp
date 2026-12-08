@@ -12,7 +12,7 @@
 // rows against T key columns (T a multiple of 32): the scores, layer 20's candidate blocks and the candidate mask of
 // the later index sources (ttiom::ops' index candidate ops, OP-INDEX-CANDIDATES), and the top-512. Each call allocates
 // only transients.
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 inline constexpr std::uint32_t kCandidateTopBlocks = 2048;  // candidate_topk_blocks
 inline constexpr std::uint32_t kIndexTopk = 512;            // index_topk
@@ -69,4 +69,4 @@ ttnn::Tensor index_block(
     std::uint32_t first,
     ttnn::Tensor& picks);
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

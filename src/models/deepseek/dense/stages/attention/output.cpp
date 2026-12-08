@@ -13,7 +13,7 @@
 
 #include "models/deepseek/dense/stages/attention/common.hpp"
 
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 ttnn::Tensor scaled_sink(ttnn::MeshDevice& device, std::span<const float> attn_sink) {
     if (attn_sink.size() != kHeads) {
@@ -43,4 +43,4 @@ ttnn::Tensor attend(const ttnn::Tensor& q, const ttnn::Tensor& kv, const ttnn::T
         sink);
 }
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

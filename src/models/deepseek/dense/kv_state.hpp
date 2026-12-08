@@ -13,7 +13,7 @@
 
 #include "models/deepseek/dense/layer_table.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // Every Session's attention state, laid out as docs/architecture.md § 8.2.2 says, and § 8.2.1's step and copy
 // buffers; every tensor ROW_MAJOR, DRAM interleaved, but the TILE copies.
@@ -42,4 +42,4 @@ void reset_session_state(KvState&, int s);
 // copy rows (136 B: 128 bfp8_b values) and compressor slots (docs/architecture.md § 8.2.1).
 std::size_t kv_session_bytes(const LayerTable&);
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

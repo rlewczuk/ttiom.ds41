@@ -24,7 +24,7 @@
 
 namespace ttiom::test::dense {
 
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
@@ -168,7 +168,7 @@ BlocksCase::BlocksCase() : blocks_(blocks()) {}
 BlocksCase::~BlocksCase() {
     Blocks& b = blocks_;
     try {
-        testing::set_eager(b.stack, nullptr);
+        ttiom::dense::testing::set_eager(b.stack, nullptr);
         testing::set_replay(b.stack, true);
         testing::set_point_sink(b.stack, nullptr);
         b.ref_moe.only_layers(std::nullopt);

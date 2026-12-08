@@ -28,7 +28,7 @@
 using namespace ttiom::test::dense;
 using ttiom::test::bf16_to_float;
 using ttiom::test::RefDump;
-namespace attn = ttiom::dense::attn;
+namespace attn = ttiom::models::deepseek::attn;
 
 namespace {
 
@@ -92,7 +92,7 @@ TEST_CASE("ATTN full: sparse_sdpa on REF's kernels/sparse_attn cases") {
         for (std::size_t i = 0; i < kv.size(); ++i) {
             kv_host[i] = std::bit_cast<bfloat16>(kv[i]);
         }
-        std::vector<std::uint32_t> list(static_cast<std::size_t>(M) * k, ttiom::dense::kSentinel);
+        std::vector<std::uint32_t> list(static_cast<std::size_t>(M) * k, ttiom::models::deepseek::kSentinel);
         for (std::uint32_t m = 0; m < M; ++m) {
             std::size_t n = 0;
             for (std::uint32_t j = 0; j < k; ++j) {

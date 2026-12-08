@@ -114,7 +114,7 @@ void mix_projection(
     project(x_hi, fn_hi, out);
     ttnn::add(out, project(x_hi, fn_lo, std::nullopt), std::nullopt, std::nullopt, out);
     ttnn::add(out, project(x_lo, fn_hi, std::nullopt), std::nullopt, std::nullopt, out);
-    ttnn::multiply(out, dense::hc::rms_scale(streams, norm_eps), std::nullopt, std::nullopt, out);
+    ttnn::multiply(out, ttiom::models::deepseek::hc::rms_scale(streams, norm_eps), std::nullopt, std::nullopt, out);
 }
 
 }  // namespace ttiom::test::hc_reference

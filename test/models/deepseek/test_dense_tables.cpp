@@ -33,19 +33,19 @@
 #include "dense_model_config.hpp"
 #include "device_fixture.hpp"
 
-using ttiom::dense::allocate_kv_state;
-using ttiom::dense::compute_step_tables;
-using ttiom::dense::HostStepTables;
-using ttiom::dense::kSentinel;
-using ttiom::dense::KvState;
-using ttiom::dense::KvWrite;
-using ttiom::dense::LayerTable;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
-using ttiom::dense::ModelArgs;
-using ttiom::dense::reset_compressor_state;
 using ttiom::dense::Step;
-using ttiom::dense::StepTables;
+using ttiom::models::deepseek::allocate_kv_state;
+using ttiom::models::deepseek::compute_step_tables;
+using ttiom::models::deepseek::HostStepTables;
+using ttiom::models::deepseek::kSentinel;
+using ttiom::models::deepseek::KvState;
+using ttiom::models::deepseek::KvWrite;
+using ttiom::models::deepseek::LayerTable;
+using ttiom::models::deepseek::ModelArgs;
+using ttiom::models::deepseek::reset_compressor_state;
+using ttiom::models::deepseek::StepTables;
 using ttiom::test::dense::device;
 using ttiom::test::dense::kModelConfigJson;
 

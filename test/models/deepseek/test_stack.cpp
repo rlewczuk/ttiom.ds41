@@ -18,7 +18,7 @@
 #include "stack_cases.hpp"
 
 using namespace ttiom::test::dense;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 

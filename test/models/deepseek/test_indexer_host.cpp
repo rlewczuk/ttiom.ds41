@@ -15,11 +15,11 @@
 #include "models/deepseek/dense/step_tables.hpp"
 #include "dense_model_config.hpp"
 
-using ttiom::dense::compute_step_tables;
-using ttiom::dense::HostStepTables;
-using ttiom::dense::kSentinel;
-using ttiom::dense::LayerTable;
-using ttiom::dense::ModelArgs;
+using ttiom::models::deepseek::compute_step_tables;
+using ttiom::models::deepseek::HostStepTables;
+using ttiom::models::deepseek::kSentinel;
+using ttiom::models::deepseek::LayerTable;
+using ttiom::models::deepseek::ModelArgs;
 namespace host = ttiom::test::dense::candidates_host;
 using Ids = std::vector<std::int64_t>;
 

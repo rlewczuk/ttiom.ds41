@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // DeepSeek's KvPolicy (docs/MODELS.md § 6.6): format 1's sizes against the Epic's literals (006-CACHE/KV-IO spec
-// § Byte layout) and against dense::kv_io, their independent owner on the device; the fake's cells.
+// § Byte layout) and against deepseek::kv_io, their independent owner on the device; the fake's cells.
 
 #include <doctest/doctest.h>
 
@@ -91,7 +91,7 @@ TEST_SUITE("kv") {
 
     // 006-CACHE/KV-IO/KV-BACKEND acceptance § Interface: the literals of the Epic's § Byte layout.
     TEST_CASE("device_kv_layout: format 1 over the model's LayerTable, sizes as kv_io's") {
-        const auto args = ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
+        const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
         const std::unique_ptr<KvPolicy> p = device_policy();
         const deepseek::KvLayout& l = layout_of(*p);
         CHECK(l.format == 1);
@@ -109,8 +109,8 @@ TEST_SUITE("kv") {
         CHECK(l.state_bytes == 4'096);
         for (const int sessions : {1, 4}) {
             CAPTURE(sessions);
-            const auto table = ttiom::dense::LayerTable::build(args, 131'072, 2'048, sessions);
-            namespace kv_io = ttiom::dense::kv_io;
+            const auto table = ttiom::models::deepseek::LayerTable::build(args, 131'072, 2'048, sessions);
+            namespace kv_io = ttiom::models::deepseek::kv_io;
             CHECK(p->rows_bytes(0, 512) == kv_io::rows_bytes(table, 0, 512));
             for (const std::int64_t R : {4'096, 4'095}) {
                 CAPTURE(R);

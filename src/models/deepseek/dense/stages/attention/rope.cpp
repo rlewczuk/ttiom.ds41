@@ -19,7 +19,7 @@
 #include "dense/tensor_helpers.hpp"
 #include "models/deepseek/dense/stages/attention/common.hpp"
 
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 std::array<float, kRopeDim / 2> rope_freqs(const ModelArgs& args, RopeKind kind) {
     const bool yarn = kind == RopeKind::Compressed;
@@ -170,4 +170,4 @@ void rope(
     ttnn::experimental::slice_write(rows(rotated, rope_tiles), out, begin, end, step);
 }
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

@@ -45,16 +45,16 @@
 
 using ttiom::ModelDir;
 using ttiom::dense::Config;
-using ttiom::dense::KvState;
 using ttiom::dense::LayerStack;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
+using ttiom::models::deepseek::KvState;
 using ttiom::test::dense::before_device_close;
 using ttiom::test::dense::CallLog;
 using ttiom::test::dense::device;
 using ttiom::test::dense::RecordingMoeHook;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 

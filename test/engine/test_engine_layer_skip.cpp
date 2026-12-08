@@ -55,8 +55,8 @@ Ids speed_prompt() {
 
 // The model's tail, from the Device Pack's inference config as DeviceBackend computes it.
 std::int64_t model_tail() {
-    return ttiom::dense::skip_layout(
-               ttiom::dense::ModelArgs::parse(
+    return ttiom::models::deepseek::skip_layout(
+               ttiom::models::deepseek::ModelArgs::parse(
                    moe::model_dir().device_pack().metadata().get<std::string>("ttiom-pack.config.inference")))
         .tail;
 }

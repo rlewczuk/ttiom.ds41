@@ -12,7 +12,7 @@
 // comb column 4i+j = comb[i][j], i the input stream and j the output stream, each mix column c on the device at
 // element column kColumnPitch·c (split_sinkhorn's layout). Outputs are preallocated; pre, post and mixes run on
 // ttiom's device ops, enqueue work on CQ0 only and allocate nothing; row_sum and rms_scale return new tensors.
-namespace ttiom::dense::hc {
+namespace ttiom::models::deepseek::hc {
 
 inline constexpr int kMixes = 24;  // (2 + 4) · 4
 
@@ -58,4 +58,4 @@ void mixes(
     const ttnn::Tensor& post,
     const ttnn::Tensor& comb);
 
-}  // namespace ttiom::dense::hc
+}  // namespace ttiom::models::deepseek::hc

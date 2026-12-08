@@ -29,7 +29,7 @@
 
 namespace ttiom::test::dense::attn_golden {
 
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 inline constexpr double kSublayerBound = 5e-2;  // REF's per-layer bound, proposed for the sublayer points
 // Measured bounds, 1.25 x the worst rel. L2 over dense_blocks' and dense_attn_full's runs (s2 and c1, layers 0 and 1):
@@ -208,7 +208,7 @@ inline LayerRun layer_run(
     std::span<const Schedule> schedules,
     const std::vector<std::string>& points,
     bool force_topk = false) {
-    const ttiom::dense::LayerInfo& info = testing::layer_table(b.stack)[layer];
+    const ttiom::models::deepseek::LayerInfo& info = testing::layer_table(b.stack)[layer];
     const bool source = info.owns_kv && info.compress_ratio > 0;
     std::vector<ProbeKey> keys;
     keys.reserve(points.size());

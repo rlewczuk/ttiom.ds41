@@ -32,9 +32,9 @@ using ttiom::dense::Config;
 using ttiom::dense::e0_regions;
 using ttiom::dense::E0Region;
 using ttiom::dense::EmbeddingTable;
-using ttiom::dense::LayerStages;
-using ttiom::dense::ModelArgs;
-using ttiom::dense::testing::check_open;
+using ttiom::models::deepseek::LayerStages;
+using ttiom::models::deepseek::ModelArgs;
+using ttiom::models::deepseek::testing::check_open;
 using ttiom::test::dense::kModelConfigJson;
 using ttiom::test::loader::fixture;
 using ttiom::test::loader::record;
@@ -293,7 +293,7 @@ struct FakeHead : ttiom::dense::HeadStage {
     bool real;
 };
 
-ttiom::dense::StageSet fakes(Calls& calls, bool real) {
+ttiom::models::deepseek::StageSet fakes(Calls& calls, bool real) {
     return {
         .ffn_add = std::make_unique<FakeStage>(calls, "ffn_add", real),
         .ffn_hc_post = std::make_unique<FakeStage>(calls, "ffn_hc_post", real),
@@ -308,8 +308,8 @@ ttiom::dense::StageSet fakes(Calls& calls, bool real) {
 // Every call RUNTIME makes, through the stages' accessors: per layer the eight stage calls, then the head's three.
 Calls drive(bool has_top, const std::set<int>& weighted, bool identity_stages) {
     Calls calls;
-    const auto choice =
-        ttiom::dense::choose_stages(40, [&](int L) { return weighted.contains(L); }, has_top, identity_stages);
+    const auto choice = ttiom::models::deepseek::choose_stages(
+        40, [&](int L) { return weighted.contains(L); }, has_top, identity_stages);
     LayerStages stages(fakes(calls, true), fakes(calls, false), choice);
     std::vector<std::int32_t> picks(6);
     std::vector<float> weights(6);

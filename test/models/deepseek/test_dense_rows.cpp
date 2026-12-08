@@ -68,7 +68,7 @@ using ttiom::dense::LayerStack;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
-using ttiom::dense::attn::upload;
+using ttiom::models::deepseek::attn::upload;
 using ttiom::test::dense::before_device_close;
 using ttiom::test::dense::device;
 using ttiom::test::dense::raw_bytes;
@@ -223,7 +223,7 @@ std::vector<std::vector<std::byte>> score_rows(
     std::optional<std::uint32_t> kv_start = std::nullopt) {
     const std::optional<ttnn::Tensor> start =
         kv_start ? std::optional(u32({*kv_start}, ttnn::Shape({1, 1}))) : std::nullopt;
-    const ttnn::Tensor scores = ttiom::dense::attn::score_block(
+    const ttnn::Tensor scores = ttiom::models::deepseek::attn::score_block(
         in.q,
         k,
         in.weights,
@@ -266,10 +266,11 @@ TEST_CASE("Top-k: the first step's valid length reads no stale column") {
         }
     }
     const ttnn::Tensor scores = bf16_rows(32, W, values);
-    const auto table = ttiom::dense::LayerTable::build(
-        ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson), 131'072, 2'048);
-    const ttiom::dense::HostStepTables first = ttiom::dense::compute_step_tables(table, 0, 1, 32);
-    const ttiom::dense::HostStepTables warm_up = ttiom::dense::compute_step_tables(table, 0, 0, 32);
+    const auto table = ttiom::models::deepseek::LayerTable::build(
+        ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson), 131'072, 2'048);
+    const ttiom::models::deepseek::HostStepTables first = ttiom::models::deepseek::compute_step_tables(table, 0, 1, 32);
+    const ttiom::models::deepseek::HostStepTables warm_up =
+        ttiom::models::deepseek::compute_step_tables(table, 0, 0, 32);
     for (const auto& [name, valid] : {
              std::pair{std::string_view{"first step, ratio 2"}, first.valid_len2},
              std::pair{std::string_view{"warm-up, ratio 2"}, warm_up.valid_len2},
@@ -279,7 +280,7 @@ TEST_CASE("Top-k: the first step's valid length reads no stale column") {
         REQUIRE(valid.size() == 1);
         CAPTURE(valid[0]);
         const std::vector<std::uint32_t> got =
-            ttiom::dense::attn::top512(scores, u32(valid, ttnn::Shape({1, 1}))).to_vector<std::uint32_t>();
+            ttiom::models::deepseek::attn::top512(scores, u32(valid, ttnn::Shape({1, 1}))).to_vector<std::uint32_t>();
         REQUIRE(got.size() == std::size_t{32} * 512);
         CHECK(std::count(got.begin(), got.end(), kSentinel) == static_cast<std::ptrdiff_t>(got.size()));
     }
@@ -389,13 +390,13 @@ Open& opened() {
         auto* p = new Open;
         before_device_close([p] { p->stack.reset(); });
         p->allocations = ttiom::test::dense::AllocationLog::install(device());
-        p->stack = ttiom::dense::testing::open(
+        p->stack = ttiom::models::deepseek::testing::open(
             device(),
             model_dir(),
             Config{.context_length = 4'096, .chunk_tokens = 2'048, .sessions = kSessions},
             p->moe,
             nullptr,
-            ttiom::dense::testing::OpenOptions{.weight_layers = ttiom::test::dense::kBlocksLayers});
+            ttiom::models::deepseek::testing::OpenOptions{.weight_layers = ttiom::test::dense::kBlocksLayers});
         p->allocations->mark_open_done();
         return p;
     }();
@@ -495,10 +496,10 @@ struct Layer2 {
 };
 Layer2 layer2(int slot, std::int64_t P) {
     tt::tt_metal::distributed::Finish(device().mesh_command_queue(0));
-    ttiom::dense::KvState& kv = ttiom::dense::testing::kv_state(stack());
-    const ttiom::dense::LayerTable& table = ttiom::dense::testing::layer_table(stack());
-    const ttiom::dense::LayerInfo& info = table[2];
-    const ttiom::dense::KvGroup& group = table.groups()[static_cast<std::size_t>(info.kv_group)];
+    ttiom::models::deepseek::KvState& kv = ttiom::models::deepseek::testing::kv_state(stack());
+    const ttiom::models::deepseek::LayerTable& table = ttiom::models::deepseek::testing::layer_table(stack());
+    const ttiom::models::deepseek::LayerInfo& info = table[2];
+    const ttiom::models::deepseek::KvGroup& group = table.groups()[static_cast<std::size_t>(info.kv_group)];
     const std::int64_t n = (P + 1) / 2;
     return {
         .compressed = rows_of(
@@ -535,7 +536,8 @@ void write_rows_at(ttnn::Tensor& t, std::int64_t first, const std::vector<std::u
 // The copies on a bare KvState at four Sessions (docs/architecture.md § 8.2.1): Session 2's window KV of layers 3
 // and 21 (two KV Groups) into the chunk ring and back, every other Session's ring untouched.
 TEST_CASE("Ring copy: Session 2's ring into the chunk ring and back, the other Sessions' rings unchanged") {
-    using namespace ttiom::dense;  // NOLINT(google-build-using-namespace)
+    using namespace ttiom::dense;             // NOLINT(google-build-using-namespace)
+    using namespace ttiom::models::deepseek;  // NOLINT(google-build-using-namespace)
     const ModelArgs args =
         ModelArgs::parse(model_dir().device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
     const LayerTable table = LayerTable::build(args, 4'096, 2'048, kSessions);
@@ -697,10 +699,11 @@ struct SessionState {
     std::vector<std::vector<std::byte>> rings, compressed, index_keys, tile_rows, compressor;
 };
 SessionState session_state(int slot, std::int64_t P) {
-    using namespace ttiom::dense;  // NOLINT(google-build-using-namespace)
+    using namespace ttiom::dense;             // NOLINT(google-build-using-namespace)
+    using namespace ttiom::models::deepseek;  // NOLINT(google-build-using-namespace)
     tt::tt_metal::distributed::Finish(device().mesh_command_queue(0));
-    KvState& kv = testing::kv_state(stack());
-    const LayerTable& table = testing::layer_table(stack());
+    KvState& kv = ttiom::models::deepseek::testing::kv_state(stack());
+    const LayerTable& table = ttiom::models::deepseek::testing::layer_table(stack());
     SessionState out;
     for (const int layer : ttiom::test::dense::kBlocksLayers) {
         CAPTURE(layer);
@@ -751,7 +754,8 @@ struct ChunkRun {
 // > 127 and reaches over 512 visible positions (layer 20's top-512 selects, layer 24's mask is active); 300 + 3 + 400
 // positions write all 160 small-ring slots, so no stale row of an earlier case is compared. Then the copies' cost.
 TEST_CASE("Chunk: a prefill chunk of Session 3 through the chunk ring equals the same chunk alone in Session 0") {
-    using namespace ttiom::dense;  // NOLINT(google-build-using-namespace)
+    using namespace ttiom::dense;             // NOLINT(google-build-using-namespace)
+    using namespace ttiom::models::deepseek;  // NOLINT(google-build-using-namespace)
     using ttiom::test::dense::allocation_around;
     using ttiom::test::dense::expect_no_buffer_in_transients;
     LayerStack& st = stack();
@@ -776,7 +780,7 @@ TEST_CASE("Chunk: a prefill chunk of Session 3 through the chunk ring equals the
             });
             CHECK(before.dram == after.dram);
             CHECK(before.l1 == after.l1);
-            expect_no_buffer_in_transients(device(), log, testing::trace_ids(st));
+            expect_no_buffer_in_transients(device(), log, ttiom::dense::testing::trace_ids(st));
         };
         std::int64_t p1 = 32;
         const auto decode = [&](std::int64_t p) {
@@ -813,8 +817,8 @@ TEST_CASE("Chunk: a prefill chunk of Session 3 through the chunk ring equals the
     check_equal(got.after_decode, alone.after_decode);
 
     // The copies' cost, on chunk 2's tables of Session 0 (the last chunk); nothing reads that state afterwards.
-    KvState& kv = testing::kv_state(st);
-    const LayerTable& table = testing::layer_table(st);
+    KvState& kv = ttiom::models::deepseek::testing::kv_state(st);
+    const LayerTable& table = ttiom::models::deepseek::testing::layer_table(st);
     auto& queue = device().mesh_command_queue(0);
     std::vector<double> ms;
     for (int i = 0; i < 5; ++i) {

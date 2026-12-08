@@ -71,7 +71,7 @@ using ttiom::test::dense::capturing;
 using ttiom::test::dense::device;
 using ttiom::test::dense::raw_bytes;
 using ttiom::test::dense::Snapshot;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
@@ -537,14 +537,14 @@ TEST_CASE("A set EagerMode runs a 32-row step eagerly with replay on: its probes
         m.probe("routed.out", L);
     }
     s.log.clear();
-    testing::set_eager(*s.stack, &m);
+    ttiom::dense::testing::set_eager(*s.stack, &m);
     try {
         s.stack->run(Step{.mode = Mode::Decode, .tokens = t, .start_pos = 0, .logits = Logits::Last});
     } catch (...) {
-        testing::set_eager(*s.stack, nullptr);
+        ttiom::dense::testing::set_eager(*s.stack, nullptr);
         throw;
     }
-    testing::set_eager(*s.stack, nullptr);
+    ttiom::dense::testing::set_eager(*s.stack, nullptr);
 
     // start_pos 0 zeroes acc, so routed.out of layer L is the sum of layers 0..L's patterns at p = 0.
     for (int L : {0, 1}) {

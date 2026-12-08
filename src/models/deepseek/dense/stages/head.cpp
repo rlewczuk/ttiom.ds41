@@ -46,7 +46,7 @@
 #include "ttiom/ops/tile_row_write.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -63,7 +63,7 @@ ttnn::Tensor zeros(
         tt::tt_metal::MemoryConfig{});
 }
 
-ttnn::Tensor& added(Buffers& b, const char* name, ttnn::Tensor t) {
+ttnn::Tensor& added(dense::Buffers& b, const char* name, ttnn::Tensor t) {
     b.add(name, std::move(t));
     return b.get(name);
 }
@@ -79,7 +79,7 @@ ttnn::Tensor chunk_row_table(StageEnv& env) {
     return ttnn::Tensor::from_vector(std::move(rows), spec, &env.device);
 }
 
-class Head : public HeadStage {
+class Head : public dense::HeadStage {
 public:
     explicit Head(StageEnv& env) :
         env_(env),
@@ -105,7 +105,7 @@ public:
         chunk_row_(env.R == kHeadRows ? ttnn::Tensor() : chunk_row_table(env)),
         host_(static_cast<std::size_t>(env.R == kHeadRows ? kHeadRows : 1) * vocab_),
         chunks_(env.weights.top_chunks("head.weight")),
-        matmul_(ds::Linear::of(
+        matmul_(dense::ds::Linear::of(
             env.device,
             kDramShardedTable,
             "head.weight",
@@ -114,9 +114,9 @@ public:
             tt::tt_metal::MathFidelity::HiFi4)) {}
 
     void run(int layer) override {
-        Buffers& b = env_.buffers;
+        dense::Buffers& b = env_.buffers;
         // As HC's consumers publish their inputs.
-        env_.point("ffn.mix.pre", layer, hc_.pre_mix, mix_point_map(kStreams));
+        env_.point("ffn.mix.pre", layer, hc_.pre_mix, mix_point_map(dense::kStreams));
         if (env_.R == kHeadRows) {
             hc::pre(b.streams, hc_.pre_mix, head_in_);
             top_point("final.x", head_in_);
@@ -162,23 +162,24 @@ public:
         top_point("argmax", argmax_out_, 1);
     }
 
-    std::span<const float> logits(const Step& step) override {
+    std::span<const float> logits(const dense::Step& step) override {
         const auto rows = static_cast<int>(step.tokens.size());
         switch (step.logits) {
-            case Logits::None: return {};
-            case Logits::Last: read_rows(last_row(rows), 1); return std::span<const float>(host_).first(vocab_);
-            case Logits::All: return step.logit_rows.empty() ? all_rows(rows) : marked_rows(step.logit_rows);
+            case dense::Logits::None: return {};
+            case dense::Logits::Last: read_rows(last_row(rows), 1); return std::span<const float>(host_).first(vocab_);
+            case dense::Logits::All: return step.logit_rows.empty() ? all_rows(rows) : marked_rows(step.logit_rows);
         }
         return {};
     }
 
-    void sample(std::span<const RowSample> entries, const SampleReads& reads, std::span<std::int32_t> out) override {
+    void sample(std::span<const dense::RowSample> entries, const dense::SampleReads& reads, std::span<std::int32_t> out)
+        override {
         if (reads.rows_argmax) {
             const perf::Scope dispatch(env_.shape.breakdown, perf::Part::dispatch);
             rows_argmax();
         }
-        if (reads.ids_from != SampleReads::From::none) {
-            const bool rows = reads.ids_from == SampleReads::From::argmax_rows;
+        if (reads.ids_from != dense::SampleReads::From::none) {
+            const bool rows = reads.ids_from == dense::SampleReads::From::argmax_rows;
             perf::count_readback(env_.shape.breakdown);
             const perf::Scope read(env_.shape.breakdown, perf::Part::sync);
             ttnn::copy_to_host(
@@ -200,7 +201,7 @@ public:
                 static_cast<std::size_t>(reads.logit_count) * vocab_);
         }
         const perf::Scope host(env_.shape.breakdown, perf::Part::sampling);
-        sample_rows(
+        dense::sample_rows(
             entries,
             std::span<const std::uint32_t>(ids_).first(static_cast<std::size_t>(reads.id_count)),
             reads.id_first,
@@ -300,7 +301,7 @@ private:
     ttnn::Tensor chunk_row_;                // [32] u32: a chunk's head row table (chunk_row_table); empty at R = 32
     std::vector<float> host_;               // read-back rows, valid until the next run
     std::span<const ttnn::Tensor> chunks_;  // head.weight in ds's chunks
-    ds::Linear matmul_;
+    dense::ds::Linear matmul_;
     std::uint64_t read_step_ = 0;
     int read_first_ = 0, read_rows_ = 0;
 };
@@ -308,11 +309,11 @@ private:
 }  // namespace
 
 // The real head only where head.weight and norm.weight were uploaded: its buffers (≈ 17 MB a shape) exist only then.
-std::unique_ptr<HeadStage> make_head(StageEnv& env) {
+std::unique_ptr<dense::HeadStage> make_head(StageEnv& env) {
     if (!env.real.head) {
         return make_identity_head(env);
     }
     return std::make_unique<Head>(env);
 }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

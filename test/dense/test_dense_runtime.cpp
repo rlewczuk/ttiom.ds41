@@ -78,7 +78,7 @@ using ttiom::dense::PointSink;
 using ttiom::dense::Step;
 using ttiom::test::dense::before_device_close;
 using ttiom::test::dense::device;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
@@ -139,7 +139,8 @@ std::string_view table_name(std::string_view name) {
 
 // A width-sharded entry's plan for a Pack tensor, nullopt for any other tensor.
 std::optional<ttiom::dense::ds::Plan> ds_plan(const PackTensor& t) {
-    const ttiom::dense::ds::Entry* e = ttiom::dense::ds::entry(ttiom::dense::kDramShardedTable, table_name(t.name));
+    const ttiom::dense::ds::Entry* e =
+        ttiom::dense::ds::entry(ttiom::models::deepseek::kDramShardedTable, table_name(t.name));
     if (e == nullptr || e->readers == 0) {
         return std::nullopt;
     }
@@ -156,7 +157,8 @@ std::size_t padding_bytes(const PackTensor& t) {
 // the payload's tile columns, zero past N). Other tensors: check_upload.
 void check_weight(const PackTensor& t, std::span<const ttnn::Tensor> chunks) {
     CAPTURE(t.name);
-    const ttiom::dense::ds::Entry* e = ttiom::dense::ds::entry(ttiom::dense::kDramShardedTable, table_name(t.name));
+    const ttiom::dense::ds::Entry* e =
+        ttiom::dense::ds::entry(ttiom::models::deepseek::kDramShardedTable, table_name(t.name));
     if (e == nullptr) {
         REQUIRE(chunks.size() == 1);
         check_upload(t, chunks.front());
@@ -584,8 +586,9 @@ TEST_CASE("open uploads exactly the dense tensors of the chosen layers, pages un
     CHECK_THROWS_AS(s.engram.context->upload("layers.1.no_such_tensor"), std::out_of_range);
     // Context::upload_sharded: Engram's wkv as ds's width-sharded chunks; a tensor outside the table refused.
     const PackTensor& wkv = pack_tensor("layers.1.engram.wkv.weight");
-    check_weight(wkv, s.engram.context->upload_sharded(ttiom::dense::kDramShardedTable, wkv.name));
-    CHECK_THROWS_AS(s.engram.context->upload_sharded(ttiom::dense::kDramShardedTable, q.name), std::invalid_argument);
+    check_weight(wkv, s.engram.context->upload_sharded(ttiom::models::deepseek::kDramShardedTable, wkv.name));
+    CHECK_THROWS_AS(
+        s.engram.context->upload_sharded(ttiom::models::deepseek::kDramShardedTable, q.name), std::invalid_argument);
 }
 
 // Regression: a prefill chunk of another size than 2,048 (moe_repro's 256 rows) must run ds's R > 32 path. ttnn's own
@@ -623,7 +626,7 @@ TEST_CASE("ds::Linear at a 256-row chunk: wq_a and w1 as today's interleaved cal
             std::ref(device()),
             tt::tt_metal::MemoryConfig{});
         const auto lofi = tt::tt_metal::MathFidelity::LoFi;
-        ds::Linear::of(device(), ttiom::dense::kDramShardedTable, name, w, kRows, lofi).run(x, w, out);
+        ds::Linear::of(device(), ttiom::models::deepseek::kDramShardedTable, name, w, kRows, lofi).run(x, w, out);
         const ttnn::Tensor want = ttnn::linear(
             x,
             ttnn::to_memory_config(w, tt::tt_metal::MemoryConfig{}),
@@ -783,7 +786,7 @@ TEST_CASE("The hook contract with identity stages: call order and data over six 
 
 TEST_CASE("A layer-skip chunk calls the hooks of the layers up to the source only; the next steps run every layer") {
     Shared& s = shared();
-    const int source = ttiom::dense::skip_layout(testing::layer_table(*s.stack).args()).source;
+    const int source = ttiom::models::deepseek::skip_layout(testing::layer_table(*s.stack).args()).source;
     REQUIRE(source > 0);
     REQUIRE(source < kLayers - 1);
     for (const bool replay : {false, true}) {  // the decode step after it eager, then replayed
@@ -843,16 +846,16 @@ TEST_CASE("A rejected step makes no hook call; start_pos 0 resets the compressor
     }
 
     // A pattern in layer 2's compressor state through write_compressor_state: row 0 at p = 0 targets slot 0.
-    const ttiom::dense::LayerTable& layers = testing::layer_table(*s.stack);
-    ttiom::dense::KvState& kv = testing::kv_state(*s.stack);
-    ttiom::dense::StepTables tables(device(), 32);
-    tables.write(ttiom::dense::compute_step_tables(layers, 0, 1, 32));
+    const ttiom::models::deepseek::LayerTable& layers = testing::layer_table(*s.stack);
+    ttiom::models::deepseek::KvState& kv = testing::kv_state(*s.stack);
+    ttiom::models::deepseek::StepTables tables(device(), 32);
+    tables.write(ttiom::models::deepseek::compute_step_tables(layers, 0, 1, 32));
     const tt::tt_metal::TensorSpec spec(
         ttnn::Shape({1, 1, 32, 1'024}),
         tt::tt_metal::TensorLayout(
             ttnn::DataType::FLOAT32, tt::tt_metal::PageConfig(ttnn::Layout::ROW_MAJOR), tt::tt_metal::MemoryConfig{}));
     const auto pattern = ttnn::Tensor::from_vector(std::vector<float>(std::size_t{32} * 1'024, 7.0f), spec, &device());
-    ttiom::dense::write_compressor_state(ttiom::dense::KvWrite{layers, kv, tables}, 2, pattern);
+    ttiom::models::deepseek::write_compressor_state(ttiom::models::deepseek::KvWrite{layers, kv, tables}, 2, pattern);
     const auto written = kv.compressor_state.at(2).to_vector<float>();
     REQUIRE(written.size() == std::size_t{2} * 1'024);
     REQUIRE(std::all_of(written.begin(), written.begin() + 1'024, [](float v) { return v == 7.0f; }));

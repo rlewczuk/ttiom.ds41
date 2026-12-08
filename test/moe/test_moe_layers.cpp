@@ -38,7 +38,7 @@
 #include "selection.hpp"
 
 namespace moe = ttiom::test::moe;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using ttiom::test::dense::CallLog;
 using ttiom::test::dense::device;
 using ttiom::test::dense::Golden;

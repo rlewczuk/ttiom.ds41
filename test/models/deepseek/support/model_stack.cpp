@@ -59,13 +59,14 @@ ModelStack::ModelStack(
     const ttiom::ModelDir& dir, std::unique_ptr<ZeroMoeHook> moe_, const ttiom::dense::Config& config, bool zero) :
     moe(std::move(moe_)),
     stack(
-        zero ? ttiom::dense::testing::open(
+        zero ? ttiom::models::deepseek::testing::open(
                    device(),
                    dir,
                    config,
                    *moe,
                    &zero_engram,
-                   ttiom::dense::testing::OpenOptions{.engram = ttiom::dense::testing::EngramChoice::delta})
+                   ttiom::models::deepseek::testing::OpenOptions{
+                       .engram = ttiom::models::deepseek::testing::EngramChoice::delta})
              : ttiom::dense::LayerStack::open(device(), dir, config, *moe, engram_hook(dir, engram_policy, engram))) {}
 
 }  // namespace ttiom::test::dense

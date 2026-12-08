@@ -18,7 +18,7 @@
 
 // What the attention files share: the compute configs of docs/architecture.md § 3.9, device tensors built from
 // host values at open, and the head split and probe copy of q (the stage's and the indexer's).
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 // math_approx_mode off, fp32 accumulation and packer L1 accumulation everywhere (ARCH § 3.9).
 inline ttnn::ComputeKernelConfig compute_config(tt::tt_metal::MathFidelity fidelity) {
@@ -65,4 +65,4 @@ inline ttnn::Tensor probe_copy(const ttnn::Tensor& x) {
         ttnn::permute(rm, ttsl::SmallVector<int64_t>{0, 2, 1, 3}), ttnn::Shape({1, 1, s[2], s[1] * s[3]}));
 }
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

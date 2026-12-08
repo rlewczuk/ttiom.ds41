@@ -16,7 +16,7 @@
 #include "ttiom/ops/hc_post.hpp"
 #include "ttiom/ops/hc_pre.hpp"
 
-namespace ttiom::dense::hc {
+namespace ttiom::models::deepseek::hc {
 
 ttnn::Tensor row_sum(const ttnn::Tensor& x) {
     constexpr std::uint32_t kChunk = 1024;  // the view's chunk width: 32 tiles of a tile row
@@ -29,7 +29,7 @@ ttnn::Tensor row_sum(const ttnn::Tensor& x) {
     }
     // A [1,1,R,W] TILE tensor's pages are tile-row-major, so chunk k of tile row r is element [r, k] of the view:
     // W/1024 row sums of 1024 in parallel, then their sum in chunk order.
-    const ttnn::Tensor view = page_view(x, ttnn::Shape({R / 32, W / kChunk, 32, kChunk}));
+    const ttnn::Tensor view = dense::page_view(x, ttnn::Shape({R / 32, W / kChunk, 32, kChunk}));
     const ttnn::Tensor chunks = ttnn::sum(view, -1, true);  // [R/32, W/1024, 32, 1]
     // [R/32, 1, 32, 1] → [1, 1, R, 1]: the same pages, so ttnn::reshape returns a view that owns them.
     return ttnn::reshape(ttnn::sum(chunks, 1, true), ttnn::Shape({1, 1, R, 1}));
@@ -69,4 +69,4 @@ void mixes(
     ops::split_sinkhorn(projection, w.sinkhorn, pre, post, comb);
 }
 
-}  // namespace ttiom::dense::hc
+}  // namespace ttiom::models::deepseek::hc

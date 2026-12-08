@@ -10,7 +10,7 @@
 #include "models/deepseek/dense/kv_state.hpp"
 #include "models/deepseek/dense/layer_table.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // Which ring a KV ring read takes: Session s's own, or the chunk ring (at sessions 1 the same ring). DeepSeek's
 // encoding of KvReachRule::source (KvReach returns these values): unscoped, so a source converts to it by value.
@@ -19,13 +19,13 @@ enum KvRingSel : std::uint32_t { own = 0, chunk = 1 };
 }  // namespace kv_ring
 using KvRingSel = kv_ring::KvRingSel;
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek
 
 // A Session's KV as plain host bytes (006-CACHE/KV-IO § Byte layout): raw device bytes, little-endian, no conversion.
 // Every copy is on CQ0 by ttnn::copy_to_host / copy_to_device with BufferRegions of whole ROW_MAJOR pages (a page is
 // a row), at Session s's offsets (docs/architecture.md § 8.2.2). Reads end when the bytes are on the host; writes end
 // with Finish, so the caller's buffer is not kept. Between steps only; the caller knows the ring reaches R.
-namespace ttiom::dense::kv_io {
+namespace ttiom::models::deepseek::kv_io {
 
 inline constexpr int kRingPositions = kWindow - 1;  // a row at R reads R − 127 .. R (window_slots)
 inline constexpr std::size_t kKvRowBytes = 1'024;   // bf16 [512]
@@ -74,4 +74,4 @@ void read_point(
     const LayerTable&, KvState&, int s, std::int64_t R, std::span<std::byte> out, KvRingSel ring = KvRingSel::own);
 void write_point(const LayerTable&, KvState&, int s, std::int64_t R, std::span<const std::byte> in);
 
-}  // namespace ttiom::dense::kv_io
+}  // namespace ttiom::models::deepseek::kv_io

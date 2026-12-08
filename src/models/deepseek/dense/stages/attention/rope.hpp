@@ -13,7 +13,7 @@
 #include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/stages/stage.hpp"
 
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 inline constexpr int kRopeDim = 64;  // rope_head_dim: the last 64 dims of a head rotate, as adjacent pairs
 
@@ -66,4 +66,4 @@ void rope(
     const ttnn::Tensor& trans_mat,
     const RopeScratch& scratch);
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

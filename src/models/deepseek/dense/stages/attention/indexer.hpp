@@ -18,7 +18,7 @@
 // The indexer (INDEXER spec; model.py 488-611): the index keys of a KV source, and at an index source its q,
 // weights, scores, causal and candidate masks, layer 20's candidate blocks and the top-512 its KV Group's layers
 // attend to. Part of the attention stage.
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 // Scores, masks and candidates run in blocks of at most this many q rows, so the scores, the one [rows, T] bf16
 // transient, stay near 64 MiB at T = 131,104 (spec § Chunk shape); layer 20's block maxima are an eighth of that.
@@ -56,7 +56,8 @@ private:
     StageEnv& env_;
     ttnn::Tensor trans_;
     ttnn::ComputeKernelConfig lofi_, hifi4_;
-    std::optional<ds::Linear> weights_proj_;  // HiFi4, bf16 out, N padded 32 → 512 (ds); unset without an index source
+    std::optional<dense::ds::Linear>
+        weights_proj_;  // HiFi4, bf16 out, N padded 32 → 512 (ds); unset without an index source
     float eps_;
     // The shape's scratch: q_flat_ [R,4096] bf16 TILE (wq_b), q_heads_ [1,32,R,128] bf16 TILE, q8_ the same in bfp8_b
     // (the scorer's q), weights_padded_ [R,512] bf16 TILE (weights_proj's output), weights_ [R,32] bf16 TILE (its
@@ -65,4 +66,4 @@ private:
     RopeScratch q_rope_, k_rope_;
 };
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

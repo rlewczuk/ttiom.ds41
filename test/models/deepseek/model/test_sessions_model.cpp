@@ -38,7 +38,7 @@ using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
 using namespace ttiom::test::dense;  // NOLINT(google-build-using-namespace)
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 

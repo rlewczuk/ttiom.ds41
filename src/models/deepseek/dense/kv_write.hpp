@@ -8,7 +8,7 @@
 #include "models/deepseek/dense/layer_table.hpp"
 #include "models/deepseek/dense/step_tables.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // The step's state writes. Source row i belongs to step row i; each function is one write_rows (or write_tile_rows)
 // call on CQ0, with the step's targets from `tables` and the layer's offset from `layers` (TABLES spec § KV state).
@@ -46,4 +46,4 @@ void write_index_key_tile_rows(const KvWrite&, int layer, const ttnn::Tensor& sr
 // src [1,1,R,1024] fp32 ROW_MAJOR, kv ‖ score; ratio-2 layers with owns_kv.
 void write_compressor_state(const KvWrite&, int layer, const ttnn::Tensor& src);
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

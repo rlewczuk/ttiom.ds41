@@ -22,7 +22,7 @@
 
 namespace ttiom::test::dense {
 
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using ttiom::dense::EagerMode;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;

@@ -41,7 +41,7 @@
 #include "ttiom/loader/model_dir.hpp"
 
 using namespace ttiom::test::dense;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
@@ -167,7 +167,7 @@ void write_golden_candidates(ttiom::dense::LayerStack& stack, const Golden& g, i
     const auto rows = static_cast<std::int64_t>(step.tokens.size());
     ttnn::Tensor& t = testing::buffers(stack, rows > 32 ? chunk_tokens : 32).get("attn.candidates");
     const std::size_t width = t.logical_shape()[-1];
-    std::vector<std::uint32_t> v(t.logical_shape().volume(), ttiom::dense::kSentinel);
+    std::vector<std::uint32_t> v(t.logical_shape().volume(), ttiom::models::deepseek::kSentinel);
     const HostTensor<std::int64_t> mask = g.index_rows(kCandidateSource, "indexer.candidates", step.start_pos, rows);
     for (std::int64_t r = 0; r < rows; ++r) {
         std::size_t n = 0;
@@ -249,7 +249,7 @@ TEST_SUITE("dense_long") {
             if (L == kCandidateSource) {
                 options.points.emplace_back("indexer.candidates");
             }
-            if (testing::layer_table(*r.stack)[L].candidates == ttiom::dense::Candidates::applies) {
+            if (testing::layer_table(*r.stack)[L].candidates == ttiom::models::deepseek::Candidates::applies) {
                 options.before_step = [&](const Step& s) {
                     write_golden_candidates(*r.stack, g, r.ref_moe.chunk_tokens(), s);
                 };

@@ -11,11 +11,11 @@
 
 #include "models/deepseek/dense/stages/stage.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
-class FfnAdd : public Stage {
+class FfnAdd : public dense::Stage {
 public:
     explicit FfnAdd(StageEnv& env) : env_(env) {
         env.buffers.add(
@@ -30,7 +30,7 @@ public:
     }
 
     void run(int layer) override {
-        Buffers& b = env_.buffers;
+        dense::Buffers& b = env_.buffers;
         // One program. A mixed bf16/fp32 add takes binary_ng's FPU kernel by default, which reads the fp32 operand at
         // TF32 (FFN-ADD-TF32: 445,080 of 7,203,840 values differed). fast_and_approximate_mode = false takes the SFPU
         // kernel for any dtype pair: every operand unpacks to fp32 DST (bf16 widens exactly), the add is fp32, and the
@@ -55,6 +55,6 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Stage> make_ffn_add(StageEnv& env) { return std::make_unique<FfnAdd>(env); }
+std::unique_ptr<dense::Stage> make_ffn_add(StageEnv& env) { return std::make_unique<FfnAdd>(env); }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

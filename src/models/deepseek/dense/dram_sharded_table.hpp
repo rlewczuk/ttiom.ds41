@@ -6,7 +6,7 @@
 
 #include "dense/dram_sharded.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // DeepSeek's DRAM-sharded weights (src/dense/dram_sharded.hpp), by name without "layers.L.".
 // Readers per bank from opbench (docs/PERF.md § Op microbenchmarks): 2 where 1 overflows a circular buffer (wq_b,
@@ -15,7 +15,7 @@ namespace ttiom::dense {
 // fp32 for its ratio-2 calls; its ratio-1 call asks Linear::of for bf16. Engram's wkv in 2 chunks (1 overflows the
 // circular buffers, 4 is slower), uploaded by its hook (Context::upload_sharded), not by Weights.
 inline constexpr auto kDramShardedTable = [] {
-    using ds::Entry;
+    using dense::ds::Entry;
     constexpr ttnn::DataType kBf16 = ttnn::DataType::BFLOAT16, kFp32 = ttnn::DataType::FLOAT32;
     return std::array{
         Entry{.name = "attn.wq_a.weight", .readers = 1, .chunks = 1, .out = kBf16, .pads = false},
@@ -35,4 +35,4 @@ inline constexpr auto kDramShardedTable = [] {
     };
 }();
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

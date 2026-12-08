@@ -8,16 +8,16 @@
 #include "models/deepseek/dense/stages/hc_shared.hpp"
 #include "models/deepseek/dense/stages/stage.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
-class FfnHcPost : public Stage {
+class FfnHcPost : public dense::Stage {
 public:
     explicit FfnHcPost(StageEnv& env) : env_(env), hc_(hc_buffers(env)) {}
 
     void run(int layer) override {
-        Buffers& b = env_.buffers;
+        dense::Buffers& b = env_.buffers;
         env_.point("ffn.out", layer, b.ffn_out);
         hc::post(b.ffn_out, b.streams_mid, hc_.ffn_mix_post, hc_.ffn_mix_comb, b.streams);
     }
@@ -29,6 +29,6 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Stage> make_ffn_hc_post(StageEnv& env) { return std::make_unique<FfnHcPost>(env); }
+std::unique_ptr<dense::Stage> make_ffn_hc_post(StageEnv& env) { return std::make_unique<FfnHcPost>(env); }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

@@ -22,7 +22,7 @@ namespace ttiom::test::dense {
 
 namespace {
 
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 constexpr int kDecodeRows = 32;
 
@@ -74,7 +74,7 @@ Entries read_after(
         out.push_back({.name = "logits", .bytes = std::move(bytes), .element_bytes = sizeof(float)});
     }
     if (i + 1 == steps.size()) {
-        ttiom::dense::KvState& kv = testing::kv_state(stack);
+        ttiom::models::deepseek::KvState& kv = testing::kv_state(stack);
         for (std::size_t g = 0; g < kv.kv_group.size(); ++g) {
             add(out, "kv_group " + std::to_string(g), kv.kv_group[g]);
         }
@@ -135,13 +135,13 @@ std::vector<ReplayMismatch> replay_mismatches(
     std::vector<Entries> replayed;
     try {
         if (untraced != nullptr) {
-            testing::set_eager(stack, untraced);
+            ttiom::dense::testing::set_eager(stack, untraced);
         }
         eager = run_all(stack, steps, extra, false, after_step, before_step);
-        testing::set_eager(stack, nullptr);
+        ttiom::dense::testing::set_eager(stack, nullptr);
         replayed = run_all(stack, steps, extra, true, after_step, before_step);
     } catch (...) {
-        testing::set_eager(stack, nullptr);
+        ttiom::dense::testing::set_eager(stack, nullptr);
         testing::set_replay(stack, true);
         throw;
     }

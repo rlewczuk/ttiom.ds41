@@ -38,7 +38,7 @@ using namespace ttiom::test::dense;
 using ttiom::dense::EagerMode;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
@@ -205,7 +205,7 @@ TEST_CASE("BLOCKS: smoke") {
         inner->stack.run(golden_step(g, Mode::Decode, 0, 1));
         REQUIRE(inner->stack.position() == 1);
         REQUIRE(!inner->log.calls.empty());
-        testing::set_eager(inner->stack, &mode);
+        ttiom::dense::testing::set_eager(inner->stack, &mode);
         testing::set_replay(inner->stack, false);
         inner->ref_moe.only_layers(std::set<int>{0});
         routes.watch(inner->moe);
@@ -234,9 +234,9 @@ TEST_CASE("BLOCKS: junk reaches the padding rows only") {
     const Step decode = golden_step(c->s2, Mode::Decode, 0, 1);
     const auto run = [&] {
         WholeRows mode;
-        testing::set_eager(c->stack, &mode);
+        ttiom::dense::testing::set_eager(c->stack, &mode);
         c->stack.run(decode);
-        testing::set_eager(c->stack, nullptr);
+        ttiom::dense::testing::set_eager(c->stack, nullptr);
         REQUIRE(mode.whole.size() == 2);
         return mode.whole;
     };
@@ -272,9 +272,9 @@ TEST_CASE("BLOCKS: identity fallback") {
     mode.probe("in", 39);
     mode.probe("out", 39);
     mode.probe("in", kSkipped);
-    testing::set_eager(c->stack, &mode);
+    ttiom::dense::testing::set_eager(c->stack, &mode);
     c->stack.run(golden_step(c->s2, Mode::Decode, 0, 1));
-    testing::set_eager(c->stack, nullptr);
+    ttiom::dense::testing::set_eager(c->stack, nullptr);
 
     // Layer 39 has no weights: its stages are identity, so out is in.
     CHECK(bitwise_equal(mode.probed("out", 39), mode.probed("in", 39)));

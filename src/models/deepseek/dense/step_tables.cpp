@@ -14,7 +14,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 #include <ttnn/types.hpp>
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -161,7 +161,7 @@ HostStepTables compute_folded(
         return positions.empty() ? start_pos + i : positions[static_cast<std::size_t>(i)];
     };
     // Each present Session's first and last row (a_s, b_s - 1); -1: absent.
-    std::array<int, kMaxSessions> first{}, last{};
+    std::array<int, dense::kMaxSessions> first{}, last{};
     first.fill(-1);
     last.fill(-1);
     for (int i = 0; i < rows; ++i) {
@@ -335,7 +335,7 @@ HostStepTables compute(
 
 }  // namespace
 
-HostStepTables compute_step_tables(const LayerTable& table, const Step& step, int R) {
+HostStepTables compute_step_tables(const LayerTable& table, const dense::Step& step, int R) {
     const std::size_t rows = step.tokens.size();
     if (R < 1 || rows > static_cast<std::size_t>(R)) {
         throw std::invalid_argument("step tables: rows must be in [0, R]");
@@ -401,9 +401,10 @@ StepTables::StepTables(ttnn::MeshDevice& device, int R, int sessions) :
     if (R < 1) {
         throw std::invalid_argument("step tables: R must be positive");
     }
-    if (sessions < 1 || sessions > kMaxSessions) {
+    if (sessions < 1 || sessions > dense::kMaxSessions) {
         throw std::invalid_argument(
-            "step tables: sessions " + std::to_string(sessions) + " outside [1, " + std::to_string(kMaxSessions) + "]");
+            "step tables: sessions " + std::to_string(sessions) + " outside [1, " +
+            std::to_string(dense::kMaxSessions) + "]");
     }
     const auto r = static_cast<std::uint32_t>(R);
     const std::array<std::vector<std::uint32_t>, kStepTables> shapes{{
@@ -496,4 +497,4 @@ std::size_t StepTables::write(const HostStepTables& t) {
     return writes;
 }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

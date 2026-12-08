@@ -47,7 +47,7 @@ using ttiom::dense::EagerMode;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
@@ -111,7 +111,7 @@ private:
 
 ttiom::test::dense::Snapshot kv_snapshot(ttiom::dense::LayerStack& stack) {
     ttiom::test::dense::Snapshot out;
-    ttiom::dense::KvState& kv = testing::kv_state(stack);
+    ttiom::models::deepseek::KvState& kv = testing::kv_state(stack);
     for (std::size_t g = 0; g < kv.kv_group.size(); ++g) {
         out.emplace_back("kv_group " + std::to_string(g), raw_bytes(kv.kv_group[g]));
     }
@@ -249,7 +249,7 @@ TEST_SUITE("attn") {
     // into a preallocated output adds a copy), one program fewer than the scratch path and the same bytes.
     TEST_CASE("ATTN: RoPE at R = 32 is 3 programs, equal to the scratch path") {
         BlocksCase c;
-        namespace attn = ttiom::dense::attn;
+        namespace attn = ttiom::models::deepseek::attn;
         ttnn::MeshDevice& device = c->stack.device();
         constexpr std::uint32_t H = 64, R = 32, D = 512;
         std::mt19937 rng(7);

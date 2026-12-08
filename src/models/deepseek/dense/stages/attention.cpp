@@ -39,7 +39,7 @@
 #include "ttiom/ops/rounding.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -77,7 +77,7 @@ void check(const StageEnv& env) {
     }
 }
 
-class Attention : public Stage {
+class Attention : public dense::Stage {
 public:
     explicit Attention(StageEnv& env) :
         env_((check(env), env)),
@@ -91,7 +91,7 @@ public:
         const ttnn::DataType bf16 = ttnn::DataType::BFLOAT16;
         const ttnn::Layout tile = ttnn::Layout::TILE;
         const int R = env.R;
-        Buffers& b = env.buffers;
+        dense::Buffers& b = env.buffers;
         b.add("attn.x8", zeros(env.device, R, env.args.dim, bf16, tile));
         b.add("attn.qr_fp8", zeros(env.device, R, env.args.q_lora_rank, bf16, tile));
         b.add("attn.cos", zeros(env.device, R, attn::kRopeDim, bf16, tile));
@@ -135,14 +135,14 @@ public:
             if (!wq_a_) {  // every layer's weights have these shapes
                 const auto R = static_cast<std::uint32_t>(env.R);
                 const auto ds = [&](const char* name) {
-                    return ds::Linear::of(
+                    return dense::ds::Linear::of(
                         env.device, kDramShardedTable, name, env.weights.at(L, name), R, MathFidelity::LoFi);
                 };
                 wq_a_.emplace(ds("attn.wq_a.weight"));
                 wkv_.emplace(ds("attn.wkv.weight"));
                 wq_b_.emplace(ds("attn.wq_b.weight"));
                 wo_b_.emplace(ds("attn.wo_b.weight"));
-                wo_a_ds_.emplace(ds::BatchedLinear::of(
+                wo_a_ds_.emplace(dense::ds::BatchedLinear::of(
                     env.device, kDramShardedTable, "attn.wo_a.weight", view, R, MathFidelity::LoFi));
             }
         }
@@ -152,8 +152,8 @@ public:
         if (!wq_a_ || !wkv_ || !wq_b_ || !wo_b_ || !wo_a_ds_) {
             throw std::logic_error("attention: run at layer " + std::to_string(L) + ", not a real layer");
         }
-        Buffers& b = env_.buffers;
-        const Weights& w = env_.weights;
+        dense::Buffers& b = env_.buffers;
+        const dense::Weights& w = env_.weights;
         const LayerInfo& info = env_.layers[L];
         ttnn::Tensor& x8 = b.get("attn.x8");
         ttnn::Tensor& qr8 = b.get("attn.qr_fp8");
@@ -261,17 +261,17 @@ private:
     attn::Indexer indexer_;
     ttnn::Tensor qa_, q_flat_, kv_a_, q_heads_, oa_heads_, qa32_, kv32_;  // the shape's scratch
     attn::RopeScratch heads_rope_, kv_rope_;
-    std::vector<PointMap> topk_maps_;    // by layer
-    std::map<int, ttnn::Tensor> sinks_;  // real layers: attn_sink / scale, [1,1,1,64] bf16 ROW_MAJOR
-    std::map<int, ttnn::Tensor> wo_a_;   // real layers: wo_a viewed as [1,8,4096,1024]
+    std::vector<dense::PointMap> topk_maps_;  // by layer
+    std::map<int, ttnn::Tensor> sinks_;       // real layers: attn_sink / scale, [1,1,1,64] bf16 ROW_MAJOR
+    std::map<int, ttnn::Tensor> wo_a_;        // real layers: wo_a viewed as [1,8,4096,1024]
     // The FP8-class matmuls (ARCH § 3.9: LoFi on FP8-rounded input) on the DRAM-sharded weights; unset without a
     // real layer. wo_a_ runs interleaved where its groups do not divide over the banks.
-    std::optional<ds::Linear> wq_a_, wkv_, wq_b_, wo_b_;
-    std::optional<ds::BatchedLinear> wo_a_ds_;
+    std::optional<dense::ds::Linear> wq_a_, wkv_, wq_b_, wo_b_;
+    std::optional<dense::ds::BatchedLinear> wo_a_ds_;
 };
 
 }  // namespace
 
-std::unique_ptr<Stage> make_attention(StageEnv& env) { return std::make_unique<Attention>(env); }
+std::unique_ptr<dense::Stage> make_attention(StageEnv& env) { return std::make_unique<Attention>(env); }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

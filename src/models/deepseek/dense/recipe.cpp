@@ -27,7 +27,7 @@ constexpr int kDim = 5120;  // its stages' width
 
 }  // namespace
 
-void check_recipe(const dense::Config& config, const dense::ModelArgs& args, const Model& model) {
+void check_recipe(const dense::Config& config, const ModelArgs& args, const Model& model) {
     (void)moe_shape_of(args, model.constants());  // layers, routed experts and k
     const KvSources& kv = model.kv_sources();
     const auto refuse = [](const std::string& what) {
@@ -62,12 +62,11 @@ void check_recipe(const dense::Config& config, const dense::ModelArgs& args, con
             "LayerStack: the model has " + std::to_string(args.n_layers) + " layers of dim " +
             std::to_string(args.dim) + ", not 40 of 5120");
     }
-    if (config.chunk_tokens > dense::attn::kScoreBlockRows && config.chunk_tokens % dense::attn::kScoreBlockRows != 0) {
+    if (config.chunk_tokens > attn::kScoreBlockRows && config.chunk_tokens % attn::kScoreBlockRows != 0) {
         // The indexer scores a chunk in whole blocks of kScoreBlockRows rows.
         throw std::invalid_argument(
             "LayerStack: chunk_tokens " + std::to_string(config.chunk_tokens) + " over " +
-            std::to_string(dense::attn::kScoreBlockRows) + " is not a multiple of " +
-            std::to_string(dense::attn::kScoreBlockRows));
+            std::to_string(attn::kScoreBlockRows) + " is not a multiple of " + std::to_string(attn::kScoreBlockRows));
     }
     const std::int64_t max_context = model.limits().max_context;
     if (config.context_length > max_context) {
@@ -76,22 +75,21 @@ void check_recipe(const dense::Config& config, const dense::ModelArgs& args, con
             std::to_string(max_context) + "]");
     }
     if (config.layer_skip) {
-        (void)dense::skip_layout(args);
+        (void)skip_layout(args);
     }
 }
 
-Recipe::Recipe(
-    dense::ModelArgs args, const dense::Config& config, const Model& model, dense::testing::OpenOptions options) :
+Recipe::Recipe(ModelArgs args, const dense::Config& config, const Model& model, testing::OpenOptions options) :
     args_(std::move(args)), options_(std::move(options)) {
     check_recipe(config, args_, model);
     shape_.moe = moe_shape_of(args_, model.constants());
     shape_.vocab = args_.vocab_size;
     if (config.layer_skip) {
-        const dense::SkipLayout skip = dense::skip_layout(args_);  // the engine's T and the Runtime's S
+        const SkipLayout skip = skip_layout(args_);  // the engine's T and the Runtime's S
         shape_.skip_tail = skip.tail;
         shape_.skip_source = skip.source;
     }
-    layers_ = dense::LayerTable::build(args_, config.context_length, config.chunk_tokens, config.sessions);
+    layers_ = LayerTable::build(args_, config.context_length, config.chunk_tokens, config.sessions);
 }
 
 void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
@@ -101,14 +99,14 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
                                     : std::make_shared<const dense::Weights>(
                                           device,
                                           ctx.model_dir.device_pack(),
-                                          dense::kDramShardedTable,
+                                          kDramShardedTable,
                                           options_.weight_layers,
                                           options_.top_weights);
-        if (!ctx.engram_layers.empty() && options_.engram == dense::testing::EngramChoice::wkv) {
+        if (!ctx.engram_layers.empty() && options_.engram == testing::EngramChoice::wkv) {
             engram_.emplace(ctx, args_, ctx.engram_layers);
         }
     });
-    choice_ = dense::choose_stages(
+    choice_ = choose_stages(
         args_.n_layers,
         [&w = *weights_](int L) { return w.has_layer(L); },
         weights_->has_top(),

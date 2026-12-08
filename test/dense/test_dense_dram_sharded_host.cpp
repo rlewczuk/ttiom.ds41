@@ -21,7 +21,8 @@ using ttnn::DataType;
 namespace {
 
 constexpr ds::Device kBlackhole{.banks = 8, .cores = 110};
-constexpr const auto& kTable = ttiom::dense::kDramShardedTable;  // DeepSeek's, the table the configs were measured on
+constexpr const auto& kTable =
+    ttiom::models::deepseek::kDramShardedTable;  // DeepSeek's, the table the configs were measured on
 
 struct Row {
     const char* name;

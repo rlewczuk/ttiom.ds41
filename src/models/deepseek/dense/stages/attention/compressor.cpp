@@ -27,7 +27,7 @@
 #include "ttiom/ops/row_write.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 namespace {
 
@@ -73,16 +73,16 @@ Compressor::Compressor(StageEnv& env) :
             continue;
         }
         if (info.compress_ratio == 2 && !pool_) {
-            pool_.emplace(ds::Linear::of(d, kDramShardedTable, wkv, env.weights.at(L, wkv), R, hifi4));
+            pool_.emplace(dense::ds::Linear::of(d, kDramShardedTable, wkv, env.weights.at(L, wkv), R, hifi4));
         } else if (info.compress_ratio == 1 && !wkv1_) {
-            wkv1_.emplace(ds::Linear::of(d, kDramShardedTable, wkv, env.weights.at(L, wkv), R, hifi4, bf16));
+            wkv1_.emplace(dense::ds::Linear::of(d, kDramShardedTable, wkv, env.weights.at(L, wkv), R, hifi4, bf16));
         }
     }
 }
 
 void Compressor::run(int layer, const ttnn::Tensor& cos, const ttnn::Tensor& sin, const RopeScratch& scratch) {
-    Buffers& b = env_.buffers;
-    const Weights& w = env_.weights;
+    dense::Buffers& b = env_.buffers;
+    const dense::Weights& w = env_.weights;
     ttnn::Tensor& latent = b.get("attn.latent");
     const bool pooled = env_.layers[layer].compress_ratio == 2;
     if (pooled) {
@@ -126,7 +126,7 @@ void Compressor::pool2(int layer) {
     if (!pool_) {
         throw std::logic_error("Compressor::pool2 at layer " + std::to_string(layer) + ": no ratio-2 layer");
     }
-    const Weights& w = env_.weights;
+    const dense::Weights& w = env_.weights;
     const ttnn::Tensor& x = env_.buffers.attn_in;
     const auto R = static_cast<std::uint32_t>(env_.R);
     const ttsl::SmallVector<std::uint32_t> step{1, 1, 1, 1};
@@ -218,4 +218,4 @@ void Compressor::partner_rows(int layer, const ttnn::Tensor& state) {
     write_compressor_state(env_.kv, layer, kv_score);
 }
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

@@ -8,7 +8,7 @@
 
 #include "ttiom/ops/index_candidates.hpp"
 
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 namespace {
 
@@ -111,4 +111,4 @@ ttnn::Tensor index_block(
     return scores;
 }
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

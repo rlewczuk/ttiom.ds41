@@ -54,19 +54,19 @@
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
 using ttiom::dense::Config;
-using ttiom::dense::KvRingSel;
-using ttiom::dense::KvState;
 using ttiom::dense::LayerStack;
-using ttiom::dense::LayerTable;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
+using ttiom::models::deepseek::KvRingSel;
+using ttiom::models::deepseek::KvState;
+using ttiom::models::deepseek::LayerTable;
 using ttiom::test::dense::before_device_close;
 using ttiom::test::dense::device;
 using ttiom::test::dense::machine_state;
 using ttiom::test::dense::model_dir;
-namespace kv_io = ttiom::dense::kv_io;
-namespace testing = ttiom::dense::testing;
+namespace kv_io = ttiom::models::deepseek::kv_io;
+namespace testing = ttiom::models::deepseek::testing;
 using Bytes = std::vector<std::byte>;
 using Bits = std::vector<std::uint32_t>;
 using Clock = std::chrono::steady_clock;
@@ -142,7 +142,7 @@ LayerStack& stack_for(const Config& config, Weights weights) {
                 o.blocks = std::make_shared<const ttiom::dense::Weights>(
                     device(),
                     model_dir().device_pack(),
-                    ttiom::dense::kDramShardedTable,
+                    ttiom::models::deepseek::kDramShardedTable,
                     ttiom::test::dense::kBlocksLayers,
                     true);
                 what = "dense_blocks' layers (shared, uploaded now)";
@@ -290,7 +290,7 @@ void check_tiles(LayerStack& st, int s) {
         ttnn::copy_to_device(cq(), keys.data(), scratch);
         const ttnn::Tensor out = ttnn::create_device_tensor(
             spec(static_cast<std::uint32_t>(stride + 32), ttnn::DataType::BFLOAT8_B, ttnn::Layout::TILE), &device());
-        ttiom::dense::attn::tile_index_keys(scratch, zeros, out);
+        ttiom::models::deepseek::attn::tile_index_keys(scratch, zeros, out);
         finish();
         // A tile row of 128 bfp8_b keys is 4 pages of 1,088 B: stride / 8 pages, the region's from page s · stride / 8.
         const Bytes want = read_pages(out, 0, stride / 8, 1'088);

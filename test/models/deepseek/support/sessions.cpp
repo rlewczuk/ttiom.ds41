@@ -29,7 +29,7 @@ namespace {
 
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 const char* name(Mode m) {
     switch (m) {
@@ -252,7 +252,8 @@ Record run(ttiom::dense::LayerStack& stack, const Plan& plan, const std::functio
 }
 
 Snapshot session_state(ttiom::dense::LayerStack& stack, int slot, std::int64_t position) {
-    using namespace ttiom::dense;  // NOLINT(google-build-using-namespace)
+    using namespace ttiom::dense;             // NOLINT(google-build-using-namespace)
+    using namespace ttiom::models::deepseek;  // NOLINT(google-build-using-namespace)
     tt::tt_metal::distributed::Finish(stack.device().mesh_command_queue(0));
     KvState& kv = testing::kv_state(stack);
     const LayerTable& table = testing::layer_table(stack);

@@ -34,7 +34,7 @@ using ttiom::dense::Mode;
 using ttiom::dense::RowSample;
 using ttiom::dense::Sampling;
 using ttiom::dense::Step;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 

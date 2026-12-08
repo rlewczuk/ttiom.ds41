@@ -8,7 +8,7 @@
 #include <ttnn/tensor/tensor.hpp>
 
 // The attention itself: sparse_sdpa over a KV Group's rows with the layer's sink (model.py 781, kernel.py 310-403).
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 inline constexpr int kHeads = 64, kHeadDim = 512;
 inline constexpr float kScale = 0.044194173824159216f;  // softmax_scale = head_dim ** -0.5
@@ -22,4 +22,4 @@ ttnn::Tensor scaled_sink(ttnn::MeshDevice&, std::span<const float> attn_sink);
 // allocates (a transient, docs/architecture.md § 4.3). HiFi4, fp32 accumulation, exact exp, k_chunk_size 128.
 ttnn::Tensor attend(const ttnn::Tensor& q, const ttnn::Tensor& kv, const ttnn::Tensor& list, const ttnn::Tensor& sink);
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

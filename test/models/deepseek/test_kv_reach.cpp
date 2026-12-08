@@ -17,7 +17,7 @@ namespace {
 
 using ttiom::models::deepseek::KvReach;
 
-constexpr std::uint32_t kOwn = 0, kChunk = 1;  // KvReach::source: dense::KvRingSel's values
+constexpr std::uint32_t kOwn = 0, kChunk = 1;  // KvReach::source: deepseek::KvRingSel's values
 
 // The device's S at chunk_tokens 2,048 (LayerTable::ring_slots() = 128 + 2,048) and prefill.layer_skip's lag
 // T − 128 = 2,286.

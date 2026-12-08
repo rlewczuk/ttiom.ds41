@@ -32,7 +32,7 @@
 
 namespace ttiom::test::dense {
 
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using ttiom::dense::EagerMode;
 using ttiom::dense::Step;
 
@@ -227,7 +227,7 @@ void check_rms_scale(const Golden& g, ttnn::MeshDevice& device, std::uint32_t ro
             }
         }
         const ttnn::Tensor x = fp32_tile(std::move(v), rows, width, device);
-        const std::vector<float> got = ttiom::dense::hc::rms_scale(x, kEps).to_vector<float>();
+        const std::vector<float> got = ttiom::models::deepseek::hc::rms_scale(x, kEps).to_vector<float>();
         // Today's composite before row_sum.
         const ttnn::Tensor ss = ttnn::sum(ttnn::multiply(x, x), -1, true);
         ttnn::multiply(ss, 1.0f / static_cast<float>(width), std::nullopt, std::nullopt, ss);

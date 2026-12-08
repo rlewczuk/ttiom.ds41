@@ -17,7 +17,7 @@
 #include "models/deepseek/dense/stages/attention/indexer.hpp"
 #include "models/deepseek/dense/testing.hpp"
 
-namespace ttiom::dense::testing {
+namespace ttiom::models::deepseek::testing {
 
 namespace {
 
@@ -37,7 +37,7 @@ const char* state_name(State s) {
     }
 }
 
-StateRows locate(LayerStack& stack, State state, int layer, std::int64_t first, std::int64_t count) {
+StateRows locate(dense::LayerStack& stack, State state, int layer, std::int64_t first, std::int64_t count) {
     const LayerTable& table = layer_table(stack);
     KvState& kv = kv_state(stack);
     const std::string what = std::string("state ") + state_name(state) + " of layer " + std::to_string(layer);
@@ -110,7 +110,8 @@ tt::tt_metal::BufferRegion region(const StateRows& r, std::int64_t row, std::int
 
 }  // namespace
 
-std::vector<float> read_state(LayerStack& stack, State state, int layer, std::int64_t first, std::int64_t count) {
+std::vector<float> read_state(
+    dense::LayerStack& stack, State state, int layer, std::int64_t first, std::int64_t count) {
     const StateRows r = locate(stack, state, layer, first, count);
     const std::size_t n = static_cast<std::size_t>(count) * r.width;
     auto read = [&](std::byte* dst) {
@@ -133,7 +134,7 @@ std::vector<float> read_state(LayerStack& stack, State state, int layer, std::in
     return out;
 }
 
-void write_state(LayerStack& stack, State state, int layer, std::int64_t first, std::span<const float> values) {
+void write_state(dense::LayerStack& stack, State state, int layer, std::int64_t first, std::span<const float> values) {
     const auto width = static_cast<std::int64_t>(locate(stack, state, layer, 0, 0).width);
     if (values.size() % static_cast<std::size_t>(width) != 0) {
         throw std::invalid_argument(
@@ -163,4 +164,4 @@ void write_state(LayerStack& stack, State state, int layer, std::int64_t first, 
     tt::tt_metal::distributed::Finish(queue);  // bf dies at return
 }
 
-}  // namespace ttiom::dense::testing
+}  // namespace ttiom::models::deepseek::testing

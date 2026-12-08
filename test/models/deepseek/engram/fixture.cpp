@@ -30,7 +30,7 @@
 
 namespace ttiom::test::engram {
 
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using ttiom::test::dense::CallLog;
 using ttiom::test::dense::Golden;
 using ttiom::test::dense::PaddingMoeHook;
@@ -160,7 +160,7 @@ EngramCase::EngramCase() : engram_(engram()) {}
 EngramCase::~EngramCase() {
     Engram& e = engram_;
     try {
-        testing::set_eager(e.stack, nullptr);
+        ttiom::dense::testing::set_eager(e.stack, nullptr);
         testing::set_replay(e.stack, true);
         testing::set_point_sink(e.stack, nullptr);
         e.ref_moe.only_layers(std::nullopt);

@@ -24,14 +24,14 @@
 #include "ttiom/ops/rounding.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
 constexpr float kSoftplusBeta = 1.0f;  // torch's defaults; model.py's gate_temp is 1, so no division
 constexpr float kSoftplusThreshold = 20.0f;
 
-class Router : public RouterStage {
+class Router : public dense::RouterStage {
 public:
     explicit Router(StageEnv& env) :
         env_(env),
@@ -44,7 +44,7 @@ public:
                 gate_[static_cast<std::size_t>(L)] = &env.weights.at(L, "ffn.gate.weight");
                 bias_[static_cast<std::size_t>(L)] = env.weights.at(L, "ffn.gate.bias").to_vector<float>();
                 if (!matmul_) {
-                    matmul_.emplace(ds::Linear::of(
+                    matmul_.emplace(dense::ds::Linear::of(
                         env.device,
                         kDramShardedTable,
                         "ffn.gate.weight",
@@ -74,7 +74,7 @@ public:
         if (!matmul_) {
             throw std::logic_error("router: run at layer " + std::to_string(layer) + ", not a real layer");
         }
-        Buffers& b = env_.buffers;
+        dense::Buffers& b = env_.buffers;
         env_.point("ffn.x", layer, b.x);
         ttiom::ops::round_fp8_e4m3(b.x, b.x_fp8);
         matmul_->run(b.x, *gate_.at(static_cast<std::size_t>(layer)), padded_);
@@ -94,7 +94,7 @@ public:
 
         const auto W = static_cast<std::uint32_t>(env_.args.dim);
         const auto staging_w =
-            static_cast<std::uint32_t>(staging_width(static_cast<int>(W), env_.args.n_routed_experts));
+            static_cast<std::uint32_t>(dense::staging_width(static_cast<int>(W), env_.args.n_routed_experts));
         ttnn::experimental::slice_write(ttnn::untilize(b.x), b.staging_x, {0, 0, 0, 0}, {1, 1, R, W}, {1, 1, 1, 1});
         ttnn::experimental::slice_write(
             ttnn::untilize(scores_), b.staging, {0, 0, 0, W / 2}, {1, 1, R, staging_w}, {1, 1, 1, 1});
@@ -108,7 +108,7 @@ public:
         std::span<float> weights,
         std::span<std::int32_t> alternates,
         std::span<float> alternate_weights) override {
-        route_rows(
+        dense::route_rows(
             staging_rows,
             rows,
             bias_.at(static_cast<std::size_t>(layer)),
@@ -121,16 +121,16 @@ public:
 
 private:
     StageEnv& env_;
-    std::optional<ds::Linear> matmul_;       // unset without a real layer
-    ttnn::Tensor padded_;                    // [1,1,R,512] fp32 TILE: the matmul's output
-    ttnn::Tensor scores_;                    // [1,1,R,384] fp32 TILE: padded_'s first 12 pages at R = 32
-    std::vector<const ttnn::Tensor*> gate_;  // by layer: [5120, 512] bf16, kn, N padded; null at identity layers
-    std::vector<std::vector<float>> bias_;   // by layer: ffn.gate.bias, 384 values; empty at identity layers
-    RouterParams params_;
+    std::optional<dense::ds::Linear> matmul_;  // unset without a real layer
+    ttnn::Tensor padded_;                      // [1,1,R,512] fp32 TILE: the matmul's output
+    ttnn::Tensor scores_;                      // [1,1,R,384] fp32 TILE: padded_'s first 12 pages at R = 32
+    std::vector<const ttnn::Tensor*> gate_;    // by layer: [5120, 512] bf16, kn, N padded; null at identity layers
+    std::vector<std::vector<float>> bias_;     // by layer: ffn.gate.bias, 384 values; empty at identity layers
+    dense::RouterParams params_;
 };
 
 }  // namespace
 
-std::unique_ptr<RouterStage> make_router(StageEnv& env) { return std::make_unique<Router>(env); }
+std::unique_ptr<dense::RouterStage> make_router(StageEnv& env) { return std::make_unique<Router>(env); }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

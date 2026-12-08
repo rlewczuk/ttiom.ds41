@@ -92,7 +92,7 @@ Model::Model() :
     kv_sources_{
         .sources = {{2, 2}, {8, 2}, {14, 2}, {20, 1}},
         .ring_layers = constants_.layers,
-        .ring_positions = dense::kv_io::kRingPositions},
+        .ring_positions = kv_io::kRingPositions},
     fake_(fake_codec_of_deepseek()) {}
 
 std::string_view Model::id() const { return "deepseek"; }
@@ -161,16 +161,15 @@ std::vector<std::int32_t> Model::end_ids(const engine::Codec& codec) const {
 
 moe::MoeShape Model::moe_shape(const ModelDir& dir) const {
     return moe_shape_of(
-        dense::ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
-        constants_);
+        ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")), constants_);
 }
 
 std::unique_ptr<dense::LayerRecipe> Model::open_recipe(const ModelDir& dir, const dense::Config& config) const {
     return std::make_unique<Recipe>(
-        dense::ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
+        ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
         config,
         *this,
-        dense::testing::OpenOptions{});
+        testing::OpenOptions{});
 }
 
 std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& dir) const {
@@ -195,7 +194,7 @@ std::unique_ptr<engine::FakeKvPolicy> Model::fake_kv_policy() const {
     return std::make_unique<FakeFormat1Policy>(*this);
 }
 
-moe::MoeShape moe_shape_of(const dense::ModelArgs& args, const engine::ModelConstants& constants) {
+moe::MoeShape moe_shape_of(const ModelArgs& args, const engine::ModelConstants& constants) {
     const auto check = [](std::string_view key, int pack, int fixed) {
         if (pack != fixed) {
             throw std::invalid_argument(

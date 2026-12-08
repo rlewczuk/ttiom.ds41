@@ -275,7 +275,7 @@ using tt::tt_metal::TensorSpec;
 using ttiom::test::dense::device;
 using ttnn::DataType;
 using Floats = std::vector<float>;
-namespace hc = ttiom::dense::hc;
+namespace hc = ttiom::models::deepseek::hc;
 
 constexpr std::uint32_t kK = 20480;
 constexpr std::uint32_t kMix = 24;
@@ -354,7 +354,8 @@ float norm_eps() {
         const ttiom::DevicePack pack =
             ttiom::DevicePack::open(ttiom::test::require_path("TTIOM_MODEL_DIR") / "device-pack.gguf");
         return static_cast<float>(
-            ttiom::dense::ModelArgs::parse(pack.metadata().get<std::string>("ttiom-pack.config.inference")).norm_eps);
+            ttiom::models::deepseek::ModelArgs::parse(pack.metadata().get<std::string>("ttiom-pack.config.inference"))
+                .norm_eps);
     }();
     return eps;
 }

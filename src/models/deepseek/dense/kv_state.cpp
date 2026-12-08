@@ -18,7 +18,7 @@
 #include "dense/memory_report.hpp"
 #include "ttiom/ops/row_write.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -97,7 +97,7 @@ KvState allocate_kv_state(
         state.back160 = u32_table(device, std::vector<std::uint32_t>(kSessionRing, ops::skip_row));
         state.out_rows = u32_table(device, std::vector<std::uint32_t>(table.ring_slots(), ops::skip_row));
     }
-    const std::size_t before = allocated_bytes(device);
+    const std::size_t before = dense::allocated_bytes(device);
     for (const KvGroup& g : table.groups()) {
         if (g.source >= 0) {
             state.index_key_tiles.emplace(
@@ -105,7 +105,7 @@ KvState allocate_kv_state(
         }
     }
     if (tile_bytes != nullptr) {
-        *tile_bytes = allocated_bytes(device) - before;
+        *tile_bytes = dense::allocated_bytes(device) - before;
     }
     reset_compressor_state(state);
     return state;
@@ -148,4 +148,4 @@ std::size_t kv_session_bytes(const LayerTable& table) {
     return static_cast<std::size_t>(bytes);
 }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

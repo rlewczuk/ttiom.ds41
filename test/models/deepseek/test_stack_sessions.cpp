@@ -51,7 +51,7 @@ using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
 using namespace ttiom::test::dense;  // NOLINT(google-build-using-namespace)
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
@@ -209,10 +209,10 @@ Rig& case1_rig() {
 
 // session_state's bytes from the layout: per layer min(p, 128) ring rows; at a KV source n = ceil(p / r) compressed
 // rows and index keys, n / 32 · 32 TILE-copy rows as bf16, and at ratio 2 two fp32 state rows.
-std::size_t state_bytes(const ttiom::dense::LayerTable& table, std::int64_t p) {
+std::size_t state_bytes(const ttiom::models::deepseek::LayerTable& table, std::int64_t p) {
     std::size_t sum = 0;
     for (int l = 0; l < table.num_layers(); ++l) {
-        const ttiom::dense::LayerInfo& info = table[l];
+        const ttiom::models::deepseek::LayerInfo& info = table[l];
         sum += static_cast<std::size_t>(std::min<std::int64_t>(p, 128)) * 512 * 2;
         if (info.owns_kv) {
             const auto n = static_cast<std::size_t>((p + info.compress_ratio - 1) / info.compress_ratio);
@@ -324,7 +324,7 @@ TEST_SUITE("sessions") {
         }
 
         t0 = std::chrono::steady_clock::now();
-        const ttiom::dense::LayerTable& table = testing::layer_table(stack);
+        const ttiom::models::deepseek::LayerTable& table = testing::layer_table(stack);
         for (int s = 0; s < 4; ++s) {
             CAPTURE(s);
             const int slot = 3 - s;

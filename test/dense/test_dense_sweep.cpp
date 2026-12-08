@@ -60,7 +60,7 @@ using ttiom::test::dense::device;
 using ttiom::test::dense::SweepCall;
 using ttiom::test::dense::SweepEngramHook;
 using ttiom::test::dense::SweepMoeHook;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
@@ -197,7 +197,7 @@ std::vector<std::byte> raw(const ttnn::Tensor& t) {
 }
 
 template <typename F>
-void each_kv(ttiom::dense::KvState& kv, F&& f) {
+void each_kv(ttiom::models::deepseek::KvState& kv, F&& f) {
     for (ttnn::Tensor& t : kv.kv_group) {
         f("kv_group", t);
     }
@@ -210,7 +210,7 @@ void each_kv(ttiom::dense::KvState& kv, F&& f) {
 
 // Zeros in every KV tensor, then every Session reset (compressor state, positions): no run sees another's rows.
 void clear(LayerStack& stack, int sessions) {
-    ttiom::dense::KvState& kv = testing::kv_state(stack);
+    ttiom::models::deepseek::KvState& kv = testing::kv_state(stack);
     auto& queue = device().mesh_command_queue(0);
     std::vector<std::vector<std::byte>> zeros;
     each_kv(kv, [&](const std::string&, ttnn::Tensor& t) {
@@ -290,17 +290,17 @@ struct Compare {
 
 // Session s's dead 160-ring rows after its last position e - 1, per KV Group: in each of its layers' rings.
 std::vector<std::set<std::size_t>> dead_ring_rows(const LayerStack& stack, int s, std::int64_t e) {
-    const ttiom::dense::LayerTable& table = testing::layer_table(stack);
+    const ttiom::models::deepseek::LayerTable& table = testing::layer_table(stack);
     std::vector<std::set<std::size_t>> out;
-    for (const ttiom::dense::KvGroup& g : table.groups()) {
+    for (const ttiom::models::deepseek::KvGroup& g : table.groups()) {
         std::set<std::size_t> rows;
         for (const int layer : g.layers) {
             const std::int64_t offset = table[layer].ring_base + table.session_ring_offset(s);
             std::set<std::int64_t> live;
             for (std::int64_t q = std::max<std::int64_t>(0, e - 128); q < e; ++q) {
-                live.insert(q % ttiom::dense::kSessionRing);
+                live.insert(q % ttiom::models::deepseek::kSessionRing);
             }
-            for (std::int64_t slot = 0; slot < ttiom::dense::kSessionRing; ++slot) {
+            for (std::int64_t slot = 0; slot < ttiom::models::deepseek::kSessionRing; ++slot) {
                 if (!live.contains(slot)) {
                     rows.insert(static_cast<std::size_t>(offset + slot));
                 }
@@ -453,7 +453,7 @@ TEST_CASE("SWEEP: eager probes and overrides per chunk") {
     const std::vector<std::pair<std::string, int>> points{
         {"embed", -1}, {"attn.x", 0}, {"routed.out", 2}, {"ffn.out", 2}, {"out", 2}, {"out", 21}};
     ttiom::dense::EagerMode mode;
-    testing::set_eager(*o.stack, &mode);
+    ttiom::dense::testing::set_eager(*o.stack, &mode);
     // Each point's rows over the steps of `steps`, after `before` sets the overrides of each.
     const auto probe = [&](const std::vector<Part>& steps, const std::function<void(int rows)>& before) {
         clear(*o.stack, 1);
@@ -488,7 +488,7 @@ TEST_CASE("SWEEP: eager probes and overrides per chunk") {
     std::vector<float> values = chunks.at(ffn_out);
     std::fill_n(values.begin() + static_cast<std::ptrdiff_t>(kR * width), kR * width, 0.0f);
     const auto overridden = probe({part}, [&](int) { mode.override("ffn.out", 2, values); });
-    testing::set_eager(*o.stack, nullptr);
+    ttiom::dense::testing::set_eager(*o.stack, nullptr);
     CHECK(overridden.at(ffn_out) == chunks.at(ffn_out));  // the probe reads before the override writes
     const std::size_t out_width = chunks.at(out).size() / static_cast<std::size_t>(part.rows);
     const auto rows_of = [&](const std::vector<float>& v, int c) {

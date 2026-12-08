@@ -18,7 +18,7 @@
 // attends to, valid entries first, then kSentinel. Entry j of a row is, with e = index_perm[j] from the step tables:
 // window_slots[e] + ring_base (e < kWindow) | compressed[e - kWindow] + compressed_base (e < kListWidth, a compressed
 // part given) | kSentinel; the perm compacts the valid window and compressed entries ahead of the sentinels.
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 // The perm a layer's list takes: its ratio's, or ratio 0's (window only) while it has no compressed part.
 int perm_ratio(const LayerTable&, int layer, bool has_compressed);
@@ -41,7 +41,7 @@ void build_index_list(StageEnv&, int layer, const ttnn::Tensor* compressed, ttnn
 
 // attn.topk's device list <-> golden form (TESTKIT's AttnTopk layout: 128 window positions, then 512 compressed
 // rows, -1 padded). start_pos: the step's first position, for the positions of the ring slots.
-PointMap topk_point_map(const LayerTable&, int layer, std::function<std::int64_t()> start_pos);
-PointMap topk_point_map(const StageEnv&, int layer);  // start_pos from env.tables
+dense::PointMap topk_point_map(const LayerTable&, int layer, std::function<std::int64_t()> start_pos);
+dense::PointMap topk_point_map(const StageEnv&, int layer);  // start_pos from env.tables
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

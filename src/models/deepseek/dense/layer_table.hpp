@@ -9,7 +9,7 @@
 #include "models/deepseek/dense/model_args.hpp"
 #include "ttiom/dense/step.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // Window list entries per row: sparse_sdpa's list width and model.py's window_size, the only one supported.
 inline constexpr int kWindow = 128;
@@ -90,4 +90,4 @@ struct SkipLayout {
 // write compressed KV and index keys), and no Engram layer lies after S.
 SkipLayout skip_layout(const ModelArgs&);
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

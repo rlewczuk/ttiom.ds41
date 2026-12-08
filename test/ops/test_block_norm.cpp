@@ -3,7 +3,7 @@
 // ttiom::ops::block_norm. The `partition: …` cases are host only (dense_op_block_norm_host): the partition and the
 // reducer order of block_norm_partition on several grids. The `device: …` cases (dense_op_block_norm_long) run the op
 // against a host fp64 evaluation of the formula with bf16 rounding to nearest even, and against the composite it
-// replaces (dense::block_norm), on golden s2 rows of layer 1 and the Device Pack's layers.1.attn_norm.weight, and on
+// replaces (deepseek::block_norm), on golden s2 rows of layer 1 and the Device Pack's layers.1.attn_norm.weight, and on
 // random rows up to R = 8,192 (several launches) against fp64 and the hashes of the single-program op's outputs. The
 // `rows: …` case (also in dense_op_block_norm_long) checks that a row's bits do not depend on its row index. The
 // `group: …` case (dense_op_block_norm_device, default) runs a grouped, zero-centred call against fp64; the `device:`
@@ -483,7 +483,8 @@ Floats golden_rows(std::uint32_t width = kW) {
 
 float norm_eps() {
     static const float eps = static_cast<float>(
-        ttiom::dense::ModelArgs::parse(pack().metadata().get<std::string>("ttiom-pack.config.inference")).norm_eps);
+        ttiom::models::deepseek::ModelArgs::parse(pack().metadata().get<std::string>("ttiom-pack.config.inference"))
+            .norm_eps);
     return eps;
 }
 
@@ -673,10 +674,10 @@ struct Differ {
     std::size_t far = 0;     // values more than one bf16 ulp from it (same sign)
 };
 
-// The composite dense::block_norm on the site's tensors against got, the op's output there.
+// The composite deepseek::block_norm on the site's tensors against got, the op's output there.
 Differ against_composite(const Site& site, const Weight& w, float eps, const Floats& got) {
     const ttnn::Tensor today = ttnn::create_device_tensor(spec(site.rows, site.width, DataType::BFLOAT16), &device());
-    ttiom::dense::block_norm(site.in, w.t, eps, today);
+    ttiom::models::deepseek::block_norm(site.in, w.t, eps, today);
     const Floats want = today.to_vector<float>();
     REQUIRE(want.size() == got.size());
     Differ d;
@@ -765,7 +766,7 @@ TEST_CASE("device: golden s2 at R = 32 against fp64, the composite and a TF32 x"
 
     // The composite on the same tensors: equal, or one bf16 ulp apart.
     const Differ d = against_composite(site, w, eps, got);
-    MESSAGE("golden: ", d.differ, " values differ from dense::block_norm, ", d.far, " by more than one bf16 ulp");
+    MESSAGE("golden: ", d.differ, " values differ from deepseek::block_norm, ", d.far, " by more than one bf16 ulp");
     CHECK(d.far == 0);
 
     // Not TF32: the op's output against a reference on x read at TF32 fails clearly more often.
@@ -801,7 +802,8 @@ TEST_CASE("device: R = 2048, L1 tensors and W = 128, 512, 1280") {
         const Floats got = site.call(ww, eps);
         check_accuracy(what, got, reference(xw, ww.v, eps), width);
         const Differ d = against_composite(site, ww, eps, got);
-        MESSAGE(what, ": ", d.differ, " values differ from dense::block_norm, ", d.far, " by more than one bf16 ulp");
+        MESSAGE(
+            what, ": ", d.differ, " values differ from deepseek::block_norm, ", d.far, " by more than one bf16 ulp");
         CHECK(d.differ == 0);
     }
 }

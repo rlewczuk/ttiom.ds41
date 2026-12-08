@@ -244,11 +244,11 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
 }
 
 // ratio1 / ratio2 / window, then +kv_src, +idx_src and +engram; "head" for H.
-std::string layer_kind(const ttiom::dense::LayerTable& table, SegmentId id) {
+std::string layer_kind(const ttiom::models::deepseek::LayerTable& table, SegmentId id) {
     if (id.kind == SegmentId::Kind::H) {
         return "head";
     }
-    const ttiom::dense::LayerInfo& info = table[id.layer];
+    const ttiom::models::deepseek::LayerInfo& info = table[id.layer];
     std::string kind = info.compress_ratio == 0 ? "window" : "ratio" + std::to_string(info.compress_ratio);
     if (info.owns_kv) {
         kind += "+kv_src";
@@ -290,11 +290,11 @@ void check_session_options() {
     }
 }
 
-ttiom::dense::LayerTable layer_table(const ttiom::ModelDir& dir) {
-    const auto args =
-        ttiom::dense::ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
+ttiom::models::deepseek::LayerTable layer_table(const ttiom::ModelDir& dir) {
+    const auto args = ttiom::models::deepseek::ModelArgs::parse(
+        dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
     const ttiom::dense::Config config = stack_config();
-    return ttiom::dense::LayerTable::build(args, config.context_length, config.chunk_tokens);
+    return ttiom::models::deepseek::LayerTable::build(args, config.context_length, config.chunk_tokens);
 }
 
 std::string command_output(const std::string& command) {
@@ -479,7 +479,7 @@ double ms_since(clock_type::time_point start) {
 void write_json(const std::filesystem::path& path, const json& j) { std::ofstream(path) << j.dump(1) << "\n"; }
 
 int list_segments() {
-    const ttiom::dense::LayerTable table = layer_table(dense::model_dir());
+    const ttiom::models::deepseek::LayerTable table = layer_table(dense::model_dir());
     for (const SegmentId id : parse_segments(options.segments)) {
         std::cout << ttiom::dense::name(id) << "\t" << layer_kind(table, id) << "\n";
     }
@@ -524,7 +524,7 @@ TEST_CASE("segment_profile") {
     if (ids.size() != std::size_t{kSegments}) {
         throw std::runtime_error("the stack holds " + std::to_string(ids.size()) + " traces, not 81");
     }
-    const ttiom::dense::LayerTable& table = ttiom::dense::testing::layer_table(stack);
+    const ttiom::models::deepseek::LayerTable& table = ttiom::models::deepseek::testing::layer_table(stack);
 
     json segments = json::array();
     const auto order = ttiom::dense::segment_order(kLayers);

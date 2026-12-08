@@ -15,11 +15,9 @@
 #include "ttiom/engine/model.hpp"
 #include "ttiom/moe/moe_shape.hpp"
 
-namespace ttiom::dense {
-struct ModelArgs;
-}
-
 namespace ttiom::models::deepseek {
+
+struct ModelArgs;
 
 struct KvSources {
     std::vector<std::pair<int, int>> sources;  // (layer, ratio) in layer order
@@ -65,6 +63,6 @@ const Model& model();
 // DeepSeek's MoeShape: layers, experts and k from the description, which the Device Pack's n_layers, n_routed_experts
 // and n_activated_experts must equal (std::invalid_argument naming the key and both numbers); dim, moe_inter_dim and
 // swiglu_limit from the pack; round_fp8 (its QAT) always.
-moe::MoeShape moe_shape_of(const dense::ModelArgs& args, const engine::ModelConstants& constants);
+moe::MoeShape moe_shape_of(const ModelArgs& args, const engine::ModelConstants& constants);
 
 }  // namespace ttiom::models::deepseek

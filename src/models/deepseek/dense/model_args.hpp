@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // The inference/config.json keys DENSE reads, named as there; parts add fields they need.
 struct ModelArgs {
@@ -44,4 +44,4 @@ struct ModelArgs {
     static ModelArgs parse(std::string_view json);
 };
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

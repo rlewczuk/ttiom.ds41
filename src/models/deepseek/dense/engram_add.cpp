@@ -59,14 +59,14 @@ std::vector<float> to_floats(const ttnn::Tensor& t) {
 
 }  // namespace
 
-EngramAdd::EngramAdd(const dense::Context& ctx, const dense::ModelArgs& args, std::span<const int> layers) :
+EngramAdd::EngramAdd(const dense::Context& ctx, const ModelArgs& args, std::span<const int> layers) :
     device_(ctx.device), eps_(static_cast<float>(args.norm_eps)) {
     if (args.dim != static_cast<int>(kDim) || args.hc_mult != static_cast<int>(kStreams)) {
         throw std::invalid_argument("EngramAdd: a model other than dim 5120 with 4 streams");
     }
     for (const int L : layers) {
         const std::string prefix = "layers." + std::to_string(L) + ".engram.";
-        Weights w{.wkv = ctx.upload_sharded(dense::kDramShardedTable, prefix + "wkv.weight"), .qk = ttnn::Tensor()};
+        Weights w{.wkv = ctx.upload_sharded(kDramShardedTable, prefix + "wkv.weight"), .qk = ttnn::Tensor()};
         // bf16 × bf16 is exact in fp32, so the product does not depend on the device's multiply fidelity.
         const std::vector<float> q = to_floats(ctx.upload(prefix + "q_weight"));
         const std::vector<float> k = to_floats(ctx.upload(prefix + "k_weight"));
@@ -101,7 +101,6 @@ const EngramAdd::Shape& EngramAdd::shape(int R) const {
 }
 
 void EngramAdd::allocate(int R) {
-    namespace hc = ttiom::dense::hc;
     for (const auto& s : shapes_) {
         if (s->R == R) {
             return;
@@ -112,7 +111,7 @@ void EngramAdd::allocate(int R) {
     const auto r = static_cast<std::uint32_t>(R);
     const Weights& w0 = layers_.begin()->second;
     s->wkv.emplace(dense::ds::Linear::of(
-        device_, dense::kDramShardedTable, "engram.wkv.weight", w0.wkv.front(), r, tt::tt_metal::MathFidelity::LoFi));
+        device_, kDramShardedTable, "engram.wkv.weight", w0.wkv.front(), r, tt::tt_metal::MathFidelity::LoFi));
     const std::uint32_t chunk = s->wkv->plan().chunk_tiles * 32;
     const auto chunks = static_cast<std::uint32_t>(w0.wkv.size());
     if (chunk * chunks != kKvWidth) {
@@ -139,7 +138,6 @@ void EngramAdd::allocate(int R) {
 }
 
 void EngramAdd::add(int layer, const ttnn::Tensor& rows, ttnn::Tensor& streams) {
-    namespace hc = ttiom::dense::hc;
     const auto R = static_cast<int>(streams.logical_shape()[-2]);
     if (R % 32 != 0) {
         throw std::invalid_argument("EngramAdd::add: " + std::to_string(R) + " rows, not a multiple of 32");

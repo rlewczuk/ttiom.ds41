@@ -72,8 +72,13 @@ struct Rig {
         c1(dense::Golden::open("c1")),
         policy(ds::HashPolicy::open(model_dir().engram())),
         stage(model_dir().engram(), *policy, engram::Config{}),
-        stack(ttiom::dense::testing::open(
-            dense::device(), model_dir(), ttiom::dense::Config{}, stamp, &stage, ttiom::dense::testing::OpenOptions{})),
+        stack(ttiom::models::deepseek::testing::open(
+            dense::device(),
+            model_dir(),
+            ttiom::dense::Config{},
+            stamp,
+            &stage,
+            ttiom::models::deepseek::testing::OpenOptions{})),
         blocks{
             .stack = *stack,
             .log = log,

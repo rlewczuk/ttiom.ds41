@@ -13,7 +13,7 @@
 #include "models/deepseek/dense/stages/stage.hpp"
 
 // What the three HC stages (hc_attn, hc_ffn, ffn_hc_post) share (HC spec § Interfaces).
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // HC's tensors in Buffers, added by whichever HC factory runs first (zero-filled; one_hot_pre_mix's rows [1,0,0,0]),
 // the mixes at dense::kColumnPitch ([1,1,R,128], comb [1,1,R,512]),
@@ -30,7 +30,7 @@ HcBuffers hc_buffers(StageEnv&);
 
 // The probe points' map of a mix of golden width 4 or 16 (attn.pre_mix, attn.mix.*, ffn.mix.*): its columns at
 // dense::kColumnPitch. A static map; std::invalid_argument for another width.
-const PointMap* mix_point_map(int golden_width);
+const dense::PointMap* mix_point_map(int golden_width);
 
 // One sublayer's data at a real layer: hc_*_fn's halves, its Sinkhorn split's parameters and its norm's weight.
 struct HcSublayer {
@@ -49,4 +49,4 @@ std::vector<std::optional<HcSublayer>> hc_sublayers(StageEnv&, std::string_view 
 // test_block_norm and of opbench's block_norm/today-*.
 void block_norm(const ttnn::Tensor& in, const ttnn::Tensor& weight, float eps, const ttnn::Tensor& out);
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

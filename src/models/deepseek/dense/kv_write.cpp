@@ -10,7 +10,7 @@
 #include "ttiom/ops/row_write.hpp"
 #include "ttiom/ops/tile_row_write.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -98,4 +98,4 @@ void write_compressor_state(const KvWrite& kv, int layer, const ttnn::Tensor& sr
         src, kv.tables.state_rows2(), kv.state.compressor_state.at(layer), u32(state_slot(kv.chunk_session)));
 }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

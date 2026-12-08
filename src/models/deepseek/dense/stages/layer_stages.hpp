@@ -8,14 +8,14 @@
 
 #include "models/deepseek/dense/stages/stage.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // One object per stage, built by the make_<stage> or the make_identity_<stage> factories.
 struct StageSet {
-    std::unique_ptr<Stage> ffn_add, ffn_hc_post, hc_attn, attention, hc_ffn;
-    std::unique_ptr<RouterStage> router;
-    std::unique_ptr<Stage> shared_expert;
-    std::unique_ptr<HeadStage> head;
+    std::unique_ptr<dense::Stage> ffn_add, ffn_hc_post, hc_attn, attention, hc_ffn;
+    std::unique_ptr<dense::RouterStage> router;
+    std::unique_ptr<dense::Stage> shared_expert;
+    std::unique_ptr<dense::HeadStage> head;
 };
 
 // A layer real where has_layer(L) holds, the head where has_top does; nothing real under identity_stages.
@@ -40,14 +40,14 @@ public:
     LayerStages(StageSet real, StageSet identity, const StageChoice& choice) :
         real_(std::move(real)), identity_(std::move(identity)), choice_(choice) {}
 
-    Stage& ffn_add(int L) { return *of(L).ffn_add; }
-    Stage& ffn_hc_post(int L) { return *of(L).ffn_hc_post; }
-    Stage& hc_attn(int L) { return *of(L).hc_attn; }
-    Stage& attention(int L) { return *of(L).attention; }
-    Stage& hc_ffn(int L) { return *of(L).hc_ffn; }
-    RouterStage& router(int L) { return *of(L).router; }
-    Stage& shared_expert(int L) { return *of(L).shared_expert; }
-    HeadStage& head() { return choice_.head ? *real_.head : *identity_.head; }
+    dense::Stage& ffn_add(int L) { return *of(L).ffn_add; }
+    dense::Stage& ffn_hc_post(int L) { return *of(L).ffn_hc_post; }
+    dense::Stage& hc_attn(int L) { return *of(L).hc_attn; }
+    dense::Stage& attention(int L) { return *of(L).attention; }
+    dense::Stage& hc_ffn(int L) { return *of(L).hc_ffn; }
+    dense::RouterStage& router(int L) { return *of(L).router; }
+    dense::Stage& shared_expert(int L) { return *of(L).shared_expert; }
+    dense::HeadStage& head() { return choice_.head ? *real_.head : *identity_.head; }
 
 private:
     StageSet& of(int L) { return choice_.layer(L) ? real_ : identity_; }
@@ -56,4 +56,4 @@ private:
     const StageChoice& choice_;
 };
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

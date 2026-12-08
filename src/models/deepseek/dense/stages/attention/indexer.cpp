@@ -26,7 +26,7 @@
 #include "ttiom/ops/rounding.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 namespace {
 
@@ -111,7 +111,7 @@ Indexer::Indexer(StageEnv& env) :
         const LayerInfo& info = t[L];
         candidates = candidates || info.candidates != Candidates::none;
         if (info.computes_topk && env.real.layer(L) && !weights_proj_) {  // every index source's has this shape
-            weights_proj_.emplace(ds::Linear::of(
+            weights_proj_.emplace(dense::ds::Linear::of(
                 d,
                 kDramShardedTable,
                 weights_proj,
@@ -158,7 +158,7 @@ ttnn::Tensor& Indexer::picks(int layer) {
 }
 
 void Indexer::keys(int layer, const ttnn::Tensor& cos, const ttnn::Tensor& sin) {
-    const Weights& w = env_.weights;
+    const dense::Weights& w = env_.weights;
     // rms_norm(wk(latent), k_norm) as the stage's norms: bf16 x bf16 at HiFi4, an fp32 copy, ops::block_norm.
     linear(env_.buffers.get("attn.latent"), w.at(layer, "attn.indexer.wk.weight"), hifi4_, k_);
     ttnn::typecast(k_, ttnn::DataType::FLOAT32, std::nullopt, k32_);
@@ -184,8 +184,8 @@ void Indexer::run(int layer, const ttnn::Tensor& qr_fp8, const ttnn::Tensor& cos
     if (!weights_proj_) {
         throw std::logic_error("Indexer::run at layer " + std::to_string(layer) + " without an index source");
     }
-    Buffers& b = env_.buffers;
-    const Weights& w = env_.weights;
+    dense::Buffers& b = env_.buffers;
+    const dense::Weights& w = env_.weights;
     const LayerInfo& info = env_.layers[layer];
     const int source = info.kv_source;
     const int ratio = info.compress_ratio;
@@ -282,4 +282,4 @@ void Indexer::run(int layer, const ttnn::Tensor& qr_fp8, const ttnn::Tensor& cos
     }
 }
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

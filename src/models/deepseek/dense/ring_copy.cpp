@@ -12,7 +12,7 @@
 #include "dense/tensor_helpers.hpp"
 #include "ttiom/ops/row_write.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -93,4 +93,4 @@ void copy_out_of_chunk_ring(const LayerTable& table, KvState& kv, int s) {
 }
 // NOLINTEND(bugprone-unchecked-optional-access)
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

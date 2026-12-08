@@ -118,7 +118,7 @@ using tt::tt_metal::TensorMemoryLayout;
 using ttiom::dense::matmul_config;
 using ttnn::Tensor;
 namespace mm = ttnn::operations::matmul;
-namespace hc = ttiom::dense::hc;
+namespace hc = ttiom::models::deepseek::hc;
 namespace hc_reference = ttiom::test::hc_reference;
 namespace ds = ttiom::dense::ds;
 
@@ -927,7 +927,7 @@ Tensor rope_today(
 
 Tensor trans_tensor(ttnn::MeshDevice& d, bool inverse) {
     std::vector<float> m;
-    for (const bfloat16 v : ttiom::dense::attn::trans_matrix(inverse)) {
+    for (const bfloat16 v : ttiom::models::deepseek::attn::trans_matrix(inverse)) {
         m.push_back(static_cast<float>(v));
     }
     return upload(d, std::move(m), {32, 32}, DataType::BFLOAT16);
@@ -957,7 +957,7 @@ RopeOperands rope_operands(ttnn::MeshDevice& d, std::uint32_t H, std::uint32_t r
 }
 
 void add_attn_glue(Table& t) {
-    namespace attn = ttiom::dense::attn;
+    namespace attn = ttiom::models::deepseek::attn;
     // A: head split and concats as page views at R = 32 (one tile row: the same pages in the same order).
     struct Layout2 {
         std::string tag;
@@ -1092,7 +1092,7 @@ void add_attn_glue(Table& t) {
 // `o-chain-*`: o's tilize and its readers as the stage runs them at R = 32 (inverse RoPE, the FP8 rounding in place,
 // wo_a's ds::BatchedLinear on the group view), o in DRAM (today) or L1.
 void add_sdpa_glue(Table& t) {
-    namespace attn = ttiom::dense::attn;
+    namespace attn = ttiom::models::deepseek::attn;
     const auto untilize = [&t](const std::string& tag, const std::vector<std::uint32_t>& d) {
         t.push_back({"sdpa_glue/q-untilize-" + tag, 20, 0, [d](ttnn::MeshDevice& dev) {
                          const Tensor q = rnd(dev, d, DataType::BFLOAT16);
@@ -1208,7 +1208,7 @@ void add_hc_pre(Table& t) {
     t.push_back({"hc_pre/op-l1mix", 20, 0, bench(true)});
 }
 
-// ---- block_norm: ttiom::ops::block_norm against today's composite (dense::block_norm), W = 5120, w<W>-* at the
+// ---- block_norm: ttiom::ops::block_norm against today's composite (deepseek::block_norm), W = 5120, w<W>-* at the
 // attention norms' widths W = 128, 512, 1280, and g<G>-w<W>-* grouped and zero-centred
 
 void add_block_norm(Table& t) {
@@ -1224,12 +1224,12 @@ void add_block_norm(Table& t) {
             const Tensor out = zeros(d, {rows, width}, DataType::BFLOAT16);
             const Tensor want = zeros(d, {rows, width}, DataType::BFLOAT16);
             if (!op) {
-                return Case{.run = [=] { ttiom::dense::block_norm(in, w, kEps, want); }};
+                return Case{.run = [=] { ttiom::models::deepseek::block_norm(in, w, kEps, want); }};
             }
             const auto run = [=] { ttiom::ops::detail::block_norm(in, w, kEps, out, chunks); };
             const Tensor dram_in = l1_in ? ttnn::to_memory_config(in, MemoryConfig{}) : in;
             return Case{.run = run, .differing = [=] {
-                            ttiom::dense::block_norm(dram_in, w, kEps, want);
+                            ttiom::models::deepseek::block_norm(dram_in, w, kEps, want);
                             run();
                             return differing(out, want);
                         }};
@@ -1322,12 +1322,12 @@ void add_index_list(Table& t) {
     // min(512, p + 1) lanes distinct rows below 512, shuffled; the rest -1). chunks 0: the default C.
     const auto bench = [](std::uint32_t rows, bool with_picks, bool op, std::uint32_t chunks) {
         return [=](ttnn::MeshDevice& d) {
-            namespace dense = ttiom::dense;
-            const dense::LayerTable table =
-                dense::LayerTable::build(dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson), 131'072, 2'048);
+            namespace deepseek = ttiom::models::deepseek;
+            const deepseek::LayerTable table = deepseek::LayerTable::build(
+                deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson), 131'072, 2'048);
             constexpr int layer = 20;
-            const dense::HostStepTables h =
-                dense::compute_step_tables(table, 3'001, static_cast<int>(rows), static_cast<int>(rows));
+            const deepseek::HostStepTables h =
+                deepseek::compute_step_tables(table, 3'001, static_cast<int>(rows), static_cast<int>(rows));
             const auto& g = table.groups()[table[layer].kv_group];
             const auto rb = static_cast<std::uint32_t>(table[layer].ring_base);
             const auto cb = static_cast<std::uint32_t>(g.compressed_base);

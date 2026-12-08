@@ -17,7 +17,7 @@
 
 #include "dense/tensor_helpers.hpp"
 
-namespace ttiom::dense::kv_io {
+namespace ttiom::models::deepseek::kv_io {
 
 namespace {
 
@@ -288,4 +288,4 @@ void write_point(const LayerTable& table, KvState& kv, int s, std::int64_t R, st
     }
 }
 
-}  // namespace ttiom::dense::kv_io
+}  // namespace ttiom::models::deepseek::kv_io

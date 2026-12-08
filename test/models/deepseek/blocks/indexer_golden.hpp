@@ -265,7 +265,7 @@ namespace ttiom::test::dense::indexer_golden {
 // the top-512 under their mask (mask_candidate_blocks) the host's masked top-k; both equal the composite chain's
 // (candidates_reference) bitwise, in order.
 inline void check_synthetic_candidates(ttnn::MeshDevice& device, std::uint32_t rows) {
-    namespace attn = ttiom::dense::attn;
+    namespace attn = ttiom::models::deepseek::attn;
     constexpr std::uint32_t T = 131'072, M = 20'480, kFirst = 20'000;
     REQUIRE(kFirst + rows <= M);
     std::vector<float> host(static_cast<std::size_t>(rows) * T, -INFINITY);
@@ -311,7 +311,7 @@ inline void check_synthetic_candidates(ttnn::MeshDevice& device, std::uint32_t r
     const auto ids = [](std::span<const std::uint32_t> row) {
         std::vector<std::int64_t> out;
         for (const std::uint32_t id : row) {
-            if (id != ttiom::dense::kSentinel) {
+            if (id != ttiom::models::deepseek::kSentinel) {
                 out.push_back(id);
             }
         }

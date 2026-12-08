@@ -27,11 +27,11 @@ namespace ttiom::test::dense::candidates_reference {
 
 namespace {
 
-using ttiom::dense::attn::filled;
-using ttiom::dense::attn::kCandidateTopBlocks;
-using ttiom::dense::attn::upload;
+using ttiom::models::deepseek::attn::filled;
+using ttiom::models::deepseek::attn::kCandidateTopBlocks;
+using ttiom::models::deepseek::attn::upload;
 
-constexpr auto kBlock = static_cast<std::uint32_t>(ttiom::dense::kCandidateBlock);
+constexpr auto kBlock = static_cast<std::uint32_t>(ttiom::models::deepseek::kCandidateBlock);
 constexpr float kInf = std::numeric_limits<float>::infinity();
 const ttsl::SmallVector<std::uint32_t> kStep{1, 1, 1, 1};
 

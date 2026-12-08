@@ -12,7 +12,7 @@
 
 // The KV compressor of a KV source (COMPRESS spec; model.py 429-485, 740-764): the step's latents, the compressed
 // rows of its KV Group and, at ratio 2, the compressor state. Part of the attention stage.
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 class Compressor {
 public:
@@ -40,7 +40,7 @@ private:
     ttnn::Tensor trans_;
     // HiFi4 DRAM-sharded matmuls (ds), unset without a real layer of their ratio: pool_ runs wkv and wgate into fp32
     // at ratio 2, wkv1_ runs wkv into the bf16 latent at ratio 1.
-    std::optional<ds::Linear> pool_, wkv1_;
+    std::optional<dense::ds::Linear> pool_, wkv1_;
     float eps_;
     // The shape's scratch: kv_ and score_ [R,512] fp32 TILE (wkv, wgate); shift_ [R+1,1024] fp32 ROW_MAJOR (row 0
     // the state's slot 0, then the step's kv ‖ score; v1 only); partner_kv_rm_, partner_score_rm_ [R,512] fp32
@@ -54,4 +54,4 @@ private:
 // slice's start is part of its program hash, so each slot compiles a program of its own.
 ttnn::Tensor state_slot_rows(const ttnn::Tensor& state, int slot);
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

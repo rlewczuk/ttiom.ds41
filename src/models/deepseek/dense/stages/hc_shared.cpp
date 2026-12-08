@@ -14,7 +14,7 @@
 
 #include "dense/tensor_helpers.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -34,15 +34,15 @@ ttnn::Tensor zeros(StageEnv& env, int width, const tt::tt_metal::MemoryConfig& m
 }
 
 ttnn::Tensor one_hot(StageEnv& env) {
-    std::vector<float> rows(static_cast<std::size_t>(env.R) * kStreams, 0.0f);
+    std::vector<float> rows(static_cast<std::size_t>(env.R) * dense::kStreams, 0.0f);
     for (int r = 0; r < env.R; ++r) {
-        rows[static_cast<std::size_t>(r) * kStreams] = 1.0f;
+        rows[static_cast<std::size_t>(r) * dense::kStreams] = 1.0f;
     }
     const tt::tt_metal::TensorSpec spec(
-        ttnn::Shape({1, 1, static_cast<std::uint32_t>(env.R), kStreams * dense::kColumnPitch}),
+        ttnn::Shape({1, 1, static_cast<std::uint32_t>(env.R), dense::kStreams * dense::kColumnPitch}),
         tt::tt_metal::TensorLayout(
             ttnn::DataType::FLOAT32, tt::tt_metal::PageConfig(ttnn::Layout::TILE), mix_memory(env)));
-    return ttnn::Tensor::from_vector(dense::to_columns(rows, kStreams), spec, &env.device);
+    return ttnn::Tensor::from_vector(dense::to_columns(rows, dense::kStreams), spec, &env.device);
 }
 
 ops::SinkhornParams sinkhorn_params(
@@ -60,20 +60,20 @@ ops::SinkhornParams sinkhorn_params(
 }  // namespace
 
 HcBuffers hc_buffers(StageEnv& env) {
-    if (env.args.hc_mult != kStreams) {
+    if (env.args.hc_mult != dense::kStreams) {
         throw std::invalid_argument(
             "hc: hc_mult " + std::to_string(env.args.hc_mult) + ", the streams buffers hold " +
-            std::to_string(kStreams));
+            std::to_string(dense::kStreams));
     }
-    Buffers& b = env.buffers;
+    dense::Buffers& b = env.buffers;
     try {
         b.get("pre_mix");
     } catch (const std::out_of_range&) {
         for (const char* name : {"attn_mix_pre", "attn_mix_post", "ffn_mix_post", "pre_mix"}) {
-            b.add(name, zeros(env, kStreams * dense::kColumnPitch, mix_memory(env)));
+            b.add(name, zeros(env, dense::kStreams * dense::kColumnPitch, mix_memory(env)));
         }
         for (const char* name : {"attn_mix_comb", "ffn_mix_comb"}) {
-            b.add(name, zeros(env, kStreams * kStreams * dense::kColumnPitch, mix_memory(env)));
+            b.add(name, zeros(env, dense::kStreams * dense::kStreams * dense::kColumnPitch, mix_memory(env)));
         }
         b.add("one_hot_pre_mix", one_hot(env));
         // DRAM at every R: in L1 the norm is ≈ 0.5 µs faster (opbench block_norm/op-r32-l1in), not worth L1 at R = 32.
@@ -92,11 +92,14 @@ HcBuffers hc_buffers(StageEnv& env) {
         .hc_mixes = b.get("hc_mixes")};
 }
 
-const PointMap* mix_point_map(int golden_width) {
-    static const PointMap four{
-        .golden_width = kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = dense::kColumnPitch};
-    static const PointMap sixteen{
-        .golden_width = kStreams * kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = dense::kColumnPitch};
+const dense::PointMap* mix_point_map(int golden_width) {
+    static const dense::PointMap four{
+        .golden_width = dense::kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = dense::kColumnPitch};
+    static const dense::PointMap sixteen{
+        .golden_width = dense::kStreams * dense::kStreams,
+        .to_golden = {},
+        .from_golden = {},
+        .column_pitch = dense::kColumnPitch};
     if (golden_width == four.golden_width) {
         return &four;
     }
@@ -136,4 +139,4 @@ void block_norm(const ttnn::Tensor& in, const ttnn::Tensor& weight, float eps, c
     ttnn::typecast(y, ttnn::DataType::BFLOAT16, std::nullopt, out);
 }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

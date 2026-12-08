@@ -32,12 +32,12 @@ class Model;
 // experts, k or KV sources differ from the Model's description (naming the value and both numbers), a dim other
 // than its stages' 5,120, chunk_tokens over 256 and not a multiple of 256 (the indexer's score blocks),
 // context_length over the Model's max_context, and under Config::layer_skip a layout skip_layout refuses.
-void check_recipe(const dense::Config&, const dense::ModelArgs&, const Model&);
+void check_recipe(const dense::Config&, const ModelArgs&, const Model&);
 
 class Recipe final : public dense::LayerRecipe {
 public:
     // Runs check_recipe and builds the layer table; host only. options as testing::open's (embedding unused).
-    Recipe(dense::ModelArgs, const dense::Config&, const Model&, dense::testing::OpenOptions options);
+    Recipe(ModelArgs, const dense::Config&, const Model&, testing::OpenOptions options);
 
     const dense::RecipeShape& shape() const override { return shape_; }
     std::vector<int> engram_layers() const override { return args_.engram_layer_ids; }
@@ -45,12 +45,12 @@ public:
     std::unique_ptr<dense::LayerProgram> program(dense::ShapeEnv&) override;
     dense::SessionState& state() override { return session_state(); }  // std::logic_error before load
 
-    const dense::ModelArgs& args() const { return args_; }
-    const dense::LayerTable& layers() const { return layers_; }
-    dense::KvState& kv() { return session_state().kv(); }  // the Session state's, after load
+    const ModelArgs& args() const { return args_; }
+    const LayerTable& layers() const { return layers_; }
+    KvState& kv() { return session_state().kv(); }  // the Session state's, after load
     const dense::Weights& weights() const { return *weights_; }
-    const dense::StageChoice& choice() const { return choice_; }
-    dense::testing::EngramChoice engram_choice() const { return options_.engram; }
+    const StageChoice& choice() const { return choice_; }
+    testing::EngramChoice engram_choice() const { return options_.engram; }
     // The Engram term under EngramChoice::wkv with an Engram hook (load's Context::engram_layers), else null.
     EngramAdd* engram() { return engram_ ? &*engram_ : nullptr; }
     std::map<std::string, ttnn::Tensor, std::less<>>& shared() { return shared_; }
@@ -58,12 +58,12 @@ public:
 private:
     SessionState& session_state();
 
-    dense::ModelArgs args_;
+    ModelArgs args_;
     dense::RecipeShape shape_;
-    dense::testing::OpenOptions options_;
-    dense::LayerTable layers_;
+    testing::OpenOptions options_;
+    LayerTable layers_;
     std::shared_ptr<const dense::Weights> weights_;  // OpenOptions::weights, or this recipe's own
-    dense::StageChoice choice_;                      // StageEnv::real of every shape
+    StageChoice choice_;                             // StageEnv::real of every shape
     std::optional<EngramAdd> engram_;
     std::unique_ptr<SessionState> state_;  // every Session's KV state, made by load
     // StageEnv::shared; the programs (the Runtime's shapes) go before the recipe, so it outlives them.

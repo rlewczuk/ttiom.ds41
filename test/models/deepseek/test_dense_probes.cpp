@@ -68,7 +68,7 @@ using ttiom::dense::MoeInput;
 using ttiom::dense::PointMap;
 using ttiom::dense::Step;
 using ttiom::test::dense::before_device_close;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using State = testing::State;
 
 namespace {
@@ -662,8 +662,8 @@ std::vector<std::uint32_t> widened(const std::vector<std::uint16_t>& e, int copi
 
 // RAII: eager mode set for one scope.
 struct Eager {
-    Eager(LayerStack& stack, EagerMode& m) : stack(stack) { testing::set_eager(stack, &m); }
-    ~Eager() { testing::set_eager(stack, nullptr); }
+    Eager(LayerStack& stack, EagerMode& m) : stack(stack) { ttiom::dense::testing::set_eager(stack, &m); }
+    ~Eager() { ttiom::dense::testing::set_eager(stack, nullptr); }
     Eager(const Eager&) = delete;
     Eager& operator=(const Eager&) = delete;
     LayerStack& stack;
@@ -817,7 +817,7 @@ TEST_CASE("write_state then read_state round-trip each state at its rows of the 
             .mode = Mode::Decode, .tokens = tokens(1, 12 + i), .start_pos = stack.position(), .logits = Logits::None});
     }
     REQUIRE(stack.position() == 3'056);
-    const ttiom::dense::KvState& kv = testing::kv_state(stack);
+    const ttiom::models::deepseek::KvState& kv = testing::kv_state(stack);
 
     {  // window: positions [880, 3056) at ring_base + q mod 2,176, wrapping the ring
         // docs/architecture.md § 3.3: layer -> (KV Group, ring base); groups {0,1}, {2-7}, .., {20-39}.

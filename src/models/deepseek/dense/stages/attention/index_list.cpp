@@ -12,7 +12,7 @@
 #include "models/deepseek/dense/stages/attention/common.hpp"
 #include "ttiom/ops/index_list.hpp"
 
-namespace ttiom::dense::attn {
+namespace ttiom::models::deepseek::attn {
 
 namespace {
 
@@ -73,12 +73,12 @@ void build_index_list(StageEnv& env, int layer, const ttnn::Tensor* compressed, 
         list);
 }
 
-PointMap topk_point_map(const LayerTable& table, int layer, std::function<std::int64_t()> start_pos) {
+dense::PointMap topk_point_map(const LayerTable& table, int layer, std::function<std::int64_t()> start_pos) {
     const std::int64_t S = table.ring_slots();
     const std::int64_t ring_base = table[layer].ring_base;
     const std::int64_t base = compressed_rows_base(table, layer, -1);
     const auto is_window = [base](std::int32_t e) { return e >= 0 && e < base; };
-    PointMap map{.golden_width = kListWidth, .to_golden = {}, .from_golden = {}};
+    dense::PointMap map{.golden_width = kListWidth, .to_golden = {}, .from_golden = {}};
     map.to_golden = [=, start_pos = std::move(start_pos)](
                         std::span<const std::int32_t> device, std::span<std::int32_t> golden) {
         std::fill(golden.begin(), golden.end(), kNone);
@@ -119,8 +119,8 @@ PointMap topk_point_map(const LayerTable& table, int layer, std::function<std::i
     return map;
 }
 
-PointMap topk_point_map(const StageEnv& env, int layer) {
+dense::PointMap topk_point_map(const StageEnv& env, int layer) {
     return topk_point_map(env.layers, layer, [&tables = env.tables] { return tables.start_pos(); });
 }
 
-}  // namespace ttiom::dense::attn
+}  // namespace ttiom::models::deepseek::attn

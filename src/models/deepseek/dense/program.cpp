@@ -22,28 +22,28 @@ namespace ttiom::models::deepseek {
 
 namespace {
 
-dense::StageSet real_stages(dense::StageEnv& env) {
+StageSet real_stages(StageEnv& env) {
     return {
-        .ffn_add = dense::make_ffn_add(env),
-        .ffn_hc_post = dense::make_ffn_hc_post(env),
-        .hc_attn = dense::make_hc_attn(env),
-        .attention = dense::make_attention(env),
-        .hc_ffn = dense::make_hc_ffn(env),
-        .router = dense::make_router(env),
-        .shared_expert = dense::make_shared_expert(env),
-        .head = dense::make_head(env)};
+        .ffn_add = make_ffn_add(env),
+        .ffn_hc_post = make_ffn_hc_post(env),
+        .hc_attn = make_hc_attn(env),
+        .attention = make_attention(env),
+        .hc_ffn = make_hc_ffn(env),
+        .router = make_router(env),
+        .shared_expert = make_shared_expert(env),
+        .head = make_head(env)};
 }
 
-dense::StageSet identity_stages(dense::StageEnv& env) {
+StageSet identity_stages(StageEnv& env) {
     return {
-        .ffn_add = dense::make_identity_ffn_add(env),
-        .ffn_hc_post = dense::make_identity_ffn_hc_post(env),
-        .hc_attn = dense::make_identity_hc_attn(env),
-        .attention = dense::make_identity_attention(env),
-        .hc_ffn = dense::make_identity_hc_ffn(env),
-        .router = dense::make_identity_router(env),
-        .shared_expert = dense::make_identity_shared_expert(env),
-        .head = dense::make_identity_head(env)};
+        .ffn_add = make_identity_ffn_add(env),
+        .ffn_hc_post = make_identity_ffn_hc_post(env),
+        .hc_attn = make_identity_hc_attn(env),
+        .attention = make_identity_attention(env),
+        .hc_ffn = make_identity_hc_ffn(env),
+        .router = make_identity_router(env),
+        .shared_expert = make_identity_shared_expert(env),
+        .head = make_identity_head(env)};
 }
 
 }  // namespace
@@ -61,7 +61,7 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
         .layers = recipe.layers(),
         .buffers = b_,
         .tables = tables_,
-        .kv = dense::KvWrite{.layers = recipe.layers(), .state = recipe.kv(), .tables = tables_},
+        .kv = KvWrite{.layers = recipe.layers(), .state = recipe.kv(), .tables = tables_},
         .R = shape.R,
         .real = recipe.choice(),
         .shared = recipe.shared(),
@@ -75,16 +75,16 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
 // A chunk at several Sessions (one Session, check_step) runs relative to its Session (docs/architecture.md
 // § 8.2.3); every other step's writes are v1's or carry absolute targets.
 void Program::tables(std::span<const dense::Step> chunks) {
-    const dense::LayerTable& layers = recipe_.layers();
+    const LayerTable& layers = recipe_.layers();
     const int R = shape_.R;
     sweep_ = chunks.size() > 1;
     if (sweep_) {
         sweep_tables_.resize(chunks.size());
         for (std::size_t c = 0; c < chunks.size(); ++c) {
-            sweep_tables_[c] = dense::compute_step_tables(layers, chunks[c], R);
+            sweep_tables_[c] = compute_step_tables(layers, chunks[c], R);
         }
     } else {
-        host_tables_ = dense::compute_step_tables(layers, chunks.front(), R);
+        host_tables_ = compute_step_tables(layers, chunks.front(), R);
     }
     const dense::Step& first = chunks.front();
     env_.kv.chunk_session = R == dense::kDecodeRows || layers.sessions() == 1 ? -1
@@ -139,7 +139,7 @@ void Program::engram(int layer, dense::SegmentHooks& hooks) {
     env_.point("engram.in", layer, b_.streams);
     ZoneScopedN("ttiom.stage.engram");
     switch (recipe_.engram_choice()) {
-        case dense::testing::EngramChoice::wkv: {
+        case testing::EngramChoice::wkv: {
             EngramAdd* add = recipe_.engram();
             if (add == nullptr) {  // Recipe::load saw no Context::engram_layers, yet the hooks gave rows
                 throw std::logic_error(
@@ -149,10 +149,8 @@ void Program::engram(int layer, dense::SegmentHooks& hooks) {
             add->add(layer, *rows, b_.streams);
             break;
         }
-        case dense::testing::EngramChoice::delta:
-            ttnn::add(b_.streams, *rows, std::nullopt, std::nullopt, b_.streams);
-            break;
-        case dense::testing::EngramChoice::none: break;
+        case testing::EngramChoice::delta: ttnn::add(b_.streams, *rows, std::nullopt, std::nullopt, b_.streams); break;
+        case testing::EngramChoice::none: break;
     }
 }
 

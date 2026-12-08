@@ -35,7 +35,7 @@
 
 namespace ttiom::test::dense {
 
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using ttiom::dense::EagerMode;
 using ttiom::dense::MoeInput;
 using ttiom::dense::Step;

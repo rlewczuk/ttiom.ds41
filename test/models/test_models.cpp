@@ -79,7 +79,7 @@ TEST_CASE("DeepSeek: names, limits and constants") {
 }
 
 TEST_CASE("DeepSeek: the MoeShape of its ModelArgs and fixed values") {
-    const auto args = ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
+    const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
     const ttiom::moe::MoeShape s = deepseek::moe_shape_of(args, deepseek::model().constants());
     CHECK(s.layers == 40);
     CHECK(s.experts == 384);
@@ -91,11 +91,11 @@ TEST_CASE("DeepSeek: the MoeShape of its ModelArgs and fixed values") {
 }
 
 TEST_CASE("DeepSeek: a ModelArgs value unequal to its fixed value is an invalid_argument naming both") {
-    const auto args = ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
+    const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
     const auto refused =
-        [&](void (*edit)(ttiom::dense::ModelArgs&), const char* key, const char* fixed, const char* pack) {
+        [&](void (*edit)(ttiom::models::deepseek::ModelArgs&), const char* key, const char* fixed, const char* pack) {
             CAPTURE(key);
-            ttiom::dense::ModelArgs a = args;
+            ttiom::models::deepseek::ModelArgs a = args;
             edit(a);
             try {
                 (void)deepseek::moe_shape_of(a, deepseek::model().constants());
@@ -107,13 +107,13 @@ TEST_CASE("DeepSeek: a ModelArgs value unequal to its fixed value is an invalid_
                 CHECK(what.find(pack) != std::string::npos);
             }
         };
-    refused([](ttiom::dense::ModelArgs& a) { a.n_routed_experts = 256; }, "n_routed_experts", "384", "256");
-    refused([](ttiom::dense::ModelArgs& a) { a.n_layers = 43; }, "n_layers", "40", "43");
-    refused([](ttiom::dense::ModelArgs& a) { a.n_activated_experts = 8; }, "n_activated_experts", "6", "8");
+    refused([](ttiom::models::deepseek::ModelArgs& a) { a.n_routed_experts = 256; }, "n_routed_experts", "384", "256");
+    refused([](ttiom::models::deepseek::ModelArgs& a) { a.n_layers = 43; }, "n_layers", "40", "43");
+    refused([](ttiom::models::deepseek::ModelArgs& a) { a.n_activated_experts = 8; }, "n_activated_experts", "6", "8");
 }
 
 TEST_CASE("DeepSeek's recipe: the RecipeShape of its ModelArgs, with and without prefill.layer_skip") {
-    const auto args = ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
+    const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
     const deepseek::Recipe plain(args, ttiom::dense::Config{}, deepseek::model(), {});
     const ttiom::dense::RecipeShape& s = plain.shape();
     CHECK(s.moe.layers == 40);
@@ -127,15 +127,15 @@ TEST_CASE("DeepSeek's recipe: the RecipeShape of its ModelArgs, with and without
     CHECK(plain.engram_layers() == std::vector<int>{1, 14});
 
     const deepseek::Recipe skipping(args, ttiom::dense::Config{.layer_skip = true}, deepseek::model(), {});
-    const ttiom::dense::SkipLayout layout = ttiom::dense::skip_layout(args);
+    const ttiom::models::deepseek::SkipLayout layout = ttiom::models::deepseek::skip_layout(args);
     CHECK(skipping.shape().skip_source == layout.source);
     CHECK(skipping.shape().skip_tail == layout.tail);
 }
 
 TEST_CASE("DeepSeek's recipe check: experts, k or a KV source unlike the Model's is an invalid_argument naming both") {
-    const auto args = ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
-    const auto refused = [&](void (*edit)(ttiom::dense::ModelArgs&), std::vector<std::string> named) {
-        ttiom::dense::ModelArgs a = args;
+    const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
+    const auto refused = [&](void (*edit)(ttiom::models::deepseek::ModelArgs&), std::vector<std::string> named) {
+        ttiom::models::deepseek::ModelArgs a = args;
         edit(a);
         try {
             deepseek::check_recipe(ttiom::dense::Config{}, a, deepseek::model());
@@ -148,16 +148,21 @@ TEST_CASE("DeepSeek's recipe check: experts, k or a KV source unlike the Model's
             }
         }
     };
-    refused([](ttiom::dense::ModelArgs& a) { a.n_routed_experts = 256; }, {"n_routed_experts", "256", "384"});
-    refused([](ttiom::dense::ModelArgs& a) { a.n_activated_experts = 8; }, {"n_activated_experts", "8", "6"});
+    refused(
+        [](ttiom::models::deepseek::ModelArgs& a) { a.n_routed_experts = 256; }, {"n_routed_experts", "256", "384"});
+    refused(
+        [](ttiom::models::deepseek::ModelArgs& a) { a.n_activated_experts = 8; }, {"n_activated_experts", "8", "6"});
     // A source moved to another layer of the same ratio, and one re-ratioed: LayerTable::build would take both.
-    refused([](ttiom::dense::ModelArgs& a) { a.kv_source_layers[0] = 3; }, {"KV source 0", "(3, 2)", "(2, 2)"});
-    refused([](ttiom::dense::ModelArgs& a) { a.compress_ratios[20] = 4; }, {"KV source 3", "(20, 4)", "(20, 1)"});
+    refused(
+        [](ttiom::models::deepseek::ModelArgs& a) { a.kv_source_layers[0] = 3; }, {"KV source 0", "(3, 2)", "(2, 2)"});
+    refused(
+        [](ttiom::models::deepseek::ModelArgs& a) { a.compress_ratios[20] = 4; },
+        {"KV source 3", "(20, 4)", "(20, 1)"});
     CHECK_NOTHROW(deepseek::check_recipe(ttiom::dense::Config{}, args, deepseek::model()));
 }
 
 TEST_CASE("DeepSeek's recipe check: context_length over the Model's max_context") {
-    const auto args = ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
+    const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
     try {
         deepseek::check_recipe(ttiom::dense::Config{.context_length = 131'073}, args, deepseek::model());
         FAIL("no throw");

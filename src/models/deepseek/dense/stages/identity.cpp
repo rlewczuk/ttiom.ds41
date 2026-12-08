@@ -12,22 +12,22 @@
 #include <ttnn/operations/data_movement/untilize/untilize.hpp>
 #include <ttnn/operations/experimental/slice_write/slice_write.hpp>
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
 // ffn_add: ffn_out stays as it is. ffn_hc_post: streams unchanged. hc_attn, attention, shared_expert: nothing.
-struct Nothing : Stage {
+struct Nothing : dense::Stage {
     void run(int /*layer*/) override {}
 };
 
 // hc_ffn: x = stream 0 of streams, in bf16.
-class HcFfn : public Stage {
+class HcFfn : public dense::Stage {
 public:
     explicit HcFfn(StageEnv& env) : env_(env) {}
 
     void run(int /*layer*/) override {
-        Buffers& b = env_.buffers;
+        dense::Buffers& b = env_.buffers;
         const auto R = static_cast<std::uint32_t>(env_.R);
         const auto W = static_cast<std::uint32_t>(env_.args.dim);
         const ttsl::SmallVector<std::uint32_t> begins{0, 0, 0, 0}, ends{1, 1, R, W}, step{1, 1, 1, 1};
@@ -40,12 +40,12 @@ private:
 
 // router: x_fp8 = x; staging = x ‖ the zero scores of allocation; picks 0..k-1, each weighted route_scale / k;
 // alternates k, k+1, ... at weight 0.
-class Router : public RouterStage {
+class Router : public dense::RouterStage {
 public:
     explicit Router(StageEnv& env) : env_(env) {}
 
     void run(int /*layer*/) override {
-        Buffers& b = env_.buffers;
+        dense::Buffers& b = env_.buffers;
         ttnn::copy(b.x, b.x_fp8);
         const auto R = static_cast<std::uint32_t>(env_.R);
         const auto W = static_cast<std::uint32_t>(env_.args.dim);
@@ -80,7 +80,7 @@ private:
 };
 
 // head: no device work; zero logits and token 0.
-class Head : public HeadStage {
+class Head : public dense::HeadStage {
 public:
     // Logits::All only at R = 32; prefill reads the last row only.
     explicit Head(StageEnv& env) :
@@ -89,12 +89,12 @@ public:
 
     void run(int /*layer*/) override {}
 
-    std::span<const float> logits(const Step& step) override {
+    std::span<const float> logits(const dense::Step& step) override {
         const std::span<const float> all(zeros_);
         switch (step.logits) {
-            case Logits::None: return {};
-            case Logits::Last: return all.first(vocab_);
-            case Logits::All:
+            case dense::Logits::None: return {};
+            case dense::Logits::Last: return all.first(vocab_);
+            case dense::Logits::All:
                 return all.first(
                     (step.logit_rows.empty() ? step.tokens.size()
                                              : static_cast<std::size_t>(std::count_if(
@@ -107,7 +107,9 @@ public:
     }
 
     void sample(
-        std::span<const RowSample> /*entries*/, const SampleReads& /*reads*/, std::span<std::int32_t> out) override {
+        std::span<const dense::RowSample> /*entries*/,
+        const dense::SampleReads& /*reads*/,
+        std::span<std::int32_t> out) override {
         std::fill(out.begin(), out.end(), 0);
     }
 
@@ -118,13 +120,13 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Stage> make_identity_ffn_add(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
-std::unique_ptr<Stage> make_identity_ffn_hc_post(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
-std::unique_ptr<Stage> make_identity_hc_attn(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
-std::unique_ptr<Stage> make_identity_attention(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
-std::unique_ptr<Stage> make_identity_hc_ffn(StageEnv& env) { return std::make_unique<HcFfn>(env); }
-std::unique_ptr<RouterStage> make_identity_router(StageEnv& env) { return std::make_unique<Router>(env); }
-std::unique_ptr<Stage> make_identity_shared_expert(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
-std::unique_ptr<HeadStage> make_identity_head(StageEnv& env) { return std::make_unique<Head>(env); }
+std::unique_ptr<dense::Stage> make_identity_ffn_add(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
+std::unique_ptr<dense::Stage> make_identity_ffn_hc_post(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
+std::unique_ptr<dense::Stage> make_identity_hc_attn(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
+std::unique_ptr<dense::Stage> make_identity_attention(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
+std::unique_ptr<dense::Stage> make_identity_hc_ffn(StageEnv& env) { return std::make_unique<HcFfn>(env); }
+std::unique_ptr<dense::RouterStage> make_identity_router(StageEnv& env) { return std::make_unique<Router>(env); }
+std::unique_ptr<dense::Stage> make_identity_shared_expert(StageEnv& /*env*/) { return std::make_unique<Nothing>(); }
+std::unique_ptr<dense::HeadStage> make_identity_head(StageEnv& env) { return std::make_unique<Head>(env); }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

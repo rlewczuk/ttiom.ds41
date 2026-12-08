@@ -28,7 +28,7 @@
 #include "hc_checks.hpp"
 
 using namespace ttiom::test::dense;
-namespace hc = ttiom::dense::hc;
+namespace hc = ttiom::models::deepseek::hc;
 
 namespace {
 

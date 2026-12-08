@@ -25,7 +25,7 @@
 #include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // Which stages run real (BLOCKS-ENTRY spec § Identity fallback): a layer's eight stage calls where its weights were
 // uploaded, the head where head.weight and norm.weight were; identity elsewhere, and everywhere under
@@ -41,9 +41,9 @@ struct StageChoice {
 struct StageEnv {
     ttnn::MeshDevice& device;
     const ModelArgs& args;
-    const Weights& weights;
+    const dense::Weights& weights;
     const LayerTable& layers;
-    Buffers& buffers;
+    dense::Buffers& buffers;
     const StepTables& tables;  // this shape's
     KvWrite kv;                // the session's state through this shape's tables
     int R;
@@ -51,25 +51,25 @@ struct StageEnv {
     // Tensors both shapes' stages read (e.g. the RoPE tables), built by the first factory that needs them; owned
     // by the LayerStack, which outlives every stage.
     std::map<std::string, ttnn::Tensor, std::less<>>& shared;
-    const ShapeEnv& shape;  // the Runtime's per-step fields: rows, step, points, breakdown
+    const dense::ShapeEnv& shape;  // the Runtime's per-step fields: rows, step, points, breakdown
 
     // The per-row op forms of several Sessions (docs/architecture.md § 8.2.3), fixed at open: the 32-row shape at
     // sessions > 1, where StepTables allocates the range tables. Every other call is v1's.
     bool per_row() const { return R == 32 && layers.sessions() > 1; }
 
-    void point(std::string_view name, int layer, ttnn::Tensor& t, const PointMap* map = nullptr) const {
+    void point(std::string_view name, int layer, ttnn::Tensor& t, const dense::PointMap* map = nullptr) const {
         shape.point(name, layer, t, map);
     }
 };
 
 // In ARCH § 3.2's order; ffn_add and ffn_hc_post of layer L run in segment A_{L+1} (H for layer 39).
-std::unique_ptr<Stage> make_ffn_add(StageEnv&);
-std::unique_ptr<Stage> make_ffn_hc_post(StageEnv&);
-std::unique_ptr<Stage> make_hc_attn(StageEnv&);
-std::unique_ptr<Stage> make_attention(StageEnv&);
-std::unique_ptr<Stage> make_hc_ffn(StageEnv&);
-std::unique_ptr<RouterStage> make_router(StageEnv&);
-std::unique_ptr<Stage> make_shared_expert(StageEnv&);
-std::unique_ptr<HeadStage> make_head(StageEnv&);
+std::unique_ptr<dense::Stage> make_ffn_add(StageEnv&);
+std::unique_ptr<dense::Stage> make_ffn_hc_post(StageEnv&);
+std::unique_ptr<dense::Stage> make_hc_attn(StageEnv&);
+std::unique_ptr<dense::Stage> make_attention(StageEnv&);
+std::unique_ptr<dense::Stage> make_hc_ffn(StageEnv&);
+std::unique_ptr<dense::RouterStage> make_router(StageEnv&);
+std::unique_ptr<dense::Stage> make_shared_expert(StageEnv&);
+std::unique_ptr<dense::HeadStage> make_head(StageEnv&);
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

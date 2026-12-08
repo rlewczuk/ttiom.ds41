@@ -58,13 +58,13 @@ private:
     Recipe& recipe_;
     int last_;  // the last layer
     dense::Buffers b_;
-    dense::StepTables tables_;
-    dense::StageEnv env_;
-    dense::LayerStages stages_;
+    StepTables tables_;
+    StageEnv env_;
+    LayerStages stages_;
     // Host tables that non-blocking writes read: rewritten only after the next step's blocking readbacks. A chunk
     // step's (and capture's), and a Prefill Sweep's per chunk (docs/architecture.md § 3.2).
-    dense::HostStepTables host_tables_;
-    std::vector<dense::HostStepTables> sweep_tables_;
+    HostStepTables host_tables_;
+    std::vector<HostStepTables> sweep_tables_;
     bool sweep_ = false;  // the last tables() call was a sweep's
 };
 

@@ -10,7 +10,7 @@
 
 // Test-only access to DeepSeek's KV state through the LayerStack (src/dense/eager_mode.hpp's eager mode reads and
 // overrides the points; this reads and writes the cache.* state).
-namespace ttiom::dense::testing {
+namespace ttiom::models::deepseek::testing {
 
 // The cache.* state by layer (PROBES spec § State access) of Session 0; between steps, blocking on CQ0, fp32 on the
 // host. window: positions q in [max(0, position() - S), position()), at row ring_base + q mod S (S: Session 0's ring
@@ -20,7 +20,7 @@ namespace ttiom::dense::testing {
 // not a multiple of the width; std::out_of_range for rows or positions outside it.
 // NOLINTNEXTLINE(performance-enum-size): the Spec's declaration
 enum class State { window, compressed, index_key, compressor };
-std::vector<float> read_state(LayerStack&, State, int layer, std::int64_t first, std::int64_t count);
-void write_state(LayerStack&, State, int layer, std::int64_t first, std::span<const float> rows);
+std::vector<float> read_state(dense::LayerStack&, State, int layer, std::int64_t first, std::int64_t count);
+void write_state(dense::LayerStack&, State, int layer, std::int64_t first, std::span<const float> rows);
 
-}  // namespace ttiom::dense::testing
+}  // namespace ttiom::models::deepseek::testing

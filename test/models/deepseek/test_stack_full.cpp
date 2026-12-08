@@ -38,7 +38,7 @@
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
 using namespace ttiom::test::dense;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using ttiom::dense::Step;
 
 namespace {
@@ -211,7 +211,7 @@ TEST_SUITE("stack") {
                                  std::span<const ttnn::Tensor> weights,
                                  tt::tt_metal::MathFidelity fidelity) {
             const ttiom::dense::ds::Linear lin = ttiom::dense::ds::Linear::of(
-                device, ttiom::dense::kDramShardedTable, name, weights.front(), 32, fidelity);
+                device, ttiom::models::deepseek::kDramShardedTable, name, weights.front(), 32, fidelity);
             const auto& s = weights.front().logical_shape();
             const ttnn::Tensor x = zeros(ttnn::Shape({1, 1, 32, s[-2]}), ttnn::DataType::BFLOAT16);
             std::vector<ttnn::Tensor> outs;
@@ -219,7 +219,7 @@ TEST_SUITE("stack") {
             for (std::size_t c = 0; c < weights.size(); ++c) {
                 outs.push_back(zeros(
                     ttnn::Shape({1, 1, 32, s[-1]}),
-                    ttiom::dense::ds::entry(ttiom::dense::kDramShardedTable, name)->out));
+                    ttiom::dense::ds::entry(ttiom::models::deepseek::kDramShardedTable, name)->out));
             }
             measure(what, weights.front(), [&] { lin.run(x, weights, outs); });
         };
@@ -244,7 +244,7 @@ TEST_SUITE("stack") {
                 ttnn::Tensor out = zeros(ttnn::Shape({1, s[0], 32, s[2]}), ttnn::DataType::BFLOAT16);
                 const ttiom::dense::ds::BatchedLinear lin = ttiom::dense::ds::BatchedLinear::of(
                     device,
-                    ttiom::dense::kDramShardedTable,
+                    ttiom::models::deepseek::kDramShardedTable,
                     "attn.wo_a.weight",
                     view,
                     32,

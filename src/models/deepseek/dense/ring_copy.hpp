@@ -8,7 +8,7 @@
 #include "models/deepseek/dense/kv_state.hpp"
 #include "models/deepseek/dense/layer_table.hpp"
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 // The row tables of a prefill chunk's ring copies at several Sessions (docs/architecture.md § 8.2.1, "Ring size per
 // Session"), for a chunk of `rows` rows from position p on a chunk ring of S slots; e = p + rows:
@@ -31,4 +31,4 @@ void write_ring_copy_tables(KvState&, const RingCopyTables& t);
 void copy_into_chunk_ring(const LayerTable&, KvState&, int s);
 void copy_out_of_chunk_ring(const LayerTable&, KvState&, int s);
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

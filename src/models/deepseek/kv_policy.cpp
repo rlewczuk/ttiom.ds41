@@ -72,7 +72,6 @@ bool Format1Policy::readable(std::int64_t R, std::int64_t position) const {
 }
 
 KvLayout device_layout(const Model& model) {
-    namespace kv_io = dense::kv_io;
     const KvSources& kv = model.kv_sources();
     KvLayout l{.format = 1};
     for (const auto& [layer, ratio] : kv.sources) {

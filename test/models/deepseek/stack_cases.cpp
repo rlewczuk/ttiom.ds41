@@ -45,7 +45,7 @@
 
 namespace ttiom::test::dense {
 
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 using ttiom::dense::EagerMode;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
@@ -84,7 +84,7 @@ std::shared_ptr<const ttiom::dense::Weights> stack_weights() {
             ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
         const auto t0 = std::chrono::steady_clock::now();
         auto w = std::make_shared<const ttiom::dense::Weights>(
-            device(), dir.device_pack(), ttiom::dense::kDramShardedTable, std::nullopt, true);
+            device(), dir.device_pack(), ttiom::models::deepseek::kDramShardedTable, std::nullopt, true);
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - t0;
         std::clog << std::format("dense_stack weights (40 layers, every case): {:.1f} s\n", took.count());
         before_device_close([] { weights.reset(); });
@@ -126,7 +126,7 @@ WeightBytes weight_bytes(ttiom::dense::LayerStack& stack, const ttiom::DevicePac
 }
 
 std::size_t kv_alignment(ttiom::dense::LayerStack& stack) {
-    const ttiom::dense::KvState& kv = testing::kv_state(stack);
+    const ttiom::models::deepseek::KvState& kv = testing::kv_state(stack);
     const std::size_t banks = stack.device().allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
     std::size_t sum = 0;
     const auto add = [&](const ttnn::Tensor& t) {
@@ -659,11 +659,11 @@ std::vector<std::byte> raw_rows(const ttnn::Tensor& t, std::int64_t first, std::
 // The state a run to `end` can write: each KV Group's rings and its compressed rows [0, ceil(end / ratio)), the
 // index keys' rows as many, the whole compressor state; read as slices, not the 131,072-position tensors.
 State read_state(ttiom::dense::LayerStack& stack, std::int64_t end) {
-    ttiom::dense::KvState& kv = testing::kv_state(stack);
-    const ttiom::dense::LayerTable& table = testing::layer_table(stack);
+    ttiom::models::deepseek::KvState& kv = testing::kv_state(stack);
+    const ttiom::models::deepseek::LayerTable& table = testing::layer_table(stack);
     State out;
     for (std::size_t g = 0; g < kv.kv_group.size(); ++g) {
-        const ttiom::dense::KvGroup& group = table.groups()[g];
+        const ttiom::models::deepseek::KvGroup& group = table.groups()[g];
         const std::int64_t rings = static_cast<std::int64_t>(group.layers.size()) * table.ring_slots();
         out.emplace_back("kv_group " + std::to_string(g) + " rings", raw_rows(kv.kv_group[g], 0, rings));
         if (group.ratio > 0) {

@@ -29,7 +29,7 @@ public:
     std::int64_t position(std::int32_t s) const;
     // The reach bound: every even R from it up to position(s), and position(s), is readable when it is <= position(s).
     std::int64_t point_reach(std::int32_t s) const override;
-    // The dense::KvRingSel of the ring holding R (src/models/deepseek/dense/kv_io.hpp); std::invalid_argument unless
+    // The KvRingSel of the ring holding R (src/models/deepseek/dense/kv_io.hpp); std::invalid_argument unless
     // readable.
     std::uint32_t source(std::int32_t s, std::int64_t R) const override;
 

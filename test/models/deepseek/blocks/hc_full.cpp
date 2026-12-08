@@ -28,7 +28,7 @@
 #include "ttiom/ops/sinkhorn.hpp"
 
 using namespace ttiom::test::dense;
-namespace hc = ttiom::dense::hc;
+namespace hc = ttiom::models::deepseek::hc;
 
 namespace {
 

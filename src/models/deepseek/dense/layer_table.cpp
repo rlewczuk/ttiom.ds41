@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace ttiom::dense {
+namespace ttiom::models::deepseek {
 
 namespace {
 
@@ -28,10 +28,10 @@ std::invalid_argument error(int layer, const std::string& what) {
 }  // namespace
 
 LayerTable LayerTable::build(const ModelArgs& args, std::int64_t context_length, int chunk_tokens, int sessions) {
-    if (sessions < 1 || sessions > kMaxSessions) {
+    if (sessions < 1 || sessions > dense::kMaxSessions) {
         throw std::invalid_argument(
-            "layer table: sessions " + std::to_string(sessions) + " is outside [1, " + std::to_string(kMaxSessions) +
-            "]");
+            "layer table: sessions " + std::to_string(sessions) + " is outside [1, " +
+            std::to_string(dense::kMaxSessions) + "]");
     }
     if (context_length < 1 || chunk_tokens < 1) {
         throw std::invalid_argument("layer table: context_length and chunk_tokens must be positive");
@@ -180,4 +180,4 @@ SkipLayout skip_layout(const ModelArgs& args) {
     return {.source = source, .tail = (std::int64_t{args.n_layers} - 1 - source) * (args.window_size - 1) + 1};
 }
 
-}  // namespace ttiom::dense
+}  // namespace ttiom::models::deepseek

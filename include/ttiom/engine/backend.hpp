@@ -48,7 +48,7 @@ struct ModelInfo {
     // prefill.sweep_tokens resolved, a multiple of chunk_tokens: a call above chunk_tokens is a Prefill Sweep
     // (docs/architecture.md § 3.2). 0 or chunk_tokens: no sweep. Read through sweep_rows.
     std::int64_t sweep_tokens = 0;
-    // prefill.layer_skip's tail T (dense::skip_layout) when the key is on and the backend skips; 0: it never skips.
+    // prefill.layer_skip's tail T (deepseek::skip_layout) when the key is on and the backend skips; 0: it never skips.
     std::int64_t layer_skip_tail = 0;
     // The Prompt Cache (006-CACHE): what the KV depends on, one line per input (part of the namespace); the host Tier's
     // capacity, 0 when the Prompt Cache is off, and where it came from: "set", "slack" or "host_cache"

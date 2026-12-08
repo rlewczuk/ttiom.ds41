@@ -12,7 +12,7 @@ namespace ttiom::ops {
 //   out[r, c] = cast(w'(c) · (in[r, c] · rsqrt(Σ_{k ∈ group(c)} in[r, k]² · fp32(1/G) + eps))),
 //   group(c) = [⌊c/G⌋·G, ⌊c/G⌋·G + G); w'(c) = fp32(weight[c]), or fp32(1.0f + fp32(weight[c])) rounded to nearest
 //   even when `zero_centred`; cast = bf16 to nearest even for a BFLOAT16 out, none for a FLOAT32 out.
-// group = 0 is G = W (one statistic per row, dense::block_norm's, model.py 281-293). Everything before the cast in
+// group = 0 is G = W (one statistic per row, deepseek::block_norm's, model.py 281-293). Everything before the cast in
 // fp32 on the SFPU, in torch's order: the statistic, x · s, then · w'. A group is split into chunks over the cores;
 // the chunks' row sums are added on one reducer core per (32-row tile, group) pair in a fixed order that depends on
 // (G, the core grid) alone (Reproducible Mode), so a group's result equals a W = G call on its columns, and is the

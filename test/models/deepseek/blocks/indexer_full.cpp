@@ -45,8 +45,8 @@
 #include "ttnn_compat/indexer_ops.hpp"
 
 using namespace ttiom::test::dense;
-namespace attn = ttiom::dense::attn;
-namespace testing = ttiom::dense::testing;
+namespace attn = ttiom::models::deepseek::attn;
+namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
@@ -307,9 +307,9 @@ ttnn::Tensor full_capacity(
     const ttnn::Tensor& valid_len,
     const ttnn::Tensor& visible,
     const ttnn::Tensor& pin,
-    ttiom::dense::Candidates kind,
+    ttiom::models::deepseek::Candidates kind,
     ttnn::Tensor& blocks) {
-    using ttiom::dense::Candidates;
+    using ttiom::models::deepseek::Candidates;
     const ttnn::ComputeKernelConfig hifi2{
         .math_fidelity = tt::tt_metal::MathFidelity::HiFi2,
         .math_approx_mode = false,
@@ -338,7 +338,7 @@ ttnn::Tensor full_capacity(
 // (computes) and 24 (applies 20's), steps of 1 and 32 rows at valid_len 8,447, 8,448 and 8,449. Picks and layer 20's
 // candidates bitwise, eager (the op's output on +inf bytes) and replayed from one trace after new step tables.
 TEST_CASE("INDEXER full: valid-length path equals the full-capacity path, eager and replayed") {
-    using ttiom::dense::Candidates;
+    using ttiom::models::deepseek::Candidates;
     BlocksCase c;
     const Timed timed("INDEXER full valid-length path");
     ttnn::MeshDevice& device = c->stack.device();
@@ -353,8 +353,8 @@ TEST_CASE("INDEXER full: valid-length path equals the full-capacity path, eager 
     const candidates_reference::Consts reference = candidates_reference::consts(device, R, T1);
     const ttnn::Tensor col_iota2 = candidates_reference::column_iota(device, T2);
     // Ratio 1 (layers 20, 24) and ratio 2 (layer 2) from their own tables, so each reaches the case's valid_len.
-    ttiom::dense::StepTables tables1(device, static_cast<int>(R)), tables2(device, static_cast<int>(R));
-    const ttiom::dense::LayerTable& layers = testing::layer_table(c->stack);
+    ttiom::models::deepseek::StepTables tables1(device, static_cast<int>(R)), tables2(device, static_cast<int>(R));
+    const ttiom::models::deepseek::LayerTable& layers = testing::layer_table(c->stack);
     const auto u32_zeros = [&](std::uint32_t width) {
         return u32_table(device, {1, 1, R, width}, std::vector<std::uint32_t>(static_cast<std::size_t>(R) * width, 0));
     };
@@ -390,8 +390,10 @@ TEST_CASE("INDEXER full: valid-length path equals the full-capacity path, eager 
     std::vector<Want> wants;
     const auto write_tables = [&](const Want& w) {
         const auto rows = static_cast<int>(w.rows);
-        tables1.write(ttiom::dense::compute_step_tables(layers, w.valid_len - w.rows, rows, static_cast<int>(R)));
-        tables2.write(ttiom::dense::compute_step_tables(layers, (2 * w.valid_len) - w.rows, rows, static_cast<int>(R)));
+        tables1.write(
+            ttiom::models::deepseek::compute_step_tables(layers, w.valid_len - w.rows, rows, static_cast<int>(R)));
+        tables2.write(ttiom::models::deepseek::compute_step_tables(
+            layers, (2 * w.valid_len) - w.rows, rows, static_cast<int>(R)));
     };
     const auto check = [&](const Want& w, const std::string& how) {
         CAPTURE(how);
@@ -468,7 +470,7 @@ TEST_CASE("INDEXER full: no allocation, transient peak and the time of keeping t
     check_no_allocation(*c);
     ttnn::MeshDevice& device = c->stack.device();
     auto& queue = device.mesh_command_queue(0);
-    ttiom::dense::KvState& kv = testing::kv_state(c->stack);
+    ttiom::models::deepseek::KvState& kv = testing::kv_state(c->stack);
     const ttnn::Tensor zero =
         attn::filled(device, 32, 128, bfloat16(0.0f), ttnn::DataType::BFLOAT16, ttnn::Layout::ROW_MAJOR);
     struct Copy {

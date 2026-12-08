@@ -31,7 +31,7 @@ using ttiom::dense::LayerStack;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
-namespace testing = ttiom::dense::testing;
+namespace testing = ttiom::models::deepseek::testing;
 
 constexpr std::int64_t kWindowWidth = 128;      // the window part of the override
 constexpr std::int64_t kCompressedWidth = 512;  // its compressed part: index_topk
@@ -70,7 +70,7 @@ testing::State cache_state(const std::string& point) {
 
 // The KV source of `layer` and its compress ratio; source -1 for a layer without one.
 std::pair<int, int> kv_source(const LayerStack& stack, int layer) {
-    const ttiom::dense::LayerInfo& info = testing::layer_table(stack)[layer];
+    const ttiom::models::deepseek::LayerInfo& info = testing::layer_table(stack)[layer];
     return {info.kv_source, info.kv_source < 0 ? 0 : testing::layer_table(stack)[info.kv_source].compress_ratio};
 }
 
@@ -212,9 +212,9 @@ void override_topk(const LayerStack& stack, EagerMode& m, const Golden& g, int l
 
 }  // namespace
 
-Eager::Eager(LayerStack& stack, EagerMode& mode) : stack_(stack) { testing::set_eager(stack, &mode); }
+Eager::Eager(LayerStack& stack, EagerMode& mode) : stack_(stack) { ttiom::dense::testing::set_eager(stack, &mode); }
 
-Eager::~Eager() { testing::set_eager(stack_, nullptr); }
+Eager::~Eager() { ttiom::dense::testing::set_eager(stack_, nullptr); }
 
 std::vector<Step> to_steps(const Golden& golden, const Schedule& schedule, int chunk_tokens) {
     const std::span<const std::int32_t> tokens(golden.tokens());
@@ -256,7 +256,7 @@ void PerLayer::also_override(std::string point) { also_.push_back(std::move(poin
 void PerLayer::before_step(std::function<void(const Step&)> f) { before_step_ = std::move(f); }
 
 void PerLayer::run(const Schedule& schedule, std::span<const ProbeKey> keys, const ProbeSink& sink) {
-    const ttiom::dense::LayerInfo& info = testing::layer_table(stack_)[layer_];
+    const ttiom::models::deepseek::LayerInfo& info = testing::layer_table(stack_)[layer_];
     if (!force_topk_ && info.compress_ratio != 0 && !info.computes_topk) {
         throw std::logic_error(
             "PerLayer: layer " + std::to_string(layer_) +
@@ -267,7 +267,7 @@ void PerLayer::run(const Schedule& schedule, std::span<const ProbeKey> keys, con
     if (info.compress_ratio != 0 && !info.computes_topk) {
         fill_iota(stack_, moe_.chunk_tokens(), "attn.topk512." + std::to_string(info.kv_group));
     }
-    if (info.candidates == ttiom::dense::Candidates::applies) {
+    if (info.candidates == ttiom::models::deepseek::Candidates::applies) {
         fill_iota(stack_, moe_.chunk_tokens(), "attn.candidates");
     }
     Runner runner(stack_, moe_, engram_, golden_);

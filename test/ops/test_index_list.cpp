@@ -47,10 +47,10 @@ using ttiom::ops::detail::kIndexListGranule;
 using ttiom::ops::detail::kIndexListGranules;
 using ttiom::ops::detail::kIndexListMaxChunks;
 
-static_assert(ttiom::ops::index_list_window == static_cast<std::uint32_t>(ttiom::dense::kWindow));
-static_assert(ttiom::ops::index_list_picks == static_cast<std::uint32_t>(ttiom::dense::kCompressedTopk));
-static_assert(ttiom::ops::index_list_width == static_cast<std::uint32_t>(ttiom::dense::kListWidth));
-static_assert(ttiom::ops::skip_row == ttiom::dense::kSentinel);
+static_assert(ttiom::ops::index_list_window == static_cast<std::uint32_t>(ttiom::models::deepseek::kWindow));
+static_assert(ttiom::ops::index_list_picks == static_cast<std::uint32_t>(ttiom::models::deepseek::kCompressedTopk));
+static_assert(ttiom::ops::index_list_width == static_cast<std::uint32_t>(ttiom::models::deepseek::kListWidth));
+static_assert(ttiom::ops::skip_row == ttiom::models::deepseek::kSentinel);
 
 namespace {
 
@@ -129,9 +129,9 @@ using tt::tt_metal::BufferType;
 using tt::tt_metal::MemoryConfig;
 using tt::tt_metal::TensorMemoryLayout;
 using tt::tt_metal::TensorSpec;
-using ttiom::dense::compute_step_tables;
-using ttiom::dense::HostStepTables;
-using ttiom::dense::LayerTable;
+using ttiom::models::deepseek::compute_step_tables;
+using ttiom::models::deepseek::HostStepTables;
+using ttiom::models::deepseek::LayerTable;
 using ttiom::test::dense::device;
 using ttnn::DataType;
 using Ids = std::vector<std::uint32_t>;
@@ -169,8 +169,8 @@ void write(const Ids& v, ttnn::Tensor& t) {
 }
 
 const LayerTable& layers() {
-    static const LayerTable t =
-        LayerTable::build(ttiom::dense::ModelArgs::parse(ttiom::test::dense::kModelConfigJson), 131'072, 2'048);
+    static const LayerTable t = LayerTable::build(
+        ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson), 131'072, 2'048);
     return t;
 }
 
@@ -231,11 +231,11 @@ Ids composite(
     std::uint32_t cb,
     const ttnn::Tensor& perm) {
     const std::uint32_t R = perm.logical_shape()[-2];
-    ttnn::Tensor source = ttiom::dense::attn::filled(
+    ttnn::Tensor source = ttiom::models::deepseek::attn::filled(
         device(),
         static_cast<int>(R),
         kSourcePadded,
-        ttiom::dense::kSentinel,
+        ttiom::models::deepseek::kSentinel,
         DataType::UINT32,
         ttnn::Layout::ROW_MAJOR);
     const ttsl::SmallVector<std::uint32_t> step{1, 1, 1, 1};
@@ -303,7 +303,7 @@ TEST_CASE("device: equal to today at R = 32, start 3,001, layer 20") {
     CHECK(
         differing(got, formula(t.host.window_slots, ring_base(20), &picks, compressed_base(20), t.host.index_perm1)) ==
         0);
-    CHECK(differing(got, ttiom::dense::attn::host_index_list(t.host, layers(), 20, picks)) == 0);
+    CHECK(differing(got, ttiom::models::deepseek::attn::host_index_list(t.host, layers(), 20, picks)) == 0);
     CHECK(differing(got, composite(t.slots, ring_base(20), &p, compressed_base(20), t.perm[1])) == 0);
 }
 
@@ -327,13 +327,15 @@ TEST_CASE("device: equal to host_index_list and today's composite on real step t
                     CAPTURE(s.R);
                     CAPTURE(layer);
                     CAPTURE(with);
-                    const int pr = ttiom::dense::attn::perm_ratio(layers(), layer, with);
+                    const int pr = ttiom::models::deepseek::attn::perm_ratio(layers(), layer, with);
                     const Ids picks = with ? synthetic_picks(t.host, ratio, static_cast<std::uint32_t>(layer)) : Ids{};
                     const std::optional<ttnn::Tensor> p =
                         with ? std::optional<ttnn::Tensor>(u32(picks, kPicks)) : std::nullopt;
                     const ttnn::Tensor* pp = p ? &*p : nullptr;
                     const Ids got = call(t.slots, rb, pp, cb, t.perm[pr]);
-                    CHECK(differing(got, ttiom::dense::attn::host_index_list(t.host, layers(), layer, picks)) == 0);
+                    CHECK(
+                        differing(
+                            got, ttiom::models::deepseek::attn::host_index_list(t.host, layers(), layer, picks)) == 0);
                     CHECK(differing(got, composite(t.slots, rb, pp, cb, t.perm[pr])) == 0);
                     CHECK(
                         differing(
@@ -453,7 +455,7 @@ TEST_CASE("device: runtime args: other bases and buffers hit the program cache; 
         ttnn::operations::trace::release_trace(mesh, id);
         CHECK(differing(got_with, call(t.slots, ring_base(layer), &picks, compressed_base(layer), t.perm[2])) == 0);
         CHECK(differing(got_without, call(t.slots, ring_base(layer), nullptr, compressed_base(layer), t.perm[0])) == 0);
-        CHECK(differing(got_with, ttiom::dense::attn::host_index_list(next.host, layers(), layer, p1)) == 0);
+        CHECK(differing(got_with, ttiom::models::deepseek::attn::host_index_list(next.host, layers(), layer, p1)) == 0);
         // Back to the first inputs for the next capture.
         write(t.host.window_slots, t.slots);
         write(p0, picks);

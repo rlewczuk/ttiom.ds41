@@ -32,8 +32,8 @@ namespace {
 
 // Each KV source's TILE copy (kept current row by row) equals a fresh full tilize of its index keys, value for value.
 void check_tile_copies(ttiom::dense::LayerStack& stack) {
-    namespace attn = ttiom::dense::attn;
-    namespace testing = ttiom::dense::testing;
+    namespace attn = ttiom::models::deepseek::attn;
+    namespace testing = ttiom::models::deepseek::testing;
     ttnn::MeshDevice& device = stack.device();
     const ttnn::Tensor zero =
         attn::filled(device, 32, 128, bfloat16(0.0f), ttnn::DataType::BFLOAT16, ttnn::Layout::ROW_MAJOR);

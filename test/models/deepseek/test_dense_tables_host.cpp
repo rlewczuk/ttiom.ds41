@@ -33,23 +33,23 @@
 #include "selection.hpp"
 #include "ttiom/dense/step.hpp"
 
-using ttiom::dense::Candidates;
 using ttiom::dense::check_step;
-using ttiom::dense::compute_step_tables;
 using ttiom::dense::Config;
-using ttiom::dense::HostStepTables;
-using ttiom::dense::kSentinel;
-using ttiom::dense::kv_session_bytes;
-using ttiom::dense::KvGroup;
-using ttiom::dense::kWindow;
-using ttiom::dense::LayerInfo;
-using ttiom::dense::LayerTable;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
-using ttiom::dense::ModelArgs;
-using ttiom::dense::skip_layout;
-using ttiom::dense::SkipLayout;
 using ttiom::dense::Step;
+using ttiom::models::deepseek::Candidates;
+using ttiom::models::deepseek::compute_step_tables;
+using ttiom::models::deepseek::HostStepTables;
+using ttiom::models::deepseek::kSentinel;
+using ttiom::models::deepseek::kv_session_bytes;
+using ttiom::models::deepseek::KvGroup;
+using ttiom::models::deepseek::kWindow;
+using ttiom::models::deepseek::LayerInfo;
+using ttiom::models::deepseek::LayerTable;
+using ttiom::models::deepseek::ModelArgs;
+using ttiom::models::deepseek::skip_layout;
+using ttiom::models::deepseek::SkipLayout;
 using ttiom::test::dense::kModelConfigJson;
 
 namespace {
@@ -90,7 +90,8 @@ std::vector<std::uint32_t> targets(std::vector<std::uint32_t> v, int R) {
 namespace {
 namespace v1 {
 
-using namespace ttiom::dense;  // NOLINT(google-build-using-namespace): the frozen copy keeps its names
+using namespace ttiom::dense;             // NOLINT(google-build-using-namespace): the frozen copy keeps its names
+using namespace ttiom::models::deepseek;  // NOLINT(google-build-using-namespace)
 
 // Frozen: v1's compute_step_tables as of 72a2ca6 (step_tables.cpp:37-127, since moved to src/models/deepseek/dense/),
 // copied verbatim but for its name. Never edit it: at one Session the code under test must equal it byte for byte.
@@ -1192,9 +1193,9 @@ namespace {
 // The names of the tables a changed_tables() mask sets.
 std::set<std::string> named(std::uint32_t mask) {
     std::set<std::string> names;
-    for (std::size_t i = 0; i < ttiom::dense::kStepTables; ++i) {
+    for (std::size_t i = 0; i < ttiom::models::deepseek::kStepTables; ++i) {
         if (((mask >> i) & 1U) != 0) {
-            names.emplace(ttiom::dense::kStepTableNames.at(i));
+            names.emplace(ttiom::models::deepseek::kStepTableNames.at(i));
         }
     }
     return names;
@@ -1203,7 +1204,7 @@ std::set<std::string> named(std::uint32_t mask) {
 }  // namespace
 
 TEST_CASE("changed_tables: a decode step past position 1,023 changes only the tables that depend on its parity") {
-    using ttiom::dense::changed_tables;
+    using ttiom::models::deepseek::changed_tables;
     const LayerTable table = LayerTable::build(model_args(), 131'072, 2'048);
     const auto at = [&](std::int64_t p) { return compute_step_tables(table, p, 1, 32); };
     // Every step: p, its window, its ring slot, its compressed ratio-4 row, the counts of p + 1 and the ratio-2
@@ -1226,8 +1227,8 @@ TEST_CASE("changed_tables: a decode step past position 1,023 changes only the ta
 }
 
 TEST_CASE("changed_tables: from the zero-filled allocation, a first step writes every table that is not all zero") {
-    using ttiom::dense::changed_tables;
-    using ttiom::dense::zero_step_tables;
+    using ttiom::models::deepseek::changed_tables;
+    using ttiom::models::deepseek::zero_step_tables;
     const LayerTable table = LayerTable::build(model_args(), 131'072, 2'048);
     const HostStepTables zeros = zero_step_tables(32);
     CHECK(zeros.R == 32);
@@ -1247,7 +1248,7 @@ TEST_CASE("changed_tables: from the zero-filled allocation, a first step writes 
 }
 
 TEST_CASE("changed_tables: a step with fewer rows rewrites the rows that turned into padding") {
-    using ttiom::dense::changed_tables;
+    using ttiom::models::deepseek::changed_tables;
     const LayerTable table = LayerTable::build(model_args(), 131'072, 2'048);
     const HostStepTables window = compute_step_tables(table, 2'000, 16, 32);  // a score window
     const HostStepTables decode = compute_step_tables(table, 2'016, 1, 32);
@@ -1266,17 +1267,19 @@ void check_v1_tables(const HostStepTables& got, const HostStepTables& ref) {
     CHECK(got.R == ref.R);
     CHECK(got.rows == ref.rows);
     CHECK(got.start_pos == ref.start_pos);
-    for (std::size_t i = 0; i < ttiom::dense::kV1StepTables; ++i) {
-        CAPTURE(ttiom::dense::kStepTableNames.at(i));
-        CHECK(got.*ttiom::dense::kStepTableMembers.at(i) == ref.*ttiom::dense::kStepTableMembers.at(i));
+    for (std::size_t i = 0; i < ttiom::models::deepseek::kV1StepTables; ++i) {
+        CAPTURE(ttiom::models::deepseek::kStepTableNames.at(i));
+        CHECK(
+            got.*ttiom::models::deepseek::kStepTableMembers.at(i) ==
+            ref.*ttiom::models::deepseek::kStepTableMembers.at(i));
     }
 }
 
 // The tables after index_perm2 are empty.
 void check_no_rows_tables(const HostStepTables& t) {
-    for (std::size_t i = ttiom::dense::kV1StepTables; i < ttiom::dense::kStepTables; ++i) {
-        CAPTURE(ttiom::dense::kStepTableNames.at(i));
-        CHECK((t.*ttiom::dense::kStepTableMembers.at(i)).empty());
+    for (std::size_t i = ttiom::models::deepseek::kV1StepTables; i < ttiom::models::deepseek::kStepTables; ++i) {
+        CAPTURE(ttiom::models::deepseek::kStepTableNames.at(i));
+        CHECK((t.*ttiom::models::deepseek::kStepTableMembers.at(i)).empty());
     }
 }
 
@@ -1294,8 +1297,8 @@ Mode mode_of(ttiom::test::dense::Shape shape) {
 }  // namespace
 
 TEST_CASE("compute_step_tables at one Session equals v1 over dense_fast()") {
-    using ttiom::dense::changed_tables;
     using ttiom::dense::step_shape;
+    using ttiom::models::deepseek::changed_tables;
     namespace sel = ttiom::test::dense;
     for (const int chunk : {2'048, 512}) {
         CAPTURE(chunk);
@@ -1395,8 +1398,8 @@ std::vector<std::uint32_t> offset(std::vector<std::uint32_t> v, std::uint32_t by
 // The per-row v1 tables (all but valid_len2 and valid_len1).
 std::vector<std::size_t> per_row_tables() {
     std::vector<std::size_t> v;
-    for (std::size_t i = 0; i < ttiom::dense::kV1StepTables; ++i) {
-        const std::string_view name = ttiom::dense::kStepTableNames.at(i);
+    for (std::size_t i = 0; i < ttiom::models::deepseek::kV1StepTables; ++i) {
+        const std::string_view name = ttiom::models::deepseek::kStepTableNames.at(i);
         if (name != "valid_len2" && name != "valid_len1") {
             v.push_back(i);
         }
@@ -1406,8 +1409,8 @@ std::vector<std::size_t> per_row_tables() {
 
 // Each Session's rows against v1 on its own (S = 160) with § 8.2.2's offsets as literals; padding rows as v1's.
 void check_against_v1(const HostStepTables& got, const std::vector<Part>& parts) {
-    using ttiom::dense::kStepTableMembers;
-    using ttiom::dense::kStepTableNames;
+    using ttiom::models::deepseek::kStepTableMembers;
+    using ttiom::models::deepseek::kStepTableNames;
     const LayerTable alone = LayerTable::build(model_args(), 4'096, 32);
     REQUIRE(alone.ring_slots() == 160);
     int rows = 0;
@@ -1667,8 +1670,8 @@ TEST_CASE("compute_step_tables: valid lengths within topk_large_indices' bound")
 }
 
 TEST_CASE("compute_step_tables: a Session's rows have the same tables at any row of a step") {
-    using ttiom::dense::kStepTableMembers;
-    using ttiom::dense::kStepTableNames;
+    using ttiom::models::deepseek::kStepTableMembers;
+    using ttiom::models::deepseek::kStepTableNames;
     const LayerTable table = four_sessions();
     const HostStepTables mixed = compute_step_tables(table, row_step(kStep1).step(), 32);
     for (const Part& part : kStep1) {
@@ -1679,7 +1682,7 @@ TEST_CASE("compute_step_tables: a Session's rows have the same tables at any row
         for (int k = 0; k < part.n; ++k) {
             CAPTURE(k);
             const int i = part.a + k;
-            for (std::size_t t = 0; t < ttiom::dense::kStepTables; ++t) {
+            for (std::size_t t = 0; t < ttiom::models::deepseek::kStepTables; ++t) {
                 const std::string_view name = kStepTableNames.at(t);
                 if (name == "valid_len2" || name == "valid_len1" || name == "kv_start2" || name == "kv_start1" ||
                     name == "head_row" || name == "partner_rows2" || name == "state_src2") {
@@ -1706,9 +1709,11 @@ TEST_CASE("compute_step_tables at 4 Sessions: empty per-row fields are Session 0
         r.add(0, start, rows, mode);
         const HostStepTables got = compute_step_tables(table, empty, 32);
         const HostStepTables want = compute_step_tables(table, r.step(), 32);
-        for (std::size_t t = 0; t < ttiom::dense::kStepTables; ++t) {
-            CAPTURE(ttiom::dense::kStepTableNames.at(t));
-            CHECK(got.*ttiom::dense::kStepTableMembers.at(t) == want.*ttiom::dense::kStepTableMembers.at(t));
+        for (std::size_t t = 0; t < ttiom::models::deepseek::kStepTables; ++t) {
+            CAPTURE(ttiom::models::deepseek::kStepTableNames.at(t));
+            CHECK(
+                got.*ttiom::models::deepseek::kStepTableMembers.at(t) ==
+                want.*ttiom::models::deepseek::kStepTableMembers.at(t));
         }
         CHECK(compute_step_tables(table, start, rows, 32).ranges1 == want.ranges1);
         CHECK(got.start_pos == start);
@@ -1716,8 +1721,8 @@ TEST_CASE("compute_step_tables at 4 Sessions: empty per-row fields are Session 0
 }
 
 TEST_CASE("changed_tables at 4 Sessions: a first step from the allocation writes the new tables") {
-    using ttiom::dense::changed_tables;
-    using ttiom::dense::zero_step_tables;
+    using ttiom::models::deepseek::changed_tables;
+    using ttiom::models::deepseek::zero_step_tables;
     const HostStepTables zeros = zero_step_tables(32, 4);
     CHECK(zeros.ranges2 == std::vector<std::uint32_t>(64, 0));
     CHECK(zeros.ranges1 == std::vector<std::uint32_t>(64, 0));
@@ -1799,7 +1804,7 @@ std::pair<std::size_t, bool> targets_of(const std::vector<std::uint32_t>& v) {
 }  // namespace
 
 TEST_CASE("Ring copy tables follow docs/architecture.md § 8.2.1's formulas") {
-    using ttiom::dense::ring_copy_tables;
+    using ttiom::models::deepseek::ring_copy_tables;
     const std::vector<std::pair<std::int64_t, std::int64_t>> cases{
         {0, 2'048}, {0, 64}, {100, 64}, {127, 33}, {128, 64}, {259, 256}, {5'000, 2'048}};
     for (const int S : {2'176, 384}) {
@@ -1854,10 +1859,10 @@ TEST_CASE("Ring copy tables follow docs/architecture.md § 8.2.1's formulas") {
 
 // Expected values from the layouts of the LayerTable cases above.
 TEST_CASE("Chunk scalars: v1's bases without a chunk Session, the Session's offsets with one") {
-    using ttiom::dense::compressed_rows_base;
-    using ttiom::dense::ring_rows_base;
-    using ttiom::dense::session_key_rows;
-    using ttiom::dense::state_slot;
+    using ttiom::models::deepseek::compressed_rows_base;
+    using ttiom::models::deepseek::ring_rows_base;
+    using ttiom::models::deepseek::session_key_rows;
+    using ttiom::models::deepseek::state_slot;
     const LayerTable one = LayerTable::build(model_args(), 4'096, 2'048, 1);
     const LayerTable four = LayerTable::build(model_args(), 4'096, 2'048, 4);
     // Layer 1: the window-only group {0, 1}; 3: {2..7} (ratio 2); 21: {20..39} (ratio 1).
@@ -1949,7 +1954,7 @@ TEST_CASE("skip_layout refuses layouts whose later layers own KV or index keys, 
 // KV-IO § Byte layout's arithmetic: kv rows bf16 [512] (1,024 B), index keys bf16 [128] (256 B), one row per `ratio`
 // positions; the ring 40 layers × 127 positions × 1,024 B; one fp32 [1024] state slot per ratio-2 source.
 TEST_CASE("kv_io sizes follow KV-IO § Byte layout") {
-    namespace kv_io = ttiom::dense::kv_io;
+    namespace kv_io = ttiom::models::deepseek::kv_io;
     for (const int sessions : {1, 4}) {
         CAPTURE(sessions);
         const LayerTable table = LayerTable::build(model_args(), 131'072, 2'048, sessions);

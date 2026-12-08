@@ -29,7 +29,7 @@ class EngramAdd {
 public:
     // The `layers`' wkv and q·k weights through ctx's uploads. std::invalid_argument for a model other than dim 5120
     // with 4 streams, or weights of another shape.
-    EngramAdd(const dense::Context&, const dense::ModelArgs&, std::span<const int> layers);
+    EngramAdd(const dense::Context&, const ModelArgs&, std::span<const int> layers);
     EngramAdd(const EngramAdd&) = delete;
     EngramAdd& operator=(const EngramAdd&) = delete;
 
