@@ -22,6 +22,7 @@
 #include "models/qwen4/dense/dram_sharded_table.hpp"
 #include "models/qwen4/dense/precision.hpp"
 #include "models/qwen4/model.hpp"
+#include "real_config.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/dense/step.hpp"
@@ -34,72 +35,7 @@ using json = nlohmann::json;
 using ttiom::models::qwen4::check_args;
 using ttiom::models::qwen4::Precision;
 using ttiom::models::qwen4::Qwen4Args;
-
-// A literal copy of Qwen4-35B-A3B's config.json, its top-level keys and the text_config fields Qwen4Args reads
-// (2026-12-08); the `config` suite checks it against the real file.
-constexpr std::string_view kConfigJson = R"json(
-{
-  "architectures": ["Qwen4MoeForConditionalGeneration"],
-  "model_type": "qwen4_moe",
-  "tie_word_embeddings": false,
-  "text_config": {
-    "eos_token_id": 248044,
-    "hc_count": 4,
-    "hc_lowrank": 256,
-    "head_dim": 256,
-    "heads_per_ngram": 8,
-    "hidden_size": 2048,
-    "indexer_budget": 2048,
-    "indexer_compress_ratio": 4,
-    "indexer_head_dim": 128,
-    "indexer_kv_heads": 1,
-    "indexer_n_heads": 4,
-    "layer_types": [
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention",
-      "linear_attention", "linear_attention", "linear_attention", "full_attention"
-    ],
-    "linear_conv_kernel_dim": 4,
-    "linear_key_head_dim": 128,
-    "linear_num_key_heads": 16,
-    "linear_num_value_heads": 32,
-    "linear_value_head_dim": 128,
-    "make_ngram_vocab_size_divisible_by": 512,
-    "model_type": "qwen4_moe_text",
-    "moe_intermediate_size": 512,
-    "ngram_size": 3,
-    "ngram_vocab_size_base": 10000000,
-    "num_attention_heads": 16,
-    "num_experts": 256,
-    "num_experts_per_tok": 8,
-    "num_hidden_layers": 40,
-    "num_key_value_heads": 2,
-    "output_gate_type": "sigmoid",
-    "ple_conv_kernel_size": 4,
-    "ple_embed_dim": 2048,
-    "ple_layer_ids": [2],
-    "rms_norm_eps": 1e-06,
-    "rope_parameters": {
-      "mrope_interleaved": true,
-      "mrope_section": [11, 11, 10],
-      "partial_rotary_factor": 0.25,
-      "rope_theta": 10000000,
-      "rope_type": "default"
-    },
-    "shared_expert_intermediate_size": 512,
-    "split_ngram_parts": 128,
-    "tie_word_embeddings": false,
-    "vocab_size": 248320
-  }
-}
-)json";
+using ttiom::test::qwen4::kConfigJson;
 
 json copy() { return json::parse(kConfigJson); }
 

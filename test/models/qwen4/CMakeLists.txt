@@ -20,6 +20,25 @@ target_compile_definitions(test_qwen4_testkit
 ttiom_add_test(NAME host_qwen4_testkit COMMAND test_qwen4_testkit LABEL host)
 ttiom_add_test(NAME host_qwen4_testkit_golden COMMAND test_qwen4_testkit_golden LABEL host NEEDS TTIOM_DATA_DIR)
 
+# ENGRAM/POLICY: Qwen's HashPolicy on $TTIOM_QWEN4_MODEL_DIR against refdata-qwen4's s1: engram_policy(dir), the
+# row ids of s1's calls and of a seeded run against engram.ids, Lookup's rows against engram.rows. Reads the Engram
+# File's header and 1,536 rows (~6 MB), ~1 MB of golden; writes nothing; exits 77 without s1 or the directory's
+# manifest.json.
+add_executable(test_qwen4_engram_hash
+        test_engram_hash.cpp
+)
+target_include_directories(test_qwen4_engram_hash
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test_qwen4_engram_hash
+    PRIVATE
+        ttiom_qwen4_testkit
+        libttiom
+)
+ttiom_add_test(NAME qwen4_engram_hash_host COMMAND test_qwen4_engram_hash
+               LABEL host NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+
 # QWEN-ENGRAM-FILE: Qwen's RowFormat, RowReader and Lookup on the converter-built mini engram.gguf (version 2) of
 # loader_fixtures, against the generator's rtn rows (< 1 s, writes nothing).
 if(UV_EXECUTABLE)
@@ -41,6 +60,28 @@ if(UV_EXECUTABLE)
   )
   ttiom_add_test(NAME host_qwen4_engram COMMAND test_qwen4_engram --test-suite=host LABEL host)
   set_tests_properties(host_qwen4_engram PROPERTIES FIXTURES_REQUIRED loader_fixtures)
+
+  # ENGRAM/POLICY: Qwen's HashPolicy on plain constants (the mini engram.gguf's, the real config of
+  # real_config.hpp), the real-file refusals and engram_policy on the mini Qwen directory (< 1 s, writes nothing).
+  # ENGRAM/STAGE adds its rotation helper's cases to this executable.
+  add_executable(test_qwen4_engram_host
+          test_engram_host.cpp
+  )
+  target_include_directories(test_qwen4_engram_host
+      PRIVATE
+          ${PROJECT_SOURCE_DIR}/src
+  )
+  target_link_libraries(test_qwen4_engram_host
+      PRIVATE
+          ttiom_test_main
+          libttiom
+  )
+  target_compile_definitions(test_qwen4_engram_host
+      PRIVATE
+          TTIOM_LOADER_FIXTURES="${PROJECT_BINARY_DIR}/test/loader/fixtures"
+  )
+  ttiom_add_test(NAME qwen4_engram_host COMMAND test_qwen4_engram_host LABEL host)
+  set_tests_properties(qwen4_engram_host PROPERTIES FIXTURES_REQUIRED loader_fixtures)
 
   # GR/ARGS: Qwen4Args, check_args, shape and Precision on a committed copy of the real config.json and on the mini
   # Qwen directory's Device Pack (< 1 s, writes nothing); the config entry reads the real config.json only.

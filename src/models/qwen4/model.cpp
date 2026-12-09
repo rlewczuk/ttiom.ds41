@@ -9,7 +9,9 @@
 #include <string>
 #include <utility>
 
+#include "models/qwen4/dense/args.hpp"
 #include "models/qwen4/dense/recipe.hpp"
+#include "models/qwen4/engram/hash_policy.hpp"
 #include "models/qwen4/fake_kv.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/loader/gguf.hpp"
@@ -142,7 +144,10 @@ std::unique_ptr<dense::LayerRecipe> Model::open_recipe(const ModelDir& dir, cons
     return std::make_unique<Recipe>(dir, config, Precision{});
 }
 
-std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir&) const { not_built("engram_policy"); }
+std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& dir) const {
+    return std::make_unique<engram::HashPolicy>(
+        engram::HashConstants::from(dir.engram()), Qwen4Args::read(dir.device_pack()));
+}
 
 std::unique_ptr<engine::KvPolicy> Model::kv_policy(const engine::Config&) const { not_built("kv_policy"); }
 
