@@ -30,6 +30,7 @@ public:
     ttnn::Tensor mid;                  // streams' shape
     ttnn::Tensor ffn_x, ffn_x32;       // as attn_x, attn_x32; ffn_x is the program's moe_x()
     ttnn::Tensor routed, ffn_y;        // [1,1,R,2,048]
+    ttnn::Tensor shared_y;             // [1,1,R,2,048]: the Shared Expert's output, sigmoid-gated
     ttnn::Tensor staging;              // [1,1,R,1,280] fp32 ROW_MAJOR: x (bf16 bytes) ‖ 256 router scores
 
     // A tensor a chunk carries across the layers of a Prefill Sweep: a member of every chunk set. Before

@@ -11,6 +11,7 @@
 
 #include "dense/embedding.hpp"
 #include "models/qwen4/dense/engram_add.hpp"
+#include "models/qwen4/dense/ffn_stages.hpp"
 #include "models/qwen4/dense/gr.hpp"
 #include "models/qwen4/dense/recipe.hpp"
 #include "ttiom/ops/row_write.hpp"
@@ -45,11 +46,11 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
     // 007-QWEN4-35B/QWEN-STACK/ENGRAM
     slots_.engram = make_engram_add(env_);
     // 007-QWEN4-35B/QWEN-STACK/MOE: router
-    slots_.router = missing_stage("router", "MOE");
+    slots_.router = make_router(env_);
     // 007-QWEN4-35B/QWEN-STACK/MOE: ffn_combine
-    slots_.ffn_combine = missing_stage("ffn_combine", "MOE");
+    slots_.ffn_combine = make_ffn_combine(env_);
     // 007-QWEN4-35B/QWEN-STACK/MOE: shared_expert
-    slots_.shared_expert = missing_stage("shared_expert", "MOE");
+    slots_.shared_expert = make_shared_expert(env_);
     // 007-QWEN4-35B/QWEN-STACK/GR/STAGES: gr_read_attn
     slots_.gr_read_attn = make_gr_read(env_, Sublayer::attn);
     // 007-QWEN4-35B/QWEN-STACK/GR/STAGES: gr_write_attn
@@ -123,7 +124,7 @@ void Program::ffn_tail(int layer, dense::SegmentHooks& hooks) {
     env_.point("routed.out", layer, b_.routed);
     {
         ZoneScopedN("ttiom.stage.ffn_combine");
-        slots_.ffn_combine->run(layer);  // ffn_y = shared + routed
+        slots_.ffn_combine->run(layer);  // ffn_y = bf16(routed + shared_y)
     }
     env_.point("ffn.y", layer, b_.ffn_y);
     {

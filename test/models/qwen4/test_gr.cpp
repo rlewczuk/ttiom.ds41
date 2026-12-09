@@ -195,20 +195,13 @@ TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot b
     Shape s(32);
     qwen4::Slots& slots = s.qwen().slots();
     const std::vector<std::pair<std::string, qwen4::Stage*>> stages{
-        {"gdn", slots.gdn.get()},
-        {"qsa", slots.qsa.get()},
-        {"ffn_combine", slots.ffn_combine.get()},
-        {"shared_expert", slots.shared_expert.get()},
-        {"final_mix", slots.final_mix.get()}};
+        {"gdn", slots.gdn.get()}, {"qsa", slots.qsa.get()}, {"final_mix", slots.final_mix.get()}};
     const auto owner = [](std::string_view name) -> std::string {
         if (name == "gdn") {
             return "GDN";
         }
         if (name == "qsa") {
             return "QSA";
-        }
-        if (name == "ffn_combine" || name == "shared_expert") {
-            return "MOE";
         }
         return "GR/HEAD";
     };
@@ -218,9 +211,7 @@ TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot b
     }
     // ENGRAM/STAGE built the engram slot: without the Engram loaded (this recipe's) its run throws naming the cause.
     CHECK(logic_error_of([&] { slots.engram->run(1, s.qwen().e0()); }).find("loaded no Engram") != std::string::npos);
-    dense::RouterStage& router = s.program->router(0);
-    CHECK(logic_error_of([&] { router.run(0); }) == missing("router", "MOE"));
-    CHECK(logic_error_of([&] { router.pick(0, {}, 0, {}, {}, {}, {}); }) == missing("router", "MOE"));
+    // MOE/STAGES built router, shared_expert and ffn_combine (test_moe_stages.cpp).
     dense::HeadStage& head = s.program->head();
     const std::vector<std::int32_t> tokens{1};
     const dense::Step step{

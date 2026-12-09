@@ -46,6 +46,7 @@ Buffers::Buffers(ttnn::MeshDevice& device, int R) :
     ffn_x32(zeros(device, R, kWidth)),
     routed(zeros(device, R, kWidth)),
     ffn_y(zeros(device, R, kWidth)),
+    shared_y(zeros(device, R, kWidth)),
     staging(zeros(device, R, (kWidth / 2) + kExperts, ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR)),
     R_(R) {
     sets_.emplace_back();
@@ -55,6 +56,9 @@ Buffers::Buffers(ttnn::MeshDevice& device, int R) :
     carry(ffn_x);
     carry(ffn_x32);
     carry(ffn_post);
+    // 007-QWEN4-35B/QWEN-STACK/MOE: the Shared Expert's output (segment B_L), read in layer L's FFN tail (segment
+    // A_{L+1}, or H at the last layer)
+    carry(shared_y);
 }
 
 void Buffers::carry(ttnn::Tensor& t) {

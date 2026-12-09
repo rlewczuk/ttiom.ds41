@@ -79,6 +79,12 @@ T get(const json& o, const std::string& path, const char* key) {
     return it->get<T>();
 }
 
+// get, or `fallback` when the key is absent.
+template <typename T>
+T get_or(const json& o, const std::string& path, const char* key, T fallback) {
+    return o.contains(key) ? get<T>(o, path, key) : fallback;
+}
+
 [[noreturn]] void refuse(const std::string& what) { throw std::invalid_argument("qwen4: " + what); }
 
 }  // namespace
@@ -131,6 +137,8 @@ Qwen4Args Qwen4Args::parse(std::string_view text) {
         .num_experts_per_tok = get<int>(t, "", "num_experts_per_tok"),
         .moe_intermediate_size = get<int>(t, "", "moe_intermediate_size"),
         .shared_expert_intermediate_size = get<int>(t, "", "shared_expert_intermediate_size"),
+        .hidden_act = get<std::string>(t, "", "hidden_act"),
+        .norm_topk_prob = get_or<bool>(t, "", "norm_topk_prob", true),
         .ple_layer_ids = get<std::vector<int>>(t, "", "ple_layer_ids"),
         .ple_embed_dim = get<int>(t, "", "ple_embed_dim"),
         .ple_conv_kernel_size = get<int>(t, "", "ple_conv_kernel_size"),
@@ -188,6 +196,12 @@ void check_args(const Qwen4Args& args, const dense::Config& config, const engine
     }
     if (args.tie_word_embeddings) {
         refuse("the Device Pack's tie_word_embeddings is true, GR's head needs false");
+    }
+    if (args.hidden_act != "silu") {
+        refuse(std::format("the Device Pack's hidden_act is {}, MOE's Shared Expert needs silu", args.hidden_act));
+    }
+    if (!args.norm_topk_prob) {
+        refuse("the Device Pack's norm_topk_prob is false, MOE's router needs true");
     }
     if (const std::int64_t max_context = model.limits().max_context; config.context_length > max_context) {
         refuse(std::format("context_length {} is over the Model's max_context {}", config.context_length, max_context));

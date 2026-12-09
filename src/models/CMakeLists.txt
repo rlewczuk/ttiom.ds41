@@ -84,6 +84,8 @@ target_sources(libttiom
         qwen4/dense/engram_add.hpp
         qwen4/dense/engram_history.cpp
         qwen4/dense/engram_history.hpp
+        qwen4/dense/ffn_combine.cpp
+        qwen4/dense/ffn_stages.hpp
         qwen4/dense/gr.cpp
         qwen4/dense/gr.hpp
         qwen4/dense/precision.cpp
@@ -92,8 +94,10 @@ target_sources(libttiom
         qwen4/dense/program.hpp
         qwen4/dense/recipe.cpp
         qwen4/dense/recipe.hpp
+        qwen4/dense/router.cpp
         qwen4/dense/session_state.cpp
         qwen4/dense/session_state.hpp
+        qwen4/dense/shared_expert.cpp
         qwen4/dense/stage.cpp
         qwen4/dense/stage.hpp
         qwen4/dense/step_tables.cpp

@@ -22,7 +22,7 @@ class Model;
 
 namespace ttiom::models::qwen4 {
 
-// text_config's fields every Qwen stage reads, named as there; every one required.
+// text_config's fields every Qwen stage reads, named as there; every one required but norm_topk_prob.
 struct Qwen4Args {
     // GR
     int hidden_size = 0;
@@ -56,6 +56,8 @@ struct Qwen4Args {
     int num_experts_per_tok = 0;  // k
     int moe_intermediate_size = 0;
     int shared_expert_intermediate_size = 0;
+    std::string hidden_act;      // the Shared Expert's activation; check_args takes silu only
+    bool norm_topk_prob = true;  // optional (the real config omits it): absent is HF's default, true
     // ENGRAM
     std::vector<int> ple_layer_ids;  // 1-based: the Engram runs before layer id − 1
     int ple_embed_dim = 0;
@@ -80,8 +82,8 @@ struct Qwen4Args {
 };
 
 // The checks at open, before any device work: layers, experts and k against model.constants(), the dims GR's stages
-// are written for, layer_types, untied embeddings, config.context_length against model.limits(). A mismatch:
-// std::invalid_argument naming the field and both numbers.
+// are written for, layer_types, untied embeddings, hidden_act silu and norm_topk_prob true (MOE's stages),
+// config.context_length against model.limits(). A mismatch: std::invalid_argument naming the field and its value.
 void check_args(const Qwen4Args& args, const dense::Config& config, const engine::Model& model);
 
 // The recipe's shape: moe (no clamp, no FP8 rounding), vocab, no layer skip. Call after check_args.

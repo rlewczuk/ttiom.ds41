@@ -60,6 +60,7 @@ def text_config(s: MiniShape, vocab: int) -> dict:
         "layer_types": ["full_attention" if i % 4 == 3 else "linear_attention" for i in range(s.layers)],
         "full_attention_interval": 4,
         "hidden_size": s.hidden,
+        "hidden_act": "silu",
         "moe_intermediate_size": s.intermediate,
         "shared_expert_intermediate_size": s.intermediate,
         "num_experts": s.experts,

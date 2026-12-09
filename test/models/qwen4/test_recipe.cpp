@@ -90,6 +90,8 @@ void check_real_values(const Qwen4Args& a) {
     CHECK(a.num_experts_per_tok == 8);
     CHECK(a.moe_intermediate_size == 512);
     CHECK(a.shared_expert_intermediate_size == 512);
+    CHECK(a.hidden_act == "silu");
+    CHECK(a.norm_topk_prob);
     CHECK(a.ple_layer_ids == std::vector<int>{2});
     CHECK(a.ple_embed_dim == 2048);
     CHECK(a.ple_conv_kernel_size == 4);
@@ -246,6 +248,8 @@ TEST_SUITE("host") {
         CHECK(a.layer_types.size() == 4);
         CHECK(a.qsa_layers == std::vector<int>{3});
         CHECK(a.engram_layers == std::vector<int>{1});
+        CHECK(a.hidden_act == "silu");
+        CHECK(a.norm_topk_prob);
     }
 
     TEST_CASE("open_recipe: the mini Qwen directory is refused for its 4 layers, before any device work") {

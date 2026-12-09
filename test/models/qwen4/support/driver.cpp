@@ -509,6 +509,24 @@ std::map<std::string, Captured> Driver::run(
     return got;
 }
 
+void expect_compared(
+    const Driver& d,
+    const std::map<std::string, Captured>& got,
+    const Schedule& s,
+    const std::vector<std::string>& points) {
+    const std::int64_t first = s.from_state, end = s.segments.back().end;
+    std::vector<std::int64_t> want;
+    for (std::int64_t p = first; p < end; ++p) {
+        want.push_back(p);
+    }
+    for (const std::string& p : points) {
+        CAPTURE(p);
+        CHECK(d.golden().holds(d.layer(), p, first, end - first));
+        REQUIRE(got.contains(p));
+        CHECK(got.at(p).positions == want);
+    }
+}
+
 // ---- stand-ins
 
 std::unique_ptr<q::Stage> golden_stage(

@@ -21,6 +21,7 @@ inline constexpr std::string_view kConfigJson = R"json(
     "hc_lowrank": 256,
     "head_dim": 256,
     "heads_per_ngram": 8,
+    "hidden_act": "silu",
     "hidden_size": 2048,
     "indexer_budget": 2048,
     "indexer_compress_ratio": 4,

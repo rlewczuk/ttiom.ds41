@@ -202,6 +202,12 @@ private:
     const StepContext* current_ = nullptr;
 };
 
+// GR/STAGES review R1-1 (Driver::run skips a point the set does not hold): CHECKs that each named point was captured
+// at every position of the schedule's range [from_state, end) and that the golden set holds it there at the driver's
+// layer, so run compared it.
+void expect_compared(
+    const Driver&, const std::map<std::string, Captured>& got, const Schedule&, const std::vector<std::string>& points);
+
 // Stand-ins (eager runs only): a stage writing the current step's golden rows of `point` at the layer it runs at into
 // `out`; stages that do nothing.
 std::unique_ptr<q::Stage> golden_stage(

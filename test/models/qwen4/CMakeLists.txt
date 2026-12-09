@@ -186,3 +186,44 @@ target_link_libraries(test_qwen4_engram_device
 )
 ttiom_add_test(NAME qwen4_engram_device COMMAND test_qwen4_engram_device
                LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+
+# MOE/STAGES: the open refusals of hidden_act and norm_topk_prob on real_config.hpp's copy, and the router's host
+# pick on golden-tiny's router_probs (< 1 s, writes nothing).
+add_executable(test_qwen4_moe_host
+        test_moe_host.cpp
+)
+target_include_directories(test_qwen4_moe_host
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test_qwen4_moe_host
+    PRIVATE
+        ttiom_qwen4_testkit
+        libttiom
+)
+target_compile_definitions(test_qwen4_moe_host
+    PRIVATE
+        TTIOM_QWEN4_GOLDEN_TINY="${PROJECT_SOURCE_DIR}/test/data/qwen4/golden-tiny"
+)
+ttiom_add_test(NAME host_qwen4_moe COMMAND test_qwen4_moe_host --test-suite=host LABEL host)
+
+# MOE/STAGES (test_moe_stages.cpp): Qwen's router, Shared Expert and ffn_combine on the stage-test driver, fed
+# refdata-qwen4's golden ffn.x and routed.out at the ceiling precision. qwen4_moe_stages (suite device): s1 at layer 0
+# in both schedules and ffn_combine bit for bit, allocation and chunk sets (layer 0's weights); 1.3 s. The Quickcheck's
+# device phase is at its 240 s budget, so the rest is opt-in: qwen4_moe_stages_full (long, every suite) adds s1 at
+# layers 1, 2, 3, 39, l1 at 3 and 39 from 2,048, Precision{} and padding (qwen4-fast's layers, ≈ 1.5 GB read and
+# uploaded once); 2.0 s, peak RSS 0.5 GB (2026-12-09, warm page cache). qwen4_moe_stages wrote 0.24 MiB besides
+# tt-metal's logs in the 2026-12-09 Quickcheck.
+#   scripts/device-run --device --timeout 450 -- ctest --test-dir build -R '^qwen4_moe_stages_full$'
+add_executable(test_qwen4_moe_stages
+        test_moe_stages.cpp
+)
+target_link_libraries(test_qwen4_moe_stages
+    PRIVATE
+        ttiom_qwen4_test_support
+        libttiom
+)
+ttiom_add_test(NAME qwen4_moe_stages COMMAND test_qwen4_moe_stages --test-suite=device
+               LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+ttiom_add_test(NAME qwen4_moe_stages_full COMMAND test_qwen4_moe_stages
+               LABEL long LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)

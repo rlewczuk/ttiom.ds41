@@ -73,6 +73,9 @@ struct StageEnv {
     }
 };
 
+// A stage's scratch: a zero-filled [1,1,R,width] TILE tensor of dtype on env's device (DRAM interleaved).
+ttnn::Tensor scratch(StageEnv& env, int width, ttnn::DataType dtype);
+
 // A slot's placeholder until its owner's stage merges: run (the router's pick; the head's logits, sample, warm)
 // throws std::logic_error("qwen4: <name> is not built yet (007-QWEN4-35B/QWEN-STACK/<id>)"); tables does nothing.
 // Converts to the unique_ptr of each slot's interface.

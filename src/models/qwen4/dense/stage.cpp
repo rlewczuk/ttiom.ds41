@@ -3,13 +3,26 @@
 #include "models/qwen4/dense/stage.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
+#include <ttnn/operations/creation/creation.hpp>
+
 #include "dense/sampling.hpp"
 
 namespace ttiom::models::qwen4 {
+
+ttnn::Tensor scratch(StageEnv& env, int width, ttnn::DataType dtype) {
+    return ttnn::zeros(
+        ttnn::Shape({1, 1, static_cast<std::uint32_t>(env.R), static_cast<std::uint32_t>(width)}),
+        dtype,
+        ttnn::Layout::TILE,
+        std::ref(env.device),
+        tt::tt_metal::MemoryConfig{});
+}
 
 namespace {
 

@@ -163,20 +163,6 @@ void engram_call(Hook& hook, t::StepContext& c) {
     c.point("attn.gr.in", b.streams);
 }
 
-// GR/STAGES review R1-1: each named point was compared at every position of the run.
-void expect_compared(
-    const std::map<std::string, t::Captured>& got, const t::Schedule& s, const std::vector<std::string>& points) {
-    std::vector<std::int64_t> want;
-    for (std::int64_t p = s.from_state; p < s.segments.back().end; ++p) {
-        want.push_back(p);
-    }
-    for (const std::string& p : points) {
-        CAPTURE(p);
-        REQUIRE(got.contains(p));
-        CHECK(got.at(p).positions == want);
-    }
-}
-
 // The streams after the stage against golden in + engram.out, bounded by engram.out's c.
 void check_streams(t::Driver& d, const t::Schedule& s, const std::map<std::string, t::Captured>& got) {
     const t::Captured& device_rows = got.at("attn.gr.in");
@@ -271,7 +257,7 @@ void schedule_case(std::size_t index, const std::vector<std::int64_t>& history_a
         },
         {"attn.gr.in"});
     CHECK(checked == history_at);
-    expect_compared(got, s, kPoints);
+    t::expect_compared(d, got, s, kPoints);
     check_streams(d, s, got);
 }
 
@@ -355,7 +341,7 @@ TEST_CASE("engram: a restore from state/64 continues [64, 96) + Decode (GR/STAGE
         CHECK(started == std::vector<std::int64_t>{64});
         CHECK(steps_at_start == 0);
         CHECK(steps == static_cast<int>(s.steps(t::kChunkR).size()));
-        expect_compared(got, s, kPoints);
+        t::expect_compared(d, got, s, kPoints);
         check_streams(d, s, got);
     }
 }
@@ -506,5 +492,5 @@ TEST_CASE("engram: the production hook over engram.gguf and engram_policy, s1 Ch
     history(f).reset(0);
     const t::Schedule s{0, {{t::Shape::Chunk, 0, 64}}};
     const auto got = d.run(s, {"engram.out"}, [&](t::StepContext& c) { engram_call(hook, c); });
-    expect_compared(got, s, {"engram.out"});
+    t::expect_compared(d, got, s, {"engram.out"});
 }
