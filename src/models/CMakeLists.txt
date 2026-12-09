@@ -80,6 +80,8 @@ target_sources(libttiom
         qwen4/dense/buffers.cpp
         qwen4/dense/buffers.hpp
         qwen4/dense/dram_sharded_table.hpp
+        qwen4/dense/gr.cpp
+        qwen4/dense/gr.hpp
         qwen4/dense/precision.cpp
         qwen4/dense/precision.hpp
         qwen4/dense/program.cpp

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# ttiom_qwen4_test_support: Qwen's stage-test driver (driver.hpp; GR's spec § Stage-test driver), the one driver
+# every Qwen stage leaf adds its cases to: fixture, schedule runs on a Program, golden writes, point capture,
+# per-bucket bounds, stand-ins and test hooks. Device; included as "driver.hpp".
+add_library(ttiom_qwen4_test_support STATIC
+        driver.cpp
+        driver.hpp
+)
+
+target_include_directories(ttiom_qwen4_test_support
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(ttiom_qwen4_test_support
+    PUBLIC
+        ttiom_qwen4_testkit
+        ttiom_dense_test_support
+)

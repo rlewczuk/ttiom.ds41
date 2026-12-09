@@ -3,7 +3,7 @@
 // Qwen's recipe and program skeleton (GR/SKELETON; src/models/qwen4/dense/) on $TTIOM_QWEN4_MODEL_DIR: a Recipe of
 // layers {0, 3} (one GDN, one QSA layer) and the top, loaded once; its weights and memory report, the empty
 // SessionState, every slot's placeholder, GR's step tables at R 32 and 512, the chunk sets and StageEnv's weight
-// check. GR/STAGES and GR/HEAD add their stage cases here.
+// check. GR's stages: test_gr_stages.cpp; GR/HEAD adds the head's cases.
 
 #include <doctest/doctest.h>
 
@@ -199,10 +199,6 @@ TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot b
         {"qsa", slots.qsa.get()},
         {"ffn_combine", slots.ffn_combine.get()},
         {"shared_expert", slots.shared_expert.get()},
-        {"gr_read_attn", slots.gr_read_attn.get()},
-        {"gr_write_attn", slots.gr_write_attn.get()},
-        {"gr_read_ffn", slots.gr_read_ffn.get()},
-        {"gr_write_ffn", slots.gr_write_ffn.get()},
         {"final_mix", slots.final_mix.get()}};
     const auto owner = [](std::string_view name) -> std::string {
         if (name == "gdn") {
@@ -214,7 +210,7 @@ TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot b
         if (name == "ffn_combine" || name == "shared_expert") {
             return "MOE";
         }
-        return name == "final_mix" ? "GR/HEAD" : "GR/STAGES";
+        return "GR/HEAD";
     };
     for (const auto& [name, stage] : stages) {
         CAPTURE(name);

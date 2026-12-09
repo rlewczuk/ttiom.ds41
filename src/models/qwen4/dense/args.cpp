@@ -26,7 +26,7 @@ namespace {
 
 using json = nlohmann::json;
 
-// GR's stages are written for these (src/models/qwen4/dense/: the GR reads and writes).
+// GR's stages are written for these (src/models/qwen4/dense/gr.cpp: the GR reads and writes).
 constexpr int kHiddenSize = 2048;
 constexpr int kHcCount = 4;
 constexpr int kHcLowrank = 256;

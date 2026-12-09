@@ -82,18 +82,20 @@ if(UV_EXECUTABLE)
   target_compile_definitions(test_qwen4_engram PRIVATE TTIOM_QWEN4_ENGRAM_SAMPLE="${engram_sample}")
 endif()
 
+add_subdirectory(support)
+
 # GR/SKELETON: Qwen's recipe and program skeleton on $TTIOM_QWEN4_MODEL_DIR (layers {0, 3} and the top: ≈ 0.8 GB read
-# and uploaded once), placeholders, GR's step tables at R 32 and 512, chunk sets; writes nothing. GR/STAGES adds its
-# stage cases (and NEEDS TTIOM_DATA_DIR), GR/HEAD the head's.
+# and uploaded once), placeholders, GR's step tables at R 32 and 512, chunk sets; writes nothing.
+# GR/STAGES (test_gr_stages.cpp): GR's reads and writes on the stage-test driver (support/), fed golden inputs of
+# refdata-qwen4's s1 and l1 at qwen4-fast's layers {0, 1, 2, 3, 39} (≈ 1.5 GB of weights read and uploaded once, and
+# the 1 GB embedding table), the embedding through segment A_0, padding, allocation and chunk-set cases; writes
+# nothing. GR/HEAD adds the head's.
 add_executable(test_qwen4_gr
         test_gr.cpp
-)
-target_include_directories(test_qwen4_gr
-    PRIVATE
-        ${PROJECT_SOURCE_DIR}/src
+        test_gr_stages.cpp
 )
 target_link_libraries(test_qwen4_gr
     PRIVATE
-        ttiom_dense_test_support
+        ttiom_qwen4_test_support
 )
-ttiom_add_test(NAME qwen4_gr COMMAND test_qwen4_gr LABEL device NEEDS TTIOM_QWEN4_MODEL_DIR)
+ttiom_add_test(NAME qwen4_gr COMMAND test_qwen4_gr LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)

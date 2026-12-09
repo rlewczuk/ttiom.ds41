@@ -10,6 +10,7 @@
 #include <tracy/Tracy.hpp>
 
 #include "dense/embedding.hpp"
+#include "models/qwen4/dense/gr.hpp"
 #include "models/qwen4/dense/recipe.hpp"
 #include "ttiom/ops/row_write.hpp"
 
@@ -49,13 +50,13 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
     // 007-QWEN4-35B/QWEN-STACK/MOE: shared_expert
     slots_.shared_expert = missing_stage("shared_expert", "MOE");
     // 007-QWEN4-35B/QWEN-STACK/GR/STAGES: gr_read_attn
-    slots_.gr_read_attn = missing_stage("gr_read_attn", "GR/STAGES");
+    slots_.gr_read_attn = make_gr_read(env_, Sublayer::attn);
     // 007-QWEN4-35B/QWEN-STACK/GR/STAGES: gr_write_attn
-    slots_.gr_write_attn = missing_stage("gr_write_attn", "GR/STAGES");
+    slots_.gr_write_attn = make_gr_write(env_, Sublayer::attn);
     // 007-QWEN4-35B/QWEN-STACK/GR/STAGES: gr_read_ffn
-    slots_.gr_read_ffn = missing_stage("gr_read_ffn", "GR/STAGES");
+    slots_.gr_read_ffn = make_gr_read(env_, Sublayer::ffn, slots_.gr_read_attn.get());  // shares its scratch
     // 007-QWEN4-35B/QWEN-STACK/GR/STAGES: gr_write_ffn
-    slots_.gr_write_ffn = missing_stage("gr_write_ffn", "GR/STAGES");
+    slots_.gr_write_ffn = make_gr_write(env_, Sublayer::ffn);
     // 007-QWEN4-35B/QWEN-STACK/GR/HEAD: final_mix
     slots_.final_mix = missing_stage("final_mix", "GR/HEAD");
     // 007-QWEN4-35B/QWEN-STACK/GR/HEAD: head

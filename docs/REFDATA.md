@@ -327,6 +327,16 @@ The selections (`qwen4/selection.hpp`, DeepSeek's descriptor form; a schedule ma
 | `qwen4-fast` | `device` | `s1` per-layer at layers 0, 1, 2, 3, 39: Chunk [0, 96) + Decode, and Rows32 [0, 64) + Score16 [64, 96) + Decode; `l1` per-layer at 3, 39 from state 2,048: Chunk [2048, 2560) + Decode |
 | `qwen4-full` | `model` | `s1` per-layer at every layer (both schedules); `l1` per-layer at the QSA layers from 2,048 and at every layer from 2,496 (Chunk [2496, 2560) + Decode); `s1` and `l1` free, Chunk [0, n) + Decode |
 
+#### Device points (Qwen's program)
+
+The points Qwen's program emits through its `PointSink` (`ShapeEnv::point`), at QWEN-GOLDEN's names; the stage-test driver (`test/models/qwen4/support/driver.hpp`) captures them through `dense::EagerMode` in the golden layout and compares them per shape bucket with the bounds above. GR's:
+
+- `in`, `mid`, `out`: the program's `streams` and `mid` [R, 8,192] fp32 (stream s in columns s · 2,048); `in` at layer 0 is E0's rows, four times.
+- `h.x` (h = `attn`, `ffn`): `x32` [R, 2,048] fp32, before its cast into the bf16 `x`, so an override reaches both.
+- `h.post`, `h.gr.inject`: [R, 128] fp32 with stream s at column 32s, [T, 4] through a `PointMap{4, kColumnPitch}`; `h.gr.inject` before `/ 4`.
+- `h.gr.norm` [R, 8,192] (bf16, or fp32 under `Precision::hc`); `h.gr.down` [R, 256] fp32 before `/ 4` and SiLU; `h.gr.up` [R, 8,192] fp32 before sigmoid.
+- `routed.out`, `ffn.y` [R, 2,048] fp32 (the program's, around `ffn_combine`).
+
 #### Measured
 
 The run that wrote `refdata-qwen4/` (2026-12-06, commit `b4f94a8d` on main, RTX 5090; one attempt, exit 0, no resume):
