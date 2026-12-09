@@ -4,26 +4,18 @@
 // final hc_pre with block 39's FFN pre-mix, the fp32-statistic norm and fp32 logits at 32 rows, then the greedy
 // argmax of the step's last valid row only, which write_rows copies into a one-row buffer by head_row. A prefill chunk
 // runs the hc_pre and the norm over its R rows and moves the norm's last valid row into row 0 of that path, the other
-// rows zero, so its programs depend on R only; its argmax row is row 0. The host methods read rows back (no device
-// allocation) and sample on the host (sampling.hpp) except an unconstrained greedy row; a constrained row (with a mask)
-// reads its logits and is sampled or argmaxed on the host with its mask. An unconstrained greedy row other than the
-// step's head row takes its id from the rows argmax over all 32 rows of logits_rm, an eager op outside segment H: it
-// costs ≈ 1.5 ms against 50 µs for one row, which every one-session step would pay inside H (docs/architecture.md
-// § 3.6).
+// rows zero, so its programs depend on R only; its argmax row is row 0. The host methods (logits, sample, warm) are
+// dense::HeadReadback's, shared with every Model's head.
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
-#include <tt-metalium/buffer.hpp>
-#include <tt-metalium/distributed.hpp>
 #include <tt-metalium/mesh_device.hpp>
 #include <ttnn/operations/creation/creation.hpp>
 #include <ttnn/operations/data_movement/copy/copy.hpp>
@@ -37,7 +29,7 @@
 #include "dense/dram_sharded.hpp"
 #include "models/deepseek/dense/hc.hpp"
 #include "dense/tensor_helpers.hpp"
-#include "dense/sampling.hpp"
+#include "dense/head_readback.hpp"
 #include "models/deepseek/dense/stages/hc_shared.hpp"
 #include "models/deepseek/dense/stages/identity.hpp"
 #include "models/deepseek/dense/stages/stage.hpp"
@@ -103,7 +95,6 @@ public:
                 ? added(env.buffers, "argmax_rows", zeros(env, 1, ttnn::DataType::UINT32, ttnn::Layout::ROW_MAJOR))
                 : ttnn::Tensor()),
         chunk_row_(env.R == kHeadRows ? ttnn::Tensor() : chunk_row_table(env)),
-        host_(static_cast<std::size_t>(env.R == kHeadRows ? kHeadRows : 1) * vocab_),
         chunks_(env.weights.top_chunks("head.weight")),
         matmul_(dense::ds::Linear::of(
             env.device,
@@ -111,7 +102,8 @@ public:
             "head.weight",
             chunks_.front(),
             kHeadRows,
-            tt::tt_metal::MathFidelity::HiFi4)) {}
+            tt::tt_metal::MathFidelity::HiFi4)),
+        readback_(env.shape, vocab_, logits_rm_, argmax_out_, env.R == kHeadRows ? &argmax_rows_ : nullptr) {}
 
     void run(int layer) override {
         dense::Buffers& b = env_.buffers;
@@ -162,65 +154,14 @@ public:
         top_point("argmax", argmax_out_, 1);
     }
 
-    std::span<const float> logits(const dense::Step& step) override {
-        const auto rows = static_cast<int>(step.tokens.size());
-        switch (step.logits) {
-            case dense::Logits::None: return {};
-            case dense::Logits::Last: read_rows(last_row(rows), 1); return std::span<const float>(host_).first(vocab_);
-            case dense::Logits::All: return step.logit_rows.empty() ? all_rows(rows) : marked_rows(step.logit_rows);
-        }
-        return {};
-    }
-
+    std::span<const float> logits(const dense::Step& step) override { return readback_.logits(step); }
     void sample(std::span<const dense::RowSample> entries, const dense::SampleReads& reads, std::span<std::int32_t> out)
         override {
-        if (reads.rows_argmax) {
-            const perf::Scope dispatch(env_.shape.breakdown, perf::Part::dispatch);
-            rows_argmax();
-        }
-        if (reads.ids_from != dense::SampleReads::From::none) {
-            const bool rows = reads.ids_from == dense::SampleReads::From::argmax_rows;
-            perf::count_readback(env_.shape.breakdown);
-            const perf::Scope read(env_.shape.breakdown, perf::Part::sync);
-            ttnn::copy_to_host(
-                env_.device.mesh_command_queue(0),
-                rows ? argmax_rows_ : argmax_out_,
-                reinterpret_cast<std::byte*>(ids_.data()),
-                tt::tt_metal::BufferRegion(
-                    rows ? static_cast<std::size_t>(reads.id_first) * sizeof(std::uint32_t) : 0, reads.id_bytes()));
-        }
-        std::span<const float> logits;
-        if (reads.logit_count > 0) {
-            const int first = reads.logit_first - reads.device_offset;  // device rows of logits_rm
-            if (read_step_ != env_.shape.step || first < read_first_ ||
-                first + reads.logit_count > read_first_ + read_rows_) {
-                read_rows(first, reads.logit_count);
-            }
-            logits = std::span<const float>(host_).subspan(
-                static_cast<std::size_t>(first - read_first_) * vocab_,
-                static_cast<std::size_t>(reads.logit_count) * vocab_);
-        }
-        const perf::Scope host(env_.shape.breakdown, perf::Part::sampling);
-        dense::sample_rows(
-            entries,
-            std::span<const std::uint32_t>(ids_).first(static_cast<std::size_t>(reads.id_count)),
-            reads.id_first,
-            logits,
-            reads.logit_first,
-            out,
-            vocab_);
+        readback_.sample(entries, reads, out);
     }
-
-    void warm() override {
-        if (env_.R == kHeadRows) {
-            rows_argmax();
-        }
-    }
+    void warm() override { readback_.warm(); }
 
 private:
-    // The argmax of every row of logits_rm, ties to the lower id (the multicore reader's reduction).
-    void rows_argmax() { ttnn::argmax(logits_rm_, -1, true, std::nullopt, std::nullopt, argmax_rows_); }
-
     // Row env_.shape.rows - 1 of t into row 0 of 32, the other rows zero.
     ttnn::Tensor last_row_padded(const ttnn::Tensor& t) const {
         const auto last = static_cast<std::uint32_t>(env_.shape.rows - 1);
@@ -228,55 +169,6 @@ private:
         const ttsl::SmallVector<std::uint32_t> begins{0, 0, last, 0}, ends{1, 1, last + 1, w}, step{1, 1, 1, 1};
         const ttsl::SmallVector<std::array<std::uint32_t, 2>> pad{{0, 0}, {0, 0}, {0, kHeadRows - 1}, {0, 0}};
         return ttnn::pad(ttnn::slice(t, begins, ends, step), pad, 0.0f);
-    }
-
-    std::span<const float> all_rows(int rows) {
-        read_rows(0, rows);
-        return std::span<const float>(host_).first(rows * vocab_);
-    }
-
-    // One readback of the span from the first marked row to the last, then the marked rows moved to the front in row
-    // order; sample() must not reuse the compacted rows.
-    std::span<const float> marked_rows(std::span<const std::uint8_t> marked) {
-        const auto on = [](std::uint8_t m) { return m != 0; };
-        const auto first = std::find_if(marked.begin(), marked.end(), on);
-        if (first == marked.end()) {
-            return {};
-        }
-        const auto last = std::find_if(marked.rbegin(), marked.rend(), on).base() - 1;
-        const auto f = static_cast<int>(first - marked.begin());
-        read_rows(f, static_cast<int>(last - first) + 1);
-        std::size_t n = 0;
-        for (auto it = first; it <= last; ++it) {
-            if (*it != 0) {
-                const auto row = static_cast<std::size_t>(it - first);
-                if (row != n) {
-                    std::memmove(&host_[n * vocab_], &host_[row * vocab_], vocab_ * sizeof(float));
-                }
-                ++n;
-            }
-        }
-        read_rows_ = 0;
-        return std::span<const float>(host_).first(n * vocab_);
-    }
-
-    // R = 32: the step's last valid row; a chunk: row 0.
-    int last_row(int rows) const { return env_.R == kHeadRows ? rows - 1 : 0; }
-
-    // Rows [first, first + n) of logits_rm into host_ from its start, remembered for this step.
-    void read_rows(int first, int n) {
-        perf::count_readback(env_.shape.breakdown);
-        const perf::Scope read(env_.shape.breakdown, perf::Part::sync);
-        const std::size_t row_bytes = vocab_ * sizeof(float);
-        ttnn::copy_to_host(
-            env_.device.mesh_command_queue(0),
-            logits_rm_,
-            reinterpret_cast<std::byte*>(host_.data()),
-            tt::tt_metal::BufferRegion(
-                static_cast<std::size_t>(first) * row_bytes, static_cast<std::size_t>(n) * row_bytes));
-        read_step_ = env_.shape.step;
-        read_first_ = first;
-        read_rows_ = n;
     }
 
     // The top points carry the step's rows at R = 32, one row in a chunk, or `rows`.
@@ -291,19 +183,16 @@ private:
     HcBuffers hc_;
     std::size_t vocab_;
     float norm_eps_;
-    ttnn::Tensor& head_in_;      // [1,1,32,5120] fp32 TILE: the final hc_pre (a chunk's: eager probes only)
-    ttnn::Tensor& head_x_;       // [1,1,32,5120] bf16 TILE: the norm
-    ttnn::Tensor& logits_rm_;    // [1,1,32,129280] fp32 ROW_MAJOR
-    ttnn::Tensor& head_logits_;  // [1,1,1,129280] fp32 ROW_MAJOR: the step's last valid row of logits_rm
-    ttnn::Tensor& argmax_out_;   // [1,1,1,1] u32 ROW_MAJOR: its argmax
-    ttnn::Tensor argmax_rows_;   // [1,1,32,1] u32 ROW_MAJOR: rows_argmax's; R = 32 only (in env.buffers)
-    std::array<std::uint32_t, kHeadRows> ids_{};  // read-back ids
+    ttnn::Tensor& head_in_;                 // [1,1,32,5120] fp32 TILE: the final hc_pre (a chunk's: eager probes only)
+    ttnn::Tensor& head_x_;                  // [1,1,32,5120] bf16 TILE: the norm
+    ttnn::Tensor& logits_rm_;               // [1,1,32,129280] fp32 ROW_MAJOR
+    ttnn::Tensor& head_logits_;             // [1,1,1,129280] fp32 ROW_MAJOR: the step's last valid row of logits_rm
+    ttnn::Tensor& argmax_out_;              // [1,1,1,1] u32 ROW_MAJOR: its argmax
+    ttnn::Tensor argmax_rows_;              // [1,1,32,1] u32 ROW_MAJOR: rows_argmax's; R = 32 only (in env.buffers)
     ttnn::Tensor chunk_row_;                // [32] u32: a chunk's head row table (chunk_row_table); empty at R = 32
-    std::vector<float> host_;               // read-back rows, valid until the next run
     std::span<const ttnn::Tensor> chunks_;  // head.weight in ds's chunks
     dense::ds::Linear matmul_;
-    std::uint64_t read_step_ = 0;
-    int read_first_ = 0, read_rows_ = 0;
+    dense::HeadReadback readback_;
 };
 
 }  // namespace

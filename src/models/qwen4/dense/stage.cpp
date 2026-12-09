@@ -11,8 +11,6 @@
 
 #include <ttnn/operations/creation/creation.hpp>
 
-#include "dense/sampling.hpp"
-
 namespace ttiom::models::qwen4 {
 
 ttnn::Tensor scratch(StageEnv& env, int width, ttnn::DataType dtype) {
@@ -67,26 +65,11 @@ private:
     MissingStage m_;
 };
 
-class MissingHead final : public dense::HeadStage {
-public:
-    explicit MissingHead(MissingStage m) : m_(std::move(m)) {}
-    void run(int) override { missing(m_); }
-    std::span<const float> logits(const dense::Step&) override { missing(m_); }
-    void sample(std::span<const dense::RowSample>, const dense::SampleReads&, std::span<std::int32_t>) override {
-        missing(m_);
-    }
-    void warm() override { missing(m_); }
-
-private:
-    MissingStage m_;
-};
-
 }  // namespace
 
 MissingStage::operator std::unique_ptr<Stage>() const { return std::make_unique<Missing>(*this); }
 MissingStage::operator std::unique_ptr<EngramStage>() const { return std::make_unique<MissingEngram>(*this); }
 MissingStage::operator std::unique_ptr<dense::RouterStage>() const { return std::make_unique<MissingRouter>(*this); }
-MissingStage::operator std::unique_ptr<dense::HeadStage>() const { return std::make_unique<MissingHead>(*this); }
 
 MissingStage missing_stage(std::string_view name, std::string_view id) {
     return {.name = std::string(name), .id = std::string(id)};

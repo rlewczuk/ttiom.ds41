@@ -48,6 +48,8 @@ add_library(libttiom STATIC
         include/ttiom/dense/step.hpp
         src/dense/routing.cpp
         src/dense/routing.hpp
+        src/dense/head_readback.cpp
+        src/dense/head_readback.hpp
         src/dense/sampling.cpp
         src/dense/sampling.hpp
         src/dense/step_checks.cpp

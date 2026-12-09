@@ -13,6 +13,7 @@
 #include "models/qwen4/dense/engram_add.hpp"
 #include "models/qwen4/dense/ffn_stages.hpp"
 #include "models/qwen4/dense/gr.hpp"
+#include "models/qwen4/dense/head.hpp"
 #include "models/qwen4/dense/recipe.hpp"
 #include "ttiom/ops/row_write.hpp"
 
@@ -60,9 +61,9 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
     // 007-QWEN4-35B/QWEN-STACK/GR/STAGES: gr_write_ffn
     slots_.gr_write_ffn = make_gr_write(env_, Sublayer::ffn);
     // 007-QWEN4-35B/QWEN-STACK/GR/HEAD: final_mix
-    slots_.final_mix = missing_stage("final_mix", "GR/HEAD");
+    slots_.final_mix = make_final_mix(env_, slots_.gr_read_attn.get());  // shares its scratch
     // 007-QWEN4-35B/QWEN-STACK/GR/HEAD: head
-    slots_.head = missing_stage("head", "GR/HEAD");
+    slots_.head = make_head(env_);
 }
 
 void Program::tables(std::span<const dense::Step> chunks) {
@@ -186,11 +187,11 @@ void Program::segment_h(dense::SegmentHooks& hooks) {
     ffn_tail(last_, hooks);
     {
         ZoneScopedN("ttiom.stage.final_mix");
-        slots_.final_mix->run(last_);
+        slots_.final_mix->run(kTopLayer);  // streams → attn_x32 (final.x), attn_x
     }
     {
         ZoneScopedN("ttiom.stage.head");
-        slots_.head->run(last_);
+        slots_.head->run(kTopLayer);
     }
 }
 

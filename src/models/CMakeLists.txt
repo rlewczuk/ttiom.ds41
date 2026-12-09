@@ -88,6 +88,8 @@ target_sources(libttiom
         qwen4/dense/ffn_stages.hpp
         qwen4/dense/gr.cpp
         qwen4/dense/gr.hpp
+        qwen4/dense/head.cpp
+        qwen4/dense/head.hpp
         qwen4/dense/precision.cpp
         qwen4/dense/precision.hpp
         qwen4/dense/program.cpp

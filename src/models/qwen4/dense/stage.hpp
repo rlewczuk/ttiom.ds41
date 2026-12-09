@@ -27,6 +27,9 @@
 
 namespace ttiom::models::qwen4 {
 
+// The layer of the top weights' and points (final.x, logits, argmax).
+inline constexpr int kTopLayer = -1;
+
 // Which dense weights a Recipe loads (tests load fewer).
 struct RecipeOptions {
     std::optional<std::vector<int>> layers;  // only these layers' weights; default all
@@ -76,16 +79,15 @@ struct StageEnv {
 // A stage's scratch: a zero-filled [1,1,R,width] TILE tensor of dtype on env's device (DRAM interleaved).
 ttnn::Tensor scratch(StageEnv& env, int width, ttnn::DataType dtype);
 
-// A slot's placeholder until its owner's stage merges: run (the router's pick; the head's logits, sample, warm)
-// throws std::logic_error("qwen4: <name> is not built yet (007-QWEN4-35B/QWEN-STACK/<id>)"); tables does nothing.
-// Converts to the unique_ptr of each slot's interface.
+// A slot's placeholder until its owner's stage merges: run (the router's pick) throws std::logic_error("qwen4: <name>
+// is not built yet (007-QWEN4-35B/QWEN-STACK/<id>)"); tables does nothing. Converts to the unique_ptr of each slot's
+// interface.
 struct MissingStage {
     std::string name, id;
 
     operator std::unique_ptr<Stage>() const;               // NOLINT(google-explicit-constructor)
     operator std::unique_ptr<EngramStage>() const;         // NOLINT(google-explicit-constructor)
     operator std::unique_ptr<dense::RouterStage>() const;  // NOLINT(google-explicit-constructor)
-    operator std::unique_ptr<dense::HeadStage>() const;    // NOLINT(google-explicit-constructor)
 };
 // id: the owner's Issue ID after 007-QWEN4-35B/QWEN-STACK/, e.g. "GR/STAGES".
 MissingStage missing_stage(std::string_view name, std::string_view id);

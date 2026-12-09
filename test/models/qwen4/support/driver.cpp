@@ -63,20 +63,36 @@ std::string_view shape_name(Shape shape) {
 
 void finish(const ttnn::Tensor& t) { tt::tt_metal::distributed::Finish(t.device()->mesh_command_queue(0)); }
 
-void append(Captured& into, std::int64_t first, int rows, std::span<const float> values) {
-    if (rows <= 0 || values.size() % static_cast<std::size_t>(rows) != 0) {
+void append(Captured& into, std::span<const std::int64_t> positions, std::span<const float> values) {
+    const std::size_t n = positions.size();
+    if (n == 0 || values.size() % n != 0) {
         throw std::logic_error(
-            "driver: " + std::to_string(values.size()) + " values of " + std::to_string(rows) + " rows");
+            "driver: " + std::to_string(values.size()) + " values of " + std::to_string(n) + " rows");
     }
-    const auto width = static_cast<std::int64_t>(values.size() / static_cast<std::size_t>(rows));
+    const auto width = static_cast<std::int64_t>(values.size() / n);
     if (into.width != 0 && into.width != width) {
         throw std::logic_error("driver: a point's width changed within a run");
     }
     into.width = width;
-    for (int r = 0; r < rows; ++r) {
-        into.positions.push_back(first + r);
-    }
+    into.positions.insert(into.positions.end(), positions.begin(), positions.end());
     into.values.insert(into.values.end(), values.begin(), values.end());
+}
+
+// [first, first + n) of `positions` contiguous and held, in order: (index, count).
+std::vector<std::pair<std::size_t, std::size_t>> held_runs(
+    const Golden& g, int layer, std::string_view point, std::span<const std::int64_t> positions) {
+    std::vector<std::pair<std::size_t, std::size_t>> out;
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        if (!g.holds(layer, point, positions[i], 1)) {
+            continue;
+        }
+        if (!out.empty() && out.back().first + out.back().second == i && positions[i - 1] + 1 == positions[i]) {
+            ++out.back().second;
+        } else {
+            out.emplace_back(i, 1);
+        }
+    }
+    return out;
 }
 
 class GoldenMoe final : public ttiom::dense::MoeHook {
@@ -393,11 +409,32 @@ const StepContext& Driver::current() const {
     return *current_;
 }
 
+std::optional<std::int64_t> Driver::golden_width(int layer, const std::string& point) {
+    const auto key = std::pair{layer, point};
+    if (const auto it = widths_.find(key); it != widths_.end()) {
+        return it->second;
+    }
+    std::optional<std::int64_t> width;
+    for (std::int64_t p = 0; p < golden_.end(); ++p) {
+        if (golden_.holds(layer, point, p, 1)) {
+            width = golden_.rows(layer, point, p, 1).row_size();
+            break;
+        }
+    }
+    return widths_.emplace(key, width).first->second;
+}
+
 std::map<std::string, Captured> Driver::step_run(
     const ttiom::dense::Step& step, int R, const std::vector<std::string>& points, const Call& call, Padding padding) {
     ShapeRun& s = shape(R);
     q::Program& program = s.qwen();
     const auto rows = static_cast<int>(step.tokens.size());
+    std::vector<std::int64_t> positions(step.positions.begin(), step.positions.end());
+    if (positions.empty()) {
+        for (int r = 0; r < rows; ++r) {
+            positions.push_back(step.start_pos + r);
+        }
+    }
     program.tables({&step, 1});
     program.write_tables(0);
     s.env.rows = rows;
@@ -406,13 +443,27 @@ std::map<std::string, Captured> Driver::step_run(
     for (const std::string& p : points) {
         eager_.probe(p, layer_);
     }
+    for (const auto& [point, layer] : golden_overrides) {
+        const auto width = golden_width(layer, point);
+        if (!width) {
+            throw std::invalid_argument(
+                "driver: an override of " + point + " at layer " + std::to_string(layer) + ", which " + golden_.set() +
+                " holds nowhere");
+        }
+        std::vector<float> values(static_cast<std::size_t>(rows * *width), 0.0f);
+        for (const auto& [i, n] : held_runs(golden_, layer, point, positions)) {
+            const HostTensor<float> g = golden_.rows(layer, point, positions[i], static_cast<std::int64_t>(n));
+            std::copy(g.data.begin(), g.data.end(), values.begin() + static_cast<std::ptrdiff_t>(i * *width));
+        }
+        eager_.override(point, layer, std::move(values));
+    }
     eager_.step_begin(step);
     StepContext ctx{
         .driver = *this,
         .program = program,
         .step = step,
         .layer = layer_,
-        .first = step.positions.empty() ? step.start_pos : step.positions.front(),
+        .first = positions.empty() ? step.start_pos : positions.front(),
         .rows = rows,
         .padding = padding};
     current_ = &ctx;
@@ -437,10 +488,16 @@ std::map<std::string, Captured> Driver::step_run(
                 "driver: no stage emitted " + p + " at layer " + std::to_string(layer_) + " in the step at " +
                 std::to_string(ctx.first));
         }
-        append(out[p], ctx.first, rows, v);
-        if (!step.positions.empty()) {
-            std::copy(step.positions.begin(), step.positions.end(), out[p].positions.end() - rows);
+        const std::optional<std::int64_t> width = golden_width(layer_, p);
+        const auto w =
+            static_cast<std::size_t>(width.value_or(rows > 0 ? static_cast<std::int64_t>(v.size()) / rows : 0));
+        const std::size_t n = w > 0 && v.size() % w == 0 ? v.size() / w : 0;
+        if (rows == 0 || (n != static_cast<std::size_t>(rows) && n != 1)) {
+            throw std::logic_error(
+                "driver: " + p + " at layer " + std::to_string(layer_) + " emitted " + std::to_string(v.size()) +
+                " values, neither the step's " + std::to_string(rows) + " rows nor 1 of width " + std::to_string(w));
         }
+        append(out[p], n == 1 ? std::span(positions).last(1) : std::span(positions), v);
     }
     return out;
 }
@@ -461,19 +518,25 @@ std::map<std::string, Captured> Driver::run(
         return {};
     }
     const std::int64_t begin = planned.front().start, end = planned.back().start + planned.back().rows;
-    std::vector<std::string> compared, points = capture;
+    std::vector<std::string> points = capture;
     for (const std::string& p : compare) {
-        if (golden_.holds(layer_, p, begin, end - begin)) {
-            compared.push_back(p);
-            if (std::find(points.begin(), points.end(), p) == points.end()) {
-                points.push_back(p);
-            }
+        bool held = false;
+        for (std::int64_t pos = begin; pos < end && !held; ++pos) {
+            held = golden_.holds(layer_, p, pos, 1);
+        }
+        if (!held) {
+            throw std::invalid_argument(
+                "Driver::run: compare point " + p + " is held at no position of layer " + std::to_string(layer_) +
+                " in " + golden_.set() + " [" + std::to_string(begin) + ", " + std::to_string(end) + ")");
+        }
+        if (std::find(points.begin(), points.end(), p) == points.end()) {
+            points.push_back(p);
         }
     }
     if (schedule.from_state > 0 && on_start_state) {
         on_start_state(schedule.from_state);
     }
-    std::map<std::string, Captured> got, want;
+    std::map<std::string, Captured> got;
     for (const PlannedStep& p : planned) {
         if (p.start + p.rows > static_cast<std::int64_t>(tokens.size())) {
             throw std::out_of_range("Driver::run: positions past the set " + golden_.set() + "'s ids");
@@ -486,17 +549,32 @@ std::map<std::string, Captured> Driver::run(
             .logits = mode == ttiom::dense::Mode::Score ? ttiom::dense::Logits::All : ttiom::dense::Logits::Last};
         const int R = p.shape == Shape::Chunk ? kChunkR : kDecodeR;
         for (auto& [name, c] : step_run(step, R, points, call, Padding::zeros)) {
-            Captured& into = got[name];
-            append(into, p.start, static_cast<int>(p.rows), c.values);
-        }
-        for (const std::string& name : compared) {
-            const HostTensor<float> g = golden_.rows(layer_, name, p.start, p.rows);
-            append(want[name], p.start, static_cast<int>(p.rows), g.data);
+            append(got[name], c.positions, c.values);
         }
     }
     std::string misses;
-    for (const std::string& name : compared) {
-        for (const BucketResult& b : compare_buckets(report_, schedule, layer_, name, got.at(name), want.at(name))) {
+    for (const std::string& name : compare) {
+        // The captured rows the set holds, and their golden, read per contiguous held run.
+        const Captured& all = got.at(name);
+        const auto w = static_cast<std::size_t>(all.width);
+        Captured device{.positions = {}, .values = {}, .width = all.width}, want = device;
+        for (const auto& [i, n] : held_runs(golden_, layer_, name, all.positions)) {
+            const auto from = all.values.begin() + static_cast<std::ptrdiff_t>(i * w);
+            device.positions.insert(
+                device.positions.end(),
+                all.positions.begin() + static_cast<std::ptrdiff_t>(i),
+                all.positions.begin() + static_cast<std::ptrdiff_t>(i + n));
+            device.values.insert(device.values.end(), from, from + static_cast<std::ptrdiff_t>(n * w));
+            const HostTensor<float> g = golden_.rows(layer_, name, all.positions[i], static_cast<std::int64_t>(n));
+            want.values.insert(want.values.end(), g.data.begin(), g.data.end());
+        }
+        want.positions = device.positions;
+        if (const std::size_t skipped = all.positions.size() - device.positions.size(); skipped > 0) {
+            MESSAGE(
+                golden_.set() << " L" << layer_ << " " << name << ": " << skipped << " captured rows the set does not "
+                              << "hold were not compared");
+        }
+        for (const BucketResult& b : compare_buckets(report_, schedule, layer_, name, device, want)) {
             MESSAGE(b.line);
             if (b.miss) {
                 misses += "\n  " + b.line;

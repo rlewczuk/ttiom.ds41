@@ -337,6 +337,13 @@ The points Qwen's program emits through its `PointSink` (`ShapeEnv::point`), at 
 - `h.gr.norm` [R, 8,192] (bf16, or fp32 under `Precision::hc`); `h.gr.down` [R, 256] fp32 before `/ 4` and SiLU; `h.gr.up` [R, 8,192] fp32 before sigmoid.
 - `routed.out`, `ffn.y` [R, 2,048] fp32 (the program's, around `ffn_combine`).
 
+The top points, at layer `kTop` (−1):
+
+- `embed`: the program's `e0` [R, 2,048] bf16 (ROW_MAJOR), every row in both shapes; emitted by the Runtime after its E0 write (`src/dense/layer_stack.cpp`), not by the program; the driver writes E0 itself and checks `in` at layer 0 instead.
+- `final.x`: the final mix's `x32` [R, 2,048] fp32, every row in both shapes.
+- `logits`: `logits_rm` [rows, 248,320] fp32 at R 32 (the step's rows); at a chunk (R > 32) one row, the chunk's last valid row.
+- `argmax`: [1] u32, the head row's argmax.
+
 #### Measured
 
 The run that wrote `refdata-qwen4/` (2026-12-06, commit `b4f94a8d` on main, RTX 5090; one attempt, exit 0, no resume):

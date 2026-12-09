@@ -160,16 +160,29 @@ add_subdirectory(support)
 # GR/STAGES (test_gr_stages.cpp): GR's reads and writes on the stage-test driver (support/), fed golden inputs of
 # refdata-qwen4's s1 and l1 at qwen4-fast's layers {0, 1, 2, 3, 39} (≈ 1.5 GB of weights read and uploaded once, and
 # the 1 GB embedding table), the embedding through segment A_0, padding, allocation and chunk-set cases; writes
-# nothing. GR/HEAD adds the head's.
+# nothing. The fixture includes the top (≈ 0.55 GB more), shared with GR/HEAD's cases.
+# GR/HEAD (test_gr_head.cpp): the final mix and head fed golden out of layer 39 and final.x (s1 both schedules, l1
+# from 2,048), logits() of marked rows, allocation, and the segment skeleton A_1–B_3 and A_39, B_39, H chained with
+# stand-ins; reads ≈ 1 MB of golden logits a row checked; writes nothing.
+# Doctest suite `full` is qwen4_gr_full (below), never in the default entry.
 add_executable(test_qwen4_gr
         test_gr.cpp
         test_gr_stages.cpp
+        test_gr_head.cpp
 )
 target_link_libraries(test_qwen4_gr
     PRIVATE
         ttiom_qwen4_test_support
 )
-ttiom_add_test(NAME qwen4_gr COMMAND test_qwen4_gr LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+ttiom_add_test(NAME qwen4_gr COMMAND test_qwen4_gr --test-suite-exclude=full
+               LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+# GR/HEAD: qwen4_gr_full, the GR reads and writes, the final mix and the head at qwen4-full's per-layer schedules
+# (s1 every layer, both schedules; l1's QSA layers from 2,048 and every layer from 2,496), hc set and unset: two
+# fixtures of all 40 layers and the top. Budget ≤ 15 min, ≤ 8 MiB written, ≤ 16 GB RAM; measured 2026-12-09 (load
+# 4.9, io full avg60 12): 36 s, 0.57 MB written (0.46 MB of them tt-metal's logs), max RSS 1.1 GB.
+#   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_gr_full$'
+ttiom_add_test(NAME qwen4_gr_full COMMAND test_qwen4_gr --test-suite=full
+               LABEL long LOCKS device TIMEOUT 900 NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
 
 # ENGRAM/STAGE (test_engram_device.cpp): Qwen's Engram stage and conv history at layer 1 on the stage-test driver,
 # fed refdata-qwen4's s1 golden in and engram.rows (and once the production Lookup over engram.gguf's rows): both

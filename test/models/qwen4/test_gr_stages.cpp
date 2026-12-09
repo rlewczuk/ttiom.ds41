@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <span>
 #include <stdexcept>
@@ -16,8 +17,10 @@
 #include <vector>
 
 #include "alloc_check.hpp"
+#include "dense/sampling.hpp"
 #include "device_fixture.hpp"
 #include "driver.hpp"
+#include "gr_cases.hpp"
 #include "models/qwen4/dense/gr.hpp"
 #include "models/qwen4/dense/program.hpp"
 #include "models/qwen4/dense/testing.hpp"
@@ -29,32 +32,12 @@ namespace t = ttiom::test::qwen4;
 using ttiom::test::dense::device;
 using ttiom::test::dense::expect_no_allocation;
 
-const std::vector<std::string> kGrPoints = {
-    "attn.x",
-    "attn.post",
-    "mid",
-    "ffn.x",
-    "ffn.post",
-    "out",
-    "attn.gr.norm",
-    "attn.gr.down",
-    "attn.gr.up",
-    "attn.gr.inject",
-    "ffn.gr.norm",
-    "ffn.gr.down",
-    "ffn.gr.up",
-    "ffn.gr.inject"};
-
-t::Fixture& fast() { return t::Fixture::get({.layers = {0, 1, 2, 3, 39}, .precision = std::nullopt, .top = false}); }
-
-const t::Run& fast_run(const std::string& set) {
-    for (const t::Run& r : t::qwen4_fast().runs) {
-        if (r.set == set) {
-            return r;
-        }
-    }
-    throw std::logic_error("qwen4-fast has no run of " + set);
-}
+using ttiom::test::qwen4::gr::bitwise_equal;
+using ttiom::test::qwen4::gr::fast;
+using ttiom::test::qwen4::gr::fast_gr_points;
+using ttiom::test::qwen4::gr::fast_run;
+using ttiom::test::qwen4::gr::gr_points;
+using ttiom::test::qwen4::gr::kGrPoints;
 
 // The four GR stages one after the other, each on golden inputs: the attention read from `in` (+ `engram.out` at the
 // Engram layer), the attention write from `in`, `attn.y`, `attn.post`, the FFN read from `mid`, the FFN write from
@@ -84,15 +67,34 @@ void gr_stages(t::StepContext& c) {
     c.point("out", b.streams);
 }
 
-void gr_case(t::Fixture& f, const std::string& set, int layer) {
+// `points` empty: the points the set selects at the layer (suite `full`'s layers outside qwen4-fast).
+void gr_case(
+    t::Fixture& f,
+    const std::string& set,
+    int layer,
+    const std::vector<t::Schedule>& schedules,
+    const std::vector<std::string>& points) {
     t::Driver d(f, set, layer);
-    for (const t::Schedule& s : fast_run(set).schedules) {
-        d.run(s, kGrPoints, gr_stages);
+    const std::vector<std::string> compared = points.empty() ? gr_points(d.golden(), layer) : points;
+    for (const t::Schedule& s : schedules) {
+        d.run(s, compared, gr_stages);
     }
 }
 
-bool bitwise_equal(std::span<const float> a, std::span<const float> b) {
-    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+void gr_case(t::Fixture& f, const std::string& set, int layer) {
+    gr_case(f, set, layer, fast_run(set).schedules, fast_gr_points(set));
+}
+
+// qwen4-full's per-layer runs through gr_case.
+void gr_full(bool hc) {
+    t::Fixture& f = ttiom::test::qwen4::gr::full(hc);
+    for (const t::Run& r : ttiom::test::qwen4::gr::full_per_layer_runs()) {
+        for (const int layer : r.layers) {
+            CAPTURE(r.set);
+            CAPTURE(layer);
+            gr_case(f, r.set, layer, r.schedules, {});
+        }
+    }
 }
 
 }  // namespace
@@ -159,6 +161,35 @@ TEST_CASE("driver: a value 10 % off golden in one bucket misses its bound there 
     CHECK_THROWS_AS(t::ceiling_precision("fp32"), std::invalid_argument);
 }
 
+TEST_CASE("driver: a compare point the set does not hold is refused before any step") {
+    const auto no_step = [](t::StepContext&) { FAIL("a step ran"); };
+    t::Driver s1(fast(), "s1", 0);
+    CHECK_THROWS_AS(s1.run(fast_run("s1").schedules.at(0), {"attn.gr.nope"}, no_step), std::invalid_argument);
+    t::Driver l1(fast(), "l1", 3);
+    CHECK_THROWS_AS(l1.run(fast_run("l1").schedules.at(0), {"attn.gr.norm"}, no_step), std::invalid_argument);
+}
+
+TEST_CASE("driver: a golden override reaches the buffer") {
+    t::Driver d(fast(), "s1", 0);
+    d.golden_overrides = {{"in", 0}};
+    const t::Schedule& schedule = fast_run("s1").schedules.at(1);  // Rows32, Score16, Decode at R 32
+    const auto got = d.run(
+        schedule,
+        {},
+        [](t::StepContext& c) {
+            q::Buffers& b = c.program.buffers();
+            const std::size_t zeros = static_cast<std::size_t>(c.rows) * t::kHc * t::kDim;
+            c.write(b.streams, t::HostTensor<float>{{c.rows, t::kHc * t::kDim}, std::vector<float>(zeros, 0.0f)});
+            c.point("in", b.streams);  // the override writes golden in there
+            c.point("out", b.streams);
+        },
+        {"out"});
+    const t::Captured& out = got.at("out");
+    const auto n = static_cast<std::int64_t>(out.positions.size());
+    CHECK(n == 104);
+    CHECK(bitwise_equal(out.values, d.golden().rows(0, "in", 0, n).data));
+}
+
 TEST_CASE("GR read and write: s1 layer 0") { gr_case(fast(), "s1", 0); }
 TEST_CASE("GR read and write: s1 layer 1 (the read on in + engram.out)") { gr_case(fast(), "s1", 1); }
 TEST_CASE("GR read and write: s1 layer 2") { gr_case(fast(), "s1", 2); }
@@ -167,10 +198,36 @@ TEST_CASE("GR read and write: s1 layer 39") { gr_case(fast(), "s1", 39); }
 TEST_CASE("GR read and write: l1 layer 3") { gr_case(fast(), "l1", 3); }
 TEST_CASE("GR read and write: l1 layer 39") { gr_case(fast(), "l1", 39); }
 
-TEST_CASE("GR read and write at Precision{} (hc off): s1 layer 0") {
+TEST_CASE("GR read and write at Precision{} (hc off): s1 layer 0; the head without the top throws") {
     t::Fixture& f = t::Fixture::get({.layers = {0}, .precision = q::Precision{}, .top = false});
     t::Driver d(f, "s1", 0);
     d.run(fast_run("s1").schedules.at(0), kGrPoints, gr_stages);
+
+    // This fixture leaves the top out: each head method throws naming the weight, at both shapes.
+    const std::span<const std::int32_t> ids(d.golden().tokens());
+    const ttiom::dense::Step step{
+        .mode = ttiom::dense::Mode::Prefill,
+        .tokens = ids.first(1),
+        .start_pos = 0,
+        .logits = ttiom::dense::Logits::Last};
+    for (const int R : {t::kDecodeR, t::kChunkR}) {
+        CAPTURE(R);
+        ttiom::dense::HeadStage& head = d.program(R).head();
+        const auto names_top = [](const std::function<void()>& call) {
+            try {
+                call();
+                FAIL("the head did not throw");
+            } catch (const std::logic_error& e) {
+                const std::string what = e.what();
+                CHECK(what.find("lm_head.weight") != std::string::npos);
+                CHECK(what.find("top") != std::string::npos);
+            }
+        };
+        names_top([&] { head.run(q::kTopLayer); });
+        names_top([&] { (void)head.logits(step); });
+        names_top([&] { head.sample({}, {}, {}); });
+        names_top([&] { head.warm(); });
+    }
 }
 
 TEST_CASE("GR: a valid row's points do not depend on the padded rows") {
@@ -270,4 +327,9 @@ TEST_CASE("A_0, B_0 and A_1's FFN tail with stand-ins: E0 into in bitwise, layer
         }
         CHECK(bitwise_equal(in.values, want));
     }
+}
+
+TEST_SUITE("full") {
+    TEST_CASE("full: GR read and write, hc set") { gr_full(true); }
+    TEST_CASE("full: GR read and write, hc unset") { gr_full(false); }
 }

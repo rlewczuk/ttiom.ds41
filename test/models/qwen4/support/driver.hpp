@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <ttnn/tensor/tensor.hpp>
@@ -164,11 +165,17 @@ public:
     // For siblings: called before each step's call, and once before a run whose schedule starts at state R > 0.
     std::function<void(const ttiom::dense::Step&)> before_step;
     std::function<void(std::int64_t R)> on_start_state;
+    // (point, layer): each step's valid rows of the point's golden at that layer override the point when a stage
+    // emits it (after a probe of the same point reads it); rows the set does not hold are 0.
+    std::vector<std::pair<std::string, int>> golden_overrides;
 
     using Call = std::function<void(StepContext&)>;
     // The schedule's steps (Chunk at kChunkR, the rest at kDecodeR; ids from golden().tokens()). `compare`'s points
-    // held at the layer are captured and compared per bucket after the run (lines printed; a miss fails the case);
-    // `capture`'s are only captured. Returns every captured point.
+    // are captured and compared per bucket after the run on the captured positions the set holds (lines printed, and
+    // the count of unheld rows skipped; a miss fails the case); `capture`'s are only captured. A compare point the
+    // set holds at no position of the schedule at the layer is std::invalid_argument before any step. A point's
+    // captured rows are the step's, or 1, the step's last (a head's row in a chunk); its width is the golden row's,
+    // or values / the step's rows for a point no position holds. Returns every captured point.
     std::map<std::string, Captured> run(
         const Schedule&,
         const std::vector<std::string>& compare,
@@ -189,6 +196,8 @@ public:
 private:
     struct ShapeRun;
     ShapeRun& shape(int R);
+    // The golden row width of a point at a layer (the first position the set holds), nullopt when none holds it.
+    std::optional<std::int64_t> golden_width(int layer, const std::string& point);
     std::map<std::string, Captured> step_run(
         const ttiom::dense::Step&, int R, const std::vector<std::string>& points, const Call& call, Padding padding);
 
@@ -199,12 +208,13 @@ private:
     ttiom::dense::EagerMode eager_;
     std::unique_ptr<ttiom::dense::MoeHook> moe_;
     std::map<int, std::unique_ptr<ShapeRun>> shapes_;
+    std::map<std::pair<int, std::string>, std::optional<std::int64_t>> widths_;
     const StepContext* current_ = nullptr;
 };
 
-// GR/STAGES review R1-1 (Driver::run skips a point the set does not hold): CHECKs that each named point was captured
-// at every position of the schedule's range [from_state, end) and that the golden set holds it there at the driver's
-// layer, so run compared it.
+// GR/STAGES review R1-1 (Driver::run refuses a point held nowhere in its range, but compares only the rows held):
+// CHECKs that each named point was captured at every position of the schedule's range [from_state, end) and that the
+// golden set holds it there at the driver's layer, so run compared it.
 void expect_compared(
     const Driver&, const std::map<std::string, Captured>& got, const Schedule&, const std::vector<std::string>& points);
 

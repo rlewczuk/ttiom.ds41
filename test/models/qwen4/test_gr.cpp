@@ -3,7 +3,7 @@
 // Qwen's recipe and program skeleton (GR/SKELETON; src/models/qwen4/dense/) on $TTIOM_QWEN4_MODEL_DIR: a Recipe of
 // layers {0, 3} (one GDN, one QSA layer) and the top, loaded once; its weights and memory report, the empty
 // SessionState, every slot's placeholder, GR's step tables at R 32 and 512, the chunk sets and StageEnv's weight
-// check. GR's stages: test_gr_stages.cpp; GR/HEAD adds the head's cases.
+// check. GR's stages: test_gr_stages.cpp; the final mix and head: test_gr_head.cpp.
 
 #include <doctest/doctest.h>
 
@@ -26,7 +26,6 @@
 
 #include "alloc_check.hpp"
 #include "dense/dram_sharded.hpp"
-#include "dense/sampling.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "models/qwen4/dense/dram_sharded_table.hpp"
@@ -194,16 +193,12 @@ TEST_CASE("SessionState: no part, no bytes; KV I/O throws naming KV-POLICY") {
 TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot by name") {
     Shape s(32);
     qwen4::Slots& slots = s.qwen().slots();
-    const std::vector<std::pair<std::string, qwen4::Stage*>> stages{
-        {"gdn", slots.gdn.get()}, {"qsa", slots.qsa.get()}, {"final_mix", slots.final_mix.get()}};
+    const std::vector<std::pair<std::string, qwen4::Stage*>> stages{{"gdn", slots.gdn.get()}, {"qsa", slots.qsa.get()}};
     const auto owner = [](std::string_view name) -> std::string {
         if (name == "gdn") {
             return "GDN";
         }
-        if (name == "qsa") {
-            return "QSA";
-        }
-        return "GR/HEAD";
+        return "QSA";
     };
     for (const auto& [name, stage] : stages) {
         CAPTURE(name);
@@ -211,15 +206,8 @@ TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot b
     }
     // ENGRAM/STAGE built the engram slot: without the Engram loaded (this recipe's) its run throws naming the cause.
     CHECK(logic_error_of([&] { slots.engram->run(1, s.qwen().e0()); }).find("loaded no Engram") != std::string::npos);
-    // MOE/STAGES built router, shared_expert and ffn_combine (test_moe_stages.cpp).
-    dense::HeadStage& head = s.program->head();
-    const std::vector<std::int32_t> tokens{1};
-    const dense::Step step{
-        .mode = dense::Mode::Decode, .tokens = tokens, .start_pos = 0, .logits = dense::Logits::Last};
-    CHECK(logic_error_of([&] { head.run(39); }) == missing("head", "GR/HEAD"));
-    CHECK(logic_error_of([&] { (void)head.logits(step); }) == missing("head", "GR/HEAD"));
-    CHECK(logic_error_of([&] { head.sample({}, dense::SampleReads{}, {}); }) == missing("head", "GR/HEAD"));
-    CHECK(logic_error_of([&] { head.warm(); }) == missing("head", "GR/HEAD"));
+    // MOE/STAGES built router, shared_expert and ffn_combine (test_moe_stages.cpp); GR/HEAD built final_mix and
+    // head (test_gr_head.cpp).
     // Every segment throws until the siblings merge (segment_a, b and h need SegmentHooks: the Runtime's).
 
     // set_slot: by name and interface.
