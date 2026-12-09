@@ -99,6 +99,9 @@ const std::vector<KeyDef>& engine_keys() {
         {"prefill.sweep_tokens", Kind::budget, "auto", 32},
         // 005-SSD-STREAMING/LAYER-SKIP; docs/engine.md. Needs DeepSeek's ratio-1 KV source.
         {"prefill.layer_skip", Kind::boolean, false, 0, int32_max, {}, false, nullptr, 0.0, 1.0, "deepseek"},
+        // QSA's K/V dtype and the Prompt Cache format (models::qwen4::kv_format); the default from QUANT-FORMATS (KV
+        // stays BFP8_b), docs/MODELS.md § 6.9.
+        {"qwen4.kv_format", Kind::enumeration, "bfp8_b", 0, 0, {"bfp8_b", "bf16"}, false, nullptr, 0.0, 1.0, "qwen4"},
         {"threads.step_cpu", Kind::integer, nullptr, 0, 1023},
         {"threads.aux_cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
         {"host.cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
@@ -1068,6 +1071,19 @@ const placement::Config& Config::placement() const {
         throw std::logic_error("Config::placement before finish()");
     }
     return placement_;
+}
+
+std::map<std::string, std::string, std::less<>> Config::model_keys() const {
+    if (state_ != State::finished) {
+        throw std::logic_error("Config::model_keys before finish()");
+    }
+    std::map<std::string, std::string, std::less<>> keys;
+    for (const auto& [key, e] : entries_) {
+        if (!e.def->owner.empty() && e.def->owner == model_->id()) {
+            keys.emplace(key, e.value.is_string() ? e.value.get<std::string>() : e.value.dump());
+        }
+    }
+    return keys;
 }
 
 void Config::write_config_event(std::ostream& os, double t) const {

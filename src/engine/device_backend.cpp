@@ -64,6 +64,7 @@ DeviceParams device_params(const Config& c) {
     p.dense.context_length = c.get_int("context_length");
     p.dense.chunk_tokens = static_cast<int>(c.get_int("prefill.chunk_tokens"));
     p.dense.layer_skip = c.get_bool("prefill.layer_skip");
+    p.dense.model_keys = c.model_keys();
     p.device.device_id = static_cast<int>(c.get_int("device.id"));
     p.device.trace_region_bytes = static_cast<std::size_t>(c.get_int("device.trace_region_mib")) << 20;
     p.device.command_queues = 2;

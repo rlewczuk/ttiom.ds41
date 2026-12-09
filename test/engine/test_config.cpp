@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -838,6 +839,31 @@ TEST_SUITE("config") {
         CHECK(ttiom::engine::device_params(with_sets({"model_dir=/m", "prefill.layer_skip=true"})).dense.layer_skip);
     }
 
+    TEST_CASE("model_keys reach the dense config: the run's Model's own keys only") {
+        const TempDir dir;
+        dir.write("manifest.json", R"({"model": "Qwen4-35B-A3B"})");
+        const auto qwen_keys = [&](std::initializer_list<const char*> sets) {
+            ConfigOptions o = options();
+            o.model = nullptr;  // from the manifest
+            Config c(o);
+            c.apply_model_dir(dir.path);
+            for (const char* s : sets) {
+                c.apply_set(s);
+            }
+            c.finish();
+            return ttiom::engine::device_params(c).dense.model_keys;
+        };
+        CHECK(qwen_keys({}).at("qwen4.kv_format") == "bfp8_b");
+        CHECK(qwen_keys({"qwen4.kv_format=bf16"}).at("qwen4.kv_format") == "bf16");
+
+        const auto deepseek = ttiom::engine::device_params(with_sets({"model_dir=/m"})).dense.model_keys;
+        for (const auto& [key, value] : deepseek) {
+            CHECK_FALSE(key.starts_with("qwen4."));
+        }
+        CHECK(deepseek.at("prefill.layer_skip") == "false");  // DeepSeek's own key, as its JSON text
+        CHECK(ttiom::engine::device_params(other_with_sets({"model_dir=/m"})).dense.model_keys.empty());
+    }
+
     TEST_CASE("prefill.stream_slots: \"auto\" or an integer >= 2") {
         CHECK(with_sets({}).value("prefill.stream_slots") == "auto");
         CHECK(ttiom::engine::device_params(with_sets({"model_dir=/m"})).stream_slots == std::nullopt);
@@ -1158,6 +1184,62 @@ TEST_SUITE("config") {
         CHECK(other_with_sets({"prefill.chunk_tokens=448"}).get_int("prefill.chunk_tokens") == 448);
         const ConfigError form = error_of([] { (void)other_with_sets({"host.form=iq2_xs"}); });
         CHECK(std::string(form.what()) == "host.form: iq2_xs is not a Host Form of other");
+    }
+
+    TEST_CASE("qwen4.kv_format: Qwen's key; bfp8_b by default or bf16; an error under DeepSeek; in Qwen's event only") {
+        const TempDir dir;
+        dir.write("manifest.json", R"({"model": "Qwen4-35B-A3B"})");
+        const auto qwen = [&](std::initializer_list<const char*> sets) {
+            ConfigOptions o = options();
+            o.model = nullptr;  // from the manifest
+            Config c(o);
+            c.apply_model_dir(dir.path);
+            for (const char* s : sets) {
+                c.apply_set(s);
+            }
+            c.finish();
+            return c;
+        };
+        const auto fake_qwen = [](std::initializer_list<const char*> sets) {
+            ConfigOptions o = options(true);
+            o.model = nullptr;  // from fake.model
+            Config c(o);
+            c.apply_set("fake.model=qwen4");
+            for (const char* s : sets) {
+                c.apply_set(s);
+            }
+            c.finish();
+            return c;
+        };
+        using Make = std::function<Config(std::initializer_list<const char*>)>;
+        for (const Make& make : {Make(qwen), Make(fake_qwen)}) {
+            const Config d = make({});
+            CHECK(d.model().id() == "qwen4");
+            CHECK(d.get_string("qwen4.kv_format") == "bfp8_b");
+            CHECK(d.source("qwen4.kv_format") == Source::default_value);
+            const Config b = make({"qwen4.kv_format=bf16"});
+            CHECK(b.get_string("qwen4.kv_format") == "bf16");
+            CHECK(b.source("qwen4.kv_format") == Source::set);
+            CHECK(make({"qwen4.kv_format=bfp8_b"}).get_string("qwen4.kv_format") == "bfp8_b");
+            check_names(error_of([&] { (void)make({"qwen4.kv_format=fp8"}); }), "qwen4.kv_format");
+
+            const json de = event_of(d);
+            CHECK(de["config"]["qwen4.kv_format"] == "bfp8_b");
+            CHECK(de["source"]["qwen4.kv_format"] == "default");
+            const json be = event_of(b);
+            CHECK(be["config"]["qwen4.kv_format"] == "bf16");
+            CHECK(be["source"]["qwen4.kv_format"] == "set");
+        }
+
+        // DeepSeek: the owner check's texts, a ConfigError (bad_config, exit 2); left out of its event.
+        const ConfigError dir_owned = set_error("qwen4.kv_format=bf16");
+        check_names(dir_owned, "qwen4.kv_format");
+        CHECK(std::string(dir_owned.what()) == "qwen4.kv_format: a qwen4 key; the Model Directory holds deepseek");
+        const ConfigError fake_owned = set_error("qwen4.kv_format=bf16", true);
+        CHECK(std::string(fake_owned.what()) == "qwen4.kv_format: a qwen4 key; fake.model is deepseek");
+        const json e = event_of(with_sets({}));
+        CHECK_FALSE(e["config"].contains("qwen4.kv_format"));
+        CHECK_FALSE(e["source"].contains("qwen4.kv_format"));
     }
 
     TEST_CASE("DeepSeek's range errors keep their texts") {

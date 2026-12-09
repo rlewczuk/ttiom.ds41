@@ -98,7 +98,10 @@ public:
     std::vector<SsdDirKey> prompt_cache_ssd_dirs() const;
     const nlohmann::json& value(std::string_view key) const;
     Source source(std::string_view key) const;
-    const placement::Config& placement() const;              // parse_config of the placement.* keys, nested
+    const placement::Config& placement() const;  // parse_config of the placement.* keys, nested
+    // The keys the run's Model owns (KeyDef::owner == model().id()): a string as written, any other value as its
+    // JSON text. device_params passes them to the Model's recipe (dense::Config::model_keys, docs/MODELS.md § 6.9).
+    std::map<std::string, std::string, std::less<>> model_keys() const;
     void write_config_event(std::ostream&, double t) const;  // one line, flushed
 
     struct KeyDef;

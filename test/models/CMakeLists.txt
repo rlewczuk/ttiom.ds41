@@ -7,6 +7,7 @@ add_executable(test_models
         deepseek/test_kv_policy.cpp
         deepseek/test_kv_reach.cpp
         qwen4/test_fake_kv.cpp
+        qwen4/test_kv_format.cpp
         qwen4/test_model.cpp
 )
 add_dependencies(test_models ttiom)
