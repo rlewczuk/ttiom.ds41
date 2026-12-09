@@ -20,8 +20,6 @@
 #include <ttnn/operations/eltwise/binary/binary.hpp>
 #include <ttnn/tensor/tensor.hpp>
 
-#include <nlohmann/json.hpp>
-
 #include "ttiom/devexp/hot_expert_ffn.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
@@ -283,7 +281,7 @@ public:
         reads_(reader),
         demand_reads_(reads_) {}
     void bind(ttnn::MeshDevice& device) override { device_ = &device; }
-    placement::TraceDims dims() const override { return pack_dims(pack_); }
+    placement::TraceDims dims() const override { return pack_dims(pack_, shape_); }
     std::unique_ptr<HotSeam> make_hot(int max_rows) override {
         return std::make_unique<RealHot>(device(), shape_, max_rows);
     }
@@ -360,12 +358,11 @@ std::unique_ptr<ColdSeam> make_cold_seam(std::unique_ptr<host::HostKernel> kerne
     return std::make_unique<KernelCold>(std::move(kernel));
 }
 
-placement::TraceDims pack_dims(const CodedPack& pack) {
-    const auto config = nlohmann::json::parse(pack.metadata().get<std::string>("ttiom-coded.config.inference"));
+placement::TraceDims pack_dims(const CodedPack& pack, const MoeShape& shape) {
     return {
         .layers = static_cast<std::uint16_t>(pack.layers()),
         .experts = static_cast<std::uint16_t>(pack.experts()),
-        .picks = config.at("n_activated_experts").get<std::uint16_t>()};
+        .picks = static_cast<std::uint16_t>(shape.k)};
 }
 
 std::unique_ptr<Backend> make_backend(

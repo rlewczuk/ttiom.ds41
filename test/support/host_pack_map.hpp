@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// A Model Directory's host-pack.gguf mapped read-only, for the tests and tools that compute from Host Pack records
-// in place (through the page cache) instead of reading them into a Host Cache.
+// A pack file (a Model Directory's host-pack.gguf, or any pack a HostForm locates its records in) mapped read-only,
+// for the tests and tools that compute from its records in place (through the page cache) instead of reading them
+// into a Host Cache.
 
 #pragma once
 
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -23,7 +25,27 @@ namespace ttiom::test {
 class HostPackMap {
 public:
     // <dir>/host-pack.gguf; std::runtime_error naming the file when it cannot be opened or mapped.
-    explicit HostPackMap(const std::filesystem::path& dir) : path_(dir / "host-pack.gguf") {
+    explicit HostPackMap(const std::filesystem::path& dir) : HostPackMap(dir / "host-pack.gguf", File{}) {}
+    // The pack file at `path` (e.g. a pack's reader(0).path()); errors as above.
+    static std::unique_ptr<HostPackMap> file(const std::filesystem::path& path) {
+        return std::unique_ptr<HostPackMap>(new HostPackMap(path, File{}));
+    }
+    HostPackMap(const HostPackMap&) = delete;
+    HostPackMap& operator=(const HostPackMap&) = delete;
+    ~HostPackMap() { ::munmap(base_, bytes_); }
+
+    // The byte at a file offset (HostForm::locate's, HostPack::off's); std::out_of_range past the end.
+    const std::byte* at(std::uint64_t offset) const {
+        if (offset >= bytes_) {
+            throw std::out_of_range(path_.string() + ": offset " + std::to_string(offset) + " past the end");
+        }
+        return base_ + offset;
+    }
+    std::size_t size() const { return bytes_; }
+
+private:
+    struct File {};
+    HostPackMap(const std::filesystem::path& path, File) : path_(path) {
         const int fd = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
             fail("open");
@@ -45,20 +67,7 @@ public:
         }
         base_ = static_cast<std::byte*>(p);
     }
-    HostPackMap(const HostPackMap&) = delete;
-    HostPackMap& operator=(const HostPackMap&) = delete;
-    ~HostPackMap() { ::munmap(base_, bytes_); }
 
-    // The byte at a file offset (HostForm::locate's, HostPack::off's); std::out_of_range past the end.
-    const std::byte* at(std::uint64_t offset) const {
-        if (offset >= bytes_) {
-            throw std::out_of_range(path_.string() + ": offset " + std::to_string(offset) + " past the end");
-        }
-        return base_ + offset;
-    }
-    std::size_t size() const { return bytes_; }
-
-private:
     [[noreturn]] void fail(const char* what) const {
         throw std::runtime_error(path_.string() + ": " + what + ": " + std::strerror(errno));
     }

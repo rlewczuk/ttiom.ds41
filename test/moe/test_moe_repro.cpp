@@ -38,6 +38,7 @@
 #include "device_fixture.hpp"
 #include "drivers.hpp"
 #include "golden.hpp"
+#include "deepseek_kit.hpp"
 #include "moe_stack.hpp"
 #include "ref_hooks.hpp"
 #include "selection.hpp"
@@ -298,7 +299,9 @@ std::unique_ptr<moe::MoeStepKit> make_kit(const Config& c) {
     }
     try {
         return moe::make_moe_step(
-            moe::model_dir(), {.moe = {.reproducible = true}, .cache = cache, .pool_size = c.pool});
+            moe::model_dir(),
+            moe::deepseek_kit(moe::model_dir()),
+            {.moe = {.reproducible = true}, .cache = cache, .pool_size = c.pool});
     } catch (const std::invalid_argument& e) {
         std::cerr << "skipped: " << e.what() << "\n";
         std::exit(77);

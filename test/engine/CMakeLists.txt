@@ -454,9 +454,11 @@ ttiom_add_test(NAME engine_prefill_stream_iq2_xs COMMAND test_engine_model --tes
 add_executable(test_engine_layer_skip
         test_engine_layer_skip.cpp
 )
+# test/moe: deepseek_kit.hpp.
 target_include_directories(test_engine_layer_skip
     PRIVATE
         ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/test/moe
 )
 target_link_libraries(test_engine_layer_skip
     PRIVATE

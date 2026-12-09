@@ -37,6 +37,7 @@
 
 #include "device_fixture.hpp"
 #include "golden.hpp"
+#include "deepseek_kit.hpp"
 #include "moe_stack.hpp"
 
 namespace moe = ttiom::test::moe;
@@ -87,7 +88,7 @@ std::vector<std::int32_t> s2_prompt() {
 
 std::unique_ptr<moe::MoeStepKit> kit_or_skip(const moe::MoeStepOptions& o) {
     try {
-        return moe::make_moe_step(moe::model_dir(), o);
+        return moe::make_moe_step(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), o);
     } catch (const std::invalid_argument& e) {
         std::cerr << "skipped: " << e.what() << "\n";
         std::exit(77);

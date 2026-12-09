@@ -36,9 +36,10 @@ public:
     HotExpertFfn& operator=(const HotExpertFfn&) = delete;
     ~HotExpertFfn();
 
-    // Bytes allocate_scan() takes for a largest layer of `slots` slots at the shape (32 rows × (6 inter + 4 dim) B per
-    // slot: 1,097,728 B at DeepSeek's); MOE sizes the Expert Cache budget with it before Policy::initial() settles
-    // (ARCH § 4.3).
+    // Bytes allocate_scan() takes for a largest layer of `slots` slots at the shape, at the p150a's 8 DRAM banks, each
+    // buffer in whole bank rows (32 rows × (6 inter + 4 dim) B per slot where its pages are whole bank rows: 1,097,728
+    // B at DeepSeek's; more where they are not or 2 · inter > dim: 144 KiB at the mini Qwen's 64 / 64 with 1 to 4
+    // slots); MOE sizes the Expert Cache budget with it before Policy::initial() settles (ARCH § 4.3).
     static std::uint64_t scan_bytes(const moe::MoeShape& shape, int slots);
     // The DRAM one set of the prefill shape's flat pick tables takes for a largest layer of `slots` slots, in the
     // Expert Cache budget's unit (free bytes per bank × banks); 0 at max_rows 32 or 0 slots. A Prefill Sweep's

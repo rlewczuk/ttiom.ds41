@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// MOE's test kit (002-ENGINE/MOE/DEVICE): a MoeStep built from the Model Directory, and a LayerStack opened on it
-// with real stages at a few layers. Everything runs on the thread that opened the device.
+// MOE's test kit (002-ENGINE/MOE/DEVICE): a MoeStep built from a Model Directory at the caller's MoeShape and Host
+// Form kind, and (DeepSeek's) a LayerStack opened on it with real stages at a few layers. Everything runs on the
+// thread that opened the device.
 
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -23,6 +25,7 @@
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 #include "ttiom/loader/model_dir.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 #include "ttiom/moe/moe_step.hpp"
 #include "ttiom/placement/config.hpp"
 #include "ttiom/placement/policy.hpp"
@@ -52,6 +55,13 @@ const ModelDir& model_dir();  // $TTIOM_MODEL_DIR, opened once; std::exit(77) (c
 // host_cache_loaded before its initial load.
 enum class KitHost : std::uint8_t { small, full };
 
+// The Model-specific part of a kit: the Model's MoeShape (its layers and experts those of the directory's Coded
+// Pack) and the Host Form kind its Cold Experts run in.
+struct KitForm {
+    ttiom::moe::MoeShape shape;
+    host::FormKind kind;
+};
+
 struct MoeStepOptions {
     placement::Config
         placement{};   // profile.shipped_only and read_only are forced on; empty shipped: the Model Directory's
@@ -63,7 +73,7 @@ struct MoeStepOptions {
 };
 
 // A MoeStep and what it refers to (members in this order): the pool, the shipped Usage Profile, the Reader of the
-// Expert Cache's Promotions and the Host Cache's reads (on CPU 1, ENGINE's service CPU), the IQ2_XS Host Form and a
+// Expert Cache's Promotions and the Host Cache's reads (on CPU 1, ENGINE's service CPU), the KitForm's Host Form and a
 // real Host Cache of 8 GiB (unlocked, fill thread on CPU 1) with no fill (MoeOptions::host_fill forced false), so
 // every non-Hot expert is Offline until a step reads it. Not opened on a stack.
 class MoeStepKit {
@@ -78,14 +88,16 @@ public:
     const host::HostForm& form();
     KitHost host() const;
     void wait_host_cache_loaded();  // MoeOptions::host_cache_loaded's call, once prepare() started the fill
-    // The expert's record in the Host Pack, mapped read-only on first use.
+    // The expert's record in the pack the form locates it in (the Host Pack for IQ2_XS, the Coded Pack for MXFP4),
+    // mapped read-only on first use.
     const std::byte* record(int layer, int expert);
 
 private:
-    friend std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir&, const MoeStepOptions&);
-    MoeStepKit(const ModelDir&, const MoeStepOptions&, std::vector<int> cpus);
+    friend std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir&, const KitForm&, const MoeStepOptions&);
+    MoeStepKit(const ModelDir&, const KitForm&, const MoeStepOptions&, std::vector<int> cpus);
 
     const ModelDir& dir_;
+    ttiom::moe::MoeShape shape_;
     // MoeStep keeps references to both configs (src/moe/adapters.cpp), so the kit owns copies.
     ExpertCacheConfig cache_;
     placement::Config placement_;
@@ -109,12 +121,17 @@ int pool_cpus_available();
 std::vector<int> clamp_pools(const std::vector<int>& wanted, int available, std::vector<std::string>* notes);
 
 // std::invalid_argument when the affinity, without CPUs 0 and 1, has fewer than pool_size CPUs (callers skip with a
-// message).
-std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir&, const MoeStepOptions&);
+// message); std::logic_error when form.shape's layers or experts are not the directory's Coded Pack's (a caller's
+// mistake, never a skip).
+std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir&, const KitForm&, const MoeStepOptions&);
 
 // For MoeOptions::forced: layer l's slots hold hot[l] in load order (load i → slot i), no spare, Promotion ids from 1.
-// std::invalid_argument unless hot has 40 entries, each of distinct experts in 0..383.
-placement::CardPlacement forced_placement(const std::vector<std::vector<int>>& hot);
+// std::invalid_argument unless hot has shape.layers entries, each of distinct experts in 0..shape.experts-1.
+placement::CardPlacement forced_placement(const ttiom::moe::MoeShape& shape, const std::vector<std::vector<int>>& hot);
+
+// A uniform Usage Profile (every count 1) of layers × experts at k written to `path` (source "uniform", model
+// "synthetic"), loadable as placement::Config's profile.shipped; returns path. A few KiB at Qwen's 40 × 256.
+std::filesystem::path write_uniform_profile(const std::filesystem::path& path, int layers, int experts, int k);
 
 // Wait: load_initial_experts(true) ends the constructor; None: the caller loads.
 enum class InitialLoad : std::uint8_t { Wait, None };

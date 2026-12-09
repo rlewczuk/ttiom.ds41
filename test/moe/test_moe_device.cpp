@@ -27,6 +27,7 @@
 #include "dense/embedding.hpp"
 #include "dense/testing.hpp"
 #include "device_fixture.hpp"
+#include "deepseek_kit.hpp"
 #include "moe_stack.hpp"
 #include "transients.hpp"
 
@@ -179,7 +180,10 @@ Shared& shared() {
         s->hot = top_hot();
         s->allocations = AllocationLog::install(device());
         auto kit = moe::make_moe_step(
-            moe::model_dir(), {.moe = {.overlap = true, .forced = moe::forced_placement(s->hot)}, .pool_size = 8});
+            moe::model_dir(),
+            moe::deepseek_kit(moe::model_dir()),
+            {.moe = {.overlap = true, .forced = moe::forced_placement(ttiom::test::kDeepSeekShape, s->hot)},
+             .pool_size = 8});
         s->recorder.moe = &kit->step();
         const auto t0 = Clock::now();
         s->stack = std::make_unique<moe::MoeStack>(
@@ -249,7 +253,7 @@ TEST_CASE("Two \"auto\" opens in one process: the same cache budget and slot cou
     for (int round = 0; round < 2; ++round) {
         Round r;
         {
-            auto kit = moe::make_moe_step(moe::model_dir(), {.pool_size = 8});
+            auto kit = moe::make_moe_step(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), {.pool_size = 8});
             Recorder probe;  // records the "auto" budget that MoeStep::prepare will see
             probe.moe = &kit->step();
             probe.before_prepare = [&r] {
@@ -287,7 +291,7 @@ TEST_CASE("Two \"auto\" opens in one process: the same cache budget and slot cou
 TEST_CASE("forced_placement: 40 layers of distinct experts in 0..383, load i to slot i") {
     std::vector<std::vector<int>> hot(kLayers);
     hot[2] = {7, 3, 383};
-    const placement::CardPlacement p = moe::forced_placement(hot);
+    const placement::CardPlacement p = moe::forced_placement(ttiom::test::kDeepSeekShape, hot);
     CHECK(p.slots[2] == 3);
     CHECK(p.slots[0] == 0);
     CHECK(p.spare == std::vector<std::uint8_t>(kLayers, 0));
@@ -298,13 +302,14 @@ TEST_CASE("forced_placement: 40 layers of distinct experts in 0..383, load i to 
         CHECK(p.loads[i].expert == hot[2][i]);
         CHECK(p.loads[i].replaces == -1);
     }
-    CHECK_THROWS_AS(moe::forced_placement(std::vector<std::vector<int>>(39)), std::invalid_argument);
+    CHECK_THROWS_AS(
+        moe::forced_placement(ttiom::test::kDeepSeekShape, std::vector<std::vector<int>>(39)), std::invalid_argument);
     hot[3] = {1, 1};
-    CHECK_THROWS_AS(moe::forced_placement(hot), std::invalid_argument);
+    CHECK_THROWS_AS(moe::forced_placement(ttiom::test::kDeepSeekShape, hot), std::invalid_argument);
     hot[3] = {384};
-    CHECK_THROWS_AS(moe::forced_placement(hot), std::invalid_argument);
+    CHECK_THROWS_AS(moe::forced_placement(ttiom::test::kDeepSeekShape, hot), std::invalid_argument);
     hot[3] = {-1};
-    CHECK_THROWS_AS(moe::forced_placement(hot), std::invalid_argument);
+    CHECK_THROWS_AS(moe::forced_placement(ttiom::test::kDeepSeekShape, hot), std::invalid_argument);
 }
 
 // The shared open: 2 layers with the 81 captures (≈ 2.8 s) and the blocking load of 64 Coded Form experts, ≈ 1.2 GB

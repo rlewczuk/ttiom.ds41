@@ -71,7 +71,7 @@ public:
         inter_(layout.inter),
         x_bytes_(x_bytes_of(layout)),
         h_bytes_(h_bytes_of(layout)),
-        matrix_bytes_(mxfp4_matrix_bytes(layout.inter, layout.dim)),
+        matrix_stride_(mxfp4_matrix_stride(layout.inter, layout.dim)),
         quantize_(layout.round_fp8 ? &mxfp4::quantize_row : &mxfp4::round_row),
         xa_(static_cast<std::size_t>(max_rows) * x_bytes_),
         ha_(static_cast<std::size_t>(table_.max_picks()) * h_bytes_),
@@ -154,7 +154,7 @@ private:
         const int e = t.active()[a];
         const int* es = t.exp_start();
         const std::byte* gate = t.record(e);
-        const std::byte* up = gate + m.matrix_bytes_;
+        const std::byte* up = gate + m.matrix_stride_;
         const int k_tiles = m.hidden_ / 32;
         const float limit = m.layout_.limit;
         alignas(64) float g[chunk][32];
@@ -196,7 +196,7 @@ private:
         }
         const int e = t.active()[a];
         const int* es = t.exp_start();
-        const std::byte* down = t.record(e) + 2 * m.matrix_bytes_;
+        const std::byte* down = t.record(e) + 2 * m.matrix_stride_;
         alignas(64) float o[chunk][32];
         const std::byte* acts[chunk];
         float* op[chunk];
@@ -222,7 +222,7 @@ private:
     PickTable table_;
     int hidden_;  // K of gate and up, N of down
     int inter_;   // N of gate and up, K of down
-    std::size_t x_bytes_, h_bytes_, matrix_bytes_;
+    std::size_t x_bytes_, h_bytes_, matrix_stride_;
     void (*quantize_)(const float*, int, std::byte*);  // x and h to the activation form: act_quant or bf16 only
     Scratch xa_;                                       // max_rows × x_bytes_: x in the kernel's form
     Scratch ha_;                                       // max_picks × h_bytes_: h per slot
@@ -264,11 +264,11 @@ public:
         require_mxfp4_cpu_features(who);
         const auto dim = static_cast<std::uint32_t>(layout_.dim), inter = static_cast<std::uint32_t>(layout_.inter);
         const std::uint32_t shapes[3][2] = {{inter, dim}, {inter, dim}, {dim, inter}};  // n, k
-        const std::size_t matrix_bytes = mxfp4_matrix_bytes(layout_.inter, layout_.dim);
+        const std::size_t matrix_bytes = mxfp4_matrix_stride(layout_.inter, layout_.dim);
         for (int l = 0; l < pack_.layers(); ++l) {
             for (int e = 0; e < pack_.experts(); ++e) {
                 const CodedExpert& x = pack_.expert(l, e);
-                bool fits = x.bytes.size == 3 * matrix_bytes;
+                bool fits = x.bytes.size == mxfp4_record_bytes(layout_.dim, layout_.inter);
                 for (int m = 0; m < 3; ++m) {
                     const CodedMatrix& t = x.matrices[static_cast<std::size_t>(m)];
                     fits = fits && t.n == shapes[m][0] && t.k == shapes[m][1] &&
@@ -280,7 +280,10 @@ public:
                     invalid(
                         "layer " + std::to_string(l) + " expert " + std::to_string(e) + "'s gate is [" +
                         std::to_string(g.n) + ", " + std::to_string(g.k) + "]: the kernel needs gate and up [" + i +
-                        ", " + d + "] and down [" + d + ", " + i + "] (" + d + " × " + i + "), back to back");
+                        ", " + d + "] and down [" + d + ", " + i + "] (" + d + " × " + i + "), " +
+                        std::to_string(matrix_bytes) + " B apart (its region " + std::to_string(x.bytes.size) +
+                        " B, its matrices at +" + std::to_string(x.matrices[1].bytes.offset - x.bytes.offset) +
+                        " and +" + std::to_string(x.matrices[2].bytes.offset - x.bytes.offset) + ")");
                 }
             }
         }

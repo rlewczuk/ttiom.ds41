@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "deepseek_shape.hpp"
 #include "moe_stack.hpp"
 
 #include <sched.h>
@@ -16,6 +15,7 @@
 #include <string_view>
 #include <utility>
 
+#include "../../placement/placement_test.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "engine/scheduler.hpp"
 #include "host_pack_map.hpp"
@@ -34,8 +34,6 @@ using ttiom::dense::Step;
 
 namespace {
 
-constexpr int kLayers = 40;
-constexpr int kExperts = 384;
 constexpr int kScoreRows = 16;
 
 // The first n CPUs of the affinity other than 0 and 1 (the step thread's and the Expert Cache's I/O CPU).
@@ -163,18 +161,23 @@ MoeOptions kit_moe(MoeOptions o, KitHost host, const std::shared_ptr<std::promis
     return o;
 }
 
-// DeepSeek's dims at the Model Directory's Coded Pack's layers and experts.
-ttiom::moe::MoeShape kit_shape(const ModelDir& dir) {
-    ttiom::moe::MoeShape s = ttiom::test::kDeepSeekShape;
-    s.layers = dir.coded_pack().layers();
-    s.experts = dir.coded_pack().experts();
+// The caller's shape, checked against the Coded Pack the backend and the Host Cache are sized from.
+const ttiom::moe::MoeShape& checked_shape(const ModelDir& dir, const KitForm& form) {
+    const ttiom::moe::MoeShape& s = form.shape;
+    if (s.layers != dir.coded_pack().layers() || s.experts != dir.coded_pack().experts()) {
+        throw std::logic_error(
+            "make_moe_step: the shape has " + std::to_string(s.layers) + " layers × " + std::to_string(s.experts) +
+            " experts, the Coded Pack " + std::to_string(dir.coded_pack().layers()) + " × " +
+            std::to_string(dir.coded_pack().experts()));
+    }
     return s;
 }
 
 }  // namespace
 
-MoeStepKit::MoeStepKit(const ModelDir& dir, const MoeStepOptions& o, std::vector<int> cpus) :
+MoeStepKit::MoeStepKit(const ModelDir& dir, const KitForm& kf, const MoeStepOptions& o, std::vector<int> cpus) :
     dir_(dir),
+    shape_(checked_shape(dir, kf)),
     cache_(kit_cache(o.cache)),
     placement_(forced_profile(dir, o.placement)),
     pool_(std::make_unique<host::ThreadPool>(host::ThreadPoolOptions{.cpus = std::move(cpus)})),
@@ -185,12 +188,12 @@ MoeStepKit::MoeStepKit(const ModelDir& dir, const MoeStepOptions& o, std::vector
          .shipped_only = true})),
     reader_(dir, reader::ReaderConfig{.cpus = {1}}),
     host_config_(kit_host_config(dir)),
-    form_(host::make_host_form(host::FormKind::iq2_xs, dir, kit_shape(dir))),
+    form_(host::make_host_form(kf.kind, dir, shape_)),
     host_(o.host),
     host_budget_(kit_budget(o.host, dir, *form_, reader_, static_cast<std::size_t>(pool_->size()), profile_)),
     step_(ttiom::moe::testing::make(
-        ttiom::moe::make_backend(dir, kit_shape(dir), *form_, *pool_, cache_, reader_, host_config_),
-        kit_shape(dir),
+        ttiom::moe::make_backend(dir, shape_, *form_, *pool_, cache_, reader_, host_config_),
+        shape_,
         ttiom::moe::make_policy(placement_, o.moe),
         profile_,
         o.trace,
@@ -206,10 +209,13 @@ const host::HostForm& MoeStepKit::form() { return *form_; }
 KitHost MoeStepKit::host() const { return host_; }
 void MoeStepKit::wait_host_cache_loaded() { loaded_future_.wait(); }
 const std::byte* MoeStepKit::record(int layer, int expert) {
+    const FileRange r = form_->locate(layer, expert);
     if (!map_) {
-        map_ = std::make_unique<HostPackMap>(dir_.host_pack().reader(0).path().parent_path());
+        map_ = HostPackMap::file(
+            r.file == static_cast<std::uint32_t>(reader::Pack::host) ? dir_.host_pack().reader(0).path()
+                                                                     : dir_.coded_pack().reader(0).path());
     }
-    return map_->at(form_->locate(layer, expert).offset);
+    return map_->at(r.offset);
 }
 
 int pool_cpus_available() {
@@ -244,26 +250,28 @@ std::vector<int> clamp_pools(const std::vector<int>& wanted, int available, std:
     return out;
 }
 
-std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir& dir, const MoeStepOptions& options) {
-    return std::unique_ptr<MoeStepKit>(new MoeStepKit(dir, options, pool_cpus(options.pool_size)));
+std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir& dir, const KitForm& form, const MoeStepOptions& options) {
+    (void)checked_shape(dir, form);  // the logic_error before the pool's invalid_argument
+    return std::unique_ptr<MoeStepKit>(new MoeStepKit(dir, form, options, pool_cpus(options.pool_size)));
 }
 
-placement::CardPlacement forced_placement(const std::vector<std::vector<int>>& hot) {
-    if (hot.size() != kLayers) {
+placement::CardPlacement forced_placement(const ttiom::moe::MoeShape& shape, const std::vector<std::vector<int>>& hot) {
+    const int layers = shape.layers;
+    if (std::cmp_not_equal(hot.size(), layers)) {
         throw std::invalid_argument(
-            "forced_placement: " + std::to_string(hot.size()) + " layers, not " + std::to_string(kLayers));
+            "forced_placement: " + std::to_string(hot.size()) + " layers, not " + std::to_string(layers));
     }
     placement::CardPlacement p;
-    p.spare.assign(kLayers, 0);
+    p.spare.assign(static_cast<std::size_t>(layers), 0);
     std::uint32_t id = 1;
-    for (int l = 0; l < kLayers; ++l) {
+    for (int l = 0; l < layers; ++l) {
         const std::vector<int>& experts = hot[l];
         if (std::set<int>(experts.begin(), experts.end()).size() != experts.size()) {
             throw std::invalid_argument("forced_placement: layer " + std::to_string(l) + " repeats an expert");
         }
         p.slots.push_back(static_cast<std::uint16_t>(experts.size()));
         for (const int e : experts) {
-            if (e < 0 || e >= kExperts) {
+            if (e < 0 || e >= shape.experts) {
                 throw std::invalid_argument(
                     "forced_placement: expert " + std::to_string(e) + " at layer " + std::to_string(l));
             }
@@ -275,6 +283,24 @@ placement::CardPlacement forced_placement(const std::vector<std::vector<int>>& h
         }
     }
     return p;
+}
+
+std::filesystem::path write_uniform_profile(const std::filesystem::path& path, int layers, int experts, int k) {
+    if (layers <= 0 || experts <= 0 || k <= 0 || k > experts) {
+        throw std::invalid_argument(
+            "write_uniform_profile: " + std::to_string(layers) + " layers × " + std::to_string(experts) +
+            " experts at k " + std::to_string(k));
+    }
+    const ttiom::test::placement::ProfileFile f{
+        .layers = static_cast<std::uint32_t>(layers),
+        .experts = static_cast<std::uint32_t>(experts),
+        .k = static_cast<std::uint32_t>(k),
+        .tokens = 0,
+        .source = "uniform",
+        .model = "synthetic",
+        .counts = std::vector<std::uint64_t>(static_cast<std::size_t>(layers) * static_cast<std::size_t>(experts), 1)};
+    ttiom::test::placement::write_file(path, f.bytes());
+    return path;
 }
 
 LayerForwardHook::LayerForwardHook(

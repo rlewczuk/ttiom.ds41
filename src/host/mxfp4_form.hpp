@@ -19,7 +19,7 @@ class CodedPack;
 namespace ttiom::host::detail {
 
 // Every record is an expert's Coded Pack region: gate and up W [inter, dim], then down W [dim, inter], each
-// mxfp4_matrix_bytes of pages, back to back.
+// mxfp4_matrix_bytes of pages padded to the pack's 4 KiB tensor alignment (mxfp4_matrix_stride), back to back.
 struct Mxfp4Layout {
     int layers = 0;
     int experts = 0;            // per layer
@@ -34,7 +34,13 @@ struct Mxfp4Layout {
 constexpr std::size_t mxfp4_matrix_bytes(int n, int k) {
     return static_cast<std::size_t>(n) * static_cast<std::size_t>(k) * 17 / 32;
 }
-constexpr std::size_t mxfp4_record_bytes(int dim, int inter) { return 3 * mxfp4_matrix_bytes(inter, dim); }
+// A matrix's span in a record: its pages padded to the Coded Pack's 4 KiB alignment (the same bytes at DeepSeek's and
+// Qwen's dims; 4,096 for the mini Qwen's 2,176 B of 64 × 64).
+constexpr std::size_t mxfp4_matrix_stride(int n, int k) { return (mxfp4_matrix_bytes(n, k) + 4095) / 4096 * 4096; }
+// A record: gate and up at their stride, then down's pages (the region ends there).
+constexpr std::size_t mxfp4_record_bytes(int dim, int inter) {
+    return (2 * mxfp4_matrix_stride(inter, dim)) + mxfp4_matrix_bytes(inter, dim);
+}
 
 // The Expert FFN per pick (mxfp4_ffn as devexp::pick_outputs emulates it): x to bf16, then act_quant (round_fp8); gate
 // and up to bf16; h = bf16(weight · silu(min(g, limit)) · clamp(u, ±limit)) (limit 0: silu(g) · u), then act_quant
@@ -52,7 +58,7 @@ std::size_t mxfp4_scratch_bytes(const Mxfp4Layout& layout, int max_rows);
 // The MXFP4 form over the Coded Pack's expert regions (make_host_form's choice) at the Model's MoeShape (k, the clamp,
 // dims, round_fp8); layers and experts from the pack. It refers into pack. Throws std::runtime_error naming the first
 // missing feature of require_mxfp4_cpu_features. Its make_kernel throws std::invalid_argument unless every expert's
-// gate and up are [inter, dim] and its down [dim, inter], back to back in its region.
+// gate and up are [inter, dim] and its down [dim, inter], each mxfp4_matrix_stride apart from the region's start.
 std::unique_ptr<HostForm> make_mxfp4_form(const CodedPack& pack, const moe::MoeShape& shape);
 
 }  // namespace ttiom::host::detail

@@ -659,7 +659,9 @@ private:
         open_memory();
         at_step("tokenizer", [&] { codec_ = p_.model->open_codec(*dir_); });
         at_step("thread pool", [&] { pool_ = make_cold_pool(p_.pool); });
-        at_step("trace", [&] { trace_ = placement::open_trace(p_.placement, moe::pack_dims(dir_->coded_pack())); });
+        at_step("trace", [&] {
+            trace_ = placement::open_trace(p_.placement, moe::pack_dims(dir_->coded_pack(), moe_shape_));
+        });
         const auto warn = [this](std::string_view code, std::string_view message) { notices_.warning(code, message); };
         p_.cache.warn = warn;
         // CACHE's I/O thread: card 0's uploads, for the reader's shared-link flag (SHARED-LINK); reader_ outlives the

@@ -17,6 +17,7 @@
 #include <tt-metalium/mesh_buffer.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
 #include <ttnn/operations/creation/creation.hpp>
+#include <ttnn/operations/data_movement/slice/slice.hpp>
 #include <ttnn/operations/data_movement/tilize_with_val_padding/tilize_with_val_padding.hpp>
 #include <ttnn/operations/data_movement/untilize/untilize.hpp>
 #include <ttnn/operations/eltwise/binary/binary.hpp>
@@ -76,8 +77,8 @@ std::uint64_t bank_bytes(std::uint64_t size, std::uint64_t page_size, std::uint3
     return (pages + banks - 1) / banks * page_size;
 }
 
-// The pages of base from first_page on, with base's page size; first_page a multiple of the DRAM banks (every slot
-// boundary is: 72 or 160 tiles).
+// The pages of base from first_page on, with base's page size; first_page a multiple of the DRAM banks (State's
+// layout puts every view there; a slot of y is one where dim / 32 is, else enqueue_scan copies it out).
 ttnn::Tensor view(const ttnn::Tensor& base, const mt::TensorSpec& spec, std::uint64_t first_page) {
     const auto& buffer = base.device_storage().get_mesh_buffer();
     const std::uint64_t page = buffer.device_local_config().page_size;
@@ -160,11 +161,13 @@ struct HotExpertFfn::State {
     moe::MoeShape shape;
     std::uint32_t dim, inter;  // shape's: K of gate and up, N of down; N of gate and up, K of down
     int max_rows;
+    std::uint32_t banks;  // DRAM banks: a view starts at a multiple of them in pages
 
     bool scan_allocated = false;
     ttnn::Tensor gate_buf, up_buf, h_buf, y_buf;
     std::map<int, FfnViews> views;     // per distinct slot count
-    std::vector<ttnn::Tensor> y_slot;  // [1, 1, 32, dim] views of y, per slot
+    std::vector<ttnn::Tensor> y_slot;  // [1, 1, 32, dim] views of y, per slot, when dim / 32 pages are whole bank rows
+    ttnn::Tensor y_one;                // else: [1, 1, 32, dim], each slot's y copied there in turn
     std::vector<LayerTables> layers;
 
     // The prefill shape (R = max_rows > 32): buffers for ARCH's 2R grouped rows (x, gate, up and h bf16; y fp32, which
@@ -196,16 +199,35 @@ struct HotExpertFfn::State {
         shape(s),
         dim(static_cast<std::uint32_t>(s.dim)),
         inter(static_cast<std::uint32_t>(s.inter)),
-        max_rows(rows) {
+        max_rows(rows),
+        banks(d.allocator()->get_num_banks(mt::BufferType::DRAM)) {
         if (max_rows > static_cast<int>(kTile)) {
             const auto T = static_cast<std::uint32_t>(2 * max_rows);
             pre_x = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, dim}));
             pre_gate = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, inter}));
             pre_up = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, inter}));
             pre_h = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, inter}));
-            pre_y = zeros(tile_spec(DataType::FLOAT32, {1, 1, T, dim}));
+            pre_y = zeros(y_spec(1, T));
             stage = alias(pre_x, row_major_spec(DataType::FLOAT32, {1, 1, static_cast<std::uint32_t>(max_rows), dim}));
         }
+    }
+
+    // A y buffer of rows rows also holds gate's fp32 copy from page 0 and up's from up32_page(rows), the first page a
+    // view can start at after gate's (DeepSeek's and Qwen's: right after it).
+    std::uint64_t up32_page(std::uint64_t rows) const {
+        const std::uint64_t gate = rows / kTile * (inter / kTile);
+        return (gate + banks - 1) / banks * banks;
+    }
+
+    // The fp32 y buffer of n × m rows ([1, n, m, dim]), made larger (flat, the same pages) when the two fp32 copies
+    // need more pages than y (2 · inter > dim, or up's start rounded up).
+    mt::TensorSpec y_spec(std::uint32_t n, std::uint32_t m) const {
+        const std::uint64_t rows = std::uint64_t{n} * m;
+        const std::uint64_t need = up32_page(rows) + (rows / kTile * (inter / kTile));
+        if (need <= rows / kTile * (dim / kTile)) {
+            return tile_spec(DataType::FLOAT32, {1, n, m, dim});
+        }
+        return tile_spec(DataType::FLOAT32, {1, 1, kTile, static_cast<std::uint32_t>(need * kTile)});
     }
 
     template <class T>
@@ -325,7 +347,7 @@ struct HotExpertFfn::State {
             v.ffn.up = view(pre_up, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
             v.ffn.h = view(pre_h, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
             v.ffn.gate32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), 0);
-            v.ffn.up32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), rows / kTile * (inter / kTile));
+            v.ffn.up32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), up32_page(rows));
             v.ffn.y = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, dim}), 0);
             v.y_rows = view(pre_y, tile_spec(DataType::FLOAT32, {1, 1, r, dim}), 0);
             built.push_back(std::move(v));
@@ -432,12 +454,12 @@ struct HotExpertFfn::State {
 
     FfnViews make_views(int s) {
         const auto S = static_cast<std::uint32_t>(s);
-        const std::uint64_t inter_pages = std::uint64_t{S} * (inter / kTile);
         return {
             .gate = view(gate_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, inter}), 0),
             .up = view(up_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, inter}), 0),
             .gate32 = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, inter}), 0),
-            .up32 = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, inter}), inter_pages),
+            .up32 =
+                view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, inter}), up32_page(std::uint64_t{S} * kTile)),
             .h = view(h_buf, tile_spec(DataType::BFLOAT16, {1, S, kTile, inter}), 0),
             .y = view(y_buf, tile_spec(DataType::FLOAT32, {1, S, kTile, dim}), 0)};
     }
@@ -488,12 +510,28 @@ struct HotExpertFfn::State {
             ttnn::zeros_like(out, std::nullopt, std::nullopt, std::nullopt, std::nullopt, out);
             return;
         }
-        ffn(views.at(t.slots), slots, t.mask, x, t.weights, std::nullopt);
+        const FfnViews& v = views.at(t.slots);
+        ffn(v, slots, t.mask, x, t.weights, std::nullopt);
+        // Slot s's y: its view, or (dim / 32 pages not whole bank rows) a copy into y_one; the same bits.
+        const auto slot_y = [&](int s) -> const ttnn::Tensor& {
+            if (!y_slot.empty()) {
+                return y_slot[static_cast<std::size_t>(s)];
+            }
+            const auto at = static_cast<std::uint32_t>(s);
+            ttnn::slice(
+                v.y,
+                ttsl::SmallVector<std::uint32_t>{0, at, 0, 0},
+                ttsl::SmallVector<std::uint32_t>{1, at + 1, kTile, dim},
+                ttsl::SmallVector<std::uint32_t>{1, 1, 1, 1},
+                std::nullopt,
+                y_one);
+            return y_one;
+        };
         // The fp32 sum over slots in ascending slot order from +0, as the prefill path adds (slot 0 plus +0, then
         // the others, one path for every S); inactive slots add exactly 0.
-        ttnn::add(y_slot[0], 0.0F, std::nullopt, std::nullopt, out);
+        ttnn::add(slot_y(0), 0.0F, std::nullopt, std::nullopt, out);
         for (int s = 1; s < t.slots; ++s) {
-            ttnn::add(out, y_slot[s], std::nullopt, std::nullopt, out);
+            ttnn::add(out, slot_y(s), std::nullopt, std::nullopt, out);
         }
     }
 };
@@ -517,10 +555,24 @@ std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots) {
     if (slots < 0) {
         throw std::invalid_argument(std::string(kWho) + "::scan_bytes: negative slots");
     }
-    // gate, up, h bf16; y fp32
-    const std::uint64_t per_slot = std::uint64_t{devexp::kScanRows} * (static_cast<std::uint64_t>(shape.inter) * 2 * 3 +
-                                                                       static_cast<std::uint64_t>(shape.dim) * 4);
-    return per_slot * static_cast<std::uint64_t>(slots);
+    if (slots == 0) {
+        return 0;
+    }
+    // allocate_scan()'s buffers as State lays them out, at the p150a's 8 DRAM banks (docs/architecture.md § 4.3;
+    // static: no device here), each in the budget's unit: its pages rounded up to whole bank rows, as bank_bytes counts
+    // them. gate, up, h bf16 of S × inter / 32 pages; y fp32 of S × dim / 32 pages, or more where gate's and up's fp32
+    // copies need it (y_spec); y_one when dim / 32 is not whole bank rows.
+    constexpr std::uint64_t kBanks = 8, kBf16Page = std::uint64_t{kTile} * kTile * 2, kFp32Page = 2 * kBf16Page;
+    const auto whole_rows = [](std::uint64_t pages) { return (pages + kBanks - 1) / kBanks * kBanks; };
+    const auto S = static_cast<std::uint64_t>(slots);
+    const std::uint64_t inter_pages = S * (static_cast<std::uint64_t>(shape.inter) / kTile);
+    const std::uint64_t dim_pages = static_cast<std::uint64_t>(shape.dim) / kTile;
+    const std::uint64_t y_pages = std::max(S * dim_pages, whole_rows(inter_pages) + inter_pages);
+    std::uint64_t bytes = (3 * whole_rows(inter_pages) * kBf16Page) + (whole_rows(y_pages) * kFp32Page);
+    if (dim_pages % kBanks != 0) {
+        bytes += whole_rows(dim_pages) * kFp32Page;
+    }
+    return bytes;
 }
 
 std::uint64_t HotExpertFfn::prefill_table_bytes(int slots) const {
@@ -544,10 +596,16 @@ void HotExpertFfn::allocate_scan(std::span<const std::uint16_t> slots, int prefi
         s.gate_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, s.inter}));
         s.up_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, s.inter}));
         s.h_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, S, kTile, s.inter}));
-        s.y_buf = s.zeros(tile_spec(DataType::FLOAT32, {1, S, kTile, s.dim}));
-        for (std::uint32_t slot = 0; slot < S; ++slot) {
-            s.y_slot.push_back(view(
-                s.y_buf, tile_spec(DataType::FLOAT32, {1, 1, kTile, s.dim}), std::uint64_t{slot} * (s.dim / kTile)));
+        s.y_buf = s.zeros(s.y_spec(S, kTile));
+        if ((s.dim / kTile) % s.banks == 0) {
+            for (std::uint32_t slot = 0; slot < S; ++slot) {
+                s.y_slot.push_back(view(
+                    s.y_buf,
+                    tile_spec(DataType::FLOAT32, {1, 1, kTile, s.dim}),
+                    std::uint64_t{slot} * (s.dim / kTile)));
+            }
+        } else {
+            s.y_one = s.zeros(tile_spec(DataType::FLOAT32, {1, 1, kTile, s.dim}));
         }
     }
     for (const std::uint16_t count : slots) {

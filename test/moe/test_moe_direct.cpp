@@ -43,6 +43,9 @@
 #include "device_fixture.hpp"
 #include "emulation.hpp"
 #include "golden.hpp"
+#include "deepseek_kit.hpp"
+#include "direct_call.hpp"
+#include "metrics.hpp"
 #include "moe_stack.hpp"
 #include "ref_dump.hpp"
 #include "test_paths.hpp"
@@ -53,13 +56,14 @@ namespace moe = ttiom::test::moe;
 namespace devexp = ttiom::test::devexp;
 namespace placement = ttiom::placement;
 using ttiom::HotExpertFfn;
-using ttiom::HotPick;
 using ttiom::MoeStep;
 using ttiom::dense::Mode;
-using ttiom::host::ColdPick;
 using ttiom::test::dense::before_device_close;
 using ttiom::test::dense::device;
 using ttiom::test::dense::Golden;
+using ttiom::test::dense::pcc;
+using ttiom::test::dense::rel_l2;
+using Call = ttiom::test::moe::DirectCall;
 
 namespace {
 
@@ -115,53 +119,7 @@ std::vector<int> layers() {
     return selected;
 }
 
-double rel_l2(std::span<const float> got, std::span<const float> want) {
-    double num = 0, den = 0;
-    for (std::size_t i = 0; i < got.size(); ++i) {
-        const double d = static_cast<double>(got[i]) - want[i];
-        num += d * d;
-        den += static_cast<double>(want[i]) * want[i];
-    }
-    return std::sqrt(num / den);
-}
-
-double pcc(std::span<const float> a, std::span<const float> b) {
-    const auto n = static_cast<double>(a.size());
-    double ma = 0, mb = 0;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        ma += a[i];
-        mb += b[i];
-    }
-    ma /= n;
-    mb /= n;
-    double ab = 0, aa = 0, bb = 0;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        ab += (a[i] - ma) * (b[i] - mb);
-        aa += (a[i] - ma) * (a[i] - ma);
-        bb += (b[i] - mb) * (b[i] - mb);
-    }
-    return ab / std::sqrt(aa * bb);
-}
-
 // ---- The calls
-
-struct Call {
-    std::string what;
-    Mode mode;
-    int R;
-    int first;  // its first row's position, = its first dump row
-    int rows;
-    std::vector<std::int32_t> tokens{};
-    std::vector<float> x{};  // ffn.x [rows, 5120], bf16-exact
-    std::vector<bfloat16> x_bf16{};
-    std::vector<float> x_fp8{};  // act_quant_fp8(x)
-    std::vector<std::int32_t> picks{};
-    std::vector<float> weights{};
-
-    ttiom::dense::Step step() const {
-        return {.mode = mode, .tokens = tokens, .start_pos = first, .logits = ttiom::dense::Logits::None};
-    }
-};
 
 const Golden& s2() {
     static const Golden g = Golden::open("s2");
@@ -177,7 +135,7 @@ Call read_call(int layer, std::string what, Mode mode, int R, int first, int row
     std::transform(c.x.begin(), c.x.end(), c.x_bf16.begin(), [](float v) {
         return std::bit_cast<bfloat16>(devexp::float_to_bf16(v));
     });
-    c.x_fp8 = devexp::act_quant_fp8(std::span<const float>(c.x));
+    c.x_device = devexp::act_quant_fp8(std::span<const float>(c.x));
     const auto picks = g.index_rows(layer, "router.picks", first, rows).data;
     c.picks.assign(picks.begin(), picks.end());
     c.weights = g.rows(layer, "router.weights", first, rows).data;
@@ -257,72 +215,13 @@ std::vector<int> all_cold(int layer) {
     return out;
 }
 
-// ---- Device tensors and the direct call
+// ---- The direct calls (support/direct_call.hpp)
 
-ttnn::Tensor device_tensor(ttnn::DataType dtype, int R) {
-    const tt::tt_metal::TensorSpec spec(
-        ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(kDim)}),
-        tt::tt_metal::TensorLayout(dtype, tt::tt_metal::PageConfig(ttnn::Layout::TILE), tt::tt_metal::MemoryConfig{}));
-    const std::size_t n = static_cast<std::size_t>(R) * kDim;
-    if (dtype == ttnn::DataType::BFLOAT16) {
-        return ttnn::Tensor::from_vector(std::vector<bfloat16>(n, bfloat16(0.0F)), spec, &device());
-    }
-    return ttnn::Tensor::from_vector(std::vector<float>(n, 0.0F), spec, &device());
-}
+moe::DirectCalls& direct_calls() { return moe::direct_calls(kDim, kK, {kDecodeRows, kChunk}); }
 
-// The test's device tensors per shape: allocated once, before any MoeStep, so every prepare() allocates its cache
-// last (docs/architecture.md § 4.3).
-struct Shape {
-    ttnn::Tensor x_fp8, out, host_hot;
-};
-
-std::map<int, Shape>& shapes() {
-    static std::unique_ptr<std::map<int, Shape>> s;
-    if (!s) {
-        s = std::make_unique<std::map<int, Shape>>();
-        for (const int R : {kDecodeRows, kChunk}) {
-            s->emplace(
-                R,
-                Shape{
-                    .x_fp8 = device_tensor(ttnn::DataType::BFLOAT16, R),
-                    .out = device_tensor(ttnn::DataType::FLOAT32, R),
-                    .host_hot = device_tensor(ttnn::DataType::FLOAT32, R)});
-        }
-        before_device_close([] { s.reset(); });
-    }
-    return *s;
-}
-
-void write_x(const Call& c) {
-    ttnn::Tensor& t = shapes().at(c.R).x_fp8;
-    std::vector<bfloat16> v(static_cast<std::size_t>(c.R) * kDim, bfloat16(0.0F));
-    for (std::size_t i = 0; i < c.x_fp8.size(); ++i) {
-        v[i] = std::bit_cast<bfloat16>(devexp::float_to_bf16(c.x_fp8[i]));
-    }
-    ttnn::copy_to_device(ttnn::Tensor::from_vector(std::move(v), t.tensor_spec()), t);
-    tt::tt_metal::distributed::Finish(device().mesh_command_queue(0));  // the host tensor dies here
-}
-
-std::vector<float> valid_rows(const ttnn::Tensor& t, int rows) {
-    std::vector<float> v = t.to_vector<float>();
-    v.resize(static_cast<std::size_t>(rows) * kDim);
-    return v;
-}
-
-// One layer of one step: x, route, hot, cold, combine (docs/architecture.md § 1.5), then out's valid rows.
+// One layer of one step; out's valid rows.
 std::vector<float> run_layer(MoeStep& m, int layer, const Call& c, const ttiom::dense::Step& step) {
-    write_x(c);
-    const ttiom::dense::MoeInput in{
-        .step = step, .layer = layer, .rows = c.rows, .k = kK, .picks = c.picks, .weights = c.weights, .x_host = [&c] {
-            return std::span<const bfloat16>(c.x_bf16);
-        }};
-    Shape& s = shapes().at(c.R);
-    const ttiom::dense::MoeDeviceInput dev{.layer = layer, .x = s.x_fp8};
-    m.route(in);
-    m.hot(dev);
-    m.cold(in);
-    m.combine(dev, s.out);
-    return valid_rows(s.out, c.rows);
+    return moe::valid_rows(direct_calls().run_layer(m, layer, c, step), c.rows, kDim);
 }
 
 // One step at one layer.
@@ -337,43 +236,26 @@ std::vector<float> direct(MoeStep& m, int layer, const Call& c) {
     return out;
 }
 
-ttiom::dense::Context context() {
-    return {
-        .device = device(),
-        .model_dir = moe::model_dir(),
-        .decode_rows = kDecodeRows,
-        .chunk_tokens = kChunk,
-        .upload = [](std::string_view name) -> ttnn::Tensor {
-            throw std::logic_error("moe_direct: MoeStep asked for Device Pack tensor " + std::string(name));
-        },
-        .upload_sharded = {}};
-}
+ttiom::dense::Context context() { return moe::direct_context(moe::model_dir(), kDecodeRows, kChunk, "moe_direct"); }
 
 std::unique_ptr<moe::MoeStepKit> kit(const moe::MoeStepOptions& o) {
-    try {
-        return moe::make_moe_step(moe::model_dir(), o);
-    } catch (const std::invalid_argument& e) {
-        std::cerr << "skipped: " << e.what() << "\n";
-        std::exit(77);
-    }
+    return moe::kit_or_skip(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), o);
 }
 
 std::unique_ptr<moe::MoeStepKit> forced_kit(int layer, const std::vector<int>& experts) {
     std::vector<std::vector<int>> hot(kLayers);
     hot[layer] = experts;
-    return kit({.moe = {.forced = moe::forced_placement(hot)}});
+    return kit({.moe = {.forced = moe::forced_placement(ttiom::test::kDeepSeekShape, hot)}});
 }
 
-// The test's own HotExpertFfn for a placement's slot counts at the selected layers (allocate_scan needs each
-// layer's exact count), allocated before the placement's first prepare().
+// The test's own HotExpertFfn for a placement's slot counts at the selected layers, allocated before the placement's
+// first prepare().
 std::unique_ptr<HotExpertFfn> host_hot_ffn(std::vector<int> (*placement)(int)) {
     std::vector<std::uint16_t> slots(kLayers, 0);
     for (const int l : layers()) {
         slots[l] = static_cast<std::uint16_t>(placement(l).size());
     }
-    auto f = std::make_unique<HotExpertFfn>(device(), ttiom::test::kDeepSeekShape, kChunk);
-    f->allocate_scan(slots);
-    return f;
+    return moe::scan_ffn(ttiom::test::kDeepSeekShape, kChunk, slots);
 }
 
 struct Times {
@@ -397,7 +279,6 @@ struct Worst {
 // One placement at one layer: every call through the MoeStep, each against the host sum of the same split.
 struct LayerRun {
     std::vector<std::vector<float>> out;  // per call, its valid rows
-    std::vector<std::vector<HotPick>> hot;
     std::uint64_t picks = 0, hot_picks = 0;
     int both_rows = 0;  // of the prefill call: rows with a Hot and a Cold pick
     double worst_host = 0;
@@ -424,55 +305,17 @@ LayerRun run_placement(int layer, const std::vector<int>& experts, HotExpertFfn*
         times.calls += seconds_since(t1);
 
         const auto t2 = Clock::now();
-        std::vector<HotPick> hot;
-        std::vector<ColdPick> cold_picks;
-        std::vector<int> row_hot(c.rows, 0), row_cold(c.rows, 0);
-        for (int r = 0; r < c.rows; ++r) {
-            for (int j = 0; j < kK; ++j) {
-                const std::size_t i = (static_cast<std::size_t>(r) * kK) + j;
-                const int e = c.picks[i];
-                const int slot = m.cache().slot(layer, e);
-                if (slot >= 0) {
-                    hot.push_back(
-                        {.row = r,
-                         .expert = static_cast<std::int16_t>(e),
-                         .slot = static_cast<std::int16_t>(slot),
-                         .weight = c.weights[i]});
-                    ++row_hot[r];
-                } else {
-                    cold_picks.push_back(
-                        {.row = r, .expert = e, .weight = c.weights[i], .record = k->record(layer, e)});
-                    ++row_cold[r];
-                }
-            }
-        }
+        const moe::SplitSum split = direct_calls().split_sum(m, *k, cold.get(), hot_ffn, layer, c);
         run.picks += c.picks.size();
-        run.hot_picks += hot.size();
+        run.hot_picks += split.hot;
         if (c.mode == Mode::Prefill) {
             for (int r = 0; r < c.rows; ++r) {
-                run.both_rows += row_hot[r] > 0 && row_cold[r] > 0 ? 1 : 0;
+                run.both_rows += split.row_hot[r] > 0 && split.row_cold[r] > 0 ? 1 : 0;
             }
         }
-        const std::size_t n = static_cast<std::size_t>(c.rows) * kDim;
-        std::vector<float> sum(n, 0.0F);
-        if (!hot.empty()) {
-            REQUIRE(hot_ffn != nullptr);
-            Shape& s = shapes().at(c.R);  // x_fp8 still holds the call's rows
-            hot_ffn->run(layer, m.cache().slots(layer), s.x_fp8, hot, s.host_hot);
-            sum = valid_rows(s.host_hot, c.rows);
-        }
-        if (!cold_picks.empty()) {
-            std::vector<float> y(n);
-            cold->start(layer, c.x, c.rows, cold_picks, y, -1, ttiom::host::WaveReads{});
-            cold->wait();
-            for (std::size_t i = 0; i < n; ++i) {
-                sum[i] += y[i];
-            }
-        }
-        const double err = rel_l2(run.out.back(), sum);
+        const double err = rel_l2(run.out.back(), split.sum);
         CHECK_MESSAGE(err <= kHostBound, c.what, ": rel L2 ", err, " to the host sum");
         run.worst_host = std::max(run.worst_host, err);
-        run.hot.push_back(std::move(hot));
         times.host += seconds_since(t2);
     }
     const ttiom::MoeCounters after = m.counters();
@@ -522,7 +365,7 @@ std::vector<std::vector<float>> emulate(int layer, const std::vector<Call>& cs) 
             if (here.empty()) {
                 continue;
             }
-            const std::vector<float> y = devexp::pick_outputs(c.x_fp8, here);
+            const std::vector<float> y = devexp::pick_outputs(c.x_device, here);
             for (devexp::Pick& p : here) {
                 p.ffn = nullptr;  // row_sums reads row, expert and the outputs only
             }
@@ -553,9 +396,9 @@ SweepShape& sweep_shape() {
     if (!s) {
         s = std::make_unique<SweepShape>();
         for (int c = 0; c < kSweepTokens / kSweepR; ++c) {
-            s->x_fp8.push_back(device_tensor(ttnn::DataType::BFLOAT16, kSweepR));
+            s->x_fp8.push_back(moe::zero_tensor(ttnn::DataType::BFLOAT16, kSweepR, kDim));
         }
-        s->out = device_tensor(ttnn::DataType::FLOAT32, kSweepR);
+        s->out = moe::zero_tensor(ttnn::DataType::FLOAT32, kSweepR, kDim);
         before_device_close([] { s.reset(); });
     }
     return *s;
@@ -596,9 +439,9 @@ std::vector<float> sweep_direct(MoeStep& m, int layer, const Call& c) {
         ttnn::Tensor& t = sh.x_fp8[static_cast<std::size_t>(ch)];
         std::vector<bfloat16> v(static_cast<std::size_t>(kSweepR) * kDim, bfloat16(0.0F));
         const std::size_t from = static_cast<std::size_t>(ch) * kSweepR * kDim;
-        const std::size_t n = std::min(v.size(), c.x_fp8.size() - from);
+        const std::size_t n = std::min(v.size(), c.x_device.size() - from);
         for (std::size_t i = 0; i < n; ++i) {
-            v[i] = std::bit_cast<bfloat16>(devexp::float_to_bf16(c.x_fp8[from + i]));
+            v[i] = std::bit_cast<bfloat16>(devexp::float_to_bf16(c.x_device[from + i]));
         }
         ttnn::copy_to_device(ttnn::Tensor::from_vector(std::move(v), t.tensor_spec()), t);
     }
@@ -616,7 +459,7 @@ std::vector<float> sweep_direct(MoeStep& m, int layer, const Call& c) {
         const ttiom::dense::MoeInput in = chunk_in(ch, false);
         m.cold_sum(in);
         m.combine({.layer = layer, .x = sh.x_fp8[static_cast<std::size_t>(ch)], .chunk = ch}, sh.out);
-        const std::vector<float> rows = valid_rows(sh.out, in.rows);
+        const std::vector<float> rows = moe::valid_rows(sh.out.to_vector<float>(), in.rows, kDim);
         out.insert(out.end(), rows.begin(), rows.end());
     }
     m.end(step);
@@ -654,7 +497,7 @@ TEST_SUITE("model") {
 
     TEST_CASE("mixed: every second picked expert by pick count Hot; MoeStep against the host sum") {
         const auto t0 = Clock::now();
-        (void)shapes();
+        (void)direct_calls();
         auto hot_ffn = host_hot_ffn(mixed);
         Times times;
         Worst worst;
@@ -676,7 +519,7 @@ TEST_SUITE("model") {
 
     TEST_CASE("all Cold and budget 0: no Hot pick; against REF-ISTA; budget 0 bit for bit with all Cold") {
         const auto t0 = Clock::now();
-        (void)shapes();
+        (void)direct_calls();
         Times times;
         Worst worst;
         double worst_ref = 0, least_pcc = 1;
@@ -780,7 +623,7 @@ TEST_SUITE("model") {
 
     TEST_CASE("all Hot: every picked expert Hot; MoeStep against the host sum and the golden") {
         const auto t0 = Clock::now();
-        (void)shapes();
+        (void)direct_calls();
         auto hot_ffn = host_hot_ffn(all_hot);
         Times times;
         Worst worst;
@@ -831,7 +674,7 @@ TEST_SUITE("model") {
     // the golden within kGoldenMargin of that sum's own error.
     TEST_CASE("sweep: s2's prompt as a Prefill Sweep, all Cold and all Hot") {
         const auto t0 = Clock::now();
-        (void)shapes();
+        (void)direct_calls();
         (void)sweep_shape();
         auto hot_ffn = host_hot_ffn(all_hot);
         double worst_host = 0, worst_ref = 0, least_pcc = 1, worst_margin = -1e9;
@@ -846,23 +689,10 @@ TEST_SUITE("model") {
                 m.prepare(sweep_context());
                 m.load_initial_experts(true);
                 const std::vector<float> got = sweep_direct(m, layer, c);
-                std::vector<ColdPick> picks;
-                for (int r = 0; r < c.rows; ++r) {
-                    for (int j = 0; j < kK; ++j) {
-                        const std::size_t i = (static_cast<std::size_t>(r) * kK) + j;
-                        REQUIRE(m.cache().slot(layer, c.picks[i]) < 0);
-                        picks.push_back(
-                            {.row = r,
-                             .expert = c.picks[i],
-                             .weight = c.weights[i],
-                             .record = k->record(layer, c.picks[i])});
-                    }
-                }
                 const std::unique_ptr<ttiom::host::HostKernel> cold = k->form().make_kernel(k->pool(), kChunk);
-                std::vector<float> y(n);
-                cold->start(layer, c.x, c.rows, picks, y, -1, ttiom::host::WaveReads{});
-                cold->wait();
-                const double host = rel_l2(got, y);
+                const moe::SplitSum split = direct_calls().split_sum(m, *k, cold.get(), nullptr, layer, c);
+                REQUIRE(split.hot == 0);
+                const double host = rel_l2(got, split.sum);
                 const auto dump = ttiom::test::RefDump::open(dump_path(layer));
                 const auto routed = dump.data<float>("routed");
                 const std::vector<float> want(routed.begin(), routed.begin() + static_cast<std::ptrdiff_t>(n));
@@ -882,23 +712,9 @@ TEST_SUITE("model") {
                 m.prepare(sweep_context());
                 m.load_initial_experts(true);
                 const std::vector<float> got = sweep_direct(m, layer, c);
-                std::vector<HotPick> hot;
-                for (int r = 0; r < c.rows; ++r) {
-                    for (int j = 0; j < kK; ++j) {
-                        const std::size_t i = (static_cast<std::size_t>(r) * kK) + j;
-                        const int slot = m.cache().slot(layer, c.picks[i]);
-                        REQUIRE(slot >= 0);
-                        hot.push_back(
-                            {.row = r,
-                             .expert = static_cast<std::int16_t>(c.picks[i]),
-                             .slot = static_cast<std::int16_t>(slot),
-                             .weight = c.weights[i]});
-                    }
-                }
-                write_x(c);
-                Shape& s = shapes().at(c.R);
-                hot_ffn->run(layer, m.cache().slots(layer), s.x_fp8, hot, s.host_hot);
-                const std::vector<float> sum = valid_rows(s.host_hot, c.rows);
+                const moe::SplitSum split = direct_calls().split_sum(m, *k, nullptr, hot_ffn.get(), layer, c);
+                REQUIRE(split.cold == 0);
+                const std::vector<float>& sum = split.sum;
                 const std::vector<float> golden = s2().routed_out(layer, c.first, c.rows).data;
                 const double host = rel_l2(got, sum), e_dev = rel_l2(got, golden), e_chunk = rel_l2(sum, golden);
                 std::clog << "moe_direct sweep all Hot, layer " << layer << ": rel L2 to the host sum " << host

@@ -123,6 +123,34 @@ if(UV_EXECUTABLE)
                  LABEL model NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_QWEN4_CHECKPOINT_DIR)
   set_tests_properties(model_qwen4_engram PROPERTIES FIXTURES_REQUIRED qwen4_engram_sample)
   target_compile_definitions(test_qwen4_engram PRIVATE TTIOM_QWEN4_ENGRAM_SAMPLE="${engram_sample}")
+
+  # MOE/MINI: MoeStep at Qwen's form (the MoE test kit at the mini's own MoeShape, 4 layers × 4 experts of 64 × 64,
+  # k 2, the MXFP4 Host Form on its coded-pack.gguf, a uniform synthetic Usage Profile) on the mini Qwen directory,
+  # hook phases called directly on seeded synthetic x and picks: all Hot, mixed, all Cold and budget 0, against the
+  # separate HotExpertFfn + MXFP4 kernel sums and DEVEXP's emulation, padding rows 0. 3.5 s
+  # (2026-12-09, warm kernel cache), peak RSS 205 MB; writes ≈ 0.6 MiB besides tt-metal's kernel cache and logs
+  # (622,592 B in the 2026-12-09 Quickcheck; bound 8 MiB).
+  # host_qwen4_moe_profile: the uniform profile writer (4 × 4 and 40 × 256) and the kit loading it (< 1 s, writes
+  # < 100 KiB into test temp, removed).
+  add_executable(test_qwen4_moe_mini
+          test_moe_mini.cpp
+  )
+  target_include_directories(test_qwen4_moe_mini
+      PRIVATE
+          ${PROJECT_SOURCE_DIR}/src
+  )
+  target_link_libraries(test_qwen4_moe_mini
+      PRIVATE
+          ttiom_moe_testkit
+          ttiom_devexp_testkit
+  )
+  target_compile_definitions(test_qwen4_moe_mini
+      PRIVATE
+          TTIOM_LOADER_FIXTURES="${PROJECT_BINARY_DIR}/test/loader/fixtures"
+  )
+  ttiom_add_test(NAME qwen4_moe_mini COMMAND test_qwen4_moe_mini --test-suite=device LABEL device)
+  ttiom_add_test(NAME host_qwen4_moe_profile COMMAND test_qwen4_moe_mini --test-suite=host LABEL host)
+  set_tests_properties(qwen4_moe_mini host_qwen4_moe_profile PROPERTIES FIXTURES_REQUIRED loader_fixtures)
 endif()
 
 add_subdirectory(support)

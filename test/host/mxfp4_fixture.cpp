@@ -99,7 +99,7 @@ Mxfp4RecordSet::Mxfp4RecordSet(int layers, int experts, int dim, int inter) :
     record_bytes_(ttiom::host::detail::mxfp4_record_bytes(dim, inter)),
     records_(std::make_unique<AlignedBytes>(record_bytes_ * static_cast<std::size_t>(layers * experts))),
     experts_(static_cast<std::size_t>(layers * experts)) {
-    const std::size_t matrix_bytes = record_bytes_ / 3;
+    const std::size_t matrix_bytes = ttiom::host::detail::mxfp4_matrix_stride(inter, dim);
     const int dims[3][2] = {{inter, dim}, {inter, dim}, {dim, inter}};  // N, K of gate, up, down
     std::vector<std::thread> threads;
     for (int l = 0; l < layers; ++l) {

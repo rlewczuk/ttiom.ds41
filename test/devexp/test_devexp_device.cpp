@@ -157,6 +157,23 @@ const Base& qwen_base(int matrix) {
     return bases[static_cast<std::size_t>(matrix)];
 }
 
+// The mini Qwen directory's MoeShape (LOADER's qwen4-model/): dims 64 / 64, k 2, no clamp, no FP8 rounding. Its
+// buffers' pages per slot (2) are not a multiple of the DRAM banks, and gate's and up's fp32 copies (2 × 64 columns)
+// do not fit in y's 64.
+constexpr ttiom::moe::MoeShape kMiniShape{
+    .layers = 1, .experts = 4, .k = 2, .dim = 64, .inter = 64, .swiglu_limit = 0.0F, .round_fp8 = false};
+
+const Base& mini_base(int matrix) {
+    static const std::vector<Base> bases = [] {
+        std::vector<Base> out;
+        for (int m = 0; m < 3; ++m) {
+            out.push_back(make_coded_base(m, kMiniShape.dim, kMiniShape.inter));
+        }
+        return out;
+    }();
+    return bases[static_cast<std::size_t>(matrix)];
+}
+
 // The test model: per layer its slots; layer 4 has none (an all-CPU layer); layer 5 holds layer 2's experts in other
 // slots.
 struct Model {
@@ -526,71 +543,92 @@ TEST_SUITE("device") {
     }
 }
 
+namespace {
+
+// What allocate_scan takes for one layer of `slots` slots at the shape, at max_rows 32 (no prefill buffers or tables),
+// in the budget's unit. The layer's mask and weights tables are measured by allocating tensors of their specs; the rest
+// of allocate_scan's allocation is the scan buffers. A first allocate_scan at the same shape and slots, unmeasured,
+// leaves its new programs' binaries behind (4-6 KiB a bank when the case runs alone), so they are not counted.
+std::uint64_t scan_taken(const ttiom::moe::MoeShape& shape, std::uint32_t slots) {
+    auto& d = device();
+    HotExpertFfn(d, shape, 32).allocate_scan(std::vector<std::uint16_t>{static_cast<std::uint16_t>(slots)});
+    std::size_t scan_alloc = 0;
+    {
+        HotExpertFfn ffn(d, shape, 32);
+        const auto [b, a] = test::dense::allocation_around(
+            d,
+            [&] { ffn.allocate_scan(std::vector<std::uint16_t>{static_cast<std::uint16_t>(slots)}); },
+            "allocate_scan");
+        scan_alloc = a.dram - b.dram;
+    }
+    std::size_t tables = 0;
+    {
+        std::vector<ttnn::Tensor> held;
+        const auto [b, a] = test::dense::allocation_around(
+            d,
+            [&] {
+                held.push_back(ttnn::create_device_tensor(
+                    tt::tt_metal::TensorSpec(
+                        ttnn::Shape({1, 1, 1, slots}),
+                        tt::tt_metal::TensorLayout(
+                            ttnn::DataType::BFLOAT16,
+                            tt::tt_metal::PageConfig(ttnn::Layout::ROW_MAJOR),
+                            tt::tt_metal::MemoryConfig{})),
+                    &d));
+                held.push_back(ttnn::create_device_tensor(
+                    tt::tt_metal::TensorSpec(
+                        ttnn::Shape({1, slots, 32, 1}),
+                        tt::tt_metal::TensorLayout(
+                            ttnn::DataType::FLOAT32,
+                            tt::tt_metal::PageConfig(ttnn::Layout::TILE),
+                            tt::tt_metal::MemoryConfig{})),
+                    &d));
+            },
+            "the tables");
+        tables = a.dram - b.dram;
+    }
+    // The allocator's unit, measured: total_allocated_bytes may count one bank's share of an interleaved buffer (it
+    // does here: its fullest bank's pages), so the scan buffers come out in whole bank rows, as scan_bytes counts them.
+    const std::size_t banks = d.allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
+    std::size_t unit = 0;
+    {
+        ttnn::Tensor probe;
+        const auto [b, a] = test::dense::allocation_around(
+            d,
+            [&] {
+                probe = ttnn::create_device_tensor(
+                    tt::tt_metal::TensorSpec(
+                        ttnn::Shape({1, 1, 32, 32 * static_cast<std::uint32_t>(banks)}),
+                        tt::tt_metal::TensorLayout(
+                            ttnn::DataType::FLOAT32,
+                            tt::tt_metal::PageConfig(ttnn::Layout::TILE),
+                            tt::tt_metal::MemoryConfig{})),
+                    &d);
+            },
+            "one fp32 tile per bank");
+        const std::size_t probe_bytes = a.dram - b.dram;
+        REQUIRE((probe_bytes == 4096 || probe_bytes == 4096 * banks));
+        unit = 4096 * banks / probe_bytes;
+    }
+    MESSAGE("allocate_scan ", scan_alloc, ", tables ", tables, ", unit x", unit);
+    return (scan_alloc - tables) * unit;
+}
+
+}  // namespace
+
 TEST_SUITE("device") {
     TEST_CASE("scan_bytes equals what allocate_scan takes for a layer of 7 slots") {
-        // max_rows 32: no prefill buffers or tables. The layer's mask and weights tables are measured by allocating
-        // tensors of their specs; the rest of allocate_scan's allocation is the scan buffers.
-        constexpr std::uint32_t kSlots = 7;
-        auto& d = device();
-        std::size_t scan_alloc = 0;
-        {
-            HotExpertFfn ffn(d, ttiom::test::kDeepSeekShape, 32);
-            const auto [b, a] = test::dense::allocation_around(
-                d, [&] { ffn.allocate_scan(std::vector<std::uint16_t>{kSlots}); }, "allocate_scan");
-            scan_alloc = a.dram - b.dram;
+        CHECK(scan_taken(ttiom::test::kDeepSeekShape, 7) == HotExpertFfn::scan_bytes(ttiom::test::kDeepSeekShape, 7));
+    }
+
+    // MOE/MINI: the mini's buffers are not whole bank rows (6 and 8 bf16 pages, y_one) and y holds more than S × dim.
+    TEST_CASE("scan_bytes bounds what allocate_scan takes at the mini shape, 3 and 4 slots") {
+        for (const std::uint32_t S : {3U, 4U}) {
+            CAPTURE(S);
+            const std::uint64_t taken = scan_taken(kMiniShape, S), bound = HotExpertFfn::scan_bytes(kMiniShape, S);
+            MESSAGE("mini, ", S, " slots: allocate_scan takes ", taken, " B, scan_bytes ", bound, " B");
+            CHECK(taken <= bound);
         }
-        std::size_t tables = 0;
-        {
-            std::vector<ttnn::Tensor> held;
-            const auto [b, a] = test::dense::allocation_around(
-                d,
-                [&] {
-                    held.push_back(ttnn::create_device_tensor(
-                        tt::tt_metal::TensorSpec(
-                            ttnn::Shape({1, 1, 1, kSlots}),
-                            tt::tt_metal::TensorLayout(
-                                ttnn::DataType::BFLOAT16,
-                                tt::tt_metal::PageConfig(ttnn::Layout::ROW_MAJOR),
-                                tt::tt_metal::MemoryConfig{})),
-                        &d));
-                    held.push_back(ttnn::create_device_tensor(
-                        tt::tt_metal::TensorSpec(
-                            ttnn::Shape({1, kSlots, 32, 1}),
-                            tt::tt_metal::TensorLayout(
-                                ttnn::DataType::FLOAT32,
-                                tt::tt_metal::PageConfig(ttnn::Layout::TILE),
-                                tt::tt_metal::MemoryConfig{})),
-                        &d));
-                },
-                "the tables");
-            tables = a.dram - b.dram;
-        }
-        // The allocator's unit, measured: total_allocated_bytes may count one bank's share of an interleaved buffer
-        // (it does here), exact for the scan buffers, whole pages per bank at any slot count (72 and 160 tiles per
-        // slot).
-        const std::size_t banks = d.allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
-        std::size_t unit = 0;
-        {
-            ttnn::Tensor probe;
-            const auto [b, a] = test::dense::allocation_around(
-                d,
-                [&] {
-                    probe = ttnn::create_device_tensor(
-                        tt::tt_metal::TensorSpec(
-                            ttnn::Shape({1, 1, 32, 32 * static_cast<std::uint32_t>(banks)}),
-                            tt::tt_metal::TensorLayout(
-                                ttnn::DataType::FLOAT32,
-                                tt::tt_metal::PageConfig(ttnn::Layout::TILE),
-                                tt::tt_metal::MemoryConfig{})),
-                        &d);
-                },
-                "one fp32 tile per bank");
-            const std::size_t probe_bytes = a.dram - b.dram;
-            REQUIRE((probe_bytes == 4096 || probe_bytes == 4096 * banks));
-            unit = 4096 * banks / probe_bytes;
-        }
-        MESSAGE("allocate_scan ", scan_alloc, ", tables ", tables, ", unit x", unit);
-        CHECK((scan_alloc - tables) * unit == HotExpertFfn::scan_bytes(ttiom::test::kDeepSeekShape, kSlots));
     }
 
     TEST_CASE("each extra prefill table set takes prefill_table_bytes") {
@@ -733,6 +771,48 @@ TEST_SUITE("device") {
         }
         ffn.reset();
         layer.reset();
+    }
+}
+
+TEST_SUITE("device") {
+    // Regression (007-QWEN4-35B/QWEN-STACK/MOE/MINI): the scan buffers' per-slot views and the fp32 copies of gate and
+    // up assumed DeepSeek-sized dims (whole multiples of the DRAM banks in pages, 2 · inter ≤ dim); allocate_scan threw
+    // at the mini's 64 / 64. 3 and 4 slots (6 and 8 pages), at 32 rows and the chunk shape, against the emulation.
+    TEST_CASE("the mini shape (64 / 64, k 2) at 3 and 4 slots, 32 rows and the chunk shape") {
+        const ttiom::moe::MoeShape& mini = kMiniShape;
+        for (const int S : {3, 4}) {
+            CAPTURE(S);
+            static std::unique_ptr<HotExpertFfn> ffn;
+            static std::unique_ptr<Layer> layer;
+            ffn = std::make_unique<HotExpertFfn>(device(), mini, kMaxRows);
+            layer = std::make_unique<Layer>(make_layer(S, 2, {}, mini_base));
+            test::dense::before_device_close([] {
+                ffn.reset();
+                layer.reset();
+            });
+            ffn->allocate_scan(std::vector<std::uint16_t>{layer->slots.count});
+            for (const int R : {32, kMaxRows}) {
+                CAPTURE(R);
+                std::mt19937 rng(static_cast<unsigned>(R + S));
+                std::normal_distribution<float> normal(0.0F, 1.0F);
+                std::vector<float> x(static_cast<std::size_t>(R) * mini.dim);
+                for (float& v : x) {
+                    v = round_bf16(normal(rng));
+                }
+                const std::vector<HotPick> picks = picks_for(*layer, R - 1, mini.k, R);
+                const std::vector<Pick> emu = emulation_picks(picks, layer->experts);
+                const std::vector<float> want =
+                    row_sums(R, emu, pick_outputs(x, emu, mini.dim, mini.swiglu_limit, mini.round_fp8), mini.dim);
+                ttnn::Tensor out = device_out(R, mini.dim);
+                ffn->run(0, layer->slots, device_x(x, R, mini.dim), picks, out);
+                const std::vector<float> got = to_host(out);
+                check_out(0, got, want, picks.size(), mini.dim);
+                const auto last = got.begin() + static_cast<std::ptrdiff_t>(R - 1) * mini.dim;
+                CHECK(std::all_of(last, last + mini.dim, [](float v) { return v == 0.0F; }));
+            }
+            ffn.reset();
+            layer.reset();
+        }
     }
 }
 

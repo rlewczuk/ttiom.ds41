@@ -38,9 +38,9 @@ private:
     std::map<const std::byte*, reader::ReadResult> done_;
 };
 
-// The Coded Pack's layers and experts, and k from its ttiom-coded.config.inference (n_activated_experts): the real
-// Backend's dims(), and the engine's routing trace's.
-placement::TraceDims pack_dims(const CodedPack&);
+// The Coded Pack's layers and experts, and the Model's k (MoeShape::k; a Coded Pack's config is the Model's own, so
+// its key for k is not read here): the real Backend's dims(), and the engine's routing trace's.
+placement::TraceDims pack_dims(const CodedPack&, const MoeShape&);
 
 // The real Backend: HotExpertFfn at the MoeShape and the ExpertCache on the Model Directory's Coded Pack, which
 // ModelDir::open requires (docs/architecture.md § 5), the Host Form's kernel over the HostCache's slots (records:

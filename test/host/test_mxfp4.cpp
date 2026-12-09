@@ -280,6 +280,17 @@ TEST_SUITE("mxfp4") {
         CHECK_FALSE(th::same_bits(y, y2));
     }
 
+    // Regression (007-QWEN4-35B/QWEN-STACK/MOE/MINI): a record's matrices sit at the Coded Pack's 4 KiB tensor
+    // alignment; the form refused the mini Qwen's 64 × 64 experts (2,176 B of pages each, 4,096 apart).
+    TEST_CASE("mxfp4_matrix_stride: the pages padded to 4 KiB, unchanged at DeepSeek's and Qwen's dims") {
+        CHECK(hd::mxfp4_matrix_stride(2304, 5120) == hd::mxfp4_matrix_bytes(2304, 5120));
+        CHECK(hd::mxfp4_matrix_stride(512, 2048) == hd::mxfp4_matrix_bytes(512, 2048));
+        CHECK(hd::mxfp4_matrix_bytes(64, 64) == 2176);
+        CHECK(hd::mxfp4_matrix_stride(64, 64) == 4096);
+        CHECK(hd::mxfp4_record_bytes(64, 64) == (2 * 4096) + 2176);  // down's pages end the region
+        CHECK(hd::mxfp4_record_bytes(5120, 2304) == 3 * hd::mxfp4_matrix_bytes(2304, 5120));
+    }
+
     TEST_CASE("make_mxfp4_kernel refuses dims off the tile grid") {
         hd::Mxfp4Layout bad{2, 16, 8, 0.0F, 2048 + 16, 512, false};
         CHECK_THROWS_WITH_AS(

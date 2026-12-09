@@ -27,6 +27,7 @@
 #include "models/deepseek/dense/model_args.hpp"
 #include "device_fixture.hpp"
 #include "engine/scheduler.hpp"
+#include "deepseek_kit.hpp"
 #include "moe_stack.hpp"
 
 namespace moe = ttiom::test::moe;
@@ -67,6 +68,7 @@ std::unique_ptr<moe::MoeStack> open_stack() {
     try {
         kit = moe::make_moe_step(
             moe::model_dir(),
+            moe::deepseek_kit(moe::model_dir()),
             {.moe = {.reproducible = true, .overlap = true}, .pool_size = kPool, .host = moe::KitHost::full});
     } catch (const std::invalid_argument& e) {
         std::cerr << "skipped: " << e.what() << "\n";
