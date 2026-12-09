@@ -155,6 +155,26 @@ endif()
 
 add_subdirectory(support)
 
+# GDN/STATE: GdnState and GDN's host tables (src/models/qwen4/dense/gdn_{state,tables}.*). qwen4_gdn_host: the layer
+# mapping on real_config.hpp's copy, gdn_parts and the chunk shape's mask and history rows tables (< 1 s, writes
+# nothing). qwen4_gdn_state: GdnState at 3 sets on the device and real_config.hpp only (layout, zero-fill, write and
+# read bitwise, reset's isolation and no allocation, refusals; ≈ 120 MiB each way over PCIe, no file I/O): 0.7 s case,
+# 1.3 s entry with the device open; wrote 132 KiB besides tt-metal's logs (2026-12-09 Quickcheck, warm kernel cache).
+add_executable(test_qwen4_gdn
+        test_gdn_host.cpp
+        test_gdn_state.cpp
+)
+target_include_directories(test_qwen4_gdn
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test_qwen4_gdn
+    PRIVATE
+        ttiom_dense_test_support
+)
+ttiom_add_test(NAME qwen4_gdn_host COMMAND test_qwen4_gdn --test-suite=host LABEL host)
+ttiom_add_test(NAME qwen4_gdn_state COMMAND test_qwen4_gdn --test-suite=device LABEL device)
+
 # GR/SKELETON: Qwen's recipe and program skeleton on $TTIOM_QWEN4_MODEL_DIR (layers {0, 3} and the top: ≈ 0.8 GB read
 # and uploaded once), placeholders, GR's step tables at R 32 and 512, chunk sets; writes nothing.
 # GR/STAGES (test_gr_stages.cpp): GR's reads and writes on the stage-test driver (support/), fed golden inputs of

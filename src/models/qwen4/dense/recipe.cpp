@@ -8,6 +8,7 @@
 #include "dense/runtime.hpp"
 #include "models/qwen4/dense/dram_sharded_table.hpp"
 #include "models/qwen4/dense/engram_history.hpp"
+#include "models/qwen4/dense/gdn_state.hpp"
 #include "models/qwen4/dense/program.hpp"
 #include "models/qwen4/dense/upload_rule.hpp"
 #include "models/qwen4/model.hpp"
@@ -37,7 +38,7 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
         state_ = std::make_unique<SessionState>();
         // The state parts, one line each under their owner: a sibling replaces its line with its part's factory.
         // 007-QWEN4-35B/QWEN-STACK/GDN
-        state_->gdn = nullptr;
+        state_->gdn = make_gdn_state(args_, device, sets_, options_.layers);
         // 007-QWEN4-35B/QWEN-STACK/ENGRAM
         state_->engram = make_engram_history(ctx, sets_);
         // 007-QWEN4-35B/QWEN-STACK/QSA

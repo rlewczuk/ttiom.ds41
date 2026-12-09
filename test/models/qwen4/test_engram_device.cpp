@@ -479,7 +479,8 @@ TEST_CASE("engram: a chunk step and a 32-row step allocate nothing after the war
     }
     MESSAGE("load report kv: " << with.load_report().kv << " B");
     CHECK(with.load_report().kv >= std::size_t{2} * history(with).bytes_per_session());
-    CHECK(without.load_report().kv == 0);
+    // Layer 1 is GDN: the fixture without the Engram holds GdnState's sets, and no history.
+    CHECK(without.recipe().session_state().engram == nullptr);
 }
 
 TEST_CASE("engram: the production hook over engram.gguf and engram_policy, s1 Chunk [0, 64)") {

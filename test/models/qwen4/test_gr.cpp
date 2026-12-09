@@ -29,6 +29,7 @@
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "models/qwen4/dense/dram_sharded_table.hpp"
+#include "models/qwen4/dense/gdn_state.hpp"
 #include "models/qwen4/dense/program.hpp"
 #include "models/qwen4/dense/recipe.hpp"
 #include "models/qwen4/dense/testing.hpp"
@@ -174,11 +175,20 @@ TEST_CASE("load: layers {0, 3} but their Engram projections, the mixer and lm_he
     CHECK(std::abs(static_cast<double>(g.report.weights) - static_cast<double>(bytes)) <= bytes * 0.001);
 }
 
-TEST_CASE("SessionState: no part, no bytes; KV I/O throws naming KV-POLICY") {
+TEST_CASE("SessionState: the GDN part only; KV I/O throws naming KV-POLICY") {
     qwen4::SessionState& s = gr().recipe->session_state();
     CHECK(&gr().recipe->state() == &s);
-    CHECK(s.bytes_per_session() == 0);
-    CHECK(gr().report.kv == 0);
+    // Layer 0 is GDN: GdnState of all 30 layers; no Engram, and QSA's part is not built yet.
+    CHECK(s.gdn != nullptr);
+    CHECK(s.engram == nullptr);
+    CHECK(s.qsa == nullptr);
+    CHECK(s.bytes_per_session() == qwen4::GdnState::kBytesPerSet);
+    // The sets' bytes plus reset's sources (2.3 MB allocated) and, at 1 set, each layer's 3 conv rows rounded up to
+    // one row in each of the 8 DRAM banks (30 × 160 KiB): 7.3 MB over kBytesPerSet (2026-12-09).
+    const auto sets = static_cast<std::size_t>(gr().config.sessions);
+    MESSAGE("load report kv: " << gr().report.kv << " B");
+    CHECK(gr().report.kv >= qwen4::GdnState::kBytesPerSet * sets);
+    CHECK(gr().report.kv <= (qwen4::GdnState::kBytesPerSet * sets) + (std::size_t{8} << 20));
     s.reset(0);
     s.begin_call(0, 0, 1);
     s.end_call(0);
