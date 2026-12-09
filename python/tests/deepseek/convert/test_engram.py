@@ -430,9 +430,9 @@ def test_real_write_rows_of_eight_pieces(real, capsys):
     paths.model_dir().mkdir(parents=True, exist_ok=True)
     path = paths.model_dir() / ".ttiom-test-engram-rows"
     try:
-        with open(path, "wb"):
-            pass
-        os.truncate(path, entry.offset + 8 * P)
+        # write_rows reads the header for the row layout (version 1 or 2), as build writes it first; the file
+        # stays sparse at its planned size (GGUFReader needs every tensor inside it), 8 pieces written
+        engram.write_header(path, plan, RULES, src)
         tracemalloc.start()
         try:
             start = time.perf_counter()

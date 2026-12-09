@@ -8,7 +8,7 @@ Measured results of the current engine and how to reproduce them. How to read th
 - Memory caps (`memory.cap_mib`) are the engine's whole host-memory budget, enforced by a cgroup, **not RAM sizes**: a machine with that much RAM runs at a smaller cap (README § Sizing). "8 cores" pins the engine to one CCD.
 - Unless noted: 1 Session, 8,192-token prompt, 256 decode steps, cold page cache, quiet machine, `placement.profile.read_only=true`, an already loaded Host Cache, the defaults of `docs/engine.md` § Hardware defaults. Decode is the median of three runs (a range when shown).
 - Quality is EVAL `default`: KL and top-1 agreement against the Teacher over 4,995 teacher-forced positions. Noise between runs of one configuration: ≈ 0.002 KL.
-- Engine builds `aae06b6` and `15b950a` (2026-11-25 to 27), tt-metal `ttiom/main`. The Prompt Cache landed later; § Prompt Cache gives its cost. The matrix has not been rerun since.
+- Engine builds `aae06b6` and `15b950a` (2026-11-25 to 27), tt-metal `ttiom/main`. The Prompt Cache landed later; § Prompt Cache gives its cost. The matrix has not been rerun since; the bold cells, quality, 32 Sessions and the Prompt Cache's restore were rerun A-B-B-A across the Model seams (§ Rerun after the Model seams), and the rows below keep their builds.
 
 ## Speed and quality by configuration
 
@@ -32,6 +32,24 @@ Measured results of the current engine and how to reproduce them. How to read th
 - The 8-core, 173 GiB row (MXFP4) has an unlocked Host Cache and leaves ≈ 7.5 GiB of RAM free: an otherwise idle machine only. The 16-core 128 GiB rows are one run each. IQ2_XS at 16 cores and 160 GiB: median KL of four runs (0.0804–0.0820).
 - 64 GiB caps are not a target configuration.
 - The cap was honoured in every run: no OOM kill, peak RSS ≤ 0.982 × cap.
+
+### Rerun after the Model seams
+
+The refactor that made the engine's Model a seam (`007-QWEN4-35B/SEAMS`) against the build before it, 2026-12-08/09: build A `659ba98` (main before the first SEAMS merge), build B `5ff2c78` (main after every other SEAMS leaf), both clean, tt-metal `670c211f1e`, Model Directory `ds-41-flash-1017-pack2`. Method: `ttiom-eval abba`, one round (A, B, B, A, one fresh engine each) per invocation, `--cold`, `placement.profile.read_only=true`, the Host Form set (cache-restore: the hardware row's MXFP4), every engine in its own memory-capped scope. A round with a run ending at load1 ≥ 16 does not count; at 16 cores, where the engine's own threads hold load1 near 16, the limit is 17 when no other job ran in the jobs' memory slice and no build ran during the run (user's rule, 2026-12-09). Speed: two counted rounds per cell; r per round = (B₁ + B₂) ÷ (A₁ + A₂), gain = median r − 1, noise = the largest same-arm spread; a cell passes when gain ≥ −noise. An abba slot is one run per arm, so these means are not the table's medians of three.
+
+| cores | cap | Host Form | decode tok/s A → B | gain (noise) | prefill tok/s A → B | gain (noise) | verdict |
+|--:|--:|:--|:--|:--|:--|:--|:--|
+| 8 | 128 GiB | mxfp4 | 2.81 → 2.88 | +2.5 % (5.3 %) | 77.2 → 77.6 | +0.6 % (10.1 %) | same |
+| 8 | 160 GiB | iq2_xs | 9.72 → 9.81 | +0.9 % (3.1 %) | 82.4 → 82.5 | +0.2 % (1.2 %) | same |
+| 16 | 128 GiB | mxfp4 | 2.78 → 2.76 | −0.8 % (3.1 %) | 80.7 → 80.9 | +0.2 % (2.6 %) | same |
+| 16 | 160 GiB | mxfp4 | 3.61 → 3.70 | +2.6 % (7.4 %) | 102.0 → 103.1 | +1.1 % (2.6 %) | same |
+
+- **16 cores, 128 GiB:** two earlier attempts did not count (another job's tests during a run); the two counted rounds split, decode r 0.956 then 1.029.
+- **Quality** (8 cores, 160 GiB, KL and top-1 over 4,995 positions, mean of two runs per arm): MXFP4 KL 0.0237 → 0.0248, top-1 94.4 → 94.3 %; IQ2_XS KL 0.0795 → 0.0797, top-1 89.3 → 89.3 %. |ΔKL| ≤ 0.002: same.
+- **Reproducible Mode** (`reproducible=true`, MXFP4, 8 cores, 160 GiB, one run per build): KL 0.02430 and top-1 94.41 % in both, bit for bit.
+- **32 Sessions** (`batch-speed`, 16 cores, 160 GiB, IQ2_XS): aggregate 33.89 → 33.71 tok/s, −0.6 % (noise 0.8 %): same.
+- **Prompt Cache restore** (100,000 tokens, 16 cores, 150 GiB, A B B A, three restores per Tier each): host Tier 65.7 → 65.0 ms, SSD Tier 361 → 366 ms (≤ 1.1× A on both).
+- The `config` events differ only by the build, `hardware.model` (`deepseek`, new in B) and `prompt_cache.ssd.min_free_pct` (added between A and B).
 
 ### What limits it
 
@@ -75,7 +93,7 @@ MXFP4 and IQ2_XS at 16 cores, a 32,768-token prompt; default sweep (8,192; IQ2_X
 | 8 | 16,384 | 24.2 | 3.0 | 329 | 30.9 / 57.3 |
 | 32 | 4,096 | 34.0 | 1.06 | 947 | 138.5 / 291.2 |
 
-TTFT grows because the prompts queue behind each other's chunks; aggregate at 32 Sessions is reproducible within 1 % (33.8–34.5).
+TTFT grows because the prompts queue behind each other's chunks; aggregate at 32 Sessions is reproducible within 1 % (33.8–34.5). Rerun at 32 Sessions after the Model seams: § Rerun after the Model seams.
 
 ## Prompt Cache
 
@@ -86,7 +104,7 @@ TTFT grows because the prompts queue behind each other's chunks; aggregate at 32
 | host RAM Tier | 65 ms |
 | SSD Tier (a 660p) | 343 ms |
 
-On top come the new tokens: 20–24 s for a 64-token suffix at 100K context, MXFP4.
+On top come the new tokens: 20–24 s for a 64-token suffix at 100K context, MXFP4. Rerun after the Model seams (`659ba98` against `5ff2c78`): host 65.0 ms, SSD 366 ms (§ Rerun after the Model seams).
 
 - **Cost of having it on** (cache off against on, A-B-B-A, 4 runs per arm): host Tier decode −1.9 % and prefill +0.1 %; host and SSD Tier decode −1.6 % (−2.2 % pooled with an earlier, noisier pass) and prefill −0.3 %. All within the noise of the runs. The cost is the 1 GiB of RAM it takes from the Host Cache.
 - A cache mark that cuts a prompt call in two costs an extra SSD pass: ≈ 71 s with MXFP4 and ≈ 20 s with IQ2_XS for the 8,192-token prompt.
