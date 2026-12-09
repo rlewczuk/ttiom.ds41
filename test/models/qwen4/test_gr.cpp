@@ -216,7 +216,8 @@ TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot b
         CAPTURE(name);
         CHECK(logic_error_of([&] { stage->run(0); }) == missing(name, owner(name)));
     }
-    CHECK(logic_error_of([&] { slots.engram->run(1, s.qwen().e0()); }) == missing("engram", "ENGRAM"));
+    // ENGRAM/STAGE built the engram slot: without the Engram loaded (this recipe's) its run throws naming the cause.
+    CHECK(logic_error_of([&] { slots.engram->run(1, s.qwen().e0()); }).find("loaded no Engram") != std::string::npos);
     dense::RouterStage& router = s.program->router(0);
     CHECK(logic_error_of([&] { router.run(0); }) == missing("router", "MOE"));
     CHECK(logic_error_of([&] { router.pick(0, {}, 0, {}, {}, {}, {}); }) == missing("router", "MOE"));

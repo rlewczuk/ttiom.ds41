@@ -10,6 +10,7 @@
 #include <tracy/Tracy.hpp>
 
 #include "dense/embedding.hpp"
+#include "models/qwen4/dense/engram_add.hpp"
 #include "models/qwen4/dense/gr.hpp"
 #include "models/qwen4/dense/recipe.hpp"
 #include "ttiom/ops/row_write.hpp"
@@ -42,7 +43,7 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
     // 007-QWEN4-35B/QWEN-STACK/QSA
     slots_.qsa = missing_stage("qsa", "QSA");
     // 007-QWEN4-35B/QWEN-STACK/ENGRAM
-    slots_.engram = missing_stage("engram", "ENGRAM");
+    slots_.engram = make_engram_add(env_);
     // 007-QWEN4-35B/QWEN-STACK/MOE: router
     slots_.router = missing_stage("router", "MOE");
     // 007-QWEN4-35B/QWEN-STACK/MOE: ffn_combine

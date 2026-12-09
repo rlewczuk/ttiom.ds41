@@ -23,7 +23,6 @@
 #include "models/qwen4/dense/testing.hpp"
 #include "models/qwen4/model.hpp"
 #include "test_paths.hpp"
-#include "ttiom/dense/memory_report.hpp"
 
 namespace ttiom::test::qwen4 {
 
@@ -36,7 +35,8 @@ constexpr std::string_view kBf16 = "bf16";
 constexpr std::string_view kMixed = "bf16+fp32:";
 
 std::string fixture_key(const FixtureOptions& o, const q::Precision& p) {
-    std::string key = p.str() + (o.top ? "|top|" : "|");
+    std::string key = p.str() + (o.top ? "|top|" : "|") + (o.engram ? "engram|" : "") + "sessions " +
+                      std::to_string(o.sessions) + "|";
     for (const int l : o.layers) {
         key += std::to_string(l) + ",";
     }
@@ -160,6 +160,7 @@ Fixture::Fixture(const FixtureOptions& o) {
     dir_ = std::make_unique<ModelDir>(
         ModelDir::open(ttiom::test::require_path("TTIOM_QWEN4_MODEL_DIR"), q::model().files()));
     config_.chunk_tokens = kChunkR;
+    config_.sessions = o.sessions;
     recipe_ =
         std::make_unique<q::Recipe>(*dir_, config_, precision, q::RecipeOptions{.layers = o.layers, .top = o.top});
     const ttiom::dense::Context ctx{
@@ -168,9 +169,9 @@ Fixture::Fixture(const FixtureOptions& o) {
         .decode_rows = kDecodeR,
         .chunk_tokens = kChunkR,
         .upload = {},
-        .upload_sharded = {}};
-    ttiom::dense::MemoryReport report;
-    recipe_->load(ctx, report);
+        .upload_sharded = {},
+        .engram_layers = o.engram ? recipe_->engram_layers() : std::vector<int>{}};
+    recipe_->load(ctx, load_report_);
     engram_layers_ = recipe_->engram_layers();
 }
 

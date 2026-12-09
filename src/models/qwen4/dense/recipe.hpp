@@ -40,6 +40,8 @@ public:
 
 private:
     Qwen4Args args_;
+    // The Runtime's KV sets (dense::Config::sessions: the sessions plus the device Tier's): the Session state's.
+    int sets_;
     dense::RecipeShape shape_;
     Precision precision_;
     RecipeOptions options_;

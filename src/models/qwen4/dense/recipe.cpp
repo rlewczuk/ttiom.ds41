@@ -7,6 +7,7 @@
 
 #include "dense/runtime.hpp"
 #include "models/qwen4/dense/dram_sharded_table.hpp"
+#include "models/qwen4/dense/engram_history.hpp"
 #include "models/qwen4/dense/program.hpp"
 #include "models/qwen4/dense/upload_rule.hpp"
 #include "models/qwen4/model.hpp"
@@ -15,7 +16,10 @@
 namespace ttiom::models::qwen4 {
 
 Recipe::Recipe(const ModelDir& dir, const dense::Config& config, Precision precision, RecipeOptions options) :
-    args_(Qwen4Args::read(dir.device_pack())), precision_(precision), options_(std::move(options)) {
+    args_(Qwen4Args::read(dir.device_pack())),
+    sets_(config.sessions),
+    precision_(precision),
+    options_(std::move(options)) {
     check_args(args_, config, model());
     shape_ = qwen4::shape(args_);
 }
@@ -35,7 +39,7 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
         // 007-QWEN4-35B/QWEN-STACK/GDN
         state_->gdn = nullptr;
         // 007-QWEN4-35B/QWEN-STACK/ENGRAM
-        state_->engram = nullptr;
+        state_->engram = make_engram_history(ctx, sets_);
         // 007-QWEN4-35B/QWEN-STACK/QSA
         state_->qsa = nullptr;
     });

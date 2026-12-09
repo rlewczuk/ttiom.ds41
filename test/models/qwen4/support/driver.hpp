@@ -29,6 +29,7 @@
 #include "qwen4/golden.hpp"
 #include "qwen4/selection.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
+#include "ttiom/dense/memory_report.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 namespace ttiom::test::qwen4 {
@@ -47,6 +48,8 @@ struct FixtureOptions {
     std::vector<int> layers;
     std::optional<q::Precision> precision;  // default: the ceiling precision of s1's report
     bool top = false;
+    bool engram = false;  // load the Engram weights and history (Context::engram_layers = the recipe's)
+    int sessions = 1;     // dense::Config::sessions: the Session state's sets
 };
 
 // The device, $TTIOM_QWEN4_MODEL_DIR and a loaded Recipe of the chosen layers: one per distinct options per binary,
@@ -59,6 +62,7 @@ public:
     const ttiom::dense::Config& config() const { return config_; }
     q::Recipe& recipe() { return *recipe_; }
     const std::vector<int>& engram_layers() const { return engram_layers_; }
+    const ttiom::dense::MemoryReport& load_report() const { return load_report_; }  // Recipe::load's
     const ttiom::dense::EmbeddingTable& embedding();  // embed.weight in RAM (1 GB), read on first use
 
     Fixture(const Fixture&) = delete;
@@ -72,6 +76,7 @@ private:
     ttiom::dense::Config config_;
     std::unique_ptr<q::Recipe> recipe_;
     std::vector<int> engram_layers_;
+    ttiom::dense::MemoryReport load_report_;
     std::unique_ptr<ttiom::dense::EmbeddingTable> embedding_;
 };
 

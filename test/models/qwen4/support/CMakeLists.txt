@@ -4,8 +4,12 @@
 # every Qwen stage leaf adds its cases to: fixture, schedule runs on a Program, golden writes, point capture,
 # per-bucket bounds, stand-ins and test hooks. Device; included as "driver.hpp".
 add_library(ttiom_qwen4_test_support STATIC
+        conv_history.cpp
+        conv_history.hpp
         driver.cpp
         driver.hpp
+        golden_engram_source.cpp
+        golden_engram_source.hpp
 )
 
 target_include_directories(ttiom_qwen4_test_support

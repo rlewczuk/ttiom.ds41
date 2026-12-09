@@ -2,10 +2,12 @@
 
 // Qwen's Engram HashPolicy on the host: its checks and rows on plain constants (the mini Engram File's, from
 // qwen4-model/engram.gguf of loader_fixtures, with the real config), the real-file refusals (engram/, engram-v2/),
-// and engram_policy on the mini Qwen directory.
+// and engram_policy on the mini Qwen directory; ENGRAM/STAGE's conv history rotation between slot order and HF's order
+// (support/conv_history.hpp).
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -17,6 +19,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "conv_history.hpp"
 #include "models/qwen4/dense/args.hpp"
 #include "models/qwen4/engram/hash_policy.hpp"
 #include "models/qwen4/model.hpp"
@@ -264,5 +267,45 @@ TEST_SUITE("host") {
         files.shape.intermediate = shape["intermediate"].get<std::uint32_t>();
         const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir(), files);
         check_names(refusal([&] { (void)ttiom::models::qwen4::model().engram_policy(dir); }), {"config.hf"});
+    }
+
+    TEST_CASE("conv history: slot order to HF's order and back at R < 9 and R >= 9") {
+        namespace t = ttiom::test::qwen4;
+        constexpr int kWidth = 3;
+        for (const std::int64_t R : {5, 64, 96, 104}) {
+            CAPTURE(R);
+            // Slot k's channel c holds the position the slot stores (k for R < 9 when k < R, else 0: never written).
+            std::vector<float> slots(static_cast<std::size_t>(t::kConvSlots) * kWidth, 0.0f);
+            for (std::int64_t p = std::max<std::int64_t>(0, R - 9); p < R; ++p) {
+                for (int c = 0; c < kWidth; ++c) {
+                    slots[(static_cast<std::size_t>(p % 9) * kWidth) + c] = static_cast<float>((p * 10) + c + 1);
+                }
+            }
+            const std::vector<float> hf = t::slots_to_hf(slots, R, kWidth);
+            for (int i = 0; i < t::kConvSlots; ++i) {
+                const std::int64_t p = R - 9 + i;  // HF's column i
+                for (int c = 0; c < kWidth; ++c) {
+                    CHECK(
+                        hf[(static_cast<std::size_t>(c) * 9) + i] ==
+                        (p < 0 ? 0.0f : static_cast<float>((p * 10) + c + 1)));
+                }
+            }
+            CHECK(t::hf_to_slots(hf, R, kWidth) == slots);
+            // HF to slots first: column i lands at slot (R + i) mod 9.
+            std::vector<float> h(hf.size());
+            for (std::size_t k = 0; k < h.size(); ++k) {
+                h[k] = static_cast<float>(k);
+            }
+            const std::vector<float> s = t::hf_to_slots(h, R, kWidth);
+            for (int i = 0; i < t::kConvSlots; ++i) {
+                for (int c = 0; c < kWidth; ++c) {
+                    CHECK(
+                        s[(static_cast<std::size_t>((R + i) % 9) * kWidth) + c] ==
+                        h[(static_cast<std::size_t>(c) * 9) + i]);
+                }
+            }
+            CHECK(t::slots_to_hf(s, R, kWidth) == h);
+        }
+        CHECK_THROWS_AS(t::slots_to_hf(std::vector<float>(8), 5, 1), std::invalid_argument);
     }
 }

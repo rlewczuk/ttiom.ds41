@@ -66,10 +66,12 @@ if(UV_EXECUTABLE)
   # ENGRAM/STAGE adds its rotation helper's cases to this executable.
   add_executable(test_qwen4_engram_host
           test_engram_host.cpp
+          support/conv_history.cpp
   )
   target_include_directories(test_qwen4_engram_host
       PRIVATE
           ${PROJECT_SOURCE_DIR}/src
+          ${CMAKE_CURRENT_SOURCE_DIR}/support
   )
   target_link_libraries(test_qwen4_engram_host
       PRIVATE
@@ -140,3 +142,19 @@ target_link_libraries(test_qwen4_gr
         ttiom_qwen4_test_support
 )
 ttiom_add_test(NAME qwen4_gr COMMAND test_qwen4_gr LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+
+# ENGRAM/STAGE (test_engram_device.cpp): Qwen's Engram stage and conv history at layer 1 on the stage-test driver,
+# fed refdata-qwen4's s1 golden in and engram.rows (and once the production Lookup over engram.gguf's rows): both
+# qwen4-fast s1 schedules, the history against state/{64,96,104}, a restore from state/64, padding, two Sessions,
+# allocation and the stage without the Engram. Reads layer 1's weights with and without the Engram (≈ 150 MB) and
+# ≈ 140 KB of engram.gguf rows; ≈ 30 s warm; writes nothing.
+add_executable(test_qwen4_engram_device
+        test_engram_device.cpp
+)
+target_link_libraries(test_qwen4_engram_device
+    PRIVATE
+        ttiom_qwen4_test_support
+        libttiom
+)
+ttiom_add_test(NAME qwen4_engram_device COMMAND test_qwen4_engram_device
+               LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
