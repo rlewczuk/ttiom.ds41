@@ -46,6 +46,8 @@ add_library(libttiom STATIC
         src/dense/embedding.cpp
         src/dense/embedding.hpp
         include/ttiom/dense/step.hpp
+        src/dense/rope.cpp
+        src/dense/rope.hpp
         src/dense/routing.cpp
         src/dense/routing.hpp
         src/dense/head_readback.cpp

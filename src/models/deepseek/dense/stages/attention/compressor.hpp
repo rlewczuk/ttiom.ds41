@@ -23,8 +23,8 @@ public:
     // Device, on CQ0, at a real KV source after its window write: the latents of every row into attn.latent, the
     // RoPE'd FP4-rounded rows (attn.compress_kv) into the KV Group's compressed rows, and at ratio 2 the state.
     // cos, sin: the stage's compressed-kind cos/sin at the step's positions (ratio 1's RoPE positions); scratch:
-    // a RopeScratch for [1,1,R,512].
-    void run(int layer, const ttnn::Tensor& cos, const ttnn::Tensor& sin, const RopeScratch& scratch);
+    // a dense::RopeScratch for [1,1,R,512].
+    void run(int layer, const ttnn::Tensor& cos, const ttnn::Tensor& sin, const dense::RopeScratch& scratch);
 
     // The cos and sin the last run rotated its rows with (the group's first position): the index keys' (model.py
     // 537-545). At ratio 1 they are run's cos and sin: valid while those live; at ratio 2, until the next run.
@@ -36,7 +36,7 @@ private:
     void partner_rows(int layer, const ttnn::Tensor& state);  // pool2's partners and state write at per_row()
 
     StageEnv& env_;
-    RopeTables tables_;
+    dense::RopeTables tables_;
     ttnn::Tensor trans_;
     // HiFi4 DRAM-sharded matmuls (ds), unset without a real layer of their ratio: pool_ runs wkv and wgate into fp32
     // at ratio 2, wkv1_ runs wkv into the bf16 latent at ratio 1.

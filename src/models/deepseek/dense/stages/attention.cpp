@@ -27,6 +27,7 @@
 
 #include "dense/dram_sharded.hpp"
 #include "dense/eager_mode.hpp"
+#include "dense/rope.hpp"
 #include "dense/tensor_helpers.hpp"
 #include "models/deepseek/dense/stages/attention/common.hpp"
 #include "models/deepseek/dense/stages/attention/compressor.hpp"
@@ -68,7 +69,7 @@ ttnn::Tensor concat_heads(const ttnn::Tensor& x) {
 // The stage's shapes are constants (kHeads, kHeadDim, kRopeDim); a config that differs is refused at open.
 void check(const StageEnv& env) {
     const ModelArgs& a = env.args;
-    if (a.n_heads != kHeads || a.head_dim != kHeadDim || a.rope_head_dim != attn::kRopeDim || a.o_groups < 1 ||
+    if (a.n_heads != kHeads || a.head_dim != kHeadDim || a.rope_head_dim != dense::kRopeDim || a.o_groups < 1 ||
         kHeads % a.o_groups != 0) {
         throw std::invalid_argument(
             "attention: n_heads " + std::to_string(a.n_heads) + ", head_dim " + std::to_string(a.head_dim) +
@@ -94,8 +95,8 @@ public:
         dense::Buffers& b = env.buffers;
         b.add("attn.x8", zeros(env.device, R, env.args.dim, bf16, tile));
         b.add("attn.qr_fp8", zeros(env.device, R, env.args.q_lora_rank, bf16, tile));
-        b.add("attn.cos", zeros(env.device, R, attn::kRopeDim, bf16, tile));
-        b.add("attn.sin", zeros(env.device, R, attn::kRopeDim, bf16, tile));
+        b.add("attn.cos", zeros(env.device, R, dense::kRopeDim, bf16, tile));
+        b.add("attn.sin", zeros(env.device, R, dense::kRopeDim, bf16, tile));
         b.add("attn.list", zeros(env.device, R, kListWidth, ttnn::DataType::UINT32, ttnn::Layout::ROW_MAJOR));
         qa_ = zeros(env.device, R, env.args.q_lora_rank, bf16, tile);
         q_flat_ = zeros(env.device, R, kHeads * kHeadDim, bf16, tile);  // wq_b's output
@@ -104,8 +105,8 @@ public:
         const ttnn::Shape heads({1, kHeads, r, kHeadDim});
         q_heads_ = R == 32 ? dense::page_view(q_flat_, heads)
                            : ttnn::zeros(heads, bf16, tile, std::ref(env.device), tt::tt_metal::MemoryConfig{});
-        heads_rope_ = attn::rope_scratch(env.device, kHeads, r);  // q's and o's
-        kv_rope_ = attn::rope_scratch(env.device, 1, r);
+        heads_rope_ = dense::rope_scratch(env.device, kHeads, r);  // q's and o's
+        kv_rope_ = dense::rope_scratch(env.device, 1, r);
         oa_heads_ = ttnn::zeros(
             ttnn::Shape(
                 {1,
@@ -164,7 +165,7 @@ public:
 
         env_.point("attn.x", L, b.attn_in);
         ops::round_fp8_e4m3(b.attn_in, x8);
-        attn::gather_cos_sin(info.compress_ratio == 0 ? window_ : compressed_, env_.tables.positions(), cos, sin);
+        dense::gather_cos_sin(info.compress_ratio == 0 ? window_ : compressed_, env_.tables.positions(), cos, sin);
 
         // q: wq_a, q_norm, FP8, wq_b, heads, RoPE; to ROW_MAJOR for sparse_sdpa.
         wq_a_->run(x8, w.at(L, "attn.wq_a.weight"), qa_);
@@ -177,7 +178,7 @@ public:
             if (R != 32) {  // at R = 32 q_heads_ is a page view of q_flat_
                 split_heads(q_flat_, kHeads, q_heads_);
             }
-            attn::rope(q_heads_, cos, sin, trans_, heads_rope_);
+            dense::rope(q_heads_, cos, sin, trans_, heads_rope_);
             q_rm = ttnn::untilize(q_heads_);
             if (env_.shape.points != nullptr) {
                 ttnn::Tensor flat = probe_copy(q_rm);
@@ -189,7 +190,7 @@ public:
         wkv_->run(x8, w.at(L, "attn.wkv.weight"), kv_a_);
         {
             norm(kv_a_, kv32_, w.at(L, "attn.kv_norm.weight"));
-            attn::rope(kv_a_, cos, sin, trans_, kv_rope_);
+            dense::rope(kv_a_, cos, sin, trans_, kv_rope_);
             env_.point("attn.kv", L, kv_a_);
             write_window_rows(env_.kv, L, ttnn::untilize(kv_a_));
         }
@@ -213,7 +214,7 @@ public:
             o = R == 32 ? ttnn::to_layout(o_rm, ttnn::Layout::TILE, std::nullopt, ttnn::L1_MEMORY_CONFIG)
                         : ttnn::to_layout(o_rm, ttnn::Layout::TILE);
             o_rm.deallocate();
-            attn::rope(o, cos, sin, trans_inv_, heads_rope_);
+            dense::rope(o, cos, sin, trans_inv_, heads_rope_);
         }
         if (env_.shape.points != nullptr) {
             ttnn::Tensor flat = probe_copy(o);
@@ -254,13 +255,13 @@ private:
     }
 
     StageEnv& env_;
-    attn::RopeTables window_, compressed_;
+    dense::RopeTables window_, compressed_;
     ttnn::Tensor trans_, trans_inv_;
     float eps_;
     attn::Compressor compressor_;
     attn::Indexer indexer_;
     ttnn::Tensor qa_, q_flat_, kv_a_, q_heads_, oa_heads_, qa32_, kv32_;  // the shape's scratch
-    attn::RopeScratch heads_rope_, kv_rope_;
+    dense::RopeScratch heads_rope_, kv_rope_;
     std::vector<dense::PointMap> topk_maps_;  // by layer
     std::map<int, ttnn::Tensor> sinks_;       // real layers: attn_sink / scale, [1,1,1,64] bf16 ROW_MAJOR
     std::map<int, ttnn::Tensor> wo_a_;        // real layers: wo_a viewed as [1,8,4096,1024]

@@ -72,7 +72,7 @@
 #include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/hc.hpp"
 #include "dense/tensor_helpers.hpp"
-#include "models/deepseek/dense/stages/attention/rope.hpp"
+#include "dense/rope.hpp"
 #include "dense/compute_config.hpp"
 #include "models/deepseek/dense/stages/hc_shared.hpp"
 #include "models/deepseek/dense/step_tables.hpp"
@@ -927,7 +927,7 @@ Tensor rope_today(
 
 Tensor trans_tensor(ttnn::MeshDevice& d, bool inverse) {
     std::vector<float> m;
-    for (const bfloat16 v : ttiom::models::deepseek::attn::trans_matrix(inverse)) {
+    for (const bfloat16 v : ttiom::dense::trans_matrix(inverse)) {
         m.push_back(static_cast<float>(v));
     }
     return upload(d, std::move(m), {32, 32}, DataType::BFLOAT16);
@@ -937,8 +937,8 @@ struct RopeOperands {
     Tensor x, cos, sin, trans;
 };
 
-// cos (or sin) of random angles, [rows, 64] with each pair's value twice, as attn::rope_table: a rotation, so x stays
-// bounded over a trace's repeated in-place calls.
+// cos (or sin) of random angles, [rows, 64] with each pair's value twice, as dense::rope_table: a rotation, so x
+// stays bounded over a trace's repeated in-place calls.
 std::vector<float> rope_angles(std::uint32_t rows, bool sine) {
     const std::vector<float> a = normal(std::size_t{rows} * 32, 3.0f, 11);
     std::vector<float> v(std::size_t{rows} * 64);
@@ -957,7 +957,6 @@ RopeOperands rope_operands(ttnn::MeshDevice& d, std::uint32_t H, std::uint32_t r
 }
 
 void add_attn_glue(Table& t) {
-    namespace attn = ttiom::models::deepseek::attn;
     // A: head split and concats as page views at R = 32 (one tile row: the same pages in the same order).
     struct Layout2 {
         std::string tag;
@@ -988,7 +987,7 @@ void add_attn_glue(Table& t) {
                          return Case{.max_abs = [=] { return max_abs(page_view(x, l.to).view, today(x, out)); }};
                      }});
     }
-    // B: RoPE in place through the ROW_MAJOR page view (attn::rope), against today's 6 programs.
+    // B: RoPE in place through the ROW_MAJOR page view (dense::rope), against today's 6 programs.
     struct RopeShape {
         std::string tag;
         std::uint32_t H, rows, D;
@@ -1039,7 +1038,7 @@ void add_attn_glue(Table& t) {
                  const RopeOperands o = rope_operands(d, r.H, r.rows, r.D, r.inverse);
                  const Tensor rot = scratch(d).second;
                  const auto inplace = [rot](const RopeOperands& p) {
-                     attn::rope(p.x, p.cos, p.sin, p.trans, {.rot = rot});
+                     ttiom::dense::rope(p.x, p.cos, p.sin, p.trans, {.rot = rot});
                  };
                  return Case{.run = [=] { inplace(o); }, .max_abs = exact(d, inplace)};
              },
@@ -1050,7 +1049,7 @@ void add_attn_glue(Table& t) {
         t.push_back({name + "-inplace-transient", r.reps, 0, [r, exact](ttnn::MeshDevice& d) {
                          const RopeOperands o = rope_operands(d, r.H, r.rows, r.D, r.inverse);
                          const auto variant = [](const RopeOperands& p) {
-                             attn::rope(p.x, p.cos, p.sin, p.trans, {});  // R = 32's path: no scratch
+                             ttiom::dense::rope(p.x, p.cos, p.sin, p.trans, {});  // R = 32's path: no scratch
                          };
                          return Case{.run = [=] { variant(o); }, .max_abs = exact(d, variant)};
                      }});
@@ -1092,7 +1091,6 @@ void add_attn_glue(Table& t) {
 // `o-chain-*`: o's tilize and its readers as the stage runs them at R = 32 (inverse RoPE, the FP8 rounding in place,
 // wo_a's ds::BatchedLinear on the group view), o in DRAM (today) or L1.
 void add_sdpa_glue(Table& t) {
-    namespace attn = ttiom::models::deepseek::attn;
     const auto untilize = [&t](const std::string& tag, const std::vector<std::uint32_t>& d) {
         t.push_back({"sdpa_glue/q-untilize-" + tag, 20, 0, [d](ttnn::MeshDevice& dev) {
                          const Tensor q = rnd(dev, d, DataType::BFLOAT16);
@@ -1132,7 +1130,7 @@ void add_sdpa_glue(Table& t) {
                              ds::batched_weight_memory_config(p, d));
                          const auto chain = [=](bool in_l1, const Tensor& oa) {  // attention.cpp:203-221
                              Tensor o = tilize(o_rm, in_l1);
-                             attn::rope(o, r.cos, r.sin, r.trans, {});
+                             ttiom::dense::rope(o, r.cos, r.sin, r.trans, {});
                              ttiom::ops::round_fp8_e4m3(o, o);
                              lin->run(ttiom::dense::page_view(o, shape({1, 8, R, 4096})), w, oa);
                              o.deallocate();

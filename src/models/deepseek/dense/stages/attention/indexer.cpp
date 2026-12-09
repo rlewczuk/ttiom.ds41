@@ -149,8 +149,8 @@ Indexer::Indexer(StageEnv& env) :
         R == 32 ? dense::page_view(weights_padded_, ttnn::Shape({1, 1, R, kHeadsI})) : zeros(d, 1, R, kHeadsI, bf16);
     k_ = zeros(d, 1, R, kDimI, bf16);
     k32_ = zeros(d, 1, R, kDimI, ttnn::DataType::FLOAT32);
-    q_rope_ = rope_scratch(d, kHeadsI, R);
-    k_rope_ = rope_scratch(d, 1, R);
+    q_rope_ = dense::rope_scratch(d, kHeadsI, R);
+    k_rope_ = dense::rope_scratch(d, 1, R);
 }
 
 ttnn::Tensor& Indexer::picks(int layer) {
@@ -163,7 +163,7 @@ void Indexer::keys(int layer, const ttnn::Tensor& cos, const ttnn::Tensor& sin) 
     linear(env_.buffers.get("attn.latent"), w.at(layer, "attn.indexer.wk.weight"), hifi4_, k_);
     ttnn::typecast(k_, ttnn::DataType::FLOAT32, std::nullopt, k32_);
     ops::block_norm(k32_, w.at(layer, "attn.indexer.k_norm.weight"), eps_, k_);
-    rope(k_, cos, sin, trans_, k_rope_);
+    dense::rope(k_, cos, sin, trans_, k_rope_);
     ops::round_fp4_e2m1(k_, k_, ops::Fp4Scale::E8M0_per32);
     env_.point("indexer.k", layer, k_);
     {
@@ -199,7 +199,7 @@ void Indexer::run(int layer, const ttnn::Tensor& qr_fp8, const ttnn::Tensor& cos
     if (R != 32) {  // at R = 32 q_heads_ is a page view of q_flat_
         split_heads(q_flat_, static_cast<int>(kHeadsI), q_heads_);
     }
-    rope(q_heads_, cos, sin, trans_, q_rope_);
+    dense::rope(q_heads_, cos, sin, trans_, q_rope_);
     ops::round_fp4_e2m1(q_heads_, q_heads_, ops::Fp4Scale::E8M0_per32);
     if (env_.shape.points != nullptr) {
         ttnn::Tensor flat = probe_copy(q_heads_);

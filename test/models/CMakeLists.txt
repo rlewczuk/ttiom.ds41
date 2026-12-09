@@ -9,6 +9,7 @@ add_executable(test_models
         qwen4/test_fake_kv.cpp
         qwen4/test_kv_format.cpp
         qwen4/test_model.cpp
+        qwen4/test_rope.cpp
 )
 add_dependencies(test_models ttiom)
 target_compile_definitions(test_models

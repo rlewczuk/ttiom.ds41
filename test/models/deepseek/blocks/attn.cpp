@@ -34,9 +34,9 @@
 #include "block_checks.hpp"
 #include "dense/buffers.hpp"
 #include "dense/eager_mode.hpp"
+#include "dense/rope.hpp"
 #include "models/deepseek/dense/kv_state.hpp"
 #include "models/deepseek/dense/stages/attention/common.hpp"
-#include "models/deepseek/dense/stages/attention/rope.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "drivers.hpp"
 #include "fixture.hpp"
@@ -245,16 +245,17 @@ TEST_SUITE("attn") {
         }
     }
 
-    // ROPE-SLICE-TRANSIENT: at R = 32 rope_scratch holds no buffer and attn::rope's slice is a transient (ttnn::slice
+    // ROPE-SLICE-TRANSIENT: at R = 32 rope_scratch holds no buffer and dense::rope's slice is a transient (ttnn::slice
     // into a preallocated output adds a copy), one program fewer than the scratch path and the same bytes.
     TEST_CASE("ATTN: RoPE at R = 32 is 3 programs, equal to the scratch path") {
         BlocksCase c;
         namespace attn = ttiom::models::deepseek::attn;
+        namespace dense = ttiom::dense;
         ttnn::MeshDevice& device = c->stack.device();
         constexpr std::uint32_t H = 64, R = 32, D = 512;
         std::mt19937 rng(7);
         std::normal_distribution<float> normal(0.0f, 1.0f);
-        std::vector<bfloat16> x(std::size_t{H} * R * D), cos_v(std::size_t{R} * attn::kRopeDim), sin_v(cos_v.size());
+        std::vector<bfloat16> x(std::size_t{H} * R * D), cos_v(std::size_t{R} * dense::kRopeDim), sin_v(cos_v.size());
         for (bfloat16& v : x) {
             v = bfloat16(normal(rng));
         }
@@ -266,20 +267,21 @@ TEST_SUITE("attn") {
         const auto tile = [&](std::vector<bfloat16> v, const ttnn::Shape& shape) {
             return attn::upload(device, std::move(v), shape, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE);
         };
-        const ttnn::Shape table({1, 1, R, attn::kRopeDim});
+        const ttnn::Shape table({1, 1, R, dense::kRopeDim});
         const ttnn::Tensor cos_t = tile(cos_v, table), sin_t = tile(sin_v, table);
-        const ttnn::Tensor trans = tile(attn::trans_matrix(false), ttnn::Shape({1, 1, 32, 32}));
+        const ttnn::Tensor trans = tile(dense::trans_matrix(false), ttnn::Shape({1, 1, 32, 32}));
         const ttnn::Tensor a = tile(x, ttnn::Shape({1, H, R, D})), b = tile(x, ttnn::Shape({1, H, R, D}));
-        const attn::RopeScratch with{
+        const dense::RopeScratch with{
             .rot = tile(
-                std::vector<bfloat16>(std::size_t{H} * R * attn::kRopeDim, bfloat16(0.0f)),
-                ttnn::Shape({1, H, R, attn::kRopeDim}))};
-        const attn::RopeScratch without = attn::rope_scratch(device, H, R);
+                std::vector<bfloat16>(std::size_t{H} * R * dense::kRopeDim, bfloat16(0.0f)),
+                ttnn::Shape({1, H, R, dense::kRopeDim}))};
+        const dense::RopeScratch without = dense::rope_scratch(device, H, R);
         CHECK_FALSE(without.rot.has_value());
         std::clog << "rope with a scratch:\n";
-        const std::vector<std::string> ops_a = device_ops(device, [&] { attn::rope(a, cos_t, sin_t, trans, with); });
+        const std::vector<std::string> ops_a = device_ops(device, [&] { dense::rope(a, cos_t, sin_t, trans, with); });
         std::clog << "rope at R = 32:\n";
-        const std::vector<std::string> ops_b = device_ops(device, [&] { attn::rope(b, cos_t, sin_t, trans, without); });
+        const std::vector<std::string> ops_b =
+            device_ops(device, [&] { dense::rope(b, cos_t, sin_t, trans, without); });
         CHECK(ops_a.size() == 4);
         CHECK(ops_b.size() == 3);
         CHECK(raw_bytes(b) == raw_bytes(a));

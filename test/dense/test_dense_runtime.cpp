@@ -642,7 +642,7 @@ TEST_CASE("ds::Linear at a 256-row chunk: wq_a and w1 as today's interleaved cal
     }
 }
 
-// DeepSeek's attention.cpp's o at R = 32 in L1: its wo_a groups and attn::rope's ROW_MAJOR rows are page views of it.
+// DeepSeek's attention.cpp's o at R = 32 in L1: its wo_a groups and dense::rope's ROW_MAJOR rows are page views of it.
 TEST_CASE("dense::page_view of an L1-interleaved tensor: the same pages as of a DRAM copy; sharded refused") {
     namespace dense = ttiom::dense;
     constexpr std::uint32_t H = 64, R = 32, D = 512, G = 8;
@@ -680,7 +680,7 @@ TEST_CASE("dense::page_view of an L1-interleaved tensor: the same pages as of a 
         }
     }
     CHECK(bits(groups) == want);
-    // DeepSeek's attn::rope's rows [1,64,16,1024] ROW_MAJOR: as of the DRAM copy.
+    // dense::rope's rows in DeepSeek's o [1,64,16,1024] ROW_MAJOR: as of the DRAM copy.
     const ttnn::Shape rows({1, H * R / 32, D / 32, 1024});
     CHECK(
         bits(dense::page_view(l1, rows, 0, ttnn::Layout::ROW_MAJOR)) ==

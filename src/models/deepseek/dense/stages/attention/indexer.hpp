@@ -63,7 +63,7 @@ private:
     // (the scorer's q), weights_padded_ [R,512] bf16 TILE (weights_proj's output), weights_ [R,32] bf16 TILE (its
     // first page at R = 32, a view), k_ [R,128] bf16 TILE and k32_ its fp32 copy (the norm's input).
     ttnn::Tensor q_flat_, q_heads_, q8_, weights_padded_, weights_, k_, k32_;
-    RopeScratch q_rope_, k_rope_;
+    dense::RopeScratch q_rope_, k_rope_;
 };
 
 }  // namespace ttiom::models::deepseek::attn

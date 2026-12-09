@@ -62,8 +62,8 @@ Compressor::Compressor(StageEnv& env) :
     tmp_ = zeros(d, R, kLatent, fp32, tile);
     latent32_ = zeros(d, R, kLatent, fp32, tile);
     rows_ = zeros(d, R, kLatent, bf16, tile);
-    cos2_ = zeros(d, R, kRopeDim, bf16, tile);
-    sin2_ = zeros(d, R, kRopeDim, bf16, tile);
+    cos2_ = zeros(d, R, dense::kRopeDim, bf16, tile);
+    sin2_ = zeros(d, R, dense::kRopeDim, bf16, tile);
     // Every layer's weights have these shapes: the first real layer of each ratio builds its matmul.
     const char* wkv = "attn.compressor.wkv.weight";
     const auto hifi4 = tt::tt_metal::MathFidelity::HiFi4;
@@ -80,7 +80,7 @@ Compressor::Compressor(StageEnv& env) :
     }
 }
 
-void Compressor::run(int layer, const ttnn::Tensor& cos, const ttnn::Tensor& sin, const RopeScratch& scratch) {
+void Compressor::run(int layer, const ttnn::Tensor& cos, const ttnn::Tensor& sin, const dense::RopeScratch& scratch) {
     dense::Buffers& b = env_.buffers;
     const dense::Weights& w = env_.weights;
     ttnn::Tensor& latent = b.get("attn.latent");
@@ -101,12 +101,12 @@ void Compressor::run(int layer, const ttnn::Tensor& cos, const ttnn::Tensor& sin
 
     // RoPE at the group's first position (model.py 752-760): group_pos2 at ratio 2, the row's own at ratio 1.
     if (pooled) {
-        gather_cos_sin(tables_, env_.tables.group_pos2(), cos2_, sin2_);
+        dense::gather_cos_sin(tables_, env_.tables.group_pos2(), cos2_, sin2_);
     }
     rope_cos_ = pooled ? &cos2_ : &cos;
     rope_sin_ = pooled ? &sin2_ : &sin;
     ttnn::copy(latent, rows_);  // Indexer::keys reads the latent before RoPE
-    rope(rows_, *rope_cos_, *rope_sin_, trans_, scratch);
+    dense::rope(rows_, *rope_cos_, *rope_sin_, trans_, scratch);
     ops::round_fp4_e2m1(rows_, rows_, ops::Fp4Scale::E4M3_per16);
     ttnn::Tensor rows_rm = ttnn::untilize(rows_);
     env_.point("attn.compress_kv", layer, rows_rm);
