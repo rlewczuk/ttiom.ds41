@@ -2,10 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Runs ttiom-qwen4-teacher (tools/qwen4-teacher: the Qwen Teacher, Qwen4-35B-A3B in HF
-# transformers on the RTX 5090) in its own venv, outside the versioned tree. The main checkout syncs the
-# shared venv <main checkout>/.cswd/venv/qwen4-teacher (--locked: a stale uv.lock fails instead of being
-# rewritten). A Worktree never syncs it: when `uv sync --check` finds this tree's locked packages there, it runs
-# there unsynced with its own src first on PYTHONPATH; otherwise it syncs its own, $TTIOM_TMP_DIR/<tree>/qwen4-teacher-venv.
+# transformers on the RTX 5090) in its own venv: `tool_run` in scripts/lib/machine.sh.
 # `run CMD [ARGS...]` runs CMD (e.g. python -m pytest) in place of ttiom-qwen4-teacher, in the same venv.
 # Model commands take the ram, then the gpu lock (docs/REFDATA.md § Qwen Teacher). The
 # checkpoint is TTIOM_QWEN4_CHECKPOINT_DIR (.cswd/machine.env) unless --checkpoint names one.
@@ -30,21 +27,4 @@ export TTIOM_QWEN4_TEACHER_TREE=$top    # ttiom_qwen4_teacher refuses to import 
 export HF_HUB_OFFLINE=1                 # no hub kernels, no downloads
 export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
 
-cmd=(ttiom-qwen4-teacher "$@")
-if [ "${1:-}" = run ]; then
-    shift; [ $# -gt 0 ] || die "run needs a command"
-    cmd=("$@")
-fi
-project=$top/tools/qwen4-teacher shared=$main/.cswd/venv/qwen4-teacher sync=--locked
-if [ "$top" = "$main" ]; then
-    export UV_PROJECT_ENVIRONMENT=$shared
-elif [ -d "$shared" ] && UV_PROJECT_ENVIRONMENT=$shared \
-        uv sync --project "$project" --locked --inexact --no-install-project --check --quiet 2>/dev/null; then
-    export UV_PROJECT_ENVIRONMENT=$shared PYTHONPATH=$project/src${PYTHONPATH:+:$PYTHONPATH}
-    sync=--no-sync
-else
-    [ -n "${TTIOM_TMP_DIR:-}" ] || die "the shared venv $shared lacks this tree's locked packages, and TTIOM_TMP_DIR is unset for this tree's own venv"
-    export UV_PROJECT_ENVIRONMENT=$TTIOM_TMP_DIR/${top##*/}/qwen4-teacher-venv
-    echo "${0##*/}: the shared venv lacks this tree's locked packages; using this tree's own $UV_PROJECT_ENVIRONMENT" >&2
-fi
-exec uv run --project "$project" "$sync" "${cmd[@]}"
+tool_run qwen4-teacher ttiom-qwen4-teacher "$@"

@@ -2,7 +2,7 @@
 """GOLDEN-MODEL spec § Self-checks, on the RTX 5090: deselected by default, run under the locks (docs/REFDATA.md):
 
     flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 14400 \\
-        <the golden uv run> pytest -m gpu tools/golden/tests/test_gpu_selfchecks.py -v
+        scripts/golden run pytest -m gpu tools/golden/tests/test_gpu_selfchecks.py -v
 
 Each model run is its own `python -I` process (runner.py), so the determinism and allocator checks compare processes:
 every tensor's bytes and every metadata entry.

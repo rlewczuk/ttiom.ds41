@@ -6,10 +6,8 @@ The repository's python/src goes on sys.path, for ttiom.quality (rows, ids, mani
 which need only torch, numpy, safetensors, tokenizers and sympy (torch's). The project never depends on the ttiom
 package.
 
-The shared venv (<main checkout>/.cswd/venv/qwen4-teacher) is synced only from the main checkout, so its editable
-install points there. scripts/qwen4-teacher run from a Worktree reads it unsynced with the Worktree's src first on
-PYTHONPATH, or uses the Worktree's own venv when the shared one lacks its locked packages. It exports
-TTIOM_QWEN4_TEACHER_TREE, and the import fails when this code comes from another tree (e.g. PYTHONPATH was lost).
+scripts/qwen4-teacher exports TTIOM_QWEN4_TEACHER_TREE, and the import fails when this code comes from another tree
+(e.g. PYTHONPATH was lost, or a shared venv was re-pointed).
 
 fla (flash-linear-attention) is hidden before transformers is imported: its Blackwell GDN kernels are unsafe with
 torch 2.11's triton, and the Teacher runs transformers' torch GDN path (fp32 state).

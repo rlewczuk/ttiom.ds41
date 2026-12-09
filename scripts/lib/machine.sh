@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Sourced by scripts/quickcheck and scripts/fullcheck: finds the checkout, loads
-# the machine values and provides the build helpers, load1 and io_full60. Locks and resets are
-# scripts/device-run's.
+# Sourced by scripts/quickcheck, scripts/fullcheck, scripts/golden and scripts/qwen4-teacher: finds the
+# checkout, loads the machine values and provides the build helpers, load1, io_full60 and tool_run. Locks
+# and resets are scripts/device-run's.
 # Sets: top (this checkout), main (the main checkout).
 
 die() { echo "${0##*/}: $*" >&2; exit 64; }
@@ -105,4 +105,37 @@ io_full60() {
     } 2>/dev/null
     [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || v='?'
     echo "$v"
+}
+
+# tool_run TOOL ENTRY [ARGS...]: runs `ENTRY ARGS`, or `CMD ARGS` for `run CMD [ARGS...]`, through uv in the
+# venv of the uv project tools/TOOL; never returns. The venv lives outside the versioned tree:
+# - The main checkout syncs the shared venv $main/.cswd/venv/TOOL (--locked: a stale uv.lock fails instead
+#   of being rewritten).
+# - A Worktree never syncs the shared venv, whose editable install would then point at the Worktree (and at
+#   nothing once it is removed). When a read-only `uv sync --check` finds this tree's locked packages
+#   there, it runs there unsynced with its own tools/TOOL/src first on PYTHONPATH.
+# - Otherwise it syncs a venv of its own, $TTIOM_TMP_DIR/<tree>/TOOL-venv (minutes and ~5 GB once), which
+#   scripts/clean-tmp removes; the message says why, with uv's output of the check.
+tool_run() {
+    local tool=$1 entry=$2; shift 2
+    local cmd=("$entry" "$@")
+    if [ "${1:-}" = run ]; then
+        shift; [ $# -gt 0 ] || die "run needs a command"
+        cmd=("$@")
+    fi
+    local project=$top/tools/$tool shared=$main/.cswd/venv/$tool sync=--locked why
+    if [ "$top" = "$main" ]; then
+        export UV_PROJECT_ENVIRONMENT=$shared
+    elif [ -d "$shared" ] && why=$(UV_PROJECT_ENVIRONMENT=$shared \
+            uv sync --project "$project" --locked --inexact --no-install-project --check 2>&1); then
+        export UV_PROJECT_ENVIRONMENT=$shared PYTHONPATH=$project/src${PYTHONPATH:+:$PYTHONPATH}
+        sync=--no-sync
+    else
+        [ -d "$shared" ] || why="no shared venv $shared"
+        [ -n "${TTIOM_TMP_DIR:-}" ] || die "the shared venv $shared lacks this tree's locked packages, and TTIOM_TMP_DIR is unset for this tree's own venv; uv sync --check said:"$'\n'"$why"
+        export UV_PROJECT_ENVIRONMENT=$TTIOM_TMP_DIR/${top##*/}/$tool-venv
+        echo "${0##*/}: the shared venv lacks this tree's locked packages; using this tree's own $UV_PROJECT_ENVIRONMENT. uv sync --check said:" >&2
+        echo "$why" >&2
+    fi
+    exec uv run --project "$project" "$sync" "${cmd[@]}"
 }

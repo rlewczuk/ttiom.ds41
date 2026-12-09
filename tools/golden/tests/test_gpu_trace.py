@@ -3,7 +3,7 @@
 default, run under the locks from a clean commit:
 
     flock -w 600 .cswd/locks/ram.lock flock -w 600 .cswd/locks/gpu.lock timeout 3600 \\
-        <the golden uv run> pytest -m gpu tools/golden/tests/test_gpu_trace.py -v -s
+        scripts/golden run pytest -m gpu tools/golden/tests/test_gpu_trace.py -v -s
 
 Each run goes through scripts/golden, so the refusals, the provenance and the sidecar are the CLI's. The picks and
 weights must equal the sets' router.picks and router.weights bitwise: the trace driver is GOLDEN-MODEL's computation.

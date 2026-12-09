@@ -4,9 +4,8 @@
 The repository's python/src goes on sys.path, for ttiom.paths, ttiom.ref.rounding and ttiom.ref.quant (torch,
 numpy and safetensors only). The golden project never depends on the ttiom package.
 
-The shared venv's editable install points at the tree of the last `uv run --project <tree>/tools/golden`, so a run
-from one Worktree can make another's processes import its code. scripts/golden exports TTIOM_GOLDEN_TREE, and the
-import fails when this code comes from another tree.
+scripts/golden exports TTIOM_GOLDEN_TREE, and the import fails when this code comes from another tree (e.g.
+PYTHONPATH was lost, or an old scripts/golden re-pointed the shared venv).
 """
 
 import os
