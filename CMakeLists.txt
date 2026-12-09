@@ -71,6 +71,7 @@ add_library(libttiom STATIC
         src/dense/trace.cpp
         src/dense/trace.hpp
         src/dense/compute_config.hpp
+        src/ttnn_compat/chunk_gated_delta_rule.hpp
         src/ttnn_compat/gather.hpp
         src/ttnn_compat/indexer_ops.hpp
         src/ttnn_compat/scatter.hpp

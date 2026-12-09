@@ -207,9 +207,7 @@ TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot b
     Shape s(32);
     qwen4::Slots& slots = s.qwen().slots();
     CHECK(logic_error_of([&] { slots.qsa->run(0); }) == missing("qsa", "QSA"));
-    // GDN/ROWS32 built the 32-row gdn stage (test_gdn_stage.cpp); the chunk shape's is CHUNK's.
-    Shape chunk(512);
-    CHECK(logic_error_of([&] { chunk.qwen().slots().gdn->run(0); }) == missing("gdn", "GDN/CHUNK"));
+    // GDN/ROWS32 and GDN/CHUNK built the gdn stage in both shapes (test_gdn_stage.cpp).
     // ENGRAM/STAGE built the engram slot: without the Engram loaded (this recipe's) its run throws naming the cause.
     CHECK(logic_error_of([&] { slots.engram->run(1, s.qwen().e0()); }).find("loaded no Engram") != std::string::npos);
     // MOE/STAGES built router, shared_expert and ffn_combine (test_moe_stages.cpp); GR/HEAD built final_mix and
@@ -283,7 +281,8 @@ TEST_CASE("tables at R 512: a 300-row chunk and a 2-chunk sweep") {
         .logits = dense::Logits::Last};
     s.program->tables({&chunk, 1});
     CHECK(s.program->head_row() == 299);
-    CHECK(s.program->write_tables(0) == 2);
+    // positions, head_row and the GDN stage's gdn.mask, gdn.history_in (set 0's rows) and gdn.history_out.
+    CHECK(s.program->write_tables(0) == 5);
     check_tables(s, 0, iota(0, 300));
 
     const std::vector<dense::Step> sweep{
@@ -294,14 +293,15 @@ TEST_CASE("tables at R 512: a 300-row chunk and a 2-chunk sweep") {
          .logits = dense::Logits::Last}};
     s.program->tables(sweep);
     CHECK(s.program->head_row() == 99);
-    CHECK(s.program->write_tables(0) == 2);
+    // Each chunk: positions, head_row, gdn.mask and gdn.history_out (by n); gdn.history_in stays set 0's.
+    CHECK(s.program->write_tables(0) == 4);
     check_tables(s, 0, iota(0, 512));
-    CHECK(s.program->write_tables(1) == 2);
+    CHECK(s.program->write_tables(1) == 4);
     check_tables(s, 1, iota(512, 100));
     ttiom::test::dense::expect_no_allocation(device(), [&] {
         s.program->tables(sweep);
-        CHECK(s.program->write_tables(0) == 2);  // the tables hold chunk 1's
-        CHECK(s.program->write_tables(1) == 2);
+        CHECK(s.program->write_tables(0) == 4);  // the tables hold chunk 1's
+        CHECK(s.program->write_tables(1) == 4);
         CHECK(s.program->write_tables(1) == 0);
     });
 }

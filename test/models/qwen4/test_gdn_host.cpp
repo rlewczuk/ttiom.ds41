@@ -102,20 +102,42 @@ TEST_SUITE("host") {
 
     TEST_CASE("chunk tables: mask by n, read-in by set, handover by n") {
         constexpr int R = 512, N = 3;
-        for (const int n : {1, 2, 3, 33, R}) {
+        for (const int n : {0, 1, 2, 33, R}) {
             CAPTURE(n);
-            std::vector<std::uint32_t> mask(R, 9);
+            // The mask is an fp32 TILE [R, 32]: un-tile it by hand (4 faces of 16 × 16 per tile, row-major faces).
+            std::vector<std::uint32_t> mask(std::size_t{R} * 32, 9);
             q::chunk_mask(n, mask);
+            std::vector<std::uint32_t> plain(std::size_t{R} * 32, 7);
+            for (int t = 0; t < R / 32; ++t) {
+                for (int face = 0; face < 4; ++face) {
+                    for (int i = 0; i < 16; ++i) {
+                        for (int j = 0; j < 16; ++j) {
+                            const int r = (32 * t) + (16 * (face / 2)) + i;
+                            const int c = (16 * (face % 2)) + j;
+                            plain[static_cast<std::size_t>((32 * r) + c)] =
+                                mask[static_cast<std::size_t>((1024 * t) + (256 * face) + (16 * i) + j)];
+                        }
+                    }
+                }
+            }
             for (int r = 0; r < R; ++r) {
                 CAPTURE(r);
-                CHECK(mask[static_cast<std::size_t>(r)] == (r < n ? 0x3F800000U : 0U));
+                for (int c = 0; c < 32; ++c) {
+                    CAPTURE(c);
+                    CHECK(plain[static_cast<std::size_t>((32 * r) + c)] == (r < n ? 0x3F800000U : 0U));
+                }
             }
-            // Handover: [history ‖ qkv] rows n, n + 1, n + 2 (positions n − 3 … n − 1, oldest first) → rows 0, 1, 2.
+            // Handover: [history ‖ qkv] rows n, n + 1, n + 2 (positions n − 3 … n − 1, oldest first) → rows 0, 1, 2;
+            // n = 0 (the Runtime's 0-row warm-up) hands nothing over.
             std::vector<std::uint32_t> hand(R + 3, 9);
             q::history_handover_rows(n, hand);
             for (int r = 0; r < R + 3; ++r) {
                 CAPTURE(r);
-                const std::uint32_t want = r == n ? 0U : r == n + 1 ? 1U : r == n + 2 ? 2U : skip_row;
+                const std::uint32_t want = n == 0       ? skip_row
+                                           : r == n     ? 0U
+                                           : r == n + 1 ? 1U
+                                           : r == n + 2 ? 2U
+                                                        : skip_row;
                 CHECK(hand[static_cast<std::size_t>(r)] == want);
             }
         }
@@ -140,20 +162,21 @@ TEST_SUITE("host") {
         }
     }
 
-    TEST_CASE("chunk tables: n outside [1, R], a set outside [0, N) or a wrong span size throws") {
+    TEST_CASE("chunk tables: n outside [0, R], a set outside [0, N) or a wrong span size throws") {
         constexpr int R = 512, N = 3;
-        std::vector<std::uint32_t> mask(R), hand(R + 3), in(3 * N);
-        CHECK_THROWS_AS(q::chunk_mask(0, mask), std::invalid_argument);
+        std::vector<std::uint32_t> mask(std::size_t{R} * 32), hand(R + 3), in(3 * N);
+        CHECK_THROWS_AS(q::chunk_mask(-1, mask), std::invalid_argument);
         CHECK_THROWS_AS(q::chunk_mask(R + 1, mask), std::invalid_argument);
-        CHECK_THROWS_AS(q::history_handover_rows(0, hand), std::invalid_argument);
+        CHECK_THROWS_AS(q::history_handover_rows(-1, hand), std::invalid_argument);
         CHECK_THROWS_AS(q::history_handover_rows(R + 1, hand), std::invalid_argument);
         CHECK_THROWS_AS(q::history_read_rows(N, in), std::invalid_argument);
         CHECK_THROWS_AS(q::history_read_rows(-1, in), std::invalid_argument);
-        std::vector<std::uint32_t> odd(3 * N + 1), small(3), empty;
+        std::vector<std::uint32_t> odd(3 * N + 1), small(3), empty, untiled(R);
         CHECK_THROWS_AS(q::history_read_rows(0, odd), std::invalid_argument);
         CHECK_THROWS_AS(q::history_read_rows(0, empty), std::invalid_argument);
         CHECK_THROWS_AS(q::history_handover_rows(1, small), std::invalid_argument);
         CHECK_THROWS_AS(q::chunk_mask(1, empty), std::invalid_argument);
+        CHECK_THROWS_AS(q::chunk_mask(1, untiled), std::invalid_argument);  // not whole fp32 tiles
     }
 
 }  // TEST_SUITE

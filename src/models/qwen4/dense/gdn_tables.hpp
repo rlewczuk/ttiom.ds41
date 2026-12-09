@@ -29,14 +29,14 @@ std::vector<ops::GdnPart> gdn_parts(const dense::Step&, int sets);
 
 // The chunk shape, one Session's chunk at set s with n valid rows of R. [history ‖ qkv] is [1,1,R + 3,8192] fp32
 // ROW_MAJOR: rows 0 … 2 the set's history (positions start − 3 … start − 1, oldest first), row 3 + r the chunk's
-// row r. Each fills a span (StepTables::host's vector) and throws std::invalid_argument for n outside [1, R], a set
-// outside [0, N), or a span of the wrong size.
+// row r. Each fills a span (StepTables::host's vector) and throws std::invalid_argument for n outside [0, R], a set
+// outside [0, N), or a span of the wrong size. n = 0 is the Runtime's 0-row warm-up chunk.
 inline constexpr std::uint32_t kMaskOne = 0x3F80'0000;  // fp32 1.0f
-// [R]: kMaskOne on rows < n, 0 after.
+// [R · 32]: the fp32 TILE [R, 32] (g's and β's layout) in TILE page order, kMaskOne on rows < n, 0 after.
 void chunk_mask(int n, std::span<std::uint32_t> mask);
 // [3N], src conv(L), dst [history ‖ qkv], row_offset 0: rows[3s + j] = j, else skip_row.
 void history_read_rows(int set, std::span<std::uint32_t> rows);
-// [R + 3], src [history ‖ qkv], dst conv(L), row_offset 3s: rows[n + j] = j, else skip_row.
+// [R + 3], src [history ‖ qkv], dst conv(L), row_offset 3s: rows[n + j] = j, else skip_row (all of it for n = 0).
 void history_handover_rows(int n, std::span<std::uint32_t> rows);
 
 }  // namespace ttiom::models::qwen4

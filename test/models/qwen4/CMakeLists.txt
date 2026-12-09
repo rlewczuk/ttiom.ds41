@@ -160,13 +160,15 @@ add_subdirectory(support)
 # nothing). qwen4_gdn_state: GdnState at 3 sets on the device and real_config.hpp only (layout, zero-fill, write and
 # read bitwise, reset's isolation and no allocation, refusals; ≈ 120 MiB each way over PCIe, no file I/O): 0.7 s case,
 # 1.3 s entry with the device open; wrote 132 KiB besides tt-metal's logs (2026-12-09 Quickcheck, warm kernel cache).
-# GDN/ROWS32 (test_gdn_stage.cpp): the GDN stage's 32-row shape on the stage-test driver at layer 0 (≈ 70 MB of
-# weights, 3 state sets), fed refdata-qwen4's s1 golden attn.x. qwen4_gdn_stage (suite stage): F2 in variant A with
-# both states at 64, 96 and 104, two parts against one, the stage without a GdnState and the chunk shape's
-# placeholder, replay = eager and no allocation; 2.4 s entry with the fixture load (2026-12-09, warm kernel cache, load
-# 4.1, io full avg60 0.1); wrote 0.29 MiB (303,104 B, 294,912 of them in the F2 case)
-# besides tt-metal's logs. qwen4_gdn_full (long, suite full; CHUNK and BREADTH extend it): F2 in variant B; 1.4 s,
-# wrote 0.29 MiB (299,008 B) besides tt-metal's logs (same run).
+# GDN/ROWS32 and GDN/CHUNK (test_gdn_stage.cpp): the GDN stage's 32-row and chunk shapes on the stage-test driver at
+# layer 0 (≈ 70 MB of weights, 3 state sets), fed refdata-qwen4's s1 golden attn.x. qwen4_gdn_stage (suite stage):
+# F2 in variant A with both states at 64, 96 and 104, F1 in variant A (the eleven gdn.* points in the chunk call) with
+# both states at 96 and 104, two parts against one, the stage without a GdnState and the refused chunk options, chunk
+# padding invariance, the n = 2 handover, the same chunk twice and the program cache, replay = eager and no
+# allocation; 1.9 s entry with the fixture load, CHUNK's five cases 0.27 s (2026-12-09, warm kernel cache, load 0.5,
+# io full avg60 0.2); wrote 0.38 MiB (397,312 B: 294,912 in F2, 98,304 in F1) besides tt-metal's logs.
+# qwen4_gdn_full (long, suite full; BREADTH extends it): F2 and F1 in variant B; 1.5 s, wrote 0.40 MiB (421,888 B)
+# besides tt-metal's logs (same run).
 #   scripts/device-run --device --timeout 450 -- ctest --test-dir build -R '^qwen4_gdn_full$'
 add_executable(test_qwen4_gdn
         test_gdn_host.cpp

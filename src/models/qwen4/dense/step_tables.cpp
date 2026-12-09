@@ -20,7 +20,7 @@ StepTables::StepTables(ttnn::MeshDevice& device, int R) : device_(&device), R_(R
 }
 
 const ttnn::Tensor& StepTables::add(std::string name, std::vector<std::uint32_t> shape) {
-    if (std::any_of(tables_.begin(), tables_.end(), [&](const Table& t) { return t.name == name; })) {
+    if (contains(name)) {
         throw std::invalid_argument("qwen4 step tables: " + name + " is taken");
     }
     const tt::tt_metal::TensorSpec spec(

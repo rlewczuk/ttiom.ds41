@@ -19,9 +19,9 @@ constexpr int kHistory = ops::kGdnHistory;
 std::uint32_t u32(int v) { return static_cast<std::uint32_t>(v); }
 
 void check_n(const char* what, int n, std::size_t R) {
-    if (n < 1 || static_cast<std::size_t>(n) > R) {
+    if (n < 0 || static_cast<std::size_t>(n) > R) {
         throw std::invalid_argument(
-            std::string("qwen4 ") + what + ": n " + std::to_string(n) + " outside [1, " + std::to_string(R) + "]");
+            std::string("qwen4 ") + what + ": n " + std::to_string(n) + " outside [0, " + std::to_string(R) + "]");
     }
 }
 
@@ -65,9 +65,21 @@ std::vector<ops::GdnPart> gdn_parts(const dense::Step& step, int sets) {
 }
 
 void chunk_mask(int n, std::span<std::uint32_t> mask) {
-    check_n("chunk_mask", n, mask.size());
+    constexpr std::size_t kTile = 1024;
+    if (mask.empty() || mask.size() % kTile != 0) {
+        throw std::invalid_argument(
+            "qwen4 chunk_mask: " + std::to_string(mask.size()) +
+            " entries, not R · 32 with R a positive multiple of 32");
+    }
+    check_n("chunk_mask", n, mask.size() / 32);
     std::fill(mask.begin(), mask.end(), 0U);
-    std::fill_n(mask.begin(), n, kMaskOne);
+    for (int r = 0; r < n; ++r) {
+        // Row r of an fp32 TILE [R, 32]: tile r / 32; faces of 16 × 16, two per tile row of faces.
+        const auto base = (kTile * static_cast<std::size_t>(r / 32)) + (512 * static_cast<std::size_t>((r % 32) / 16)) +
+                          (16 * static_cast<std::size_t>(r % 16));
+        std::fill_n(mask.begin() + static_cast<std::ptrdiff_t>(base), 16, kMaskOne);
+        std::fill_n(mask.begin() + static_cast<std::ptrdiff_t>(base + 256), 16, kMaskOne);
+    }
 }
 
 void history_read_rows(int set, std::span<std::uint32_t> rows) {
@@ -93,6 +105,9 @@ void history_handover_rows(int n, std::span<std::uint32_t> rows) {
     }
     check_n("history_handover_rows", n, rows.size() - kHistory);
     std::fill(rows.begin(), rows.end(), ops::skip_row);
+    if (n == 0) {
+        return;  // nothing to hand over: the history stays
+    }
     for (int j = 0; j < kHistory; ++j) {
         rows[static_cast<std::size_t>(n + j)] = u32(j);
     }

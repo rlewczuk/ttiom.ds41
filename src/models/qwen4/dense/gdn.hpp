@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "models/qwen4/dense/stage.hpp"
+#include "ttnn_compat/chunk_gated_delta_rule.hpp"
 
 namespace ttiom::models::qwen4 {
 
@@ -17,11 +18,22 @@ namespace ttiom::models::qwen4 {
 // z, a and b read attn_x in both.
 enum class GdnVariant : std::uint8_t { A, B };
 
-// The stage of env's program. At R 32 the 32-row shape on ops::gdn_step: its scratch and per-layer constants (the
-// loaded GDN layers') are allocated here and its part table `gdn.parts` ([1,1,1,128] u32) added unless env's tables
-// hold it already; tables writes gdn_step_table(gdn_parts(step, sets)) and throws gdn_parts' std::invalid_argument.
-// Without a GdnState in env.state (a recipe of no GDN layer) it allocates nothing, adds no table, and its run throws
-// std::logic_error. At any other R: the chunk shape's placeholder (missing_stage("gdn", "GDN/CHUNK")).
-std::unique_ptr<Stage> make_gdn(StageEnv&, GdnVariant = GdnVariant::A);
+// The chunk shape's two pinned choices for ttnn::transformer::chunk_gated_delta_rule (arch § 11.4: never the op's
+// own pick); the 32-row shape ignores them.
+struct GdnChunkOptions {
+    ttnn::transformer::ChunkGdnProgramConfig config = ttnn::transformer::ChunkGdnPhasedProgramConfig{};
+    ttnn::transformer::ChunkGdnWyInverse wy_inverse = ttnn::transformer::ChunkGdnWyInverse::FORWARD_SUBSTITUTION;
+};
+
+// The stage of env's program; its scratch and per-layer constants (the loaded GDN layers') are allocated here, and
+// its step tables added unless env's tables hold them already. At R 32 the 32-row shape on ops::gdn_step, with the
+// part table `gdn.parts` ([1,1,1,128] u32); tables writes gdn_step_table(gdn_parts(step, sets)) and throws
+// gdn_parts' std::invalid_argument. At any other R (a multiple of 32) the chunk shape on chunk_gated_delta_rule: one
+// Session's chunk per call, with the valid mask `gdn.mask` ([1,1,R/32,1024] u32, chunk_mask) and the history rows
+// tables `gdn.history_in` ([3N]) and `gdn.history_out` ([R + 3]); tables throws std::invalid_argument for a step of
+// rows of more than one Session. Without a GdnState in env.state (a recipe of no GDN layer) it allocates nothing, adds
+// no table, and its run throws std::logic_error. std::invalid_argument, before anything is allocated, for
+// wy_inverse AUTO or the mono config (it refuses flat q/k/v).
+std::unique_ptr<Stage> make_gdn(StageEnv&, GdnVariant = GdnVariant::A, GdnChunkOptions = {});
 
 }  // namespace ttiom::models::qwen4
