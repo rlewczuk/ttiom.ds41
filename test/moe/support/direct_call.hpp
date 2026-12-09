@@ -22,6 +22,8 @@
 #include "moe_stack.hpp"
 #include "ttiom/devexp/hot_expert_ffn.hpp"
 #include "ttiom/host/host_form.hpp"
+#include "ttiom/loader/coded_pack.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 
 namespace ttiom::test::moe {
 
@@ -106,5 +108,11 @@ std::unique_ptr<MoeStepKit> kit_or_skip(const ModelDir& dir, const KitForm& form
 // needs each layer's exact count); made before the placement's first prepare().
 std::unique_ptr<HotExpertFfn> scan_ffn(
     const ttiom::moe::MoeShape& shape, int max_rows, std::span<const std::uint16_t> slots);
+
+// Per call: DEVEXP's fp32 emulation of the routed output of all its picks at `layer` (on x_device, else x), on the
+// Coded Pack's exact FP4 weights at the shape's dims, clamp and FP8 rounding; the experts the calls pick decoded
+// `group` at a time (bounding the RAM), ascending. Each result is [rows, shape.dim].
+std::vector<std::vector<float>> emulate(
+    const CodedPack& pack, const ttiom::moe::MoeShape& shape, int layer, std::span<const DirectCall> calls, int group);
 
 }  // namespace ttiom::test::moe

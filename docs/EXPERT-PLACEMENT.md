@@ -49,6 +49,8 @@ DeepSeek's model has 40 MoE layers of 384 Routed Experts each, and the router pi
 
 A request's `final.stats` counts its picks per tier (`hot_picks`, `host_picks`, `offline_picks`, `skipped_picks`), its stall (`stall_ms`) and the SSD bytes by class (`ssd_demand_bytes`, `ssd_promotion_bytes`, `ssd_prefetch_bytes`, `ssd_fill_bytes`); `timings.breakdown` splits them by phase.
 
+**Qwen** (`docs/MODELS.md` § 6.11) runs on the same tiers and code at its own `MoeShape`: 40 layers of 256 Routed Experts, 8 picks per token and layer (320 a token), dims 2,048 and 512. Its Device Variant is 1,671,168 B (MXFP4; 17.1 GB for all 10,240) and its Host Variant the same bytes of `coded-pack.gguf`. When the Expert Cache's budget holds all of them (`docs/architecture.md` § 11.2), `Policy::initial` places every expert Hot and no pick is Cold; the Hot pick tables then cover 256 slots a layer, ≈ 42 MB of L2 writes a decode step. Qwen's defaults per hardware config are `QWEN-RUNS/PLACEMENT`'s.
+
 More: `docs/architecture.md` § 10.1 (tiers), § 5.3 (Promotion), § 10.6 (miss path); `docs/engine.md` § Request statistics; `GLOSSARY.md` § Experts, § Host Cache and reads.
 
 ## 2. Host Forms

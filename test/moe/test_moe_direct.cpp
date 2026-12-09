@@ -39,9 +39,7 @@
 
 #include "deepseek_shape.hpp"
 #include "act_quant.hpp"
-#include "coded.hpp"
 #include "device_fixture.hpp"
-#include "emulation.hpp"
 #include "golden.hpp"
 #include "deepseek_kit.hpp"
 #include "direct_call.hpp"
@@ -338,49 +336,6 @@ void note(Worst& w, const LayerRun& r) {
     w.hot_share_max = std::max(w.hot_share_max, hot_share(r));
 }
 
-// ---- The emulation of the all-Hot calls
-
-// Per call: the emulation's routed output of all its picks, from the Coded Pack's experts (the device's exact FP4
-// weights), decoded U in groups of 33.
-std::vector<std::vector<float>> emulate(int layer, const std::vector<Call>& cs) {
-    const std::vector<int> u = picked(layer);
-    std::vector<std::vector<devexp::Pick>> picks(cs.size());
-    std::vector<std::vector<float>> outputs(cs.size());
-    for (std::size_t g0 = 0; g0 < u.size(); g0 += kEmulationGroup) {
-        const std::size_t n = std::min<std::size_t>(kEmulationGroup, u.size() - g0);
-        const std::map<int, devexp::Expert> group =
-            devexp::decode_coded_experts(moe::model_dir().coded_pack(), layer, std::span(u).subspan(g0, n));
-        for (std::size_t ci = 0; ci < cs.size(); ++ci) {
-            const Call& c = cs[ci];
-            std::vector<devexp::Pick> here;
-            for (int r = 0; r < c.rows; ++r) {
-                for (int j = 0; j < kK; ++j) {
-                    const std::size_t i = (static_cast<std::size_t>(r) * kK) + j;
-                    const auto it = group.find(c.picks[i]);
-                    if (it != group.end()) {
-                        here.push_back({.row = r, .expert = it->first, .weight = c.weights[i], .ffn = &it->second});
-                    }
-                }
-            }
-            if (here.empty()) {
-                continue;
-            }
-            const std::vector<float> y = devexp::pick_outputs(c.x_device, here);
-            for (devexp::Pick& p : here) {
-                p.ffn = nullptr;  // row_sums reads row, expert and the outputs only
-            }
-            picks[ci].insert(picks[ci].end(), here.begin(), here.end());
-            outputs[ci].insert(outputs[ci].end(), y.begin(), y.end());
-        }
-    }
-    std::vector<std::vector<float>> sums;
-    sums.reserve(cs.size());
-    for (std::size_t ci = 0; ci < cs.size(); ++ci) {
-        sums.push_back(devexp::row_sums(cs[ci].rows, picks[ci], outputs[ci]));
-    }
-    return sums;
-}
-
 // ---- The Prefill Sweep (LAYER-MAJOR-SWEEP): s2's prompt as W = 4 chunks of the R = 64 shape, the last of 8 rows
 
 constexpr int kSweepR = 64;
@@ -633,7 +588,8 @@ TEST_SUITE("model") {
             CHECK(r.hot_picks == r.picks);
             const auto t1 = Clock::now();
             const std::vector<Call>& cs = calls(layer);
-            const std::vector<std::vector<float>> emu = emulate(layer, cs);
+            const std::vector<std::vector<float>> emu =
+                moe::emulate(moe::model_dir().coded_pack(), ttiom::test::kDeepSeekShape, layer, cs, kEmulationGroup);
             times.emulation += seconds_since(t1);
             double worst_dev = 0, worst_emu = 0;
             for (std::size_t ci = 0; ci < cs.size(); ++ci) {

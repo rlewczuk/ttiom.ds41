@@ -34,9 +34,7 @@
 #include <tt-metalium/bfloat16.hpp>
 
 #include "act_quant.hpp"
-#include "coded.hpp"
 #include "direct_call.hpp"
-#include "emulation.hpp"
 #include "metrics.hpp"
 #include "models/qwen4/dense/args.hpp"
 #include "moe/adapters.hpp"
@@ -283,22 +281,16 @@ std::unique_ptr<HotExpertFfn> host_hot_ffn(const std::vector<std::vector<int>>& 
 
 // The emulation's routed output per layer and call: every pick, on the Coded Pack's exact FP4 weights.
 void check_emulation(const char* name, const Run& run, double bound, bool check_pcc) {
-    const std::vector<int> ids = all_experts();
     double worst = 0, least = 1;
     for (int l = 0; l < n_layers(); ++l) {
-        const std::map<int, devexp::Expert> experts = devexp::decode_coded_experts(mini_dir().coded_pack(), l, ids);
+        const std::vector<Call>& cs = calls()[static_cast<std::size_t>(l)];
+        const std::vector<std::vector<float>> emu =
+            moe::emulate(mini_dir().coded_pack(), mini_shape(), l, cs, n_experts());
         for (std::size_t ci = 0; ci < n_calls(); ++ci) {
-            const Call& c = calls()[static_cast<std::size_t>(l)][ci];
+            const Call& c = cs[ci];
             CAPTURE(l);
             CAPTURE(c.what);
-            std::vector<devexp::Pick> picks;
-            for (std::size_t i = 0; i < c.picks.size(); ++i) {
-                const int e = c.picks[i];
-                picks.push_back(
-                    {.row = static_cast<int>(i) / top_k(), .expert = e, .weight = c.weights[i], .ffn = &experts.at(e)});
-            }
-            const std::vector<float> y = devexp::pick_outputs(c.x, picks, dim(), 0.0F, false);
-            const std::vector<float> want = devexp::row_sums(c.rows, picks, y, dim());
+            const std::vector<float>& want = emu[ci];
             const std::vector<float>& got = run.out[static_cast<std::size_t>(l)][ci];
             const double e = rel_l2(got, want), p = pcc(got, want);
             CHECK_MESSAGE(e <= bound, c.what, ": rel L2 ", e, " to the emulation, bound ", bound);

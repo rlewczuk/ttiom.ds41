@@ -110,6 +110,23 @@ private:
     Driver& d_;
 };
 
+// The hook every ShapeRun binds: Driver::moe_hook when set at the call, else the golden one.
+class SwitchMoe final : public ttiom::dense::MoeHook {
+public:
+    SwitchMoe(ttiom::dense::MoeHook* const& chosen, ttiom::dense::MoeHook& fallback) :
+        chosen_(chosen), fallback_(fallback) {}
+    void route(const ttiom::dense::MoeInput& in) override { at().route(in); }
+    void hot(const ttiom::dense::MoeDeviceInput& in) override { at().hot(in); }
+    void cold(const ttiom::dense::MoeInput& in) override { at().cold(in); }
+    void cold_sum(const ttiom::dense::MoeInput& in) override { at().cold_sum(in); }
+    void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override { at().combine(in, out); }
+
+private:
+    ttiom::dense::MoeHook& at() const { return chosen_ != nullptr ? *chosen_ : fallback_; }
+    ttiom::dense::MoeHook* const& chosen_;
+    ttiom::dense::MoeHook& fallback_;
+};
+
 class GoldenStage final : public q::Stage {
 public:
     GoldenStage(Driver& d, std::string point, ttnn::Tensor& out, const ttiom::dense::PointMap* map) :
@@ -376,7 +393,7 @@ struct Driver::ShapeRun {
         env{.device = device(), .R = R, .config = d.fixture_.config(), .points = &d.eager_},
         program(d.fixture_.recipe().program(env)),
         hooks(std::make_unique<ttiom::dense::SegmentHooks>(
-            *d.moe_, nullptr, env, *program, d.fixture_.engram_layers())) {}
+            *d.forward_, nullptr, env, *program, d.fixture_.engram_layers())) {}
     q::Program& qwen() { return static_cast<q::Program&>(*program); }
 };
 
@@ -385,7 +402,8 @@ Driver::Driver(Fixture& f, std::string_view set, int layer) :
     golden_(Golden::open(set)),
     report_(CeilingReport::open(set)),
     layer_(layer),
-    moe_(std::make_unique<GoldenMoe>(*this)) {}
+    moe_(std::make_unique<GoldenMoe>(*this)),
+    forward_(std::make_unique<SwitchMoe>(moe_hook, *moe_)) {}
 
 Driver::~Driver() = default;
 

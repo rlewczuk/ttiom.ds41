@@ -222,7 +222,8 @@ ttiom_add_test(NAME host_qwen4_moe COMMAND test_qwen4_moe_host --test-suite=host
 
 # MOE/STAGES (test_moe_stages.cpp): Qwen's router, Shared Expert and ffn_combine on the stage-test driver, fed
 # refdata-qwen4's golden ffn.x and routed.out at the ceiling precision. qwen4_moe_stages (suite device): s1 at layer 0
-# in both schedules and ffn_combine bit for bit, allocation and chunk sets (layer 0's weights); 1.3 s. The Quickcheck's
+# in both schedules, ffn_combine bit for bit, allocation and chunk sets, and the driver's moe_hook reached by
+# hooks(R) (layer 0's weights); 1.3 s. The Quickcheck's
 # device phase is at its 240 s budget, so the rest is opt-in: qwen4_moe_stages_full (long, every suite) adds s1 at
 # layers 1, 2, 3, 39, l1 at 3 and 39 from 2,048, Precision{} and padding (qwen4-fast's layers, ≈ 1.5 GB read and
 # uploaded once); 2.0 s, peak RSS 0.5 GB (2026-12-09, warm page cache). qwen4_moe_stages wrote 0.24 MiB besides
@@ -240,3 +241,48 @@ ttiom_add_test(NAME qwen4_moe_stages COMMAND test_qwen4_moe_stages --test-suite=
                LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
 ttiom_add_test(NAME qwen4_moe_stages_full COMMAND test_qwen4_moe_stages
                LABEL long LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+
+# MOE/MODEL (test_moe_direct.cpp): MoeStep at GR's shape().moe on the real MXFP4 Coded Pack, fed refdata-qwen4's
+# golden ffn.x, router.picks and router.weights at qwen4-fast's layers and calls, all Hot, mixed, all Cold and
+# budget 0: the hook phases called directly against the separate Hot + Cold sums, the emulation and golden routed.out,
+# then the same calls through the stage-test driver with the MoeStep as moe_hook (Shared Expert, ffn_combine): ffn.y
+# against the emulated one. 80.8 s (2026-12-09, load 7.8, io full avg60 34 -> 4.7; all Hot 40.6 s, mixed 15.3 s, all
+# Cold and budget 0 24.0 s; the emulation ≈ 3 s a (set, layer)), peak RSS 11.0 GB; reads ≈ 13 GB (the fixture's
+# layers {0, 1, 2, 3, 39}, the picked experts' Coded Pack pages, refdata-qwen4's s1 and l1); writes tt-metal's kernel
+# cache (66 MiB, cold compiles) and logs (4.3 MiB), the few-KiB uniform Usage Profile in test temp, and 1.4 MiB the
+# writes report puts in the cases' own lines (all Hot 1.1, mixed 0.3, all Cold 0). Run alone:
+#   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_moe_direct$'
+add_executable(test_qwen4_moe_direct
+        test_moe_direct.cpp
+)
+target_link_libraries(test_qwen4_moe_direct
+    PRIVATE
+        ttiom_qwen4_test_support
+        ttiom_moe_testkit
+        ttiom_devexp_testkit
+)
+ttiom_add_test(NAME qwen4_moe_direct COMMAND test_qwen4_moe_direct
+               LABEL model TIMEOUT 900 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+
+# MOE/MODEL (test_moe_all_hot.cpp): all 10,240 Routed Experts Hot under the default policy and the auto budget (no
+# dense weights), s1's chunk schedule at all 40 layers all Hot: S_l 256 at every layer, scan outputs 92,274,688 B,
+# 80 L2 writes (41,963,520 B) per decode step. 23.7 s (2026-12-09, load 4.3 -> 8.7, io full avg60 40 -> 27; the
+# initial load of 17.1 GB 15.7 s), peak RSS 8.9 GB; reads the Coded Pack whole (≈ 17.3 GB) and s1's golden; writes
+# tt-metal's kernel cache (39 MiB, cold compiles) and logs (1.2 MiB), the few-KiB uniform Usage Profile in test temp,
+# and 0.8 MiB the writes report puts in the case's own line. Run alone:
+#   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_moe_all_hot$'
+add_executable(test_qwen4_moe_all_hot
+        test_moe_all_hot.cpp
+)
+target_include_directories(test_qwen4_moe_all_hot
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+target_link_libraries(test_qwen4_moe_all_hot
+    PRIVATE
+        ttiom_qwen4_testkit
+        ttiom_moe_testkit
+        ttiom_devexp_testkit
+)
+ttiom_add_test(NAME qwen4_moe_all_hot COMMAND test_qwen4_moe_all_hot
+               LABEL model TIMEOUT 900 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)

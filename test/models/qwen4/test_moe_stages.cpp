@@ -6,8 +6,8 @@
 // staging layout, the host pick against golden router.picks as sets modulo ties of the device's probabilities and
 // router.weights at the rows with equal sets; ffn_combine bit for bit against a host bf16(routed + shared_y) of the
 // same device tensors; allocation, chunk sets, padding. Every number is printed with its c (bounds.hpp); no bound is
-// loosened. Suite `device`: s1 at layer 0 and the ffn_combine case; suite `full`: the other layers, l1 and the
-// precision and padding cases.
+// loosened. Suite `device`: s1 at layer 0, the ffn_combine case and the driver's moe_hook; suite `full`: the other
+// layers, l1 and the precision and padding cases.
 
 #include <doctest/doctest.h>
 
@@ -248,6 +248,33 @@ void check_shared_y(const std::map<std::string, t::Captured>& got, const std::ve
     CHECK(m.max_abs <= 1e-5 * peak);
 }
 
+// A MoeHook recording hot's calls, and writing kRecorded into combine's out.
+constexpr float kRecorded = 3.5F;
+class RecordingMoe final : public ttiom::dense::MoeHook {
+public:
+    explicit RecordingMoe(t::Driver& d) : d_(d) {}
+    void route(const ttiom::dense::MoeInput&) override {}
+    void hot(const ttiom::dense::MoeDeviceInput& in) override {
+        hot_layers.push_back(in.layer);
+        hot_x.push_back(in.x.buffer()->address());
+    }
+    void cold(const ttiom::dense::MoeInput&) override {}
+    void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override {
+        combine_layers.push_back(in.layer);
+        const auto R = static_cast<std::int64_t>(out.logical_shape()[-2]);
+        d_.current().write(
+            out,
+            dense::HostTensor<float>{
+                .shape = {R, q::kWidth},
+                .data = std::vector<float>(static_cast<std::size_t>(R) * q::kWidth, kRecorded)});
+    }
+    std::vector<int> hot_layers, combine_layers;
+    std::vector<std::uint64_t> hot_x;
+
+private:
+    t::Driver& d_;
+};
+
 }  // namespace
 
 TEST_SUITE("device") {
@@ -315,6 +342,41 @@ TEST_SUITE("device") {
         CHECK(address(b.ffn_y) == y);
         p.bind_chunk(0);
         CHECK(address(b.shared_y) == shared);
+    }
+}
+
+TEST_SUITE("device") {
+    TEST_CASE("moe_hook: hooks(R) reach the driver's moe_hook when set, golden routed.out when reset") {
+        t::Fixture& f = layer0();
+        t::Driver d(f, "s1", 0);
+        RecordingMoe rec(d);
+        const std::vector<std::int32_t>& tokens = d.golden().tokens();
+        constexpr int kRows = 5;
+        const ttiom::dense::Step step{
+            .mode = ttiom::dense::Mode::Prefill,
+            .tokens = std::span(tokens).first(kRows),
+            .start_pos = 0,
+            .logits = ttiom::dense::Logits::Last};
+        (void)d.run_step(step, t::kDecodeR, {}, [&](t::StepContext& c) {
+            q::Buffers& b = c.program.buffers();
+            c.write(b.ffn_x, c.golden_padded("ffn.x"));
+            d.moe_hook = &rec;
+            c.program.segment_b(0, d.hooks(t::kDecodeR));
+            d.hooks(t::kDecodeR).moe_combine(0, b.routed);
+            finish();
+            const std::vector<float> set = t::read_floats(b.routed);
+            CHECK(std::all_of(set.begin(), set.end(), [](float v) { return v == kRecorded; }));
+            d.moe_hook = nullptr;
+            d.hooks(t::kDecodeR).moe_combine(0, b.routed);
+            finish();
+            const std::vector<float> reset = t::read_floats(b.routed);
+            const std::vector<float> golden = c.golden("routed.out").data;
+            REQUIRE(golden.size() == static_cast<std::size_t>(kRows) * q::kWidth);
+            CHECK(std::memcmp(reset.data(), golden.data(), golden.size() * sizeof(float)) == 0);
+            CHECK(rec.hot_x == std::vector<std::uint64_t>{c.program.moe_x().buffer()->address()});
+        });
+        CHECK(rec.hot_layers == std::vector<int>{0});
+        CHECK(rec.combine_layers == std::vector<int>{0});
     }
 }
 

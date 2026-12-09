@@ -4,9 +4,11 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <bit>
 #include <cstdlib>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -15,7 +17,9 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "act_quant.hpp"
+#include "coded.hpp"
 #include "device_fixture.hpp"
+#include "emulation.hpp"
 
 namespace ttiom::test::moe {
 
@@ -211,6 +215,55 @@ std::unique_ptr<HotExpertFfn> scan_ffn(
     auto f = std::make_unique<HotExpertFfn>(device(), shape, max_rows);
     f->allocate_scan(slots);
     return f;
+}
+
+std::vector<std::vector<float>> emulate(
+    const CodedPack& pack, const ttiom::moe::MoeShape& shape, int layer, std::span<const DirectCall> calls, int group) {
+    if (group <= 0) {
+        throw std::invalid_argument("emulate: group " + std::to_string(group));
+    }
+    std::set<int> picked;
+    for (const DirectCall& c : calls) {
+        picked.insert(c.picks.begin(), c.picks.end());
+    }
+    const std::vector<int> u(picked.begin(), picked.end());
+    const auto k = static_cast<std::size_t>(shape.k);
+    std::vector<std::vector<test::devexp::Pick>> picks(calls.size());
+    std::vector<std::vector<float>> outputs(calls.size());
+    for (std::size_t g0 = 0; g0 < u.size(); g0 += static_cast<std::size_t>(group)) {
+        const std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(group), u.size() - g0);
+        const std::map<int, test::devexp::Expert> experts =
+            test::devexp::decode_coded_experts(pack, layer, std::span(u).subspan(g0, n));
+        for (std::size_t ci = 0; ci < calls.size(); ++ci) {
+            const DirectCall& c = calls[ci];
+            std::vector<test::devexp::Pick> here;
+            for (int r = 0; r < c.rows; ++r) {
+                for (std::size_t j = 0; j < k; ++j) {
+                    const std::size_t i = (static_cast<std::size_t>(r) * k) + j;
+                    const auto it = experts.find(c.picks[i]);
+                    if (it != experts.end()) {
+                        here.push_back({.row = r, .expert = it->first, .weight = c.weights[i], .ffn = &it->second});
+                    }
+                }
+            }
+            if (here.empty()) {
+                continue;
+            }
+            const std::vector<float> y = test::devexp::pick_outputs(
+                c.x_device.empty() ? c.x : c.x_device, here, shape.dim, shape.swiglu_limit, shape.round_fp8);
+            for (test::devexp::Pick& p : here) {
+                p.ffn = nullptr;  // row_sums reads row, expert and the outputs only
+            }
+            picks[ci].insert(picks[ci].end(), here.begin(), here.end());
+            outputs[ci].insert(outputs[ci].end(), y.begin(), y.end());
+        }
+    }
+    std::vector<std::vector<float>> sums;
+    sums.reserve(calls.size());
+    for (std::size_t ci = 0; ci < calls.size(); ++ci) {
+        sums.push_back(test::devexp::row_sums(calls[ci].rows, picks[ci], outputs[ci], shape.dim));
+    }
+    return sums;
 }
 
 }  // namespace ttiom::test::moe
