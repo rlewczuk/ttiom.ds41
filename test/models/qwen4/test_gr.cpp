@@ -49,7 +49,8 @@ using ttiom::test::dense::device;
 
 constexpr int kMissingLayer = 1;
 
-// The recipe of layers {0, 3} and the top, loaded once with no Engram layers; released before the device closes.
+// The recipe of layers {0, 3} and the top, loaded once with no Engram layers, 3 state sets (the R 32 tables case's
+// Sessions); released before the device closes.
 struct Gr {
     ttiom::ModelDir dir;
     dense::Config config;
@@ -64,6 +65,7 @@ Gr& gr() {
             .config = {},
             .recipe = nullptr,
             .report = {}};
+        s->config.sessions = 3;
         s->recipe = std::make_unique<qwen4::Recipe>(
             s->dir, s->config, qwen4::Precision{}, qwen4::RecipeOptions{.layers = std::vector<int>{0, 3}, .top = true});
         const dense::Context ctx{
@@ -183,12 +185,13 @@ TEST_CASE("SessionState: the GDN part only; KV I/O throws naming KV-POLICY") {
     CHECK(s.engram == nullptr);
     CHECK(s.qsa == nullptr);
     CHECK(s.bytes_per_session() == qwen4::GdnState::kBytesPerSet);
-    // The sets' bytes plus reset's sources (2.3 MB allocated) and, at 1 set, each layer's 3 conv rows rounded up to
-    // one row in each of the 8 DRAM banks (30 × 160 KiB): 7.3 MB over kBytesPerSet (2026-12-09).
+    // The sets' bytes plus reset's sources (2.3 MB allocated) and, at 3 sets, each layer's 9 conv rows rounded up to
+    // two rows in each of the 8 DRAM banks (30 × 7 rows of 32 KiB): 9,290,240 B over 3 × kBytesPerSet
+    // (2026-12-09).
     const auto sets = static_cast<std::size_t>(gr().config.sessions);
     MESSAGE("load report kv: " << gr().report.kv << " B");
     CHECK(gr().report.kv >= qwen4::GdnState::kBytesPerSet * sets);
-    CHECK(gr().report.kv <= (qwen4::GdnState::kBytesPerSet * sets) + (std::size_t{8} << 20));
+    CHECK(gr().report.kv <= (qwen4::GdnState::kBytesPerSet * sets) + (std::size_t{10} << 20));
     s.reset(0);
     s.begin_call(0, 0, 1);
     s.end_call(0);
@@ -203,17 +206,10 @@ TEST_CASE("SessionState: the GDN part only; KV I/O throws naming KV-POLICY") {
 TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot by name") {
     Shape s(32);
     qwen4::Slots& slots = s.qwen().slots();
-    const std::vector<std::pair<std::string, qwen4::Stage*>> stages{{"gdn", slots.gdn.get()}, {"qsa", slots.qsa.get()}};
-    const auto owner = [](std::string_view name) -> std::string {
-        if (name == "gdn") {
-            return "GDN";
-        }
-        return "QSA";
-    };
-    for (const auto& [name, stage] : stages) {
-        CAPTURE(name);
-        CHECK(logic_error_of([&] { stage->run(0); }) == missing(name, owner(name)));
-    }
+    CHECK(logic_error_of([&] { slots.qsa->run(0); }) == missing("qsa", "QSA"));
+    // GDN/ROWS32 built the 32-row gdn stage (test_gdn_stage.cpp); the chunk shape's is CHUNK's.
+    Shape chunk(512);
+    CHECK(logic_error_of([&] { chunk.qwen().slots().gdn->run(0); }) == missing("gdn", "GDN/CHUNK"));
     // ENGRAM/STAGE built the engram slot: without the Engram loaded (this recipe's) its run throws naming the cause.
     CHECK(logic_error_of([&] { slots.engram->run(1, s.qwen().e0()); }).find("loaded no Engram") != std::string::npos);
     // MOE/STAGES built router, shared_expert and ffn_combine (test_moe_stages.cpp); GR/HEAD built final_mix and
@@ -246,7 +242,8 @@ TEST_CASE("tables at R 32: positions and the head row of a v1 step and of 3 Sess
     const dense::Step v1{.mode = dense::Mode::Decode, .tokens = five, .start_pos = 100, .logits = dense::Logits::Last};
     s.program->tables({&v1, 1});
     CHECK(s.program->head_row() == 4);
-    CHECK(s.program->write_tables(0) == 2);
+    CHECK(s.qwen().env().tables.contains("gdn.parts"));
+    CHECK(s.program->write_tables(0) == 3);  // positions, head_row, the GDN stage's gdn.parts
     check_tables(s, 0, iota(100, 5));
 
     const std::vector<std::int32_t> six(6, 7), sessions{0, 0, 1, 1, 2, 2};
@@ -262,7 +259,7 @@ TEST_CASE("tables at R 32: positions and the head row of a v1 step and of 3 Sess
         .modes = modes};
     s.program->tables({&rows, 1});
     CHECK(s.program->head_row() == 5);
-    CHECK(s.program->write_tables(0) == 2);
+    CHECK(s.program->write_tables(0) == 3);
     check_tables(s, 0, {10, 11, 0, 1, 500, 501});
 
     // The same step again: no table written, nothing allocated.

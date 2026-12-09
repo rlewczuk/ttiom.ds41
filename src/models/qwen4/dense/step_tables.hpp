@@ -29,6 +29,7 @@ public:
     // name is taken. The tensor lives as long as the tables.
     const ttnn::Tensor& add(std::string name, std::vector<std::uint32_t> shape);
     const ttnn::Tensor& tensor(std::string_view name) const;  // std::out_of_range when absent
+    bool contains(std::string_view name) const;
 
     // Host phase: host values for `n` chunks (allocating only when n grows), each as the last tables() left it.
     void chunks(int n);

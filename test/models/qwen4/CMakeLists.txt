@@ -160,8 +160,17 @@ add_subdirectory(support)
 # nothing). qwen4_gdn_state: GdnState at 3 sets on the device and real_config.hpp only (layout, zero-fill, write and
 # read bitwise, reset's isolation and no allocation, refusals; ≈ 120 MiB each way over PCIe, no file I/O): 0.7 s case,
 # 1.3 s entry with the device open; wrote 132 KiB besides tt-metal's logs (2026-12-09 Quickcheck, warm kernel cache).
+# GDN/ROWS32 (test_gdn_stage.cpp): the GDN stage's 32-row shape on the stage-test driver at layer 0 (≈ 70 MB of
+# weights, 3 state sets), fed refdata-qwen4's s1 golden attn.x. qwen4_gdn_stage (suite stage): F2 in variant A with
+# both states at 64, 96 and 104, two parts against one, the stage without a GdnState and the chunk shape's
+# placeholder, replay = eager and no allocation; 2.4 s entry with the fixture load (2026-12-09, warm kernel cache, load
+# 4.1, io full avg60 0.1); wrote 0.29 MiB (303,104 B, 294,912 of them in the F2 case)
+# besides tt-metal's logs. qwen4_gdn_full (long, suite full; CHUNK and BREADTH extend it): F2 in variant B; 1.4 s,
+# wrote 0.29 MiB (299,008 B) besides tt-metal's logs (same run).
+#   scripts/device-run --device --timeout 450 -- ctest --test-dir build -R '^qwen4_gdn_full$'
 add_executable(test_qwen4_gdn
         test_gdn_host.cpp
+        test_gdn_stage.cpp
         test_gdn_state.cpp
 )
 target_include_directories(test_qwen4_gdn
@@ -170,10 +179,14 @@ target_include_directories(test_qwen4_gdn
 )
 target_link_libraries(test_qwen4_gdn
     PRIVATE
-        ttiom_dense_test_support
+        ttiom_qwen4_test_support
 )
 ttiom_add_test(NAME qwen4_gdn_host COMMAND test_qwen4_gdn --test-suite=host LABEL host)
 ttiom_add_test(NAME qwen4_gdn_state COMMAND test_qwen4_gdn --test-suite=device LABEL device)
+ttiom_add_test(NAME qwen4_gdn_stage COMMAND test_qwen4_gdn --test-suite=stage
+               LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+ttiom_add_test(NAME qwen4_gdn_full COMMAND test_qwen4_gdn --test-suite=full
+               LABEL long LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
 
 # GR/SKELETON: Qwen's recipe and program skeleton on $TTIOM_QWEN4_MODEL_DIR (layers {0, 3} and the top: ≈ 0.8 GB read
 # and uploaded once), placeholders, GR's step tables at R 32 and 512, chunk sets; writes nothing.

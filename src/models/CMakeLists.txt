@@ -86,6 +86,8 @@ target_sources(libttiom
         qwen4/dense/engram_history.hpp
         qwen4/dense/ffn_combine.cpp
         qwen4/dense/ffn_stages.hpp
+        qwen4/dense/gdn.cpp
+        qwen4/dense/gdn.hpp
         qwen4/dense/gdn_state.cpp
         qwen4/dense/gdn_state.hpp
         qwen4/dense/gdn_tables.cpp

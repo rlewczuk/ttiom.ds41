@@ -51,6 +51,10 @@ const StepTables::Table& StepTables::find(std::string_view name) const {
 
 const ttnn::Tensor& StepTables::tensor(std::string_view name) const { return find(name).tensor; }
 
+bool StepTables::contains(std::string_view name) const {
+    return std::any_of(tables_.begin(), tables_.end(), [&](const Table& t) { return t.name == name; });
+}
+
 void StepTables::chunks(int n) {
     if (n < 1) {
         throw std::invalid_argument("qwen4 step tables: a step of no chunks");

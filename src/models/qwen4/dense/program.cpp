@@ -12,6 +12,7 @@
 #include "dense/embedding.hpp"
 #include "models/qwen4/dense/engram_add.hpp"
 #include "models/qwen4/dense/ffn_stages.hpp"
+#include "models/qwen4/dense/gdn.hpp"
 #include "models/qwen4/dense/gr.hpp"
 #include "models/qwen4/dense/head.hpp"
 #include "models/qwen4/dense/recipe.hpp"
@@ -41,7 +42,7 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
     tables_.add("head_row", {r});
     // The slots, one line each under their owner: a sibling replaces its line with its factory call.
     // 007-QWEN4-35B/QWEN-STACK/GDN
-    slots_.gdn = missing_stage("gdn", "GDN");
+    slots_.gdn = make_gdn(env_);
     // 007-QWEN4-35B/QWEN-STACK/QSA
     slots_.qsa = missing_stage("qsa", "QSA");
     // 007-QWEN4-35B/QWEN-STACK/ENGRAM
