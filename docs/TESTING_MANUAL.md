@@ -58,10 +58,11 @@ Every recorded time is given with its load and I/O pressure.
 Budgets of the default set, on a quiet machine:
 
 - one ctest entry ≤ 90 s, except the `pytest_host*` entries, each the sum of its items, which count only toward the `host` budget. A TIMEOUT ends a hung test; it does not make room for a slow one, so one above the label's default needs its reason at the registration (e.g. the sanitizer builds' slowdown);
-- the Quickcheck's `host` tests ≤ 225 s (the wall time of its host phase, whose entries run in parallel, § Measuring) and its `device` tests ≤ 240 s together, so that the Quickcheck stays under 10 minutes while other agents load the machine. A label's budget is judged on a quiet machine only (§ Under load);
+- the Quickcheck's `host` tests ≤ 225 s (the wall time of its host phase, whose entries run in parallel, § Measuring) and its `device` tests ≤ 300 s together, so that the Quickcheck stays under 10 minutes while other agents load the machine. A label's budget is judged on a quiet machine only (§ Under load);
 - one device job (a `device-run --device` call, so also a whole `ctest -L device`) holds the device ≤ 22.5 min, preferably under 7.5. Longer device work is split into separate `device-run` jobs.
 
 The Quickcheck limit was raised from 7.5 minutes (450 s) to 10 minutes (600 s) by the user's decision of 2026-12-06, when the suite had reached ~425–453 s.
+The `device` budget was raised from 240 s to 300 s by the user's decision of 2026-12-09, when the device phase had reached 224–236 s on a quiet machine; the 600 s limit is unchanged.
 
 ### Opt-in tests
 
