@@ -464,6 +464,8 @@ Per Session, at the default precisions (Recurrent State and conv states fp32, KV
 | GDN conv state | — | per GDN layer `[3, 8192]` fp32 | 2,949,120 B |
 | Engram | 3-id hash history (host) | 2-id hash history (host); conv history `[9, 8192]` fp32 (device) | 294,912 B |
 
+Measured (QSA/BREADTH, `qwen4_qsa_long`, 2026-12-10): a fixture of the 10 QSA layers at C 131,072, N 1 allocates `MemoryReport::kv` 1,470,755,840 B at `bfp8_b` and 2,768,445,440 B at `bf16`, against `QsaState::bytes_for`'s 1,470,643,200 B and 2,768,256,000 B: 112,640 B and 189,440 B more, the 10 layers' 32 shared pooled pad rows (43,520 B and 81,920 B) and the allocator's rounding of the 40 tensors over the DRAM banks. The state behaves as the row rules above assume (`qwen4_qsa`): a step's padded rows change no byte of any set's K, V, pooled keys or tails, only the valid rows' own targets do (K/V rows, tail slot 3u + p mod 4); and a set's output, picks and state are bitwise the same whichever set it occupies and whatever other sets' rows share the step.
+
 Settled:
 
 1. **Layout per Model** behind `SessionState`; the Runtime allocates nothing Model-shaped itself. DeepSeek's `KvState`, `LayerTable`, `kv_io`, `ring_copy` and `KvReach` move into its directory.

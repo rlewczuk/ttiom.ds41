@@ -36,7 +36,8 @@ constexpr std::string_view kMixed = "bf16+fp32:";
 
 std::string fixture_key(const FixtureOptions& o, const q::Precision& p) {
     std::string key = p.str() + (o.top ? "|top|" : "|") + (o.engram ? "engram|" : "") + "sessions " +
-                      std::to_string(o.sessions) + "|";
+                      std::to_string(o.sessions) + "|C " + std::to_string(o.context_length) + "|" +
+                      (o.kv_format ? "kv " + *o.kv_format + "|" : "");
     for (const int l : o.layers) {
         key += std::to_string(l) + ",";
     }
@@ -194,6 +195,10 @@ Fixture::Fixture(const FixtureOptions& o) {
         ModelDir::open(ttiom::test::require_path("TTIOM_QWEN4_MODEL_DIR"), q::model().files()));
     config_.chunk_tokens = kChunkR;
     config_.sessions = o.sessions;
+    config_.context_length = o.context_length;
+    if (o.kv_format) {
+        config_.model_keys["qwen4.kv_format"] = *o.kv_format;
+    }
     recipe_ =
         std::make_unique<q::Recipe>(*dir_, config_, precision, q::RecipeOptions{.layers = o.layers, .top = o.top});
     const ttiom::dense::Context ctx{

@@ -97,7 +97,7 @@ std::vector<float> decode(const std::vector<std::byte>& bytes, ttnn::DataType dt
     if (bytes.empty()) {
         return {};
     }
-    const std::int64_t page = dtype == ttnn::DataType::BFLOAT16 ? 2048 : 1088;
+    const auto page = static_cast<std::int64_t>(tile_page_bytes(dtype));
     const std::int64_t tr = static_cast<std::int64_t>(bytes.size()) / page / (width / 32);
     const TensorSpec s = spec(dtype, ttnn::Layout::TILE, ttnn::Shape({1, 1, u32(tr * 32), u32(width)}));
     if (dtype == ttnn::DataType::BFLOAT16) {
@@ -111,6 +111,35 @@ std::vector<float> decode(const std::vector<std::byte>& bytes, ttnn::DataType dt
 }
 
 }  // namespace
+
+std::size_t tile_page_bytes(ttnn::DataType dtype) {
+    switch (dtype) {
+        case ttnn::DataType::BFLOAT16: return 2048;
+        case ttnn::DataType::BFLOAT8_B: return 1088;
+        default: throw std::invalid_argument("tile_page_bytes: a dtype other than BFLOAT16 or BFLOAT8_B");
+    }
+}
+
+std::vector<std::pair<std::size_t, std::size_t>> tile_row_bytes(ttnn::DataType dtype, int r) {
+    if (r < 0 || r >= 32) {
+        throw std::invalid_argument("tile_row_bytes: row " + std::to_string(r) + " outside [0, 32)");
+    }
+    const auto f0 = static_cast<std::size_t>(2 * (r / 16)), row = static_cast<std::size_t>(r % 16);
+    std::vector<std::pair<std::size_t, std::size_t>> out;
+    if (tile_page_bytes(dtype) == 2048) {
+        for (const std::size_t f : {f0, f0 + 1}) {
+            out.emplace_back((f * 512) + (row * 32), 32);
+        }
+        return out;
+    }
+    for (const std::size_t f : {f0, f0 + 1}) {
+        out.emplace_back((f * 16) + row, 1);
+    }
+    for (const std::size_t f : {f0, f0 + 1}) {
+        out.emplace_back(64 + (f * 256) + (row * 16), 16);
+    }
+    return out;
+}
 
 QsaRows golden_qsa_rows(const Golden& g, int layer, std::int64_t R) {
     QsaRows rows{.R = R};

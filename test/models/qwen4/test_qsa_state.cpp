@@ -4,6 +4,8 @@
 // (real_config.hpp) at a small C, no Model Directory: its forms and refusals, golden and synthetic state loaded
 // through the device's write path and read back (support/qsa_state_io.hpp), and topk_large_indices' tie order as
 // QSA's stage calls it.
+// QSA/BREADTH: tile_row_bytes (support/qsa_state_io.hpp) against tt-metal's own TILE pages (packed and unpacked by
+// ttnn's host tensors, which open the device context; hence here and not in the host suite).
 
 #include <doctest/doctest.h>
 
@@ -12,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -20,6 +23,7 @@
 
 #include <tt-metalium/bfloat16.hpp>
 #include <tt-metalium/host_buffer.hpp>
+#include <ttnn/tensor/host_buffer/functions.hpp>
 #include <ttnn/tensor/tensor.hpp>
 
 #include "device_fixture.hpp"
@@ -124,6 +128,35 @@ void check_tensor(const ttnn::Tensor& x, const ttnn::Shape& shape, ttnn::DataTyp
     CHECK(x.dtype() == dtype);
     CHECK(x.layout() == layout);
     CHECK(x.memory_config() == MemoryConfig{});
+}
+
+// One [32, 32] row-major page through ttnn's host tensors in a TILE dtype, as bytes; and back.
+std::vector<std::byte> tile_page(ttnn::DataType dtype, const std::vector<float>& values) {
+    const ttnn::Tensor host =
+        ttnn::Tensor::from_vector(values, spec(dtype, ttnn::Layout::TILE, ttnn::Shape({1, 1, 32, 32})));
+    std::vector<std::byte> out;
+    if (dtype == ttnn::DataType::BFLOAT16) {
+        const auto v = tt::tt_metal::host_buffer::get_as<bfloat16>(host);
+        out.resize(v.size() * sizeof(bfloat16));
+        std::memcpy(out.data(), v.data(), out.size());
+    } else {
+        const auto v = tt::tt_metal::host_buffer::get_as<std::uint32_t>(host);
+        out.resize(v.size() * sizeof(std::uint32_t));
+        std::memcpy(out.data(), v.data(), out.size());
+    }
+    return out;
+}
+
+std::vector<float> tile_values(ttnn::DataType dtype, const std::vector<std::byte>& bytes) {
+    const TensorSpec s = spec(dtype, ttnn::Layout::TILE, ttnn::Shape({1, 1, 32, 32}));
+    if (dtype == ttnn::DataType::BFLOAT16) {
+        std::vector<bfloat16> v(bytes.size() / sizeof(bfloat16));
+        std::memcpy(v.data(), bytes.data(), bytes.size());
+        return ttnn::Tensor(tt::tt_metal::HostBuffer(std::move(v)), s).to_vector<float>();
+    }
+    std::vector<std::uint32_t> v(bytes.size() / sizeof(std::uint32_t));
+    std::memcpy(v.data(), bytes.data(), bytes.size());
+    return ttnn::Tensor(tt::tt_metal::HostBuffer(std::move(v)), s).to_vector<float>();
 }
 
 }  // namespace
@@ -308,5 +341,53 @@ TEST_SUITE("device") {
         }
         CHECK(std::count(got.begin(), got.begin() + kK, ttiom::ops::skip_row) == 505);
         CHECK(std::count(got.begin() + (std::size_t{12} * kK), got.end(), ttiom::ops::skip_row) == 20 * kK);
+    }
+    TEST_CASE("tile_row_bytes: the 32 rows partition a page; changing row r's bytes changes only row r") {
+        for (const ttnn::DataType dtype : {ttnn::DataType::BFLOAT16, ttnn::DataType::BFLOAT8_B}) {
+            CAPTURE(static_cast<int>(dtype));
+            const std::size_t page = t::tile_page_bytes(dtype);
+            std::vector<int> owner(page, -1);
+            for (int r = 0; r < 32; ++r) {
+                for (const auto& [at, n] : t::tile_row_bytes(dtype, r)) {
+                    REQUIRE(at + n <= page);
+                    for (std::size_t j = at; j < at + n; ++j) {
+                        CHECK(owner[j] == -1);
+                        owner[j] = r;
+                    }
+                }
+            }
+            CHECK(std::count(owner.begin(), owner.end(), -1) == 0);
+            // Known values, distinct per row (row r: (r + 1)·(1 + c/64)), packed by ttnn's host tensor.
+            std::vector<float> values(32 * 32);
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                values[i] = static_cast<float>((i / 32) + 1) * (1.0F + (static_cast<float>(i % 32) / 64.0F));
+            }
+            const std::vector<std::byte> bytes = tile_page(dtype, values);
+            REQUIRE(bytes.size() == page);
+            const std::vector<float> base = tile_values(dtype, bytes);
+            REQUIRE(base.size() == values.size());
+            for (int r = 0; r < 32; ++r) {
+                CAPTURE(r);
+                std::vector<std::byte> flipped = bytes;
+                for (const auto& [at, n] : t::tile_row_bytes(dtype, r)) {
+                    for (std::size_t j = at; j < at + n; ++j) {
+                        flipped[j] ^= std::byte{1};
+                    }
+                }
+                const std::vector<float> got = tile_values(dtype, flipped);
+                int changed_rows = 0;
+                bool own_changed = false;
+                for (int row = 0; row < 32; ++row) {
+                    const auto first = static_cast<std::size_t>(row) * 32;
+                    const bool same = std::memcmp(&base[first], &got[first], 32 * sizeof(float)) == 0;
+                    changed_rows += same ? 0 : 1;
+                    own_changed = own_changed || (row == r && !same);
+                }
+                CHECK(own_changed);
+                CHECK(changed_rows == 1);
+            }
+        }
+        CHECK_THROWS_AS((void)t::tile_row_bytes(ttnn::DataType::BFLOAT16, 32), std::invalid_argument);
+        CHECK_THROWS_AS((void)t::tile_row_bytes(ttnn::DataType::FLOAT32, 0), std::invalid_argument);
     }
 }

@@ -205,10 +205,19 @@ ttiom_add_test(NAME qwen4_gdn_full COMMAND test_qwen4_gdn --test-suite=full
 # (test_qsa_stage.cpp, suite stage): the QSA stage on the stage-test driver at layer 3, s1 fed golden attn.x and golden
 # picks in F2 (states at 64, 96, 99, 104) and F1 (the R 512 chunk shape; states at 96, 99, 104): every point, the own
 # top-k, the state; 2.0 s entry with the fixture load (2026-12-10, warm kernel cache, load 12.6, io full avg60 15),
-# 1.6 MiB written with tt-metal's logs. qwen4_qsa_long (suite full; BREADTH extends it): s1 at layers 3 and 39 in F1
-# and F2, layer 3 F1 at N 8 sets (row-block scoring, B 64 < R 512: chunk rows 64–95 in block 1) bitwise against N 1,
-# and layer 3 F1 at Precision{} (reported, finite); 3.7 s entry (2026-12-10, warm kernel cache, load 7.8, io full
-# avg60 14), 3.4 MiB written with tt-metal's logs.
+# 1.6 MiB written with tt-metal's logs.
+# QSA/BREADTH: qwen4_qsa_state also holds tile_row_bytes on ttnn's host TILE pages. qwen4_qsa adds, on one fixture of layer 3
+# at 3 sets and C 4,096 (FixtureOptions sessions, context_length), the padded rows (a Rows32 step of one valid row and
+# 31 padded rows changes no state byte but the row's own targets) and set independence (s1 [64, 96) as Score16 in set
+# 0 alone and in set 2 beside set 1's decode rows, bitwise equal): 0.2–2.4 s and 0.04–0.25 s, the fixture load in the
+# first (2026-12-10, warm kernel cache, load 1.8–2.3); qwen4_qsa's four cases ≤ 4.2 s, with qwen4_qsa_state's ≈ 1 s inside
+# QSA's 15 s.
+# qwen4_qsa_long (suite full): QSA/BREADTH's sweep, every QSA layer (3, 7, …, 39) × {s1 F1, s1 F2, l1 from state/2048}
+# with their states, one case per qwen4.kv_format on a 10-layer fixture at C 131,072 (bfp8_b 13.7 s, bf16 15.2 s:
+# 30 runs and a 10-layer load each, over 10 s as one fixture per format is the cheapest way to cover them); s1 layer 3
+# F1 at N 8 sets (row-block scoring, B 64 < R 512: chunk rows 64–95 in block 1) bitwise against N 1, and layer 3 F1
+# at Precision{} (reported, finite). 28 s entry (2026-12-10, warm kernel cache, load 1.8–2.3, io full avg60 29–37),
+# peak RSS 1.1 GB, 0.1 MiB written besides tt-metal's logs (3.8 MiB) and kernel cache (0 MiB).
 #   scripts/device-run --device --timeout 1300 -- ctest --test-dir build -R '^qwen4_qsa_long$'
 add_executable(test_qwen4_qsa
         test_qsa_host.cpp

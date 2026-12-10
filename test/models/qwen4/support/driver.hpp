@@ -51,6 +51,8 @@ struct FixtureOptions {
     bool top = false;
     bool engram = false;  // load the Engram weights and history (Context::engram_layers = the recipe's)
     int sessions = 1;     // dense::Config::sessions: the Session state's sets
+    std::optional<std::string> kv_format;  // qwen4.kv_format into dense::Config::model_keys (unset: the key's default)
+    std::int64_t context_length = 131072;  // dense::Config::context_length (C): 4,096 for small multi-set fixtures
 };
 
 // The device, $TTIOM_QWEN4_MODEL_DIR and a loaded Recipe of the chosen layers: one per distinct options per binary,

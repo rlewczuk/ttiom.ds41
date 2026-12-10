@@ -8,7 +8,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
+
+#include <ttnn/tensor/types.hpp>
 
 #include "models/qwen4/dense/qsa_state.hpp"
 #include "qwen4/golden.hpp"
@@ -45,6 +48,15 @@ struct QsaBytes {
     bool operator==(const QsaBytes&) const = default;
 };
 QsaBytes read_qsa_bytes(const models::qwen4::QsaState&, int i, int set, std::int64_t R);
+
+// One TILE page's bytes: 2,048 (BFLOAT16) or 1,088 (BFLOAT8_B); std::invalid_argument for another dtype.
+std::size_t tile_page_bytes(ttnn::DataType);
+// The byte ranges (offset, size) of row r ∈ [0, 32) inside one TILE page, the four 16×16 faces in order: BFLOAT16,
+// faces 2⌊r/16⌋ and 2⌊r/16⌋ + 1, 32 B at f·512 + (r mod 16)·32; BFLOAT8_B, the shared exponent byte f·16 + r mod 16
+// and 16 mantissa bytes at 64 + f·256 + (r mod 16)·16 of both faces. The 32 rows partition the page. For "bitwise
+// except the row's own targets" over read_qsa_bytes (QSA/BREADTH, KV-POLICY). std::invalid_argument for r outside
+// [0, 32) or another dtype.
+std::vector<std::pair<std::size_t, std::size_t>> tile_row_bytes(ttnn::DataType, int r);
 
 // The tie-order harness (topk_large_indices with QSA's row_range_tensor). windows [rows, 2] as qsa_tables gives them
 // (start, length). tie_scores: [rows, T] bf16-exact scores; inside a window a pattern by its length, relative to its
