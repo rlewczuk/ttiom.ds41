@@ -42,7 +42,8 @@ public:
 
 private:
     int index(int layer) const;
-    void check(int set, int layer, std::size_t recurrent, std::size_t conv) const;
+    // The layer's GDN index, after checking the layer, the set and the span sizes (std::invalid_argument).
+    std::size_t check(int set, int layer, std::size_t recurrent, std::size_t conv) const;
 
     ttnn::MeshDevice* device_;
     int sets_;

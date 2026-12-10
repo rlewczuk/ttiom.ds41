@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // GDN/STATE's device half: GdnState (src/models/qwen4/dense/gdn_state.hpp) at 3 sets on the device and the real
-// config (real_config.hpp) only: layout, zero-fill, write and read bitwise in HF's layouts, reset's isolation and no
-// allocation, refusals.
+// config (real_config.hpp) only: layout, zero-fill, write and read bitwise in HF's layouts, write isolation, reset's
+// isolation and no allocation, refusals.
 
 #include <doctest/doctest.h>
 
@@ -87,7 +87,8 @@ Values read(const q::GdnState& st, int set, int layer) {
 }  // namespace
 
 TEST_SUITE("device") {
-    TEST_CASE("GdnState: layout, zero-fill, round trip, reset isolation without allocation, refusals") {
+    TEST_CASE(
+        "GdnState: layout, zero-fill, round trip, write isolation, reset isolation without allocation, refusals") {
         q::GdnState st(args(), device(), kSets);
         const std::vector<int> layers = gdn_layers();
         REQUIRE(layers.size() == 30);
@@ -116,14 +117,36 @@ TEST_SUITE("device") {
             CHECK(zero(v.conv));
         }
 
-        // Distinct values in sets 1 and 2 of every layer; reset(1) zeroes set 1 only, allocating nothing.
-        for (const int s : {1, 2}) {
+        st.reset(0);  // warm-up: reset's programs (set 0 is zero already)
+
+        // Distinct values in sets 1 and 2 of every layer. Write isolation: a write touches its own set only, in both
+        // buffers (checked at the first and the last GDN layer: write runs the same code for every layer).
+        const auto write_set = [&](int s) {
             for (const int L : layers) {
                 const Values v = values(s, L);
                 st.write(s, L, v.recurrent, v.conv);
             }
+        };
+        write_set(1);
+        for (const int L : {layers.front(), layers.back()}) {
+            CAPTURE(L);
+            for (const int s : {0, 2}) {
+                CAPTURE(s);
+                const Values v = read(st, s, L);
+                CHECK(zero(v.recurrent));
+                CHECK(zero(v.conv));
+            }
         }
-        st.reset(0);  // warm-up: reset's programs
+        write_set(2);
+        for (const int L : {layers.front(), layers.back()}) {
+            CAPTURE(L);
+            const Values one = read(st, 1, L);
+            const Values want = values(1, L);
+            CHECK(bitwise(one.recurrent, want.recurrent));
+            CHECK(bitwise(one.conv, want.conv));
+        }
+
+        // reset(1) zeroes set 1 only, allocating nothing.
         ttiom::test::dense::expect_no_allocation(device(), [&] { st.reset(1); });
         for (const int L : layers) {
             CAPTURE(L);

@@ -158,8 +158,9 @@ add_subdirectory(support)
 # GDN/STATE: GdnState and GDN's host tables (src/models/qwen4/dense/gdn_{state,tables}.*). qwen4_gdn_host: the layer
 # mapping on real_config.hpp's copy, gdn_parts and the chunk shape's mask and history rows tables (< 1 s, writes
 # nothing). qwen4_gdn_state: GdnState at 3 sets on the device and real_config.hpp only (layout, zero-fill, write and
-# read bitwise, reset's isolation and no allocation, refusals; ≈ 120 MiB each way over PCIe, no file I/O): 0.7 s case,
-# 1.3 s entry with the device open; wrote 132 KiB besides tt-metal's logs (2026-12-09 Quickcheck, warm kernel cache).
+# read bitwise, write isolation, reset's isolation and no allocation, refusals; ≈ 120 MiB each way over PCIe, no
+# file I/O): 0.7 s case, 1.3 s entry with the device open; wrote 132 KiB besides tt-metal's logs (2026-12-09
+# Quickcheck, warm kernel cache).
 # GDN/ROWS32 and GDN/CHUNK (test_gdn_stage.cpp): the GDN stage's 32-row and chunk shapes on the stage-test driver at
 # layer 0 (≈ 70 MB of weights, 3 state sets), fed refdata-qwen4's s1 golden attn.x. qwen4_gdn_stage (suite stage):
 # F2 in variant A with both states at 64, 96 and 104, F1 in variant A (the eleven gdn.* points in the chunk call) with
@@ -172,7 +173,8 @@ add_subdirectory(support)
 # state/2496, Chunk [2496, 2560) at R 2,048 + 8 decode steps (attn.y, both states at 2,560 and 2,568); both conv
 # variants everywhere, and in each chunk call the fused config against the phased one bitwise (GDN's config rule); the
 # transient DRAM peak (< 600 MiB) and the times of one layer at R 2,048 and 32 rows, printed. 32.6 s entry (2026-12-10,
-# load 13, warm kernel cache); wrote 0.84 MiB (876,544 B) besides 0.7 MiB of tt-metal's logs, 0 B into its kernel cache.
+# load 13, warm kernel cache). The test writes 0 B of its own: the entry's 0.84 MiB (876,544 B) are tt-metal's logs
+# (~0.77 MiB in pages) and OpenMPI's sm_segment (76 KiB), and 0 B into its kernel cache (GDN/BREADTH v-001 § Item 7).
 #   scripts/device-run --device --timeout 450 -- ctest --test-dir build -R '^qwen4_gdn_full$'
 add_executable(test_qwen4_gdn
         test_gdn_host.cpp

@@ -19,6 +19,7 @@
 
 #include "dense/tensor_helpers.hpp"
 #include "models/qwen4/dense/gdn_tables.hpp"
+#include "ttiom/ops/gdn_step.hpp"
 #include "ttiom/ops/row_write.hpp"
 
 namespace ttiom::models::qwen4 {
@@ -31,11 +32,11 @@ using tt::tt_metal::PageConfig;
 using tt::tt_metal::TensorLayout;
 using tt::tt_metal::TensorSpec;
 
-constexpr std::uint32_t kHeads = 32, kDim = 128, kChannels = 8192, kHistory = 3;
+constexpr std::uint32_t kHeads = 32, kChannels = 8192;
 // One set's Recurrent State: 32 heads × 16 fp32 tiles; one tile page (4,096 B) is one fp32 row of 1,024.
-constexpr std::uint32_t kSetPages = kHeads * (kDim / 32) * (kDim / 32), kPageFloats = 1024;
-constexpr std::size_t kRecurrentFloats = std::size_t{kHeads} * kDim * kDim;
-constexpr std::size_t kConvFloats = std::size_t{kHistory} * kChannels;
+constexpr std::uint32_t kSetPages = kHeads * (ops::kGdnHeadDim / 32) * (ops::kGdnHeadDim / 32), kPageFloats = 1024;
+constexpr std::size_t kRecurrentFloats = std::size_t{kHeads} * ops::kGdnHeadDim * ops::kGdnHeadDim;
+constexpr std::size_t kConvFloats = std::size_t{ops::kGdnHistory} * kChannels;
 constexpr std::size_t kConvRowBytes = std::size_t{kChannels} * sizeof(float);
 
 static_assert(
@@ -67,7 +68,7 @@ ttnn::Tensor ids(ttnn::MeshDevice& device, std::uint32_t n) {
 void check_layout(const Qwen4Args& a, int sets) {
     const auto gdn = std::count(a.layer_types.begin(), a.layer_types.end(), "linear_attention");
     if (sets < 1 || a.linear_num_key_heads != 16 || a.linear_num_value_heads != static_cast<int>(kHeads) ||
-        a.linear_key_head_dim != static_cast<int>(kDim) || a.linear_value_head_dim != static_cast<int>(kDim) ||
+        a.linear_key_head_dim != ops::kGdnHeadDim || a.linear_value_head_dim != ops::kGdnHeadDim ||
         a.linear_conv_kernel_dim != 4 || gdn != kGdnLayers) {
         throw std::invalid_argument(
             "qwen4 GdnState: " + std::to_string(sets) + " sets, " + std::to_string(gdn) +
@@ -88,17 +89,22 @@ GdnState::GdnState(const Qwen4Args& args, ttnn::MeshDevice& device, int sets) : 
     const auto n = static_cast<std::uint32_t>(sets);
     for (int i = 0; i < kGdnLayers; ++i) {
         recurrent_.push_back(ttnn::create_device_tensor(
-            spec(ttnn::DataType::FLOAT32, ttnn::Layout::TILE, ttnn::Shape({n, kHeads, kDim, kDim})), &device));
+            spec(
+                ttnn::DataType::FLOAT32,
+                ttnn::Layout::TILE,
+                ttnn::Shape({n, kHeads, ops::kGdnHeadDim, ops::kGdnHeadDim})),
+            &device));
         conv_.push_back(ttnn::create_device_tensor(
-            spec(ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR, ttnn::Shape({1, 1, kHistory * n, kChannels})),
+            spec(
+                ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR, ttnn::Shape({1, 1, ops::kGdnHistory * n, kChannels})),
             &device));
         recurrent_rows_.push_back(dense::page_view(
             recurrent_.back(), ttnn::Shape({1, 1, kSetPages * n, kPageFloats}), 0, ttnn::Layout::ROW_MAJOR));
     }
     zero512_ = zeros(device, kSetPages, kPageFloats);
     ids512_ = ids(device, kSetPages);
-    zero3_ = zeros(device, kHistory, kChannels);
-    ids3_ = ids(device, kHistory);
+    zero3_ = zeros(device, ops::kGdnHistory, kChannels);
+    ids3_ = ids(device, ops::kGdnHistory);
     // Zero-filled on the device: ttnn::zeros of the states would build host buffers of their size.
     for (int s = 0; s < sets; ++s) {
         reset(s);
@@ -124,12 +130,12 @@ void GdnState::reset(int set) {
     const auto s = static_cast<std::uint32_t>(set);
     for (int i = 0; i < kGdnLayers; ++i) {
         ops::write_rows(zero512_, ids512_, recurrent_rows_[static_cast<std::size_t>(i)], kSetPages * s);
-        ops::write_rows(zero3_, ids3_, conv_[static_cast<std::size_t>(i)], kHistory * s);
+        ops::write_rows(zero3_, ids3_, conv_[static_cast<std::size_t>(i)], ops::kGdnHistory * s);
     }
 }
 
-void GdnState::check(int set, int layer, std::size_t recurrent, std::size_t conv) const {
-    (void)index(layer);
+std::size_t GdnState::check(int set, int layer, std::size_t recurrent, std::size_t conv) const {
+    const auto i = static_cast<std::size_t>(index(layer));
     if (set < 0 || set >= sets_) {
         throw std::invalid_argument(
             "qwen4 GdnState: set " + std::to_string(set) + " outside [0, " + std::to_string(sets_) + ")");
@@ -139,14 +145,14 @@ void GdnState::check(int set, int layer, std::size_t recurrent, std::size_t conv
             "qwen4 GdnState: spans of " + std::to_string(recurrent) + " and " + std::to_string(conv) +
             " floats, not [32, 128, 128] and [3, 8192]");
     }
+    return i;
 }
 
 void GdnState::read(int set, int layer, std::span<float> recurrent, std::span<float> conv) const {
-    check(set, layer, recurrent.size(), conv.size());
-    const auto i = static_cast<std::size_t>(index(layer));
+    const std::size_t i = check(set, layer, recurrent.size(), conv.size());
     const ttnn::Tensor view = dense::page_view(
         recurrent_[i],
-        ttnn::Shape({1, kHeads, kDim, kDim}),
+        ttnn::Shape({1, kHeads, ops::kGdnHeadDim, ops::kGdnHeadDim}),
         std::uint64_t{kSetPages} * static_cast<std::uint64_t>(set));
     const std::vector<float> host = view.to_vector<float>();
     std::copy(host.begin(), host.end(), recurrent.begin());
@@ -155,17 +161,17 @@ void GdnState::read(int set, int layer, std::span<float> recurrent, std::span<fl
         q,
         conv_[i],
         reinterpret_cast<std::byte*>(conv.data()),
-        BufferRegion{kHistory * static_cast<std::size_t>(set) * kConvRowBytes, kHistory * kConvRowBytes},
+        BufferRegion{
+            ops::kGdnHistory * static_cast<std::size_t>(set) * kConvRowBytes, ops::kGdnHistory * kConvRowBytes},
         false);
     tt::tt_metal::distributed::Finish(q);
 }
 
 void GdnState::write(int set, int layer, std::span<const float> recurrent, std::span<const float> conv) {
-    check(set, layer, recurrent.size(), conv.size());
-    const auto i = static_cast<std::size_t>(index(layer));
+    const std::size_t i = check(set, layer, recurrent.size(), conv.size());
     ttnn::Tensor view = dense::page_view(
         recurrent_[i],
-        ttnn::Shape({1, kHeads, kDim, kDim}),
+        ttnn::Shape({1, kHeads, ops::kGdnHeadDim, ops::kGdnHeadDim}),
         std::uint64_t{kSetPages} * static_cast<std::uint64_t>(set));
     ttnn::copy_to_device(
         ttnn::Tensor::from_vector(std::vector<float>(recurrent.begin(), recurrent.end()), view.tensor_spec()),
@@ -176,7 +182,8 @@ void GdnState::write(int set, int layer, std::span<const float> recurrent, std::
         q,
         reinterpret_cast<const std::byte*>(conv.data()),
         conv_[i],
-        BufferRegion{kHistory * static_cast<std::size_t>(set) * kConvRowBytes, kHistory * kConvRowBytes});
+        BufferRegion{
+            ops::kGdnHistory * static_cast<std::size_t>(set) * kConvRowBytes, ops::kGdnHistory * kConvRowBytes});
     tt::tt_metal::distributed::Finish(q);
 }
 

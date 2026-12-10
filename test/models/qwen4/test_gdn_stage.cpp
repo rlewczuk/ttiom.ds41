@@ -185,11 +185,6 @@ Diff diff(std::span<const float> a, std::span<const float> b) {
     return d;
 }
 
-// GDN's config rule (spec § Reproducible Mode): in every chunk call, before the slot's golden run, the fused and
-// the phased program config (forward substitution both) run from the set's state, and their o (gdn.core, all R
-// rows) and final Recurrent State are compared bitwise; the state is put back after each. Two stages per program
-// and variant, made on first use over the program's env; every run is on set 0, so they need no tables() call (their
-// set list defaults to {0}). Declare it after its Driver (it holds stages over the driver's programs).
 // The config checks of a case: chunk calls, and those bitwise equal.
 struct Tally {
     int calls = 0, equal = 0;
@@ -204,6 +199,11 @@ struct Tally {
     }
 };
 
+// GDN's config rule (spec § Reproducible Mode): in every chunk call, before the slot's golden run, the fused and
+// the phased program config (forward substitution both) run from the set's state, and their o (gdn.core, all R
+// rows) and final Recurrent State are compared bitwise; the state is put back after each. Two stages per program
+// and variant, made on first use over the program's env; every run is on set 0, so they need no tables() call (their
+// set list defaults to {0}). Declare it after its Driver (it holds stages over the driver's programs).
 class ConfigCheck {
 public:
     ConfigCheck(t::Fixture& f, Tally& tally) : f_(f), tally_(tally) {}
