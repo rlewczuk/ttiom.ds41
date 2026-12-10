@@ -11,6 +11,7 @@
 #include "dense/weights.hpp"
 #include "models/qwen4/dense/args.hpp"
 #include "models/qwen4/dense/precision.hpp"
+#include "models/qwen4/dense/qsa_state.hpp"
 #include "models/qwen4/dense/session_state.hpp"
 #include "models/qwen4/dense/stage.hpp"
 #include "ttiom/dense/layer_recipe.hpp"
@@ -42,6 +43,7 @@ private:
     Qwen4Args args_;
     // The Runtime's KV sets (dense::Config::sessions: the sessions plus the device Tier's): the Session state's.
     int sets_;
+    QsaShape qsa_;  // the Config's C and kv_format, which size the QSA state (dense::Context carries neither)
     dense::RecipeShape shape_;
     Precision precision_;
     RecipeOptions options_;

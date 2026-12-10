@@ -10,6 +10,7 @@
 #include "models/qwen4/dense/engram_history.hpp"
 #include "models/qwen4/dense/gdn_state.hpp"
 #include "models/qwen4/dense/program.hpp"
+#include "models/qwen4/dense/qsa_state.hpp"
 #include "models/qwen4/dense/upload_rule.hpp"
 #include "models/qwen4/model.hpp"
 #include "ttiom/loader/device_pack.hpp"
@@ -19,6 +20,7 @@ namespace ttiom::models::qwen4 {
 Recipe::Recipe(const ModelDir& dir, const dense::Config& config, Precision precision, RecipeOptions options) :
     args_(Qwen4Args::read(dir.device_pack())),
     sets_(config.sessions),
+    qsa_{config.context_length, kv_format(config)},
     precision_(precision),
     options_(std::move(options)) {
     check_args(args_, config, model());
@@ -42,7 +44,7 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
         // 007-QWEN4-35B/QWEN-STACK/ENGRAM
         state_->engram = make_engram_history(ctx, sets_);
         // 007-QWEN4-35B/QWEN-STACK/QSA
-        state_->qsa = nullptr;
+        state_->qsa = make_qsa_state(args_, device, qsa_, sets_, options_.layers);
     });
 }
 

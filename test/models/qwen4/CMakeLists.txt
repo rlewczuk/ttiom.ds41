@@ -190,6 +190,23 @@ ttiom_add_test(NAME qwen4_gdn_stage COMMAND test_qwen4_gdn --test-suite=stage
 ttiom_add_test(NAME qwen4_gdn_full COMMAND test_qwen4_gdn --test-suite=full
                LABEL long LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
 
+# QSA/STATE: QsaState and QSA's host tables (src/models/qwen4/dense/qsa_{state,tables}.*). qwen4_qsa_host: the layer
+# mapping on real_config.hpp's copy, S, the host bytes form, qsa_tables' hand-written cases and rope_permutation
+# against stored.py's values (< 1 s, writes nothing). qwen4_qsa_state: QsaState built directly at N 2 / 4 and a small C
+# on the device (forms, refusals; golden s1 state/64 and a synthetic P = 67 state loaded into set 1 and read back
+# bitwise, set 0 untouched; topk_large_indices' tie order in QSA's windows): 1 s with the device open, 0.2 MiB written
+# besides tt-metal's logs (2026-12-09, warm kernel cache).
+add_executable(test_qwen4_qsa
+        test_qsa_host.cpp
+        test_qsa_state.cpp
+)
+target_link_libraries(test_qwen4_qsa
+    PRIVATE
+        ttiom_qwen4_test_support
+)
+ttiom_add_test(NAME qwen4_qsa_host COMMAND test_qwen4_qsa --test-suite=host LABEL host)
+ttiom_add_test(NAME qwen4_qsa_state COMMAND test_qwen4_qsa --test-suite=device LABEL device NEEDS TTIOM_DATA_DIR)
+
 # GR/SKELETON: Qwen's recipe and program skeleton on $TTIOM_QWEN4_MODEL_DIR (layers {0, 3} and the top: ≈ 0.8 GB read
 # and uploaded once), placeholders, GR's step tables at R 32 and 512, chunk sets; writes nothing.
 # GR/STAGES (test_gr_stages.cpp): GR's reads and writes on the stage-test driver (support/), fed golden inputs of

@@ -100,6 +100,10 @@ target_sources(libttiom
         qwen4/dense/precision.hpp
         qwen4/dense/program.cpp
         qwen4/dense/program.hpp
+        qwen4/dense/qsa_state.cpp
+        qwen4/dense/qsa_state.hpp
+        qwen4/dense/qsa_tables.cpp
+        qwen4/dense/qsa_tables.hpp
         qwen4/dense/recipe.cpp
         qwen4/dense/recipe.hpp
         qwen4/dense/rope.cpp

@@ -177,21 +177,25 @@ TEST_CASE("load: layers {0, 3} but their Engram projections, the mixer and lm_he
     CHECK(std::abs(static_cast<double>(g.report.weights) - static_cast<double>(bytes)) <= bytes * 0.001);
 }
 
-TEST_CASE("SessionState: the GDN part only; KV I/O throws naming KV-POLICY") {
+TEST_CASE("SessionState: the GDN and QSA parts; KV I/O throws naming KV-POLICY") {
     qwen4::SessionState& s = gr().recipe->session_state();
     CHECK(&gr().recipe->state() == &s);
-    // Layer 0 is GDN: GdnState of all 30 layers; no Engram, and QSA's part is not built yet.
+    // Layer 0 is GDN: GdnState of all 30 layers; layer 3 is QSA: QsaState of all 10 at the fixture's C 131,072 and the
+    // key's default bfp8_b (QSA/STATE's host bytes form); no Engram.
+    constexpr std::size_t kQsaBytes = 1'470'643'200;
     CHECK(s.gdn != nullptr);
     CHECK(s.engram == nullptr);
-    CHECK(s.qsa == nullptr);
-    CHECK(s.bytes_per_session() == qwen4::GdnState::kBytesPerSet);
-    // The sets' bytes plus reset's sources (2.3 MB allocated) and, at 3 sets, each layer's 9 conv rows rounded up to
-    // two rows in each of the 8 DRAM banks (30 × 7 rows of 32 KiB): 9,290,240 B over 3 × kBytesPerSet
-    // (2026-12-09).
+    REQUIRE(s.qsa != nullptr);
+    CHECK(s.qsa->bytes_per_session() == kQsaBytes);
+    CHECK(s.bytes_per_session() == qwen4::GdnState::kBytesPerSet + kQsaBytes);
+    // The sets' bytes plus GDN's reset sources (2.3 MB allocated) and, at 3 sets, each GDN layer's 9 conv rows rounded
+    // up to two rows in each of the 8 DRAM banks (30 × 7 rows of 32 KiB): 9,290,240 B over 3 × kBytesPerSet
+    // (2026-12-09); QSA adds its shared pooled pad rows and its tails' bank rounding.
     const auto sets = static_cast<std::size_t>(gr().config.sessions);
+    const std::size_t per_set = qwen4::GdnState::kBytesPerSet + kQsaBytes;
     MESSAGE("load report kv: " << gr().report.kv << " B");
-    CHECK(gr().report.kv >= qwen4::GdnState::kBytesPerSet * sets);
-    CHECK(gr().report.kv <= (qwen4::GdnState::kBytesPerSet * sets) + (std::size_t{10} << 20));
+    CHECK(gr().report.kv >= per_set * sets);
+    CHECK(gr().report.kv <= (per_set * sets) + (std::size_t{10} << 20));
     s.reset(0);
     s.begin_call(0, 0, 1);
     s.end_call(0);
