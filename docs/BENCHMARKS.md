@@ -49,6 +49,7 @@ The refactor that made the engine's Model a seam (`007-QWEN4-35B/SEAMS`) against
 - **Reproducible Mode** (`reproducible=true`, MXFP4, 8 cores, 160 GiB, one run per build): KL 0.02430 and top-1 94.41 % in both, bit for bit.
 - **32 Sessions** (`batch-speed`, 16 cores, 160 GiB, IQ2_XS): aggregate 33.89 → 33.71 tok/s, −0.6 % (noise 0.8 %): same.
 - **Prompt Cache restore** (100,000 tokens, 16 cores, 150 GiB, A B B A, three restores per Tier each): host Tier 65.7 → 65.0 ms, SSD Tier 361 → 366 ms (≤ 1.1× A on both).
+- **Memory:** no OOM kill, peak RSS ≤ 0.981 × cap (the Reproducible Mode runs). The 160 GiB IQ2_XS runs (speed, quality, 32 Sessions) read `cap_honoured` false in both builds only because the rule then counted the untouched auto Prompt Cache host pool (14.7–15.8 GB) in the ledger: `ledger_ratio` 1.10–1.11; without it (the rule since `007-QWEN4-35B/LEDGER-RATIO-PROMPT-CACHE-POOL`, docs/PERF.md § `memory`) 1.002–1.003, and every run of the rerun 1.001–1.004.
 - The `config` events differ only by the build, `hardware.model` (`deepseek`, new in B) and `prompt_cache.ssd.min_free_pct` (added between A and B).
 
 ### What limits it

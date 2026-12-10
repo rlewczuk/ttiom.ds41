@@ -27,6 +27,9 @@ CALL_TIMEOUT_S = 10  # every systemctl / journalctl call
 OOM_WAIT_S = 5  # how long check_oom waits for a scope still active or deactivating
 OOM_LINE = "killed by the OOM killer"  # journalctl --user -u <unit>.scope, when show fails
 TOLERANCE = 0.03  # cap_honoured: |ledger_ratio - 1|
+# The memory_ledger entry of the Prompt Cache host Tier (src/engine/memory_ledger.cpp). Under "auto" it takes the
+# Host Cache's slack and is only touched as Cache Blocks are stored, so ledger_ratio leaves it out.
+PROMPT_CACHE_HOST = "prompt_cache_host"
 CORES = 8
 # memory.tsv's columns, then <nvmeN>_temp per drive. Bytes, but t (s), procs, load1, io_full_avg10 and °C.
 COLUMNS = (
@@ -159,13 +162,15 @@ def cores8_cpus(sys: Path = Path("/sys")) -> str:
 
 def verdict(samples: list[dict], cap_bytes: int | None, ledger: dict | None, oom: bool, memory_max=None) -> dict:
     """One engine run's memory object from its samples (memory.tsv's keys plus after_fill), the memory_ledger event
-    (or None) and the OOM check. HugetlbPages is never added to the RSS."""
+    (or None) and the OOM check. HugetlbPages is never added to the RSS. ledger_ratio is the ledger's anonymous less
+    its prompt_cache_host entry (an untouched pool is not in the RSS) over the median post-fill VmRSS."""
     rss = [s["VmRSS"] for s in samples if s.get("VmRSS") is not None]
     anon = [s["anon"] + (s.get("shmem") or 0) for s in samples if s.get("anon") is not None]
     filled = [s["VmRSS"] for s in samples if s.get("after_fill") and s.get("VmRSS") is not None]
     peak_rss = max(rss, default=None)
     ledger_total = None if ledger is None else ledger.get("anonymous")
-    ratio = None if ledger_total is None or not filled else ledger_total / statistics.median(filled)
+    pool = 0 if ledger is None else sum(e["bytes"] for e in ledger.get("entries", ()) if e["name"] == PROMPT_CACHE_HOST)
+    ratio = None if ledger_total is None or not filled else (ledger_total - pool) / statistics.median(filled)
     if oom or (peak_rss is not None and cap_bytes is not None and peak_rss > cap_bytes):
         honoured = False
     elif ratio is None:

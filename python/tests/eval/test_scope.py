@@ -109,7 +109,30 @@ def test_verdict():
     assert set(v) == {*scope.MEMORY_KEYS}
 
 
-# --- the sampler on fixture trees
+def _pool_ledger(anonymous: int, pool: int) -> dict:
+    """A memory_ledger event as the engine writes it: the auto Prompt Cache host pool among its entries."""
+    entries = [
+        {"bytes": 1_760_305_696, "kind": "anonymous", "name": "fixed_buffers"},
+        {"bytes": pool, "kind": "anonymous", "name": scope.PROMPT_CACHE_HOST},
+        {"bytes": 1_073_741_824, "kind": "hugetlb", "name": "ttmetal_sysmem"},
+    ]
+    return {"anonymous": anonymous, "entries": entries}
+
+
+def test_verdict_leaves_the_prompt_cache_host_pool_out():
+    # deepseek-bench-speed-8c-160-iq2_xs: the auto pool takes the slack and stays untouched (old ratio 1.107)
+    cap, anonymous, pool = 171_798_691_840, 168_084_263_824, 15_782_117_376
+    samples = [{"VmRSS": rss, "anon": rss, "after_fill": True} for rss in (151.8e9, 151.9e9, 152.0e9)]
+    v = scope.verdict(samples, cap, _pool_ledger(anonymous, pool), False)
+    assert v["ledger_ratio"] == pytest.approx(1.0026, abs=0.0005)
+    assert v["cap_honoured"] is True
+    assert v["ledger_total"] == anonymous  # the ledger's anonymous as is
+    # the rest of the ledger misses the RSS by more than 3 %: under-counted, then over-counted
+    low = [{**s, "VmRSS": 140e9} for s in samples]
+    v = scope.verdict(low, cap, _pool_ledger(anonymous, pool), False)
+    assert v["ledger_ratio"] == pytest.approx(1.088, abs=0.0005) and v["cap_honoured"] is False
+    v = scope.verdict(samples, cap, _pool_ledger(anonymous - 6 * GIB, pool), False)
+    assert v["ledger_ratio"] < 0.97 and v["cap_honoured"] is False
 
 
 def _trees(tmp_path: Path, unit: str) -> dict:
