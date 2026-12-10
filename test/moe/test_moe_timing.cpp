@@ -4,7 +4,8 @@
 // MoeStack with the "auto" budget and no Engram hook.
 // - overlap: the same Reproducible Mode decode after s2 with overlap = false, then with overlap; over the decode layer
 //   steps whose picks are both Hot and Cold (from the routing trace), the median layer_ms with overlap must save at
-//   least 0.7 × the median of min(device_ms, cpu_ms) of the run without.
+//   least 0.7 × the median of min(device_ms, cpu_ms) of the run without. Both stacks run on the full Host Cache
+//   (KitHost::full): every Cold pick resident, so the Cold job is compute-bound, as when the bound was measured.
 // - initial_load: requests (s2's prompt + 256 greedy decodes) while load_initial_experts(wait = false) is filling the
 //   Expert Cache: ≥ 32 decode steps start before its done, every step completes, the load fails nothing, and the
 //   residency map changes only inside begin.
@@ -146,7 +147,10 @@ OverlapRun run_overlap(bool overlap, const std::filesystem::path& trace_path) {
             moe::MoeStack stack(
                 device(),
                 moe::model_dir(),
-                kit_or_skip({.moe = {.reproducible = true, .overlap = overlap}, .trace = rec.get()}),
+                kit_or_skip(
+                    {.moe = {.reproducible = true, .overlap = overlap},
+                     .trace = rec.get(),
+                     .host = moe::KitHost::full}),
                 {.config = {.context_length = kContext, .chunk_tokens = kChunk}});
             run.open_s = std::chrono::duration<double>(Clock::now() - t0).count();
             std::int32_t t = stack.prefill(s2_prompt());
@@ -277,8 +281,9 @@ private:
 
 }  // namespace
 
-// Two 40-layer stacks, each with the "auto" initial load, s2's prefill and kOverlapDecodes decodes: minutes, the
-// opt-in `model` entry moe_overlap.
+// Two 40-layer stacks, one at a time, each with the full Host Cache's ≈ 2-min fill, the "auto" initial load, s2's
+// prefill and kOverlapDecodes decodes: minutes, the opt-in `model` entry moe_overlap. On the 8 GiB Host Cache with no
+// fill the qualifying steps are bound by demand reads and overlap saves nothing (MOE-OVERLAP-LAYER-BOUND).
 TEST_CASE("overlap") {
     (void)moe::model_dir();  // the exit 77 before the device opens
     const std::filesystem::path dir = std::filesystem::temp_directory_path();

@@ -191,13 +191,14 @@ ttiom_add_test(NAME moe_repro_full COMMAND test_moe_repro --test-case=full
 # their own (docs/TESTING_MANUAL.md § Test disk writes): ~2.5 MiB per stack open, 40 layers' programs.
 # - moe_overlap: Reproducible Mode decode after s2 with overlap = false, then with overlap; over the decode layer steps
 #   with Hot and Cold picks (3660 per run), the median layer_ms with overlap saves ≥ 0.7 × the median min(device_ms,
-#   cpu_ms). On the kit's 8 GiB Host Cache with no fill (OFFLINE-MISS/ENGINE-CAPS): 377.1 s (load 4.7 -> 16.8, io full
-#   avg60 11.4 -> 5.1, 2026-11-21; 128 decodes 117.4 s and 95.4 s, cpu_ms per layer ≈ 14-24 ms with its demand reads),
-#   which passes its bound; kept there, since KitHost::full would add two ≈ 2-min fills to the mapped Host Pack's
-#   101 s (1-min load 13.3 → 5.0, io full avg60 10.5 → 23.5, 2026-11-21; margin on 2026-11-18 0.29 ms:
-#   layer_ms 3.173 → 2.322,
-#   min(device_ms, cpu_ms) 0.799); two routing traces of ~0.8 MB each under TMPDIR, removed on a pass (~1.7 MiB of
-#   its own; its logs ~5.3 MiB).
+#   cpu_ms). Runs on KitHost::full (MOE-OVERLAP-LAYER-BOUND): on the 8 GiB Host Cache with no fill the qualifying
+#   steps are bound by demand reads (cpu_ms ≈ 13 ms) and overlap saves nothing (median layer_ms 15.6 vs 15.5 ms,
+#   2026-12-10, quiet); its 2026-11-21 pass there came from a loaded overlap = false run. 331.8 s (load 1.35 -> 2.33,
+#   io full avg60 1.4 -> 55.6 from its own fills, 2026-12-10; each open 142-146 s with the ≈ 149 GB fill, 128 decodes
+#   16.8 s and 12.6 s); margin 0.273 ms (layer_ms 3.116 -> 2.283, min(device_ms, cpu_ms) 0.799; bound 2.557). Peak
+#   RSS 148 GB: each stack holds the ≈ 150 GB anonymous region of the full Host Cache, one at a time (unlocked; the
+#   entry holds the ram lock). Two routing traces under TMPDIR, removed on a pass (2.8 MiB of its own; its tt-metal
+#   logs ~8 MiB).
 # - moe_initial_load: requests during load_initial_experts(wait = false), pool 24 (clamped to the affinity's CPUs
 #   besides 0 and 1) and a slower Promotion pipeline (162 decode steps during the 27 s load of 926 Coded Form
 #   experts): residency changing only in begin, no failed load, no step over 30 s.
