@@ -3,6 +3,7 @@
 #include "dense/trace.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <exception>
 #include <format>
 #include <stdexcept>
@@ -114,6 +115,7 @@ void Traces::capture(const std::function<void(SegmentId)>& run) {
     }
     for (const SegmentId id : order) {
         const std::size_t before = device_.get_trace_buffers_size();
+        const std::size_t allocated_before = trace_allocated_bytes(device_);
         const ttnn::MeshTraceId trace_id = trace::begin_trace_capture(&device_, kCq0);
         try {
             run(id);
@@ -130,21 +132,28 @@ void Traces::capture(const std::function<void(SegmentId)>& run) {
         try {
             trace::end_trace_capture(&device_, trace_id, kCq0);
         } catch (const std::exception& e) {
-            // On a region overflow tt-metal throws after recording the end, so CQ0 has left capture mode and
-            // get_trace_buffers_size() already holds this capture.
+            // tt-metal ends the recording and counts the capture in get_trace_buffers_size() before it checks the
+            // count against the region and then allocates the trace buffer. The count undercounts the region's use
+            // (each bank holds whole pages), so the allocation can fail with the count within the region; either
+            // failure leaves no buffer (the region's allocated bytes unchanged), and tt-metal never takes the failed
+            // capture off the count, so it is restored here.
             const std::size_t total = device_.get_trace_buffers_size();
+            const bool overflow = total > before && trace_allocated_bytes(device_) == allocated_before;
+            if (overflow) {
+                device_.set_trace_buffers_size(static_cast<std::uint32_t>(before));
+            }
             ids_.push_back(trace_id);
             release_all();
-            if (total <= stats_.region_bytes) {
+            if (!overflow) {
                 throw;  // not the region: tt-metal's own error
             }
             throw std::runtime_error(std::format(
-                "LayerStack: the trace of segment {} ({} B) brings the captures to {} B, past the trace region of "
-                "{} B; raise device.trace_region_mib ({})",
+                "LayerStack: the trace of segment {} ({} B) does not fit the trace region of {} B ({} B in use by the "
+                "captures before it); raise device.trace_region_mib ({})",
                 name(id),
                 total - before,
-                total,
                 stats_.region_bytes,
+                allocated_before,
                 e.what()));
         }
         ids_.push_back(trace_id);

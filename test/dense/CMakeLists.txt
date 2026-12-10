@@ -168,6 +168,24 @@ target_link_libraries(test_dense_trace_host
 
 ttiom_add_test(NAME dense_trace_host COMMAND test_dense_trace_host LABEL host)
 
+# A capture past the trace region, on a device opened with a 1 MiB region: Traces' readable error on both of
+# tt-metal's overflow paths (banks full while the count fits; the count past the region), and capture after it.
+add_executable(test_dense_trace_overflow
+        test_dense_trace_overflow.cpp
+)
+
+target_include_directories(test_dense_trace_overflow
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(test_dense_trace_overflow
+    PRIVATE
+        ttiom_dense_test_support
+)
+
+ttiom_add_test(NAME dense_trace_overflow COMMAND test_dense_trace_overflow LABEL device)
+
 # The transients check's overlap rule (test/dense/support/transients.hpp) on synthetic records; opens no device.
 add_executable(test_dense_transients_host
         test_dense_transients_host.cpp

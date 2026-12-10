@@ -53,6 +53,10 @@ std::size_t trace_region_bytes(ttnn::MeshDevice& device) {
     return std::size_t{allocator->get_num_banks(BufferType::TRACE)} * allocator->get_bank_size(BufferType::TRACE);
 }
 
+std::size_t trace_allocated_bytes(ttnn::MeshDevice& device) {
+    return bytes(device, BufferType::TRACE, &tt::tt_metal::Statistics::total_allocated_bytes);
+}
+
 std::size_t free_dram_bytes(ttnn::MeshDevice& device) {
     return bytes(device, BufferType::DRAM, &tt::tt_metal::Statistics::total_free_bytes);
 }
