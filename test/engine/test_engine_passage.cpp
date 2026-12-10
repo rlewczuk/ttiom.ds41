@@ -5,6 +5,8 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -38,5 +40,16 @@ TEST_SUITE("passage") {
         CHECK(prompt.front() == tok.bos());
         CHECK(prompt[ids.size()] == tok.bos());  // the second copy starts with BOS
         CHECK(prompt.back() == ids[(8192 - 1) % ids.size()]);
+
+        // engine_cancel's B: BOS, then the passage from its second text token, so it shares only BOS with A's
+        // prompt and the Prompt Cache restores nothing of A into it (ENGINE-CANCEL-B-NOT-ADMITTED).
+        const std::vector<ttiom::TokenId> b = cancel_prompt(ids, 8192, 1);
+        REQUIRE(b.size() == 8192);
+        CHECK(b.front() == tok.bos());
+        CHECK(b[1] == ids[2]);
+        CHECK(b[ids.size() - 1] == tok.bos());  // the second copy is whole
+        const auto [ia, ib] = std::mismatch(prompt.begin(), prompt.end(), b.begin(), b.end());
+        CHECK(ia - prompt.begin() == 1);
+        CHECK_THROWS_AS(cancel_prompt(ids, 8192, ids.size() - 1), std::invalid_argument);
     }
 }

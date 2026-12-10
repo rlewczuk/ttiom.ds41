@@ -292,7 +292,8 @@ ttiom_add_test(NAME engine_score COMMAND test_engine_model --test-case=score
 # 002-ENGINE/ENGINE/TEST-WRITES-NEGATIVE-ENTRY.
 ttiom_add_test(NAME engine_learned COMMAND test_engine_model --test-case=learned
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
-# MODEL: A after host_cache_loaded, B cancelled as soon as its first prefill chunk is out, then C.
+# MODEL: A after host_cache_loaded, B (its own prompt, BOS + the passage from its second token, so the Prompt Cache
+# restores nothing of A into it) cancelled as soon as its first prefill chunk is out, then C.
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_cancel$'
 # Keeps the default cap and fill: at 16 GiB without the fill it took 435.1 s, +59 % (2026-11-21; load 22.7 -> 18.2;
@@ -300,7 +301,9 @@ ttiom_add_test(NAME engine_learned COMMAND test_engine_model --test-case=learned
 # (2026-11-21; load 15.0 -> 25.9, I/O full avg60 8.4 -> 6.7); before, 273.2 s (2026-11-21; warm kernel cache; A's
 # prefill 69.9 s, B's first chunk C 15.9 s, B's final 14.3 s after the cancel; load 11.8-12.9, I/O full avg60 1.4 at
 # start, 4.9 at the end), 5.0 MiB written: 0.7 MiB
-# by the case, 4.3 MiB of tt-metal's logs.
+# by the case, 4.3 MiB of tt-metal's logs. With B's own prompt: 246-278 s of device time, 10 runs (2026-12-10; load
+# 8.7-16.9 at start, I/O full avg60 4.3-15.4; A's prefill 61.2-62.3 s, B's first chunk C 15.7 s from 0 restored rows,
+# B's final 14.2 s after the cancel), ≈ 5.3 MiB written per run: 0.8 MiB by the case, 4.5 MiB of tt-metal's logs.
 ttiom_add_test(NAME engine_cancel COMMAND test_engine_model --test-case=cancel
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
 # DEVICE-BACKEND: four staggered requests at sessions=4 × 16K, the 1,000-token one alone, then 32 × 128K under

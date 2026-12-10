@@ -35,13 +35,22 @@ inline std::vector<TokenId> passage_ids(const Tokenizer& tokenizer, const std::s
     return ids;
 }
 
-// engine_cancel's prompt: `ids` repeated, cut to exactly n.
-inline std::vector<TokenId> cancel_prompt(const std::vector<TokenId>& ids, std::size_t n = 8192) {
+// engine_cancel's prompt: `ids` repeated, cut to exactly n. `skip` leaves out ids[1 .. 1+skip) of the first copy
+// only (B's prompt: the same passage, sharing only BOS with A's, so the Prompt Cache restores nothing of A into it).
+inline std::vector<TokenId> cancel_prompt(const std::vector<TokenId>& ids, std::size_t n = 8192, std::size_t skip = 0) {
     if (ids.empty()) {
         throw std::invalid_argument("cancel_prompt: no ids");
     }
+    if (skip > 0 && skip >= ids.size() - 1) {
+        throw std::invalid_argument("cancel_prompt: skip leaves no passage");
+    }
     std::vector<TokenId> r;
     r.reserve(n);
+    r.push_back(ids.front());
+    r.insert(r.end(), ids.begin() + static_cast<std::ptrdiff_t>(1 + skip), ids.end());
+    if (r.size() > n) {
+        r.resize(n);
+    }
     while (r.size() < n) {
         r.insert(r.end(), ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(std::min(ids.size(), n - r.size())));
     }

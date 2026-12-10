@@ -509,18 +509,22 @@ TEST_CASE("learned") {
 //   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_cancel$'
 // MODEL's cancel mid-prefill (ends within 1.5 chunks, 0 tokens, before P), timed from B's own first chunk rather than
 // P/2 of A's: A's prefill is cold (kernel compiles, page cache), about 2.3x B's, so a P/2 timer came after B's end.
+// B's prompt differs from A's right after BOS, so the Prompt Cache (on by default, 006-CACHE/ENGINE-RESTORE)
+// restores nothing of A into it: with A's prompt, B's admission restored up to 8,191 rows and no chunk was left.
 TEST_CASE("cancel") {
     const std::filesystem::path model = model_dir_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
-    const std::vector<ttiom::TokenId> prompt =
-        cancel_prompt(passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR)));
+    const std::vector<ttiom::TokenId> ids = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
+    const std::vector<ttiom::TokenId> prompt = cancel_prompt(ids);
     const KeptRunDir kept("cancel");
     const auto deadline = Subprocess::Clock::now() + kRunTimeout;
     json a{{"type", "generate"}, {"id", "a"}, {"tokens", prompt}, {"temperature", 0}, {"max_tokens", 1}};
     json b = a;
     b["id"] = "b";  // Decision 5: a late cancel ends B after 1 token, not at the context end
-    // B's progress line: its admission one (prefilled 0) or its first after a prefill chunk (prefilled > 0).
-    const auto b_progress = [&](Subprocess& p, bool after_chunk) {
+    b["tokens"] = cancel_prompt(ids, 8192, 1);
+    // B's progress line with prefilled > `above`: its admission one (any prefilled: the rows restored, R0; lookup
+    // rule (b) may restore the shared BOS row in place) for `above` < 0, else its first after a prefill chunk.
+    const auto b_progress = [&](Subprocess& p, std::int64_t above) {
         return p.wait_line(
             Subprocess::Stream::out,
             [&](const std::string& t) {
@@ -528,20 +532,21 @@ TEST_CASE("cancel") {
                 if (!j.is_object() || j.value("type", "") != "progress" || j.value("id", "") != "b") {
                     return false;
                 }
-                return after_chunk == (j.value("prefilled", std::int64_t{0}) > 0);
+                return j.value("prefilled", std::int64_t{0}) > above;
             },
             deadline);
     };
     bool loaded = false, b_admitted = false, b_before_cancel = false, finals = false;
-    std::int64_t chunks = 0, b_prefilled = 0, b_prompt_tokens = 0;
+    std::int64_t chunks = 0, chunk_tokens = 0, b_restored = -1, b_prefilled = 0, b_prompt_tokens = 0;
+    std::string b_cache = "none";
     double prefill_ms = 0, chunk_a_ms = 0, chunk_ms = 0, after_cancel_ms = 0, after_b_ms = 0;
     // The default cap and fill (test/engine/CMakeLists.txt: +59 % at 16 GiB without the fill).
     std::vector<std::string> args{"--model-dir", model.string()};
     args.insert(args.end(), kDefaultCapAndFill.begin(), kDefaultCapAndFill.end());
     const EngineRun r = run_engine(
         args, {}, kept.dir, kRunTimeout, {.before_requests = [&](Subprocess& p) {
-            const auto chunk = config_of(p).at("prefill.chunk_tokens").get<std::int64_t>();
-            chunks = (8192 + chunk - 1) / chunk;
+            chunk_tokens = config_of(p).at("prefill.chunk_tokens").get<std::int64_t>();
+            chunks = (8192 + chunk_tokens - 1) / chunk_tokens;
             // A's prefill must not join the Host Cache's fill (docs/engine.md § Startup, step 6).
             loaded = wait_err_event(p, "cache_loaded", deadline) && wait_err_event(p, "host_cache_loaded", deadline);
             p.write(a.dump() + "\n");
@@ -555,9 +560,20 @@ TEST_CASE("cancel") {
             p.write(b.dump() + "\n");
             // The cancel goes in as soon as B's first chunk is out, so it lands while the next one runs
             // (the engine checks cancels at step boundaries); C is that first, warm, chunk of B's own.
-            const auto admitted = b_progress(p, false);
-            const auto first = b_progress(p, true);
-            if (!admitted || !first) {
+            const auto admitted = b_progress(p, -1);
+            if (!admitted) {
+                return;
+            }
+            const json aj = json::parse(admitted->text);
+            b_restored = aj.value("prefilled", std::int64_t{0});
+            if (aj.contains("cache")) {
+                b_cache = aj.at("cache").dump();
+            }
+            if (b_restored >= chunk_tokens) {
+                return;  // a restore into B: no chunk may come; fail on the CHECK below, not at the deadline
+            }
+            const auto first = b_progress(p, b_restored);
+            if (!first) {
                 return;
             }
             const auto tc = Subprocess::Clock::now();
@@ -586,7 +602,11 @@ TEST_CASE("cancel") {
         chunks,
         "), C ",
         chunk_ms,
-        " ms (B's first chunk, to prefilled ",
+        " ms (B's first chunk, from prefilled ",
+        b_restored,
+        " restored, cache ",
+        b_cache,
+        ", to ",
         b_prefilled,
         "); B's final ",
         after_cancel_ms,
@@ -599,6 +619,8 @@ TEST_CASE("cancel") {
         " s");
     CHECK(loaded);
     CHECK(b_admitted);
+    CHECK(b_restored >= 0);
+    CHECK(b_restored < chunk_tokens);  // nothing of A's prompt restored into B's
     CHECK(b_prefilled > 0);
     CHECK(b_prefilled < b_prompt_tokens);  // the cancel came mid-prompt
     CHECK(chunks >= 3);
