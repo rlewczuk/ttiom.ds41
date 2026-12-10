@@ -967,6 +967,118 @@ def test_a_rerun_entrys_write_line_counts_both_runs_and_leaves_out_the_probe_and
     assert 2 * MiB <= written < 3 * MiB
 
 
+# A device entry of a job gets a deadline on its device opens (TTIOM_DEVICE_OPEN_TIMEOUT, src/device_open.hpp): an open
+# that does not return in time (the board/UMD hang at a tt-metal open, which can wait longer than the entry's timeout)
+# creates TTIOM_DEVICE_OPEN_HUNG and exits 124, and the guard counts the device as hung whatever the probe says.
+
+
+def hung_open(suspect, fails=1, sleep=0):
+    """A command that logs "ran" and, on its first `fails` runs, waits `sleep` s (a number or a shell word)
+    and does what a hung open does."""
+    count = suspect.calls.parent / "count"
+    return [
+        "sh",
+        "-c",
+        f"n=$(($(cat {count} 2>/dev/null || echo 0) + 1)); echo $n > {count}; echo ran >> {suspect.calls}; "
+        f'[ $n -gt {fails} ] || {{ sleep {sleep}; touch "$TTIOM_DEVICE_OPEN_HUNG"; exit 124; }}',
+    ]
+
+
+def open_event(name, seconds, probe, outcome):
+    return re.compile(
+        rf"^ttiom-test-guard: {name}: device hung in {name} \(open did not return in {seconds} s; probe: {probe}\); "
+        rf"{outcome}$"
+    )
+
+
+@pytest.mark.parametrize(
+    ("timeout", "variable", "expected"),
+    [(180, None, "60"), (60, None, "20"), (2, None, "1"), (180, "7", "7"), (180, "", "60")],
+)
+def test_a_device_entry_of_a_job_gets_an_open_deadline_and_the_hung_file_and_the_environments_deadline_wins(
+    suspect, tmp_path, timeout, variable, expected
+):
+    seen = tmp_path / "seen"
+    variables = {} if variable is None else {"TTIOM_DEVICE_OPEN_TIMEOUT": variable}
+    command = f'echo "$TTIOM_DEVICE_OPEN_TIMEOUT $TTIOM_DEVICE_OPEN_HUNG" > {seen}'
+    result = suspect.run("sh", "-c", command, timeout=timeout, **variables)
+    assert result.returncode == 0, result.stderr
+    assert seen.read_text().split() == [expected, str(suspect.dir / "device.open-hung")]
+
+
+@pytest.mark.parametrize("case", ["host entry", "no --probe", "no TTIOM_LOCK_DIR"], ids=lambda case: case)
+def test_an_entry_outside_the_suspect_path_gets_no_open_deadline(suspect, tmp_path, case):
+    # The --take-locks path drops --probe, so it is the "no --probe" case.
+    seen = tmp_path / "seen"
+    result = suspect.run(
+        "sh",
+        "-c",
+        f'echo "${{TTIOM_DEVICE_OPEN_TIMEOUT-unset}} ${{TTIOM_DEVICE_OPEN_HUNG-unset}}" > {seen}',
+        lock=None if case == "host entry" else "device",
+        probe=case != "no --probe",
+        **({"TTIOM_LOCK_DIR": ""} if case == "no TTIOM_LOCK_DIR" else {}),
+    )
+    assert result.returncode == 0, result.stderr
+    assert seen.read_text().split() == ["unset", "unset"]
+
+
+@pytest.mark.parametrize("measured", [False, True], ids=["exec", "writes"])
+def test_an_entry_whose_open_hung_resets_and_reruns_even_when_the_probe_finds_the_device_healthy(
+    suspect, tmp_path, measured
+):
+    variables = {"TTIOM_TEST_WRITES": str(tmp_path / "writes.tsv")} if measured else {}
+    events = tmp_path / "events"
+    result = suspect.run(
+        *hung_open(suspect), TTIOM_DEVICE_OPEN_TIMEOUT="5", TTIOM_DEVICE_EVENTS=str(events), **variables
+    )
+    assert result.returncode == 0, result.stderr
+    assert suspect.log() == ["ran", "probe", "reset", "ran"]
+    assert not suspect.marker.exists()
+    assert not (suspect.dir / "device.open-hung").exists()
+    event = open_event("t", 5, "healthy", r"reset in \d+ s, reran: passed")
+    assert event.match(events.read_text()), events.read_text()
+    assert any(event.match(x) for x in result.stderr.splitlines()), result.stderr
+
+
+def test_an_entry_whose_open_hangs_on_the_rerun_too_fails_with_124_and_keeps_the_marker(suspect, tmp_path):
+    events = tmp_path / "events"
+    result = suspect.run(*hung_open(suspect, fails=2), TTIOM_DEVICE_EVENTS=str(events))
+    assert result.returncode == 124
+    assert suspect.log() == ["ran", "probe", "reset", "ran"]
+    assert suspect.marker.exists()
+    assert not (suspect.dir / "device.open-hung").exists()
+    event = open_event("t", 20, "healthy", re.escape("reset in ") + r"\d+ s, " + re.escape("reran: failed (exit 124)"))
+    assert event.match(events.read_text()), events.read_text()
+
+
+def test_an_entry_whose_open_hung_after_a_failed_reset_keeps_its_status_without_a_rerun(suspect, tmp_path):
+    events = tmp_path / "events"
+    result = suspect.run(*hung_open(suspect), RESET_EXIT="1", TTIOM_DEVICE_EVENTS=str(events))
+    assert result.returncode == 124
+    assert suspect.log() == ["ran", "probe", "reset"]
+    assert suspect.marker.exists()
+    assert open_event("t", 20, "healthy", r"reset failed \(.*\)").match(events.read_text()), events.read_text()
+
+
+def test_an_entry_that_began_with_a_reset_and_whose_open_hung_is_not_rerun(suspect):
+    suspect.marker.write_text("before\t/checkout\n")
+    result = suspect.run(*hung_open(suspect), PROBE_EXIT="1")
+    assert result.returncode == 124
+    assert suspect.log() == ["probe", "reset", "ran"]
+    assert not (suspect.dir / "device.open-hung").exists()
+
+
+def test_the_rerun_gate_leaves_out_the_time_a_hung_open_waited(suspect, tmp_path):
+    # --timeout 15, an open that hangs for its 3 s deadline: 3 + 3 + 10 > 15 would allow no rerun, 3 + 0 + 10 does.
+    events = tmp_path / "events"
+    result = suspect.run(
+        *hung_open(suspect, sleep=3), timeout=15, TTIOM_DEVICE_OPEN_TIMEOUT="3", TTIOM_DEVICE_EVENTS=str(events)
+    )
+    assert result.returncode == 0, result.stderr
+    assert suspect.log() == ["ran", "probe", "reset", "ran"]
+    assert open_event("t", 3, "healthy", r"reset in \d+ s, reran: passed").match(events.read_text())
+
+
 def test_a_device_test_gets_the_probe_target_as_its_probe_and_the_next_entry_resets_after_a_failure(scratch, suspect):
     # In a real build the target is test/support's ttiom_device_probe; here an imported one names the fake probe.
     scratch.configure(
@@ -999,6 +1111,28 @@ def test_a_device_test_that_fails_once_on_a_hung_device_passes_on_its_rerun_thro
     assert suspect.log() == ["ran", "probe", "reset", "ran"]
     assert re.search(
         r"ttiom-test-guard: device_flaky: device hung in device_flaky \(hung: NOC0\); reset in \d+ s, reran: passed",
+        output,
+    ), output
+    assert not suspect.marker.exists()
+
+
+def test_a_device_test_whose_open_hangs_once_is_reset_and_passes_on_its_rerun_through_ctest(scratch, suspect):
+    # device_add's hang of 2026-12-09: the open did not return, ctest's TIMEOUT killed the test and the guard together.
+    # Now the open's deadline (1 s here) ends the first run, and the guard resets and reruns within the TIMEOUT.
+    command = suspect.calls.parent / "hangs_once"
+    command.write_text("#!/bin/sh\n" + hung_open(suspect, sleep='"$TTIOM_DEVICE_OPEN_TIMEOUT"')[2] + "\n")
+    command.chmod(0o755)
+    scratch.configure(
+        "add_executable(ttiom_device_probe IMPORTED)\n"
+        f'set_target_properties(ttiom_device_probe PROPERTIES IMPORTED_LOCATION "{suspect.probe}")\n'
+        f"ttiom_add_test(NAME device_hangs_once COMMAND {command} LABEL device TIMEOUT 20)\n"
+    )
+    statuses, output = scratch.run(**suspect.env(TTIOM_DEVICE_OPEN_TIMEOUT="1"))
+    assert statuses == {"device_hangs_once": "Passed"}, output
+    assert suspect.log() == ["ran", "probe", "reset", "ran"]
+    assert re.search(
+        r"ttiom-test-guard: device_hangs_once: device hung in device_hangs_once \(open did not return in 1 s; "
+        r"probe: healthy\); reset in \d+ s, reran: passed",
         output,
     ), output
     assert not suspect.marker.exists()

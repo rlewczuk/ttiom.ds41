@@ -31,6 +31,8 @@ find_package(OpenSSL 3.0 REQUIRED)
 add_library(libttiom STATIC
         src/ttiom.cpp
         include/ttiom/ttiom.hpp
+        src/device_open.cpp
+        src/device_open.hpp
         src/dense/cpu_mask.cpp
         src/dense/cpu_mask.hpp
         src/dense/device.cpp

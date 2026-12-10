@@ -9,9 +9,12 @@
 #include <ttnn/tensor/tensor.hpp>
 #include <ttnn/types.hpp>
 
+#include "device_open.hpp"
+
 namespace ttiom {
 
-Device::Device(int device_id) : device_(ttnn::open_mesh_device(device_id)) {}
+Device::Device(int device_id) :
+    device_(detail::open_with_deadline([device_id] { return ttnn::open_mesh_device(device_id); })) {}
 
 Device::~Device() {
     if (device_) {

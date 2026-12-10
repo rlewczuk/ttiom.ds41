@@ -13,7 +13,8 @@
 # - A test with LOCKS device gets the target ttiom_device_probe (test/support), when it is
 #   defined, as the guard's --probe: after a failed device test in the same device-run job,
 #   the next one probes the device and resets it when it is hung; the failed test itself
-#   probes at once and, when the device is hung, is reset and rerun once.
+#   probes at once and, when the device is hung, is reset and rerun once. Its device opens get a
+#   deadline (at most 60 s); an open that misses it ends the test and counts as a hung device.
 # - host and device are the default set, which the Quickcheck runs; model and long are
 #   opt-in. A test case over 10 s needs a one-line reason here; one over 22.5 min is
 #   model or long, with its run command in a comment (docs/TESTING_MANUAL.md

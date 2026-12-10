@@ -64,8 +64,13 @@
 # (the board/UMD can hang at a tt-metal open) resets it and runs CMD once more, if the guard was not
 # told to stop meanwhile and its first run's time and 10 s still fit in --timeout; the rerun's
 # status is the test's, and the event line reads "device hung in TEST (<probe line>); reset in N s,
-# reran: passed|failed (exit S)" (or "reset failed", "stopped, not rerun", "no time left to rerun"). The --take-locks path drops --probe: there each failing test
-# gets device-run's own reset.
+# reran: passed|failed (exit S)" (or "reset failed", "stopped, not rerun", "no time left to rerun"). Such a test's
+# device opens get a deadline: CMD gets TTIOM_DEVICE_OPEN_TIMEOUT (the environment's, else a third of --timeout, at
+# most 60 s) and TTIOM_DEVICE_OPEN_HUNG=$TTIOM_LOCK_DIR/device.open-hung, and an open that does not return in time
+# creates that file and exits 124 (src/device_open.hpp), since UMD can wait at an open longer than --timeout. A failed
+# test that left the file counts as hung whatever the probe says ("device hung in TEST (open did not return in N s;
+# probe: <probe line>); ..."), and its rerun's time is estimated without the open's wait. The --take-locks path drops
+# --probe: there each failing test gets device-run's own reset.
 
 set -u
 
@@ -185,7 +190,7 @@ event() {
     echo "ttiom-test-guard: $name: $1" >&2
     [ -z "${TTIOM_DEVICE_EVENTS:-}" ] || echo "ttiom-test-guard: $name: $1" >> "$TTIOM_DEVICE_EVENTS"
 }
-suspect= began_with_reset=
+suspect= began_with_reset= open_timeout= open_hung=
 if [ -n "$probe" ] && [ -n "${TTIOM_LOCK_DIR:-}" ] && [[ " ${locks[*]} " == *" device "* ]]; then
     suspect=$TTIOM_LOCK_DIR/device.suspect
     if [ -e "$suspect" ]; then
@@ -199,6 +204,13 @@ if [ -n "$probe" ] && [ -n "${TTIOM_LOCK_DIR:-}" ] && [[ " ${locks[*]} " == *" d
         fi
     fi
     printf '%s\t%s\n' "$name" "$PWD" > "$suspect"
+    # The deadline on CMD's device opens (src/device_open.hpp): the environment's, else a third of --timeout, at most
+    # 60 s, so a hung open leaves time for the reset and the rerun. A hung open creates $open_hung.
+    open_timeout=${TTIOM_DEVICE_OPEN_TIMEOUT:-$((${timeout:-0} / 3 < 60 ? ${timeout:-0} / 3 : 60))}
+    [ "$open_timeout" != 0 ] || open_timeout=1
+    open_hung=$TTIOM_LOCK_DIR/device.open-hung
+    rm -f "$open_hung"
+    export TTIOM_DEVICE_OPEN_TIMEOUT=$open_timeout TTIOM_DEVICE_OPEN_HUNG=$open_hung
 fi
 
 export TTIOM_TEST_NAME=$name
@@ -274,6 +286,13 @@ if [ -n "$suspect" ] && [ "$status" -ne 0 ] && [ "$status" -ne 77 ] && [ -z "$st
     [ -z "$began_with_reset" ]; then
     first=$((SECONDS - t0))
     probe_device
+    # An open that did not return counts as a hung device whatever the probe says (a stuck UMD discovery need not
+    # show on its reads); the rerun is then estimated without the time the open waited.
+    if [ -e "$open_hung" ]; then
+        found="open did not return in $open_timeout s; probe: $found" st=1
+        [[ $open_timeout =~ ^[0-9]+$ ]] && first=$((first > open_timeout ? first - open_timeout : 0))
+        rm -f "$open_hung"
+    fi
     if [ $st -ne 0 ]; then
         t0=$SECONDS
         if ! reset_device; then
@@ -307,6 +326,7 @@ fi
 if [ -n "$suspect" ] && { [ "$status" -eq 0 ] || [ "$status" -eq 77 ]; }; then
     rm -f "$suspect"
 fi
+[ -z "$open_hung" ] || rm -f "$open_hung"
 if [ -n "$output" ]; then
     if [ "$status" -eq 0 ]; then
         find "$work" -type f -exec chmod a-w {} +

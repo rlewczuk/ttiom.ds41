@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The host side of ttiom/dense/device.hpp: CPU lists, move_other_threads and list_threads.
-// Never opens the device.
+// The host side of ttiom/dense/device.hpp: CPU lists, move_other_threads and list_threads, and the open's
+// deadline (src/device_open.hpp) with fake opens. Never opens the device.
 
 #include <doctest/doctest.h>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <latch>
+#include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "dense/cpu_mask.hpp"
+#include "device_open.hpp"
 #include "threads.hpp"
 #include "ttiom/dense/device.hpp"
 
@@ -229,4 +239,135 @@ TEST_CASE("ScopedCallerCpus: -1 and CPU_SETSIZE throw and leave the caller's mas
     CHECK_THROWS_AS(detail::ScopedCallerCpus(std::vector<int>{-1}), std::invalid_argument);
     CHECK_THROWS_AS(detail::ScopedCallerCpus(std::vector<int>{0, CPU_SETSIZE}), std::invalid_argument);
     CHECK(caller_cpus() == mine);
+}
+
+namespace {
+
+// Sets (or, with nullopt, unsets) an environment variable for its scope, then restores it. The test is single-threaded.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const std::optional<std::string>& value) : name_(name) {
+        if (const char* old = std::getenv(name)) {  // NOLINT(concurrency-mt-unsafe): single-threaded test
+            old_ = old;
+        }
+        set(value);
+    }
+    ~ScopedEnv() { set(old_); }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+    void set(const std::optional<std::string>& value) {
+        if (value) {
+            ::setenv(name_, value->c_str(), 1);  // NOLINT(concurrency-mt-unsafe): single-threaded test
+        } else {
+            ::unsetenv(name_);  // NOLINT(concurrency-mt-unsafe): single-threaded test
+        }
+    }
+    const char* name_;
+    std::optional<std::string> old_;
+};
+
+std::filesystem::path scratch_path(const std::string& tag) {
+    return std::filesystem::temp_directory_path() / ("ttiom-open-deadline-" + tag + "-" + std::to_string(::getpid()));
+}
+
+}  // namespace
+
+TEST_CASE("open_with_deadline: unset or empty, the open runs as is") {
+    const auto hung = scratch_path("unset");
+    const ScopedEnv file("TTIOM_DEVICE_OPEN_HUNG", hung.string());
+    for (const std::optional<std::string>& value : {std::optional<std::string>{}, std::optional<std::string>{""}}) {
+        const ScopedEnv timeout("TTIOM_DEVICE_OPEN_TIMEOUT", value);
+        CHECK(ttiom::detail::open_with_deadline([] { return 42; }) == 42);
+    }
+    CHECK_FALSE(std::filesystem::exists(hung));
+}
+
+TEST_CASE("open_with_deadline: an open that returns in time returns its value, and no file is made") {
+    const auto hung = scratch_path("fast");
+    const ScopedEnv file("TTIOM_DEVICE_OPEN_HUNG", hung.string());
+    const ScopedEnv timeout("TTIOM_DEVICE_OPEN_TIMEOUT", "5");
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(ttiom::detail::open_with_deadline([] { return std::string("device"); }) == "device");
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1));  // the watchdog is woken, not waited out
+    CHECK_FALSE(std::filesystem::exists(hung));
+}
+
+TEST_CASE("open_with_deadline: an open that throws rethrows, and the watchdog is stopped") {
+    const ScopedEnv timeout("TTIOM_DEVICE_OPEN_TIMEOUT", "5");
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_THROWS_WITH_AS(
+        ttiom::detail::open_with_deadline([]() -> int { throw std::runtime_error("no board"); }),
+        "no board",
+        std::runtime_error);
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1));
+}
+
+TEST_CASE("open_with_deadline: a value that is not a positive number of seconds throws before the open") {
+    for (const char* value : {"0", "-3", "abc", "5x", " 5"}) {
+        INFO(value);
+        const ScopedEnv timeout("TTIOM_DEVICE_OPEN_TIMEOUT", value);
+        bool opened = false;
+        CHECK_THROWS_AS(ttiom::detail::open_with_deadline([&] { return opened = true; }), std::invalid_argument);
+        CHECK_FALSE(opened);
+    }
+}
+
+TEST_CASE("open_with_deadline: an open that does not return in time ends the process with 124 and makes the file") {
+    const auto hung = scratch_path("hung");
+    const auto err = scratch_path("hung-stderr");
+    std::filesystem::remove(hung);
+    const pid_t pid = ::fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        const std::string out = err.string();
+        std::FILE* f = std::freopen(out.c_str(), "w", stderr);
+        ::setenv("TTIOM_DEVICE_OPEN_TIMEOUT", "1", 1);  // NOLINT(concurrency-mt-unsafe): the forked child, one thread
+        ::setenv("TTIOM_DEVICE_OPEN_HUNG", hung.c_str(), 1);  // NOLINT(concurrency-mt-unsafe): as above
+        if (f != nullptr) {
+            ttiom::detail::open_with_deadline([] {
+                std::this_thread::sleep_for(std::chrono::seconds(10));
+                return 0;
+            });
+        }
+        std::_Exit(3);  // the open returned, or stderr could not be redirected
+    }
+    int status = 0;
+    pid_t done = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while ((done = ::waitpid(pid, &status, WNOHANG)) == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (done == 0) {
+        ::kill(pid, SIGKILL);
+        ::waitpid(pid, &status, 0);
+    }
+    REQUIRE(done == pid);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 124);
+    CHECK(std::filesystem::exists(hung));
+    std::ifstream in(err);
+    std::stringstream text;
+    text << in.rdbuf();
+    CHECK(text.str().find("ttiom: device open did not return in 1 s") != std::string::npos);
+    std::filesystem::remove(hung);
+    std::filesystem::remove(err);
+}
+
+TEST_CASE("open_with_deadline: the watchdog thread gets the caller's mask, as under open_device's ScopedCallerCpus") {
+    // dense_device_threads checks every thread's mask right after the open, and a joined thread can still be listed.
+    const std::vector<int> narrow{caller_cpus().back()};
+    const detail::ScopedCallerCpus scope(narrow);
+    const ScopedEnv timeout("TTIOM_DEVICE_OPEN_TIMEOUT", "5");
+    const auto before = masks_by_tid();
+    const auto during = ttiom::detail::open_with_deadline([] { return masks_by_tid(); });
+    int watchdogs = 0;
+    for (const auto& [tid, cpus] : during) {
+        if (!before.contains(tid)) {
+            ++watchdogs;
+            CHECK(cpus == narrow);
+        }
+    }
+    CHECK(watchdogs == 1);
 }
