@@ -4,19 +4,28 @@
 // host bytes form, QSA's step tables (src/models/qwen4/dense/qsa_tables.hpp) and the test support's
 // rope_permutation. Table expectations are written out by hand from QSA/STATE's Spec § Tables (R 32, N 4, S 256:
 // set u's K rows start at 2u·256, its pooled rows at u·64, its tail slots at 3u).
+// QSA/STAGE's host half: the stage's open refusals (check_qsa_args) and the golden-picks conversion (qsa_picks.hpp)
+// on hand-written rows (suite host), and on golden s1 rows (suite host_golden, needs TTIOM_DATA_DIR).
 
 #include <doctest/doctest.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <numeric>
+#include <set>
+#include <span>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "models/qwen4/dense/args.hpp"
+#include "models/qwen4/dense/qsa.hpp"
 #include "models/qwen4/dense/qsa_state.hpp"
 #include "models/qwen4/dense/qsa_tables.hpp"
+#include "qsa_picks.hpp"
 #include "real_config.hpp"
 #include "rope_permutation.hpp"
 #include "ttiom/dense/step.hpp"
@@ -429,5 +438,143 @@ TEST_SUITE("host") {
         CHECK_THROWS_AS((void)t::rope_permutation(4, 0), std::invalid_argument);
         std::vector<float> ragged(300);
         CHECK_THROWS_AS(t::permute_rows(ragged, 256, 64), std::invalid_argument);
+    }
+
+    TEST_CASE("check_qsa_args: the real config opens; each of the ten values changed is refused, naming it") {
+        CHECK_NOTHROW(q::check_qsa_args(args()));
+        const std::vector<std::pair<std::string, std::function<void(q::Qwen4Args&)>>> changes = {
+            {"num_attention_heads 8", [](q::Qwen4Args& a) { a.num_attention_heads = 8; }},
+            {"num_key_value_heads 4", [](q::Qwen4Args& a) { a.num_key_value_heads = 4; }},
+            {"head_dim 128", [](q::Qwen4Args& a) { a.head_dim = 128; }},
+            {"indexer_n_heads 8", [](q::Qwen4Args& a) { a.indexer_n_heads = 8; }},
+            {"indexer_kv_heads 2", [](q::Qwen4Args& a) { a.indexer_kv_heads = 2; }},
+            {"indexer_head_dim 64", [](q::Qwen4Args& a) { a.indexer_head_dim = 64; }},
+            {"indexer_compress_ratio 8", [](q::Qwen4Args& a) { a.indexer_compress_ratio = 8; }},
+            {"indexer_budget 1024", [](q::Qwen4Args& a) { a.indexer_budget = 1024; }},
+            {"partial_rotary_factor 256·0.5 = 128", [](q::Qwen4Args& a) { a.partial_rotary_factor = 0.5; }},
+            {"output_gate_type swish", [](q::Qwen4Args& a) { a.output_gate_type = "swish"; }},
+        };
+        for (const auto& [want, change] : changes) {
+            CAPTURE(want);
+            q::Qwen4Args a = args();
+            change(a);
+            std::string what;
+            try {
+                q::check_qsa_args(a);
+            } catch (const std::invalid_argument& e) {
+                what = e.what();
+            }
+            CAPTURE(what);
+            CHECK(what.find(want) != std::string::npos);
+        }
+    }
+
+    TEST_CASE("qsa_score_rows: the largest multiple of 32 dividing R in 64 MiB of [B, T] bf16; refusals") {
+        constexpr std::uint64_t S = 131072;
+        const auto T = [&](std::uint64_t N) { return (N * S / 4) + 32; };  // QsaState's pooled rows
+        CHECK(q::qsa_score_rows(512, T(1)) == 512);                        // 33.6 MB
+        CHECK(q::qsa_score_rows(512, T(2)) == 256);                        // 512 rows: 67,141,632 B > 64 MiB
+        CHECK(q::qsa_score_rows(32, T(2)) == 32);
+        CHECK(q::qsa_score_rows(512, T(4)) == 128);
+        CHECK(q::qsa_score_rows(96, T(2)) == 96);  // 96 · 65,568 · 2 fits
+        CHECK(q::qsa_score_rows(480, T(2)) == 480);
+        CHECK(q::qsa_score_rows(512, 65536) == 512);  // exactly 64 MiB fits
+        CHECK(q::qsa_score_rows(512, 65537) == 256);
+        CHECK(q::qsa_score_rows(160, 2'000'000) == 32);  // none fits (128 MB at 32): 32 rows still
+        for (const auto& [R, t] : {std::pair<std::uint32_t, std::uint64_t>{0, 32}, {48, 32}, {512, 0}}) {
+            CAPTURE(R);
+            CHECK_THROWS_AS(q::qsa_score_rows(R, t), std::invalid_argument);
+        }
+    }
+
+    TEST_CASE("golden_block_picks: blocks in golden's order + base, then -1; refusals") {
+        namespace t = ttiom::test::qwen4;
+        const auto row_of = [](const std::vector<std::int64_t>& blocks, std::vector<std::int64_t> tail) {
+            std::vector<std::int64_t> row(t::kBudget + 3, -1);
+            for (std::size_t i = 0; i < blocks.size(); ++i) {
+                for (std::int64_t j = 0; j < t::kBlock; ++j) {
+                    row[(i * t::kBlock) + static_cast<std::size_t>(j)] = (blocks[i] * t::kBlock) + j;
+                }
+            }
+            std::copy(tail.begin(), tail.end(), row.begin() + t::kBudget);
+            return row;
+        };
+        const auto expect = [](std::vector<std::int32_t> head) {
+            head.resize(static_cast<std::size_t>(t::kQsaPicks), -1);
+            return head;
+        };
+        // An s1-like row at p = 26: every complete block 0 … 5, shuffled, and 3 tail entries.
+        const std::vector<std::int64_t> s1 = row_of({0, 5, 2, 3, 1, 4}, {24, 25, 26});
+        CHECK(t::golden_block_picks(s1, 0) == expect({0, 5, 2, 3, 1, 4}));
+        CHECK(t::golden_block_picks(s1, 2 * 4096) == expect({8192, 8197, 8194, 8195, 8193, 8196}));
+        // A sparse row of 512 blocks: every third block from 7, reversed; no −1 left among the picks.
+        std::vector<std::int64_t> sparse;
+        for (std::int64_t k = 511; k >= 0; --k) {
+            sparse.push_back(7 + (3 * k));
+        }
+        const std::vector<std::int32_t> got = t::golden_block_picks(row_of(sparse, {-1, -1, -1}), 32768);
+        REQUIRE(got.size() == static_cast<std::size_t>(t::kQsaPicks));
+        CHECK(got.front() == 32768 + 7 + (3 * 511));
+        CHECK(got.back() == 32768 + 7);
+        CHECK(std::is_sorted(got.rbegin(), got.rend()));
+        // No block: all −1.
+        CHECK(t::golden_block_picks(row_of({}, {0, 1, -1}), 4) == expect({}));
+
+        std::vector<std::int64_t> bad = s1;
+        bad[5] = 22;  // the run 20, 22, …
+        CHECK_THROWS_AS((void)t::golden_block_picks(bad, 0), std::invalid_argument);
+        bad = s1;
+        bad[4] = 21;  // a run from 21
+        CHECK_THROWS_AS((void)t::golden_block_picks(bad, 0), std::invalid_argument);
+        bad = row_of({0, 0}, {});
+        CHECK_THROWS_AS((void)t::golden_block_picks(bad, 0), std::invalid_argument);  // block 0 twice
+        bad = row_of({0, 1}, {});
+        std::fill(bad.begin(), bad.begin() + 4, -1);  // a block after −1
+        CHECK_THROWS_AS((void)t::golden_block_picks(bad, 0), std::invalid_argument);
+        CHECK_THROWS_AS(
+            (void)t::golden_block_picks(std::vector<std::int64_t>(t::kBudget, -1), 0), std::invalid_argument);
+    }
+}
+
+TEST_SUITE("host_golden") {
+    // s1 picks every complete block, so each row's lanes are, as a set, blocks 0 … ⌊(p + 1)/4⌋ − 1 + base, in the
+    // order of golden's first occurrences.
+    TEST_CASE("golden_picks: s1 layer 3 at positions 2, 3, 7, 63, 103, sets 0 and 2") {
+        namespace t = ttiom::test::qwen4;
+        const t::Golden g = t::Golden::open("s1");
+        constexpr std::int64_t S = 131072;
+        const std::vector<std::int64_t> positions = {2, 3, 7, 63, 103};
+        for (const int set : {0, 2}) {
+            CAPTURE(set);
+            const std::vector<int> sets(positions.size(), set);
+            const std::vector<std::int32_t> got = t::golden_picks(g, 3, positions, sets, S);
+            REQUIRE(got.size() == positions.size() * static_cast<std::size_t>(t::kQsaPicks));
+            const auto base = static_cast<std::int32_t>(set * S / 4);
+            for (std::size_t r = 0; r < positions.size(); ++r) {
+                const std::int64_t p = positions[r];
+                CAPTURE(p);
+                const std::span<const std::int32_t> lanes(got.data() + (r * t::kQsaPicks), t::kQsaPicks);
+                const auto n = static_cast<std::size_t>((p + 1) / 4);
+                std::set<std::int32_t> want;
+                for (std::size_t b = 0; b < n; ++b) {
+                    want.insert(base + static_cast<std::int32_t>(b));
+                }
+                CHECK(std::set<std::int32_t>(lanes.begin(), lanes.begin() + static_cast<std::ptrdiff_t>(n)) == want);
+                CHECK(std::all_of(lanes.begin() + static_cast<std::ptrdiff_t>(n), lanes.end(), [](std::int32_t v) {
+                    return v == -1;
+                }));
+                const t::HostTensor<std::int64_t> row = g.index_rows(3, "indexer.topk", p, 1);
+                std::vector<std::int32_t> order;
+                for (std::size_t i = 0; i < static_cast<std::size_t>(t::kBudget); i += t::kBlock) {
+                    if (row.data[i] >= 0 &&
+                        std::find(order.begin(), order.end(), base + row.data[i] / t::kBlock) == order.end()) {
+                        order.push_back(base + static_cast<std::int32_t>(row.data[i] / t::kBlock));
+                    }
+                }
+                CHECK(
+                    std::vector<std::int32_t>(lanes.begin(), lanes.begin() + static_cast<std::ptrdiff_t>(n)) == order);
+            }
+        }
+        CHECK_THROWS_AS((void)t::golden_picks(g, 3, positions, std::vector<int>{0}, S), std::invalid_argument);
     }
 }

@@ -53,31 +53,10 @@ constexpr const char* kHistoryIn = "gdn.history_in";
 constexpr const char* kHistoryOut = "gdn.history_out";
 constexpr float kSoftplusBeta = 1.0f, kSoftplusThreshold = 20.0f;  // torch's F.softplus defaults
 
-tt::tt_metal::TensorSpec spec(ttnn::Shape shape, ttnn::DataType dtype, ttnn::Layout layout = ttnn::Layout::TILE) {
-    return {
-        std::move(shape),
-        tt::tt_metal::TensorLayout(dtype, tt::tt_metal::PageConfig(layout), tt::tt_metal::MemoryConfig{})};
-}
-
-// A bf16 Pack weight's values, widened exactly; std::invalid_argument unless it holds n.
+// A bf16 Pack weight's values (bf16_values), widened exactly.
 std::vector<float> values(StageEnv& env, int layer, const std::string& name, std::size_t n) {
-    const ttnn::Tensor& w = env.weight(layer, "linear_attn." + name);
-    if (w.dtype() != ttnn::DataType::BFLOAT16) {
-        throw std::invalid_argument(
-            "qwen4 gdn: layers." + std::to_string(layer) + ".linear_attn." + name + " is not bf16");
-    }
-    const std::vector<bfloat16> v = w.to_vector<bfloat16>();
-    if (v.size() != n) {
-        throw std::invalid_argument(
-            "qwen4 gdn: layers." + std::to_string(layer) + ".linear_attn." + name + " has " + std::to_string(v.size()) +
-            " values, not " + std::to_string(n));
-    }
+    const std::vector<bfloat16> v = bf16_values(env, layer, "linear_attn." + name, n, "gdn");
     return {v.begin(), v.end()};
-}
-
-// fp32 operands on binary_ng's SFPU kernels (engram_add.cpp's note): multiply with fast_and_approximate_mode = false.
-void mul(const ttnn::Tensor& a, const ttnn::Tensor& b, const ttnn::Tensor& out) {
-    ttnn::multiply(a, b, std::nullopt, std::nullopt, out, {}, {}, {}, /*fast_and_approximate_mode=*/false);
 }
 
 // A layer's load-time constants.

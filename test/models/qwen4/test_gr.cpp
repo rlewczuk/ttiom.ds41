@@ -101,10 +101,6 @@ std::string logic_error_of(const std::function<void()>& f) {
     return "";
 }
 
-std::string missing(std::string_view name, std::string_view id) {
-    return "qwen4: " + std::string(name) + " is not built yet (007-QWEN4-35B/QWEN-STACK/" + std::string(id) + ")";
-}
-
 std::vector<std::uint32_t> read(const ttnn::Tensor& t) { return t.to_vector<std::uint32_t>(); }
 
 // positions: start + i for rows rows (or the given ones), then zeros; head_row: 0 at the last row, skip elsewhere.
@@ -207,10 +203,11 @@ TEST_CASE("SessionState: the GDN and QSA parts; KV I/O throws naming KV-POLICY")
     CHECK(logic_error_of([&] { s.restore(0, 1, 1, buf, 0); }).find(id) != std::string::npos);
 }
 
-TEST_CASE("slots: each placeholder throws naming its stage and owner; set_slot by name") {
+TEST_CASE("slots: every slot built, each refusing a layer it cannot run; set_slot by name") {
     Shape s(32);
     qwen4::Slots& slots = s.qwen().slots();
-    CHECK(logic_error_of([&] { slots.qsa->run(0); }) == missing("qsa", "QSA"));
+    // QSA/STAGE built the qsa stage in both shapes (test_qsa_stage.cpp); a GDN layer is refused naming it.
+    CHECK(logic_error_of([&] { slots.qsa->run(0); }) == "qwen4 qsa: layer 0 is not a QSA layer");
     // GDN/ROWS32 and GDN/CHUNK built the gdn stage in both shapes (test_gdn_stage.cpp).
     // ENGRAM/STAGE built the engram slot: without the Engram loaded (this recipe's) its run throws naming the cause.
     CHECK(logic_error_of([&] { slots.engram->run(1, s.qwen().e0()); }).find("loaded no Engram") != std::string::npos);
@@ -245,7 +242,10 @@ TEST_CASE("tables at R 32: positions and the head row of a v1 step and of 3 Sess
     s.program->tables({&v1, 1});
     CHECK(s.program->head_row() == 4);
     CHECK(s.qwen().env().tables.contains("gdn.parts"));
-    CHECK(s.program->write_tables(0) == 3);  // positions, head_row, the GDN stage's gdn.parts
+    CHECK(s.qwen().env().tables.contains("qsa.positions"));
+    // positions, head_row, the GDN stage's gdn.parts and the QSA stage's 12 qsa.* tables but qsa.kv_start (0 at set 0,
+    // as the fresh table).
+    CHECK(s.program->write_tables(0) == 3 + 11);
     check_tables(s, 0, iota(100, 5));
 
     const std::vector<std::int32_t> six(6, 7), sessions{0, 0, 1, 1, 2, 2};
@@ -261,7 +261,7 @@ TEST_CASE("tables at R 32: positions and the head row of a v1 step and of 3 Sess
         .modes = modes};
     s.program->tables({&rows, 1});
     CHECK(s.program->head_row() == 5);
-    CHECK(s.program->write_tables(0) == 3);
+    CHECK(s.program->write_tables(0) == 3 + 11);
     check_tables(s, 0, {10, 11, 0, 1, 500, 501});
 
     // The same step again: no table written, nothing allocated.
@@ -285,8 +285,9 @@ TEST_CASE("tables at R 512: a 300-row chunk and a 2-chunk sweep") {
         .logits = dense::Logits::Last};
     s.program->tables({&chunk, 1});
     CHECK(s.program->head_row() == 299);
-    // positions, head_row and the GDN stage's gdn.mask, gdn.history_in (set 0's rows) and gdn.history_out.
-    CHECK(s.program->write_tables(0) == 5);
+    // positions, head_row, the GDN stage's gdn.mask, gdn.history_in (set 0's rows) and gdn.history_out, and the QSA
+    // stage's 12 qsa.* tables but qsa.kv_start (0 at set 0).
+    CHECK(s.program->write_tables(0) == 5 + 11);
     check_tables(s, 0, iota(0, 300));
 
     const std::vector<dense::Step> sweep{
@@ -297,15 +298,17 @@ TEST_CASE("tables at R 512: a 300-row chunk and a 2-chunk sweep") {
          .logits = dense::Logits::Last}};
     s.program->tables(sweep);
     CHECK(s.program->head_row() == 99);
-    // Each chunk: positions, head_row, gdn.mask and gdn.history_out (by n); gdn.history_in stays set 0's.
-    CHECK(s.program->write_tables(0) == 4);
+    // Each chunk: positions, head_row, gdn.mask and gdn.history_out (by n); gdn.history_in stays set 0's. And 9 of the
+    // 12 qsa.* tables: qsa.kv_start stays 0, and no chunk ending at 300, 512 or 612 reads or leaves a tail
+    // (qsa.pool_from_tails and qsa.tail_rows stay all skip_row).
+    CHECK(s.program->write_tables(0) == 4 + 9);
     check_tables(s, 0, iota(0, 512));
-    CHECK(s.program->write_tables(1) == 4);
+    CHECK(s.program->write_tables(1) == 4 + 9);
     check_tables(s, 1, iota(512, 100));
     ttiom::test::dense::expect_no_allocation(device(), [&] {
         s.program->tables(sweep);
-        CHECK(s.program->write_tables(0) == 4);  // the tables hold chunk 1's
-        CHECK(s.program->write_tables(1) == 4);
+        CHECK(s.program->write_tables(0) == 4 + 9);  // the tables hold chunk 1's
+        CHECK(s.program->write_tables(1) == 4 + 9);
         CHECK(s.program->write_tables(1) == 0);
     });
 }

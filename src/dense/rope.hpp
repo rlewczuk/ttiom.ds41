@@ -23,8 +23,9 @@ inline constexpr int kRopeDim = 64;  // the last 64 dims of a head rotate, as ad
 using RopeFreqs = std::array<float, kRopeDim / 2>;
 
 // cos (or sin) of positions first_pos .. first_pos + count - 1, [count, 64] row-major: angles pos · f in fp32 (as
-// torch.outer forms them), cos/sin in double, rounded to bf16 (nearest even); each pair's value twice. Positions are
-// exact below 2^24.
+// torch.outer forms them), cos/sin in double, rounded to fp32; each pair's value twice. Positions are exact below 2^24.
+std::vector<float> rope_values(const RopeFreqs&, bool sine, std::int64_t first_pos, std::int64_t count);
+// rope_values rounded to bf16 (nearest even).
 std::vector<bfloat16> rope_table(const RopeFreqs&, bool sine, std::int64_t first_pos, std::int64_t count);
 
 // A pair of tables on the device, [n, 64] bf16 ROW_MAJOR.

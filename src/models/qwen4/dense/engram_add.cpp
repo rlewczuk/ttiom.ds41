@@ -54,16 +54,6 @@ ttnn::Tensor rows_of(StageEnv& env, std::uint32_t width, ttnn::Layout layout = t
     return zeros(env, ttnn::Shape({1, 1, static_cast<std::uint32_t>(env.R), width}), layout);
 }
 
-// fp32 operands on binary_ng's SFPU kernels, every operand unpacked to fp32 (the FPU kernel reads an fp32 operand at
-// TF32): multiply with fast_and_approximate_mode = false; add takes the SFPU for two fp32 operands by default (and
-// refuses the flag for an fp32 output).
-void mul(const ttnn::Tensor& a, const ttnn::Tensor& b, const ttnn::Tensor& out) {
-    ttnn::multiply(a, b, std::nullopt, std::nullopt, out, {}, {}, {}, /*fast_and_approximate_mode=*/false);
-}
-void add(const ttnn::Tensor& a, const ttnn::Tensor& b, const ttnn::Tensor& out) {
-    ttnn::add(a, b, std::nullopt, std::nullopt, out);
-}
-
 class UnloadedEngram final : public EngramStage {
 public:
     void run(int layer, const ttnn::Tensor&) override {

@@ -200,8 +200,19 @@ ttiom_add_test(NAME qwen4_gdn_full COMMAND test_qwen4_gdn --test-suite=full
 # on the device (forms, refusals; golden s1 state/64 and a synthetic P = 67 state loaded into set 1 and read back
 # bitwise, set 0 untouched; topk_large_indices' tie order in QSA's windows): 1 s with the device open, 0.2 MiB written
 # besides tt-metal's logs (2026-12-09, warm kernel cache).
+# QSA/STAGE: qwen4_qsa_host also holds the stage's open refusals, qsa_score_rows and the golden-picks conversion on
+# hand-written rows; qwen4_qsa_golden_host the conversion on s1's golden rows (< 1 s, writes nothing). qwen4_qsa
+# (test_qsa_stage.cpp, suite stage): the QSA stage on the stage-test driver at layer 3, s1 fed golden attn.x and golden
+# picks in F2 (states at 64, 96, 99, 104) and F1 (the R 512 chunk shape; states at 96, 99, 104): every point, the own
+# top-k, the state; 2.0 s entry with the fixture load (2026-12-10, warm kernel cache, load 12.6, io full avg60 15),
+# 1.6 MiB written with tt-metal's logs. qwen4_qsa_long (suite full; BREADTH extends it): s1 at layers 3 and 39 in F1
+# and F2, layer 3 F1 at N 8 sets (row-block scoring, B 64 < R 512: chunk rows 64–95 in block 1) bitwise against N 1,
+# and layer 3 F1 at Precision{} (reported, finite); 3.7 s entry (2026-12-10, warm kernel cache, load 7.8, io full
+# avg60 14), 3.4 MiB written with tt-metal's logs.
+#   scripts/device-run --device --timeout 1300 -- ctest --test-dir build -R '^qwen4_qsa_long$'
 add_executable(test_qwen4_qsa
         test_qsa_host.cpp
+        test_qsa_stage.cpp
         test_qsa_state.cpp
 )
 target_link_libraries(test_qwen4_qsa
@@ -210,6 +221,12 @@ target_link_libraries(test_qwen4_qsa
 )
 ttiom_add_test(NAME qwen4_qsa_host COMMAND test_qwen4_qsa --test-suite=host LABEL host)
 ttiom_add_test(NAME qwen4_qsa_state COMMAND test_qwen4_qsa --test-suite=device LABEL device NEEDS TTIOM_DATA_DIR)
+ttiom_add_test(NAME qwen4_qsa_golden_host COMMAND test_qwen4_qsa --test-suite=host_golden
+               LABEL host NEEDS TTIOM_DATA_DIR)
+ttiom_add_test(NAME qwen4_qsa COMMAND test_qwen4_qsa --test-suite=stage
+               LABEL device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+ttiom_add_test(NAME qwen4_qsa_long COMMAND test_qwen4_qsa --test-suite=full
+               LABEL long LOCKS device TIMEOUT 1200 NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
 
 # GR/SKELETON: Qwen's recipe and program skeleton on $TTIOM_QWEN4_MODEL_DIR (layers {0, 3} and the top: ≈ 0.8 GB read
 # and uploaded once), placeholders, GR's step tables at R 32 and 512, chunk sets; writes nothing.

@@ -2,7 +2,7 @@
 
 // Qwen's stage interfaces and what a stage sees (docs/MODELS.md § 6.3; GR's spec § How a sibling adds its stage). A
 // stage is made from StageEnv& by its owner's factory, allocates its own scratch, and fills one slot of Program
-// (program.cpp's constructor); until then the slot holds missing_stage's placeholder.
+// (program.cpp's constructor). Below, the helpers the stages share.
 
 #pragma once
 
@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include <tt-metalium/bfloat16.hpp>
 #include <ttnn/device.hpp>
 #include <ttnn/tensor/tensor.hpp>
 
@@ -79,17 +80,18 @@ struct StageEnv {
 // A stage's scratch: a zero-filled [1,1,R,width] TILE tensor of dtype on env's device (DRAM interleaved).
 ttnn::Tensor scratch(StageEnv& env, int width, ttnn::DataType dtype);
 
-// A slot's placeholder until its owner's stage merges: run (the router's pick) throws std::logic_error("qwen4: <name>
-// is not built yet (007-QWEN4-35B/QWEN-STACK/<id>)"); tables does nothing. Converts to the unique_ptr of each slot's
-// interface.
-struct MissingStage {
-    std::string name, id;
+// A tensor spec of shape, dtype and layout in DRAM interleaved.
+tt::tt_metal::TensorSpec spec(ttnn::Shape shape, ttnn::DataType dtype, ttnn::Layout layout = ttnn::Layout::TILE);
 
-    operator std::unique_ptr<Stage>() const;               // NOLINT(google-explicit-constructor)
-    operator std::unique_ptr<EngramStage>() const;         // NOLINT(google-explicit-constructor)
-    operator std::unique_ptr<dense::RouterStage>() const;  // NOLINT(google-explicit-constructor)
-};
-// id: the owner's Issue ID after 007-QWEN4-35B/QWEN-STACK/, e.g. "GR/STAGES".
-MissingStage missing_stage(std::string_view name, std::string_view id);
+// Elementwise into out. fp32 operands take binary_ng's SFPU kernels, every operand unpacked to fp32 (the FPU kernel
+// reads an fp32 operand at TF32): mul passes fast_and_approximate_mode = false; add takes the SFPU for two fp32
+// operands by default (and refuses the flag for an fp32 output).
+void mul(const ttnn::Tensor& a, const ttnn::Tensor& b, const ttnn::Tensor& out);
+void add(const ttnn::Tensor& a, const ttnn::Tensor& b, const ttnn::Tensor& out);
+
+// The values of a layer's bf16 Pack weight `name` (without "layers.L."), read to the host; std::invalid_argument
+// "qwen4 <stage>: layers.L.<name> is not bf16" or "… has <k> values, not <n>". Load time only.
+std::vector<bfloat16> bf16_values(
+    const StageEnv& env, int layer, const std::string& name, std::size_t n, std::string_view stage);
 
 }  // namespace ttiom::models::qwen4

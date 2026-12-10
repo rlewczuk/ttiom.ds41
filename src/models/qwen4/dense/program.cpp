@@ -15,6 +15,7 @@
 #include "models/qwen4/dense/gdn.hpp"
 #include "models/qwen4/dense/gr.hpp"
 #include "models/qwen4/dense/head.hpp"
+#include "models/qwen4/dense/qsa.hpp"
 #include "models/qwen4/dense/recipe.hpp"
 #include "ttiom/ops/row_write.hpp"
 
@@ -44,7 +45,7 @@ Program::Program(dense::ShapeEnv& shape, Recipe& recipe) :
     // 007-QWEN4-35B/QWEN-STACK/GDN
     slots_.gdn = make_gdn(env_);
     // 007-QWEN4-35B/QWEN-STACK/QSA
-    slots_.qsa = missing_stage("qsa", "QSA");
+    slots_.qsa = make_qsa(env_);
     // 007-QWEN4-35B/QWEN-STACK/ENGRAM
     slots_.engram = make_engram_add(env_);
     // 007-QWEN4-35B/QWEN-STACK/MOE: router

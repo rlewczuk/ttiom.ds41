@@ -32,18 +32,22 @@ ttnn::Tensor from_vector(
 
 }  // namespace
 
-std::vector<bfloat16> rope_table(const RopeFreqs& freqs, bool sine, std::int64_t first_pos, std::int64_t count) {
-    std::vector<bfloat16> table(static_cast<std::size_t>(count) * kRopeDim);
+std::vector<float> rope_values(const RopeFreqs& freqs, bool sine, std::int64_t first_pos, std::int64_t count) {
+    std::vector<float> table(static_cast<std::size_t>(count) * kRopeDim);
     for (std::int64_t r = 0; r < count; ++r) {
         const auto pos = static_cast<float>(first_pos + r);  // exact below 2^24
-        bfloat16* row = &table[static_cast<std::size_t>(r) * kRopeDim];
+        float* row = &table[static_cast<std::size_t>(r) * kRopeDim];
         for (std::size_t i = 0; i < kRopeDim / 2; ++i) {
             const auto angle = static_cast<double>(pos * freqs[i]);  // torch.outer in fp32
-            const auto v = static_cast<float>(sine ? std::sin(angle) : std::cos(angle));
-            row[2 * i] = row[(2 * i) + 1] = bfloat16(v);  // bfloat16(float) rounds to nearest even
+            row[2 * i] = row[(2 * i) + 1] = static_cast<float>(sine ? std::sin(angle) : std::cos(angle));
         }
     }
     return table;
+}
+
+std::vector<bfloat16> rope_table(const RopeFreqs& freqs, bool sine, std::int64_t first_pos, std::int64_t count) {
+    const std::vector<float> values = rope_values(freqs, sine, first_pos, count);
+    return {values.begin(), values.end()};  // bfloat16(float) rounds to nearest even
 }
 
 ttnn::Tensor upload_rope_table(ttnn::MeshDevice& device, const RopeFreqs& freqs, bool sine, std::int64_t n) {

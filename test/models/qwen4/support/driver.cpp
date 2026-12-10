@@ -475,6 +475,9 @@ std::map<std::string, Captured> Driver::step_run(
         }
         eager_.override(point, layer, std::move(values));
     }
+    for (const IndexOverride& o : index_overrides) {
+        eager_.override(o.point, o.layer, o.rows(step, positions));
+    }
     eager_.step_begin(step);
     StepContext ctx{
         .driver = *this,

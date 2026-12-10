@@ -65,7 +65,7 @@ TEST_CASE("Qwen rope: the 32 frequencies are torch's inv_freq bitwise") {
     }
 }
 
-TEST_CASE("Qwen rope: cos and sin rows within 1 bf16 ulp, each pair's value twice") {
+TEST_CASE("Qwen rope: cos and sin rows within 1 bf16 ulp, each pair's value twice; rope_table = bf16(rope_values)") {
     const ttiom::dense::RopeFreqs freqs = q::rope_freqs(real_args());
     for (const std::int64_t pos : {0, 1, 127, 131'071}) {
         for (const bool sine : {false, true}) {
@@ -73,6 +73,12 @@ TEST_CASE("Qwen rope: cos and sin rows within 1 bf16 ulp, each pair's value twic
             CAPTURE(sine);
             const std::vector<bfloat16> row = ttiom::dense::rope_table(freqs, sine, pos, 1);
             REQUIRE(row.size() == 64);
+            // rope_table is rope_values rounded (QSA's fp32 RoPE adds bf16(v − bf16(v)) of the same values).
+            const std::vector<float> values = ttiom::dense::rope_values(freqs, sine, pos, 1);
+            REQUIRE(values.size() == 64);
+            for (std::size_t i = 0; i < 64; ++i) {
+                CHECK(row[i] == bfloat16(values[i]));
+            }
             int worst = 0;
             for (std::size_t i = 0; i < 32; ++i) {
                 const float angle = static_cast<float>(pos) * kTorchFreqs[i];  // torch.outer in fp32

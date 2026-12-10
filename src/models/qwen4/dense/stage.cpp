@@ -8,8 +8,10 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <ttnn/operations/creation/creation.hpp>
+#include <ttnn/operations/eltwise/binary/binary.hpp>
 
 namespace ttiom::models::qwen4 {
 
@@ -22,57 +24,32 @@ ttnn::Tensor scratch(StageEnv& env, int width, ttnn::DataType dtype) {
         tt::tt_metal::MemoryConfig{});
 }
 
-namespace {
-
-[[noreturn]] void missing(const MissingStage& m) {
-    throw std::logic_error("qwen4: " + m.name + " is not built yet (007-QWEN4-35B/QWEN-STACK/" + m.id + ")");
+tt::tt_metal::TensorSpec spec(ttnn::Shape shape, ttnn::DataType dtype, ttnn::Layout layout) {
+    return {
+        std::move(shape),
+        tt::tt_metal::TensorLayout(dtype, tt::tt_metal::PageConfig(layout), tt::tt_metal::MemoryConfig{})};
 }
 
-class Missing final : public Stage {
-public:
-    explicit Missing(MissingStage m) : m_(std::move(m)) {}
-    void run(int) override { missing(m_); }
+void mul(const ttnn::Tensor& a, const ttnn::Tensor& b, const ttnn::Tensor& out) {
+    ttnn::multiply(a, b, std::nullopt, std::nullopt, out, {}, {}, {}, /*fast_and_approximate_mode=*/false);
+}
 
-private:
-    MissingStage m_;
-};
+void add(const ttnn::Tensor& a, const ttnn::Tensor& b, const ttnn::Tensor& out) {
+    ttnn::add(a, b, std::nullopt, std::nullopt, out);
+}
 
-class MissingEngram final : public EngramStage {
-public:
-    explicit MissingEngram(MissingStage m) : m_(std::move(m)) {}
-    void run(int, const ttnn::Tensor&) override { missing(m_); }
-
-private:
-    MissingStage m_;
-};
-
-class MissingRouter final : public dense::RouterStage {
-public:
-    explicit MissingRouter(MissingStage m) : m_(std::move(m)) {}
-    void run(int) override { missing(m_); }
-    void pick(
-        int,
-        std::span<const float>,
-        int,
-        std::span<std::int32_t>,
-        std::span<float>,
-        std::span<std::int32_t>,
-        std::span<float>) override {
-        missing(m_);
+std::vector<bfloat16> bf16_values(
+    const StageEnv& env, int layer, const std::string& name, std::size_t n, std::string_view stage) {
+    const ttnn::Tensor& w = env.weight(layer, name);
+    const std::string what = "qwen4 " + std::string(stage) + ": layers." + std::to_string(layer) + "." + name;
+    if (w.dtype() != ttnn::DataType::BFLOAT16) {
+        throw std::invalid_argument(what + " is not bf16");
     }
-
-private:
-    MissingStage m_;
-};
-
-}  // namespace
-
-MissingStage::operator std::unique_ptr<Stage>() const { return std::make_unique<Missing>(*this); }
-MissingStage::operator std::unique_ptr<EngramStage>() const { return std::make_unique<MissingEngram>(*this); }
-MissingStage::operator std::unique_ptr<dense::RouterStage>() const { return std::make_unique<MissingRouter>(*this); }
-
-MissingStage missing_stage(std::string_view name, std::string_view id) {
-    return {.name = std::string(name), .id = std::string(id)};
+    std::vector<bfloat16> v = w.to_vector<bfloat16>();
+    if (v.size() != n) {
+        throw std::invalid_argument(what + " has " + std::to_string(v.size()) + " values, not " + std::to_string(n));
+    }
+    return v;
 }
 
 const ttnn::Tensor& StageEnv::weight(int layer, std::string_view name) const {

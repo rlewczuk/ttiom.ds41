@@ -171,6 +171,14 @@ public:
     // (point, layer): each step's valid rows of the point's golden at that layer override the point when a stage
     // emits it (after a probe of the same point reads it); rows the set does not hold are 0.
     std::vector<std::pair<std::string, int>> golden_overrides;
+    // An integer point's override per step (QSA/STAGE: the golden picks fed to the list), taken where
+    // golden_overrides are: rows(step, the step's valid positions) gives its [rows, W] int32 values.
+    struct IndexOverride {
+        std::string point;
+        int layer;
+        std::function<std::vector<std::int32_t>(const ttiom::dense::Step&, std::span<const std::int64_t>)> rows;
+    };
+    std::vector<IndexOverride> index_overrides;
     // The MoE hook hooks(R) calls (hot, combine), read at each call: null means test_hooks(). A case may make its
     // programs before the hook exists (a MoeStep's prepare allocates its Expert Cache last), then set it; it
     // outlives its use.
