@@ -171,9 +171,13 @@ ttiom_add_test(NAME moe_repro_pools COMMAND test_moe_repro --test-case=pools LAB
 # while $TTIOM_MODEL_DIR holds no manifest.json or no pool is left.
 # Both on the kit's 8 GiB Host Cache with no fill (OFFLINE-MISS/ENGINE-CAPS): every configuration reads its Cold picks
 # on demand, bitwise the same across processes and pools; KitHost::full would fill ≈ 149 GB per configuration.
-# moe_repro_fast: 481.8 s (load 7.7 -> 9.0, io full avg60 7.6 -> 12.6, 2026-11-21), +41 % over the mapped Host Pack's
-# 342.9 s (load 7.9 -> 3.8, 2026-11-21; per configuration 4-5.4 s open, 24-26 s "auto" initial load of 1521 Coded Form
-# experts, 6-27 s of schedules, pool 1 the slowest), peak RSS 19.3 GB.
+# moe_repro_fast: 609.3 s (load 0.1 -> 11.5, up to 45 in process 0 from other jobs, io full avg60 0.0 -> 11.4,
+# 2026-12-11); per configuration 5.3-7.8 s open, 22.4-25.3 s "auto" initial load of 1521 Coded Form experts, runs
+# auto:1 32-33 s, auto:8/16 26 s (33-36 s under process 0's load), 0:1 36 s (45), 0:8/16 29 s (33), peak RSS 19.3 GB
+# (2026-11-21). It was 481.8 s (2026-11-21) before PREFILL-STREAM (1dd5f406): s2's 200-row chunk step streams its
+# Offline Experts through stream slots and admits none to the Host Cache, so they are read again where they used to
+# hit (0:8 run 20.5 -> 29.1 s, 57-61 -> 84-89 GB read per job). The mapped Host Pack's 342.9 s (load 7.9 -> 3.8,
+# 2026-11-21; 6-27 s runs) predates that change.
 # moe_repro_full: 736.4 s (load 9.0 -> 15.4, io full avg60 12.6 -> 6.3, 2026-11-21; per configuration 13-15 s open,
 # 14.3 s "auto" load of 966 experts, 67-74 s run with its demand reads), 2.5x the mapped Host Pack's 287.6-304.8 s (load
 # 6.4-8.8, 2026-11-21; 5-17 s runs), peak RSS 77.8 GB (then); full's 8 fills (≈ 2 min each) would take longer still. Each writes two
