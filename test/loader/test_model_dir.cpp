@@ -449,6 +449,7 @@ TEST_SUITE("host") {
             CHECK(model.manifest()["format"] == "ttiom-manifest");
             CHECK(model.manifest()["files"].size() == 9);
             CHECK(model.shipped_profile() == fixture("model") / profile_name);
+            CHECK(model.has_usage_profile());
             CHECK(model.learned_profile() == fixture("model") / "usage-profile.learned");
 
             const ttiom::PackTensor& embedding = model.embedding();
@@ -1081,6 +1082,7 @@ TEST_SUITE("host") {
         drop_entries(copy, dropped);
         {
             const ModelDir model = ModelDir::open(copy.dir, without_shards());
+            CHECK_FALSE(model.has_usage_profile());  // the file is there, the manifest does not list it
             check_progress(verify(model, 4), listed_names_but(dropped));  // host-pack.gguf a plain entry
             CHECK_THROWS_WITH_AS(
                 (void)model.ista(), ((copy / shard_name(0)).string() + ": not in manifest.json").c_str(), LoadError);

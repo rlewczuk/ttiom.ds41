@@ -99,12 +99,9 @@ DeviceParams device_params(const Config& c) {
     const auto& engram_depth = c.value("reader.engram_drive_depth");
     p.reader.engram_drive_depth = engram_depth.is_string() ? 0 : engram_depth.get<int>();
     p.placement = c.placement();
-    if (p.placement.profile.shipped.empty()) {
-        p.placement.profile.shipped = p.model_dir / "usage-profile.shipped";  // ModelDir::shipped_profile()
-    }
     p.placement.profile.learned = placement::learned_profile_path(p.placement, p.model_dir);
     p.profile = {
-        .shipped = p.placement.profile.shipped,
+        .shipped = p.placement.profile.shipped,  // empty: step usage profile resolves it from the manifest
         .learned = p.placement.profile.learned,
         .read_only = p.placement.profile.read_only,
         .shipped_only = p.placement.profile.shipped_only};
@@ -653,9 +650,23 @@ private:
         form_ = open_host_form(*dir_, p_.host_form, moe_shape_);
         at_step("reader", [&] { open_reader(); });
         at_step("usage profile", [&] {
+            // placement.profile.shipped empty: the Model Directory's shipped profile when the manifest lists one,
+            // else the uniform profile (docs/engine.md § Startup).
+            if (p_.profile.shipped.empty() && dir_->has_usage_profile()) {
+                p_.profile.shipped = dir_->shipped_profile();
+            }
             p_.profile.layers = static_cast<std::uint16_t>(dir_->coded_pack().layers());
             p_.profile.experts = static_cast<std::uint16_t>(dir_->coded_pack().experts());
+            p_.profile.k = static_cast<std::uint32_t>(moe_shape_.k);
             profile_ = std::make_unique<placement::UsageProfile>(placement::UsageProfile::load(p_.profile));
+            if (p_.profile.shipped.empty()) {
+                notices_.diag(
+                    {{"usage_profile",
+                      {{"shipped", "uniform"},
+                       {"layers", profile_->layers()},
+                       {"experts", profile_->experts()},
+                       {"k", profile_->k()}}}});
+            }
         });
         open_memory();
         at_step("tokenizer", [&] { codec_ = p_.model->open_codec(*dir_); });

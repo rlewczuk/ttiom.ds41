@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -276,6 +277,90 @@ TEST_SUITE("usage_profile") {
         short_rows.counts.resize(std::size_t{39} * 384);
         write_file(dir / "short", short_rows.bytes());
         CHECK(message(dir / "short").find("39 x 384 counts, want >= 40 x 384") != std::string::npos);
+    }
+
+    TEST_CASE("an empty shipped path is the uniform profile: every count 1, the options' k") {
+        const fs::path dir = case_dir("uniform");
+        const UsageProfile u = UsageProfile::load(
+            {.learned = dir / "usage-profile.learned", .shipped_only = true, .layers = 40, .experts = 256, .k = 8});
+        CHECK(u.layers() == 40);
+        CHECK(u.experts() == 256);
+        CHECK(u.k() == 8);
+        for (std::uint16_t l = 0; l < 40; ++l) {
+            REQUIRE(u.counts(l).size() == 256);
+            for (const std::uint64_t c : u.counts(l)) {
+                REQUIRE(c == 1);
+            }
+        }
+    }
+
+    TEST_CASE("the uniform profile adds a learned file's counts; shipped_only gives the uniform counts alone") {
+        const fs::path dir = case_dir("uniform-learned");
+        ProfileFile learned;
+        learned.experts = 256;
+        learned.k = 8;
+        learned.source = "learned";
+        learned.counts.resize(std::size_t{40} * 256);
+        for (std::size_t l = 0; l < 40; ++l) {
+            for (std::size_t e = 0; e < 256; ++e) {
+                learned.counts[l * 256 + e] = e % 7 + l;
+            }
+        }
+        const fs::path file = dir / "usage-profile.learned";
+        write_file(file, learned.bytes());
+        const ProfileOptions o{.learned = file, .layers = 40, .experts = 256, .k = 8};
+        const UsageProfile u = UsageProfile::load(o);
+        CHECK(u.counts(0)[0] == 1);
+        CHECK(u.counts(39)[100] == 1 + 100 % 7 + 39);
+
+        const auto bytes = read_file(file);
+        const auto mtime = fs::last_write_time(file);
+        ProfileOptions only = o;
+        only.shipped_only = true;
+        UsageProfile s = UsageProfile::load(only);
+        CHECK(s.counts(39)[100] == 1);
+        const Step step;
+        s.count(step.view(3));
+        CHECK(s.counts(3)[0] == 1);
+        CHECK(s.save());
+        CHECK(read_file(file) == bytes);
+        CHECK(fs::last_write_time(file) == mtime);
+        CHECK(std::distance(fs::directory_iterator(dir), fs::directory_iterator()) == 1);
+    }
+
+    TEST_CASE("counting 1,000 steps over the uniform profile, saving and reloading gives the same counts") {
+        const fs::path dir = case_dir("uniform-round-trip");
+        const ProfileOptions o{.learned = dir / "usage-profile.learned", .layers = 40, .experts = 256, .k = 8};
+        UsageProfile p = UsageProfile::load(o);
+        const Step s;
+        for (int i = 0; i < 1000; ++i) {
+            p.count(s.view(static_cast<std::uint16_t>(i % 2 == 0 ? 0 : 5)));
+        }
+        CHECK(p.counts(0)[0] == 1 + 1000 / 2);
+        CHECK(p.counts(5)[6] == 1);
+        REQUIRE(p.save());
+        const UsageProfile again = UsageProfile::load(o);
+        for (std::uint16_t l = 0; l < 40; ++l) {
+            for (std::uint16_t e = 0; e < 256; ++e) {
+                REQUIRE(again.counts(l)[e] == p.counts(l)[e]);
+            }
+        }
+        const auto b = read_file(o.learned);
+        REQUIRE(b.size() == 128 + 8 * 40 * 256);
+        CHECK(u64_at(b, 32) == 500);
+        CHECK(b[28] == 8);  // k
+        CHECK(u64_at(b, 128 + 8 * (5 * 256 + 2)) == 500);
+    }
+
+    TEST_CASE("the uniform profile needs layers, experts and k: a 0 throws invalid_argument") {
+        const fs::path dir = case_dir("uniform-dims");
+        for (const ProfileOptions& o : {
+                 ProfileOptions{.learned = dir / "l", .layers = 0, .experts = 256, .k = 8},
+                 ProfileOptions{.learned = dir / "l", .layers = 40, .experts = 0, .k = 8},
+                 ProfileOptions{.learned = dir / "l", .layers = 40, .experts = 256, .k = 0},
+             }) {
+            CHECK_THROWS_AS((void)UsageProfile::load(o), std::invalid_argument);
+        }
     }
 
     TEST_CASE("without dimensions in the options the file's are used") {

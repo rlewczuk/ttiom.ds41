@@ -13,6 +13,7 @@
 #include "models/qwen4/dense/recipe.hpp"
 #include "models/qwen4/engram/hash_policy.hpp"
 #include "models/qwen4/fake_kv.hpp"
+#include "models/qwen4/fp32.hpp"
 #include "models/qwen4/kv_format.hpp"
 #include "models/qwen4/kv_policy.hpp"
 #include "models/qwen4/kv_reach.hpp"
@@ -140,7 +141,7 @@ std::vector<std::int32_t> Model::end_ids(const engine::Codec& codec) const {
 }
 
 std::unique_ptr<dense::LayerRecipe> Model::open_recipe(const ModelDir& dir, const dense::Config& config) const {
-    return std::make_unique<Recipe>(dir, config, Precision{});
+    return std::make_unique<Recipe>(dir, config, fp32(config));
 }
 
 std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& dir) const {

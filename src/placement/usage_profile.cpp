@@ -137,7 +137,22 @@ UsageProfile UsageProfile::load(const ProfileOptions& options) {
     UsageProfile p;
     p.options_ = options;
     std::string reason;
-    std::optional<ProfileData> shipped = read_profile(options.shipped, options.layers, options.experts, reason);
+    std::optional<ProfileData> shipped;
+    if (options.shipped.empty()) {
+        if (options.layers == 0 || options.experts == 0 || options.k == 0) {
+            throw std::invalid_argument(
+                "usage profile: the uniform profile needs layers, experts and k, got " +
+                std::to_string(options.layers) + ", " + std::to_string(options.experts) + ", " +
+                std::to_string(options.k));
+        }
+        shipped = ProfileData{
+            .k = options.k,
+            .layers = options.layers,
+            .experts = options.experts,
+            .counts = std::vector<std::uint64_t>(std::size_t{options.layers} * options.experts, 1)};
+    } else {
+        shipped = read_profile(options.shipped, options.layers, options.experts, reason);
+    }
     if (!shipped) {
         throw std::runtime_error(
             "usage profile: " + options.shipped.string() + ": " + (reason.empty() ? "no such file" : reason));

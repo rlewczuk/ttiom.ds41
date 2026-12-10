@@ -150,7 +150,7 @@ TEST_SUITE("device") {
         CHECK(p.reader.cards == std::vector<int>{0});
         CHECK_FALSE(p.reader.warn);
         CHECK(p.placement.policy == "tiered");
-        CHECK(p.placement.profile.shipped == std::filesystem::path("/nonexistent/m/usage-profile.shipped"));
+        CHECK(p.placement.profile.shipped.empty());  // step usage profile resolves it from the manifest
         CHECK(p.placement.profile.learned == std::filesystem::path("/nonexistent/m/usage-profile.learned"));
         CHECK(p.placement.trace.empty());
         CHECK(p.profile.shipped == p.placement.profile.shipped);
@@ -243,10 +243,10 @@ TEST_SUITE("device") {
         CHECK(p.reader.round_robin);
         CHECK(p.placement.policy == "static");
         CHECK(p.placement.strata.margin == doctest::Approx(2.0));
-        CHECK(p.placement.profile.shipped == std::filesystem::path("/m/usage-profile.shipped"));
+        CHECK(p.placement.profile.shipped.empty());
         CHECK(p.placement.profile.learned == std::filesystem::path("/tmp/l"));
         CHECK(p.placement.trace == std::filesystem::path("/tmp/t"));
-        CHECK(p.profile.shipped == std::filesystem::path("/m/usage-profile.shipped"));
+        CHECK(p.profile.shipped.empty());
         CHECK(p.profile.learned == std::filesystem::path("/tmp/l"));
         CHECK(p.profile.read_only);
         CHECK(p.profile.shipped_only);  // forced by reproducible

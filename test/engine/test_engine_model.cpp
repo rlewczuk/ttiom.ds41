@@ -480,7 +480,7 @@ TEST_CASE("learned") {
         const auto fed =
             f.at("prompt_tokens").get<std::uint64_t>() + f.at("completion_tokens").get<std::uint64_t>() - 1;
         const ttiom::placement::ProfileOptions o{
-            .shipped = model / "usage-profile.shipped",  // the engine's default (device_backend.cpp)
+            .shipped = model / "usage-profile.shipped",  // the manifest's, step usage profile (device_backend.cpp)
             .learned = kept.dir.path / "learned"};
         CHECK(std::filesystem::exists(o.learned));
         ttiom::placement::ProfileOptions shipped = o;

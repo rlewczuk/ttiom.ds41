@@ -13,13 +13,16 @@
 namespace ttiom::placement {
 
 struct ProfileOptions {
-    std::filesystem::path shipped;  // never written
+    // Never written. Empty: the uniform profile, every (layer, expert) count 1, of layers × experts and k (all three
+    // required, > 0, else std::invalid_argument); the learned counts are read, added and saved as over a file.
+    std::filesystem::path shipped;
     std::filesystem::path learned;  // the engine's counts; replaced atomically by save()
     bool read_only = false;         // count in memory, never write
     bool shipped_only = false;      // learned counts are neither read nor written
     // The model's dimensions (the Coded Pack's), 0: the shipped file's. The profile uses rows 0…layers−1 and
     // refuses a file with fewer rows or other experts (docs/formats.md § Usage Profile).
     std::uint16_t layers = 0, experts = 0;
+    std::uint32_t k = 0;  // used only for the uniform profile; a file's k wins
 };
 
 // The Usage Profile (docs/formats.md § Usage Profile): shipped counts plus the

@@ -130,6 +130,8 @@ target_sources(libttiom
         qwen4/engram/row_format.hpp
         qwen4/fake_kv.cpp
         qwen4/fake_kv.hpp
+        qwen4/fp32.cpp
+        qwen4/fp32.hpp
         qwen4/kv_format.cpp
         qwen4/kv_format.hpp
         qwen4/kv_layout.hpp
