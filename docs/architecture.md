@@ -1086,6 +1086,9 @@ The `Backend` copies a Session's KV to and from plain host bytes, so the Prompt 
 | `KvPolicy` (DeepSeek's) | `format` 1, `row_align` 2, restore ids 3 (the Engram `HashPolicy::history()`); sources (layer, ratio) {2, 2}, {8, 2}, {14, 2}, {20, 1}, rows 1,024 + 256 B; ring 40 layers × 127 positions × 1,024 B; state 4,096 B | — |
 | rows [first, end) | per source in order: its kv rows [first/r, ⌊end/r⌋), then its key rows over the same range | 1,638,400 B per 512 positions at a multiple of 512 |
 | point at R | per layer 0..39: positions R − 127 .. R − 1, oldest first (zeros for positions < 0); then, iff R is odd, per ratio-2 source in order its state slot 2s | 5,201,920 B; + 12,288 B at odd R |
+| `KvPolicy` (Qwen's, `Qwen4KvPolicy`) | `format` 2 (`qwen4.kv_format` `bfp8_b`) or 3 (`bf16`), `row_align` 32, restore ids 2; sizes in `src/models/qwen4/kv_layout.hpp` | — |
+| rows [first, end), Qwen | whole 32-position groups: per QSA layer K head 0, K head 1, V head 0, V head 1 (raw tile pages), then its pooled-key rows as 4 tile-row slices each | 5,744,640 B per 512 positions (`bf16` 10,813,440) |
+| point at R, Qwen | per GDN layer its Recurrent State block; per GDN layer its 3 conv rows; the Engram history's 9 rows; per QSA layer its 3 index-key tail rows; raw fp32 | 66,173,952 B at every R |
 
 - 127 ring positions, not 128: a row at R reads only R − 127 .. R (`window_slots`, `src/models/deepseek/dense/step_tables.hpp`), and the chunk ring's copy-in carries 127 (`src/models/deepseek/dense/ring_copy.hpp`); a 128th row would be unread and may be stale.
 - One state slot per source: only slot 2s is ever written (`state_rows2`); slot 2s + 1 stays at its reset value.
@@ -1101,6 +1104,8 @@ The `Backend` copies a Session's KV to and from plain host bytes, so the Prompt 
 5. A skipped chunk (`full_from` = its rows) ending at e: lo and `lo_c` ≥ e + lag, since layer 20 + k is exact only from the first full row F + (k − 1) · 127: a point is readable from F + 2,413. A Prefill Sweep never skips.
 
 `FakeBackend` drives the same rule (`Model::reach_rule` with `kv_sets` and no lag), so the engine meets the device's limits in host tests.
+
+**Qwen's restore** has no ring: its state exists only at the Session's position, so `QwenReach` (`src/models/qwen4/kv_reach.hpp`, the device's and the fake's) keeps the position, `point_reach` is it and `source` is 0 there only; an in-place restore is accepted only at R = position (nothing changes), any other R writes the rows and a point (`src/models/qwen4/dense/kv_io.cpp`). `fed` with a skipped call and a layer-skip tail are `std::logic_error`: Qwen has no layer skip.
 
 **Restore** (`restore(s, R, tail, point)`, `DeviceBackend` and `FakeBackend` alike). Every check comes before any change: the Session, 0 ≤ R < `context_length`, `tail` of min(`ModelInfo::restore_ids`, R) ids (DeepSeek's 3: the ids at R − 3 .. R − 1), `point` empty or the policy's `point_bytes(R)`, and, for an empty point (in place), R readable by the reach rule (`source`). R = 0 is `reset(s)`. Otherwise, in order:
 

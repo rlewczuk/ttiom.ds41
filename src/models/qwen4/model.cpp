@@ -13,6 +13,9 @@
 #include "models/qwen4/dense/recipe.hpp"
 #include "models/qwen4/engram/hash_policy.hpp"
 #include "models/qwen4/fake_kv.hpp"
+#include "models/qwen4/kv_format.hpp"
+#include "models/qwen4/kv_policy.hpp"
+#include "models/qwen4/kv_reach.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/loader/gguf.hpp"
 #include "ttiom/loader/model_dir.hpp"
@@ -60,10 +63,6 @@ std::vector<HardwareRow> estimated_rows() {
             .forms = {{.form = "mxfp4", .values = values}, {.form = "bfp8_b", .values = values}}};
     };
     return {row(8, 128, "8c-128"), row(8, 160, "8c-top"), row(16, 128, "16c-128"), row(16, 160, "16c-top")};
-}
-
-[[noreturn]] void not_built(const char* factory) {
-    throw std::runtime_error(std::string("qwen4: ") + factory + " is not built yet (007-QWEN4-35B/QWEN-STACK)");
 }
 
 }  // namespace
@@ -149,12 +148,16 @@ std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& 
         engram::HashConstants::from(dir.engram()), Qwen4Args::read(dir.device_pack()));
 }
 
-std::unique_ptr<engine::KvPolicy> Model::kv_policy(const engine::Config&) const { not_built("kv_policy"); }
+std::unique_ptr<engine::KvPolicy> Model::kv_policy(const engine::Config& config) const {
+    return std::make_unique<Qwen4KvPolicy>(kv_format(config).format);
+}
 
 std::unique_ptr<engine::KvReachRule> Model::reach_rule(
-    const engine::Config& config, std::int32_t sets, std::int64_t) const {
-    if (!config.fake()) {
-        not_built("reach_rule");
+    const engine::Config&, std::int32_t sets, std::int64_t layer_skip_tail) const {
+    if (layer_skip_tail != 0) {
+        throw std::logic_error(
+            "qwen4: reach_rule with a layer-skip tail of " + std::to_string(layer_skip_tail) +
+            "; Qwen has no layer skip");
     }
     return std::make_unique<QwenReach>(sets);
 }

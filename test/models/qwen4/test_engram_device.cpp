@@ -5,7 +5,8 @@
 // (program.slots().engram->run) on rows from a shared engram::EngramStage hook over GoldenEngramSource (or the
 // production Lookup), fed golden `in`, in qwen4-fast's two s1 schedules; the history at the call ends against
 // state/{R}, a restore from state/64, padding, two Sessions in one step, allocation, the production hook, and the
-// stage without the Engram loaded. Every number is printed with its c (bounds.hpp); no bound is loosened.
+// stage without the Engram loaded (the hook and the call: support/stage_calls.hpp). Every number is printed with its
+// c (bounds.hpp); no bound is loosened.
 
 #include <doctest/doctest.h>
 
@@ -24,13 +25,11 @@
 
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/mesh_device.hpp>
-#include <ttnn/operations/creation/creation.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "alloc_check.hpp"
 #include "conv_history.hpp"
 #include "dense/runtime.hpp"
-#include "dense/step_checks.hpp"
 #include "device_fixture.hpp"
 #include "driver.hpp"
 #include "golden_engram_source.hpp"
@@ -38,9 +37,9 @@
 #include "models/qwen4/dense/engram_history.hpp"
 #include "models/qwen4/dense/program.hpp"
 #include "models/qwen4/model.hpp"
+#include "stage_calls.hpp"
 #include "ttiom/engine/model.hpp"
 #include "ttiom/engram/engram.hpp"
-#include "ttiom/ops/row_write.hpp"
 
 namespace {
 
@@ -104,65 +103,6 @@ void restore_set(t::Fixture& f, const t::Golden& g, int set, std::int64_t R) {
     write_history(f, std::move(all));
 }
 
-// The shared Engram hook a case drives: prepare once, then per step begin, upload and rows of layer 1. The hook
-// stages a step of ≤ 32 rows at R 32 (dense::step_shape, as the Runtime runs it); the driver runs Chunk steps at
-// kChunkR, so such a step's rows are copied into rows 0..31 of a zero [kChunkR, 2048] tensor made here.
-class Hook {
-public:
-    explicit Hook(t::Fixture& f, std::unique_ptr<ttiom::engram::EngramStage> stage) : stage_(std::move(stage)) {
-        stage_->prepare(ttiom::dense::Context{
-            .device = device(),
-            .model_dir = f.dir(),
-            .decode_rows = t::kDecodeR,
-            .chunk_tokens = t::kChunkR,
-            .upload = {},
-            .upload_sharded = {},
-            .engram_layers = {kLayer}});
-        wide_ = ttnn::zeros(
-            ttnn::Shape({1, 1, t::kChunkR, static_cast<std::uint32_t>(t::kDim)}),
-            ttnn::DataType::BFLOAT16,
-            ttnn::Layout::ROW_MAJOR,
-            std::ref(device()),
-            tt::tt_metal::MemoryConfig{});
-        std::vector<std::uint32_t> ids(t::kDecodeR);
-        for (std::size_t i = 0; i < ids.size(); ++i) {
-            ids[i] = static_cast<std::uint32_t>(i);
-        }
-        const tt::tt_metal::TensorSpec spec(
-            ttnn::Shape({static_cast<std::uint32_t>(t::kDecodeR)}),
-            tt::tt_metal::TensorLayout(
-                ttnn::DataType::UINT32,
-                tt::tt_metal::PageConfig(ttnn::Layout::ROW_MAJOR),
-                tt::tt_metal::MemoryConfig{}));
-        identity_ = ttnn::Tensor::from_vector(ids, spec, &device());
-    }
-    ttiom::engram::EngramStage& stage() { return *stage_; }
-    const ttnn::Tensor& rows(const ttiom::dense::Step& step, int R) {
-        stage_->begin(step);
-        stage_->upload(step, kLayer);
-        const int staged = ttiom::dense::step_shape(static_cast<int>(step.tokens.size()), t::kChunkR);
-        if (staged == R) {
-            return stage_->rows(kLayer, R);
-        }
-        REQUIRE(R == t::kChunkR);
-        ttiom::ops::write_rows(stage_->rows(kLayer, staged), identity_, wide_, 0);
-        return wide_;
-    }
-
-private:
-    std::unique_ptr<ttiom::engram::EngramStage> stage_;
-    ttnn::Tensor wide_, identity_;  // [kChunkR, 2048] bf16 ROW_MAJOR; [32] u32 0..31
-};
-
-// Golden `in` into the streams, the stage, and the streams after it as point attn.gr.in.
-void engram_call(Hook& hook, t::StepContext& c) {
-    q::Buffers& b = c.program.buffers();
-    const ttnn::Tensor& rows = hook.rows(c.step, b.R());
-    c.write(b.streams, "in");
-    c.program.slots().engram->run(kLayer, rows);
-    c.point("attn.gr.in", b.streams);
-}
-
 // The streams after the stage against golden in + engram.out, bounded by engram.out's c.
 void check_streams(t::Driver& d, const t::Schedule& s, const std::map<std::string, t::Captured>& got) {
     const t::Captured& device_rows = got.at("attn.gr.in");
@@ -216,11 +156,6 @@ void check_history_conv_in(t::Driver& d, t::Fixture& f, int set, std::int64_t R,
     CHECK(m.rel_l2 <= t::kPointFloor);
 }
 
-std::unique_ptr<ttiom::engram::EngramStage> golden_hook(t::GoldenEngramSource& source, const t::Golden& g) {
-    source.use(g);
-    return std::make_unique<ttiom::engram::EngramStage>(source, t::kDim);
-}
-
 bool bitwise_equal(std::span<const float> a, std::span<const float> b) {
     return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
@@ -239,7 +174,7 @@ void schedule_case(std::size_t index, const std::vector<std::int64_t>& history_a
     t::Fixture& f = engram_fixture();
     t::Driver d(f, "s1", kLayer);
     t::GoldenEngramSource source;
-    Hook hook(f, golden_hook(source, d.golden()));
+    t::EngramHook hook(f, t::golden_engram_stage(source, d.golden()));
     const t::Schedule& s = s1_schedules().at(index);
     history(f).reset(0);
     const std::vector<std::int64_t>& state_at = d.golden().state_at();
@@ -248,7 +183,7 @@ void schedule_case(std::size_t index, const std::vector<std::int64_t>& history_a
         s,
         kPoints,
         [&](t::StepContext& c) {
-            engram_call(hook, c);
+            t::engram_call(hook, c);
             const std::int64_t end = c.first + c.rows;
             if (std::find(state_at.begin(), state_at.end(), end) != state_at.end()) {
                 check_history(f, d.golden(), 0, end);
@@ -314,7 +249,7 @@ TEST_CASE("engram: a restore from state/64 continues [64, 96) + Decode (GR/STAGE
                             << " [64, 96) + Decode [96, 104)");
         t::Driver d(f, "s1", kLayer);
         t::GoldenEngramSource source;
-        Hook hook(f, golden_hook(source, d.golden()));
+        t::EngramHook hook(f, t::golden_engram_stage(source, d.golden()));
         std::vector<std::int64_t> started;
         int steps = 0, steps_at_start = -1;
         d.on_start_state = [&](std::int64_t R) {
@@ -329,7 +264,7 @@ TEST_CASE("engram: a restore from state/64 continues [64, 96) + Decode (GR/STAGE
             s,
             kPoints,
             [&](t::StepContext& c) {
-                engram_call(hook, c);
+                t::engram_call(hook, c);
                 const std::int64_t end = c.first + c.rows;
                 if (end == 96 || end == 104) {
                     check_history(f, d.golden(), 0, end);
@@ -350,7 +285,7 @@ TEST_CASE("engram: a padded 32-row step changes only its own Session's slot") {
     t::Fixture& f = engram_fixture();
     t::Driver d(f, "s1", kLayer);
     t::GoldenEngramSource source;
-    Hook hook(f, golden_hook(source, d.golden()));
+    t::EngramHook hook(f, t::golden_engram_stage(source, d.golden()));
     const std::vector<float> before = random_values(std::size_t{2} * kSlots * kWide, 11);
     write_history(f, before);
     const std::vector<std::int32_t> ids = {d.golden().tokens().at(70)};
@@ -363,7 +298,7 @@ TEST_CASE("engram: a padded 32-row step changes only its own Session's slot") {
         .logits = ttiom::dense::Logits::Last,
         .sessions = sessions,
         .positions = positions};
-    d.run_step(step, t::kDecodeR, {}, [&](t::StepContext& c) { engram_call(hook, c); });
+    d.run_step(step, t::kDecodeR, {}, [&](t::StepContext& c) { t::engram_call(hook, c); });
     std::vector<float> after = read_history(f);
     std::vector<float> b = before;
     CHECK(bitwise_equal(set_rows(after, 0), set_rows(b, 0)));
@@ -379,7 +314,7 @@ TEST_CASE("engram: two Sessions in one 32-row step, a decode row and a score win
     t::Fixture& f = engram_fixture();
     t::Driver d(f, "s1", kLayer);
     t::GoldenEngramSource source;
-    Hook hook(f, golden_hook(source, d.golden()));
+    t::EngramHook hook(f, t::golden_engram_stage(source, d.golden()));
     const std::vector<std::int32_t>& all_ids = d.golden().tokens();
     // Session A (set 0): Decode at 96 from state/96. Session B (set 1): Score [64, 80) from state/64.
     std::vector<std::int32_t> ids = {all_ids.at(96)};
@@ -404,7 +339,7 @@ TEST_CASE("engram: two Sessions in one 32-row step, a decode row and a score win
         .sessions = sessions,
         .positions = positions,
         .modes = modes};
-    const auto got = d.run_step(step, t::kDecodeR, {"engram.out"}, [&](t::StepContext& c) { engram_call(hook, c); });
+    const auto got = d.run_step(step, t::kDecodeR, {"engram.out"}, [&](t::StepContext& c) { t::engram_call(hook, c); });
     const t::Captured& out = got.at("engram.out");
     REQUIRE(out.positions == positions);
     const auto w = static_cast<std::size_t>(out.width);
@@ -437,7 +372,7 @@ TEST_CASE("engram: a chunk step and a 32-row step allocate nothing after the war
     t::Fixture& with = engram_fixture();
     t::Driver d(with, "s1", kLayer);
     t::GoldenEngramSource source;
-    Hook hook(with, golden_hook(source, d.golden()));
+    t::EngramHook hook(with, t::golden_engram_stage(source, d.golden()));
     history(with).reset(0);
     const std::span<const std::int32_t> ids(d.golden().tokens());
     for (const int R : {t::kChunkR, t::kDecodeR}) {
@@ -488,10 +423,11 @@ TEST_CASE("engram: the production hook over engram.gguf and engram_policy, s1 Ch
     t::Driver d(f, "s1", kLayer);
     const std::unique_ptr<ttiom::engram::HashPolicy> policy = q::model().engram_policy(f.dir());
     REQUIRE(policy != nullptr);
-    Hook hook(f, std::make_unique<ttiom::engram::EngramStage>(f.dir().engram(), *policy, ttiom::engram::Config{}));
+    t::EngramHook hook(
+        f, std::make_unique<ttiom::engram::EngramStage>(f.dir().engram(), *policy, ttiom::engram::Config{}));
     hook.stage().reset(0);
     history(f).reset(0);
     const t::Schedule s{0, {{t::Shape::Chunk, 0, 64}}};
-    const auto got = d.run(s, {"engram.out"}, [&](t::StepContext& c) { engram_call(hook, c); });
+    const auto got = d.run(s, {"engram.out"}, [&](t::StepContext& c) { t::engram_call(hook, c); });
     t::expect_compared(d, got, s, {"engram.out"});
 }

@@ -45,6 +45,7 @@ public:
     const ttnn::Tensor& pooled(int i) const;
     const ttnn::Tensor& tail(int i) const;  // [1, 1, 3N, 128] FLOAT32 ROW_MAJOR; set u's slot j at row 3u + j
     std::int64_t S() const { return S_; }
+    std::int64_t context_length() const { return shape_.context_length; }  // C
     int sets() const { return sets_; }
     const KvFormat& format() const { return shape_.format; }
 

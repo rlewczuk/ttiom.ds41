@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Qwen's Prompt Cache rules at the fake's 16-B rows (FakeBackend's KV I/O, docs/MODELS.md § 6.6), and its reach rule
-// under --fake-backend.
+// Qwen's Prompt Cache rules at the fake's 16-B rows (FakeBackend's KV I/O, docs/MODELS.md § 6.6); its reach rule is
+// the device's (kv_reach.hpp).
 
 #pragma once
 
@@ -35,24 +35,6 @@ public:
     bool readable(std::int64_t R, std::int64_t position) const override { return R >= 0 && R == position; }
     std::vector<engine::FakeCell> row_cells(std::int64_t first, std::int64_t end) const override;
     std::vector<engine::FakeCell> point_cells(std::int64_t R) const override;
-};
-
-// The fake's reach: the state is the Session's at its position alone, so point_reach is the position and source 0.
-class QwenReach final : public engine::KvReachRule {
-public:
-    explicit QwenReach(std::int32_t sets);
-    void reset(int session) override;
-    void fed(int session, std::int64_t rows, bool skipped) override;
-    // In place only at the position (std::invalid_argument otherwise).
-    void restored(int session, std::int64_t R, bool with_point) override;
-    std::int64_t point_reach(int session) const override;
-    std::uint32_t source(int session, std::int64_t R) const override;
-
-private:
-    std::size_t index(int session) const;  // std::invalid_argument outside the sets
-    std::int64_t& at(int session);
-    std::int64_t at(int session) const;
-    std::vector<std::int64_t> positions_;
 };
 
 }  // namespace ttiom::models::qwen4

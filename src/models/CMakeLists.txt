@@ -96,6 +96,8 @@ target_sources(libttiom
         qwen4/dense/gr.hpp
         qwen4/dense/head.cpp
         qwen4/dense/head.hpp
+        qwen4/dense/kv_io.cpp
+        qwen4/dense/kv_io.hpp
         qwen4/dense/precision.cpp
         qwen4/dense/precision.hpp
         qwen4/dense/program.cpp
@@ -130,6 +132,11 @@ target_sources(libttiom
         qwen4/fake_kv.hpp
         qwen4/kv_format.cpp
         qwen4/kv_format.hpp
+        qwen4/kv_layout.hpp
+        qwen4/kv_policy.cpp
+        qwen4/kv_policy.hpp
+        qwen4/kv_reach.cpp
+        qwen4/kv_reach.hpp
         qwen4/model.cpp
         qwen4/model.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/kv_policy.hpp

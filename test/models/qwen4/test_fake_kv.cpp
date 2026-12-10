@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Qwen's fake Prompt Cache rules and reach (007-QWEN4-35B/QWEN-CODEC spec § Fake Qwen): sizes against the Spec's
-// literals (10 QSA layers × (32 + 8) rows × 16 B a group, a 41-row point), the cells, and the reach rule.
+// literals (10 QSA layers × (32 + 8) rows × 16 B a group, a 41-row point) and the cells; the reach rule is
+// test_kv_policy.cpp's.
 
 #include <doctest/doctest.h>
 
@@ -136,32 +137,4 @@ TEST_CASE("Qwen fake KV: the point's cells, 30 GDN states, 10 index-key tails, t
     for (const FakeCell& c : p->point_cells(0)) {
         CHECK(c.position == -1);
     }
-}
-
-TEST_CASE("Qwen fake reach: point_reach is the position, source 0 there only, in place only at the position") {
-    qwen4::QwenReach r(2);
-    CHECK(r.point_reach(0) == 0);
-    r.fed(0, 37, false);
-    r.fed(0, 1, true);
-    CHECK(r.point_reach(0) == 38);
-    CHECK(r.point_reach(1) == 0);
-    CHECK(r.source(0, 38) == 0);
-    CHECK_THROWS_AS((void)r.source(0, 37), std::invalid_argument);
-    CHECK_THROWS_AS(r.restored(0, 32, false), std::invalid_argument);
-    r.restored(0, 38, false);
-    CHECK(r.point_reach(0) == 38);
-    r.restored(0, 32, true);
-    CHECK(r.point_reach(0) == 32);
-    r.reset(0);
-    CHECK(r.point_reach(0) == 0);
-    CHECK_THROWS_AS(r.reset(2), std::invalid_argument);
-    CHECK_THROWS_AS(qwen4::QwenReach(0), std::invalid_argument);
-}
-
-TEST_CASE("Qwen: reach_rule under --fake-backend is the fake's") {
-    ttiom::engine::Config fake(ttiom::engine::ConfigOptions{.fake = true, .model = &qwen4::model()});
-    fake.finish();
-    const auto r = qwen4::model().reach_rule(fake, 1, 0);
-    r->fed(0, 5, false);
-    CHECK(r->point_reach(0) == 5);
 }

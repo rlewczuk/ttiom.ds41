@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Qwen4-35B-A3B's Model (docs/MODELS.md § 6.1). Until 007-QWEN4-35B/QWEN-STACK its device factories (open_recipe,
-// engram_policy, the device kv_policy and reach_rule) throw; the fake path works in full.
+// Qwen4-35B-A3B's Model (docs/MODELS.md § 6.1).
 
 #pragma once
 

@@ -173,7 +173,7 @@ TEST_CASE("load: layers {0, 3} but their Engram projections, the mixer and lm_he
     CHECK(std::abs(static_cast<double>(g.report.weights) - static_cast<double>(bytes)) <= bytes * 0.001);
 }
 
-TEST_CASE("SessionState: the GDN and QSA parts; KV I/O throws naming KV-POLICY") {
+TEST_CASE("SessionState: the GDN and QSA parts; without the Engram, KV I/O throws naming it") {
     qwen4::SessionState& s = gr().recipe->session_state();
     CHECK(&gr().recipe->state() == &s);
     // Layer 0 is GDN: GdnState of all 30 layers; layer 3 is QSA: QsaState of all 10 at the fixture's C 131,072 and the
@@ -195,8 +195,10 @@ TEST_CASE("SessionState: the GDN and QSA parts; KV I/O throws naming KV-POLICY")
     s.reset(0);
     s.begin_call(0, 0, 1);
     s.end_call(0);
+    s.warm();  // partial parts: nothing built, no error
     std::vector<std::byte> buf(16);
-    const std::string id = "007-QWEN4-35B/QWEN-STACK/KV-POLICY";
+    // KV-POLICY's KV I/O needs all three parts; this recipe loads no Engram hook (std::logic_error naming it).
+    const std::string id = "no Engram hook";
     CHECK(logic_error_of([&] { s.read_rows(0, 0, 1, buf); }).find(id) != std::string::npos);
     CHECK(logic_error_of([&] { s.write_rows(0, 0, 1, buf); }).find(id) != std::string::npos);
     CHECK(logic_error_of([&] { s.read_point(0, 1, buf, 0); }).find(id) != std::string::npos);

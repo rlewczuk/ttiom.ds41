@@ -51,8 +51,8 @@ struct FixtureOptions {
     bool top = false;
     bool engram = false;  // load the Engram weights and history (Context::engram_layers = the recipe's)
     int sessions = 1;     // dense::Config::sessions: the Session state's sets
-    std::optional<std::string> kv_format;  // qwen4.kv_format into dense::Config::model_keys (unset: the key's default)
-    std::int64_t context_length = 131072;  // dense::Config::context_length (C): 4,096 for small multi-set fixtures
+    std::int64_t context_length = 131'072;  // dense::Config::context_length (C): 4,096 for small multi-set fixtures
+    std::string kv_format;                  // model_keys["qwen4.kv_format"]; empty: the default (bfp8_b)
 };
 
 // The device, $TTIOM_QWEN4_MODEL_DIR and a loaded Recipe of the chosen layers: one per distinct options per binary,
@@ -181,6 +181,9 @@ public:
         std::function<std::vector<std::int32_t>(const ttiom::dense::Step&, std::span<const std::int64_t>)> rows;
     };
     std::vector<IndexOverride> index_overrides;
+    // The Session (state set) run() runs its steps on (KV-POLICY: a restored Session against its source); other than
+    // 0, each step carries per-row sessions, positions and modes.
+    int session = 0;
     // The MoE hook hooks(R) calls (hot, combine), read at each call: null means test_hooks(). A case may make its
     // programs before the hook exists (a MoeStep's prepare allocates its Expert Cache last), then set it; it
     // outlives its use.

@@ -8,6 +8,7 @@ add_executable(test_models
         deepseek/test_kv_reach.cpp
         qwen4/test_fake_kv.cpp
         qwen4/test_kv_format.cpp
+        qwen4/test_kv_policy.cpp
         qwen4/test_model.cpp
         qwen4/test_rope.cpp
 )
@@ -31,7 +32,9 @@ target_link_libraries(test_models
         ttiom_chat
 )
 
-ttiom_add_test(NAME host_models COMMAND test_models --test-suite-exclude=pack,qwen4-codec LABEL host)
+ttiom_add_test(NAME host_models COMMAND test_models --test-suite-exclude=pack,qwen4-codec,qwen4-kv-policy LABEL host)
+# Suite qwen4-kv-policy: Qwen's device KvPolicy and reach rule (< 1 s).
+ttiom_add_test(NAME host_qwen4_kv_policy COMMAND test_models --test-suite=qwen4-kv-policy LABEL host)
 # Suite pack: the real Device Pack's headers and build/ttiom --print-config on it (no device, ≈ 1 s).
 ttiom_add_test(NAME host_models_pack COMMAND test_models --test-suite=pack LABEL host NEEDS TTIOM_MODEL_DIR)
 # Suite qwen4-codec: Qwen's codec on qwen4_tokenizer_fixture's header-only GGUF (no device, < 1 s).

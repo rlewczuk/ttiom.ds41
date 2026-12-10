@@ -145,20 +145,6 @@ TEST_CASE("Qwen: a codec without an end text is a runtime_error naming it") {
     CHECK(runtime_error_of([&] { (void)qwen4::model().end_ids(codec); }).find("<|endoftext|>") != std::string::npos);
 }
 
-TEST_CASE("Qwen: the device factories name themselves and QWEN-STACK until it builds them") {
-    const Model& m = qwen4::model();
-    ttiom::engine::Config device(ttiom::engine::ConfigOptions{.model = &m});
-    device.finish();
-    for (const auto& [factory, call] : std::vector<std::pair<std::string, std::function<void()>>>{
-             {"kv_policy", [&] { (void)m.kv_policy(device); }},
-             {"reach_rule", [&] { (void)m.reach_rule(device, 1, 0); }}}) {
-        CAPTURE(factory);
-        const std::string what = runtime_error_of(call);
-        CHECK(what.find(factory) != std::string::npos);
-        CHECK(what.find("007-QWEN4-35B/QWEN-STACK") != std::string::npos);
-    }
-}
-
 TEST_CASE("Qwen: codec_of refuses a header whose pre-tokenizer is not qwen4") {
     const std::string what =
         runtime_error_of([] { (void)qwen4::codec_of(ttiom::test::tokenizer::tiny_vocab().read()); });

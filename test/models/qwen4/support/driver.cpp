@@ -36,8 +36,7 @@ constexpr std::string_view kMixed = "bf16+fp32:";
 
 std::string fixture_key(const FixtureOptions& o, const q::Precision& p) {
     std::string key = p.str() + (o.top ? "|top|" : "|") + (o.engram ? "engram|" : "") + "sessions " +
-                      std::to_string(o.sessions) + "|C " + std::to_string(o.context_length) + "|" +
-                      (o.kv_format ? "kv " + *o.kv_format + "|" : "");
+                      std::to_string(o.sessions) + "|C " + std::to_string(o.context_length) + "|" + o.kv_format + "|";
     for (const int l : o.layers) {
         key += std::to_string(l) + ",";
     }
@@ -196,8 +195,8 @@ Fixture::Fixture(const FixtureOptions& o) {
     config_.chunk_tokens = kChunkR;
     config_.sessions = o.sessions;
     config_.context_length = o.context_length;
-    if (o.kv_format) {
-        config_.model_keys["qwen4.kv_format"] = *o.kv_format;
+    if (!o.kv_format.empty()) {
+        config_.model_keys.emplace("qwen4.kv_format", o.kv_format);
     }
     recipe_ =
         std::make_unique<q::Recipe>(*dir_, config_, precision, q::RecipeOptions{.layers = o.layers, .top = o.top});
@@ -568,11 +567,24 @@ std::map<std::string, Captured> Driver::run(
             throw std::out_of_range("Driver::run: positions past the set " + golden_.set() + "'s ids");
         }
         const ttiom::dense::Mode mode = mode_of(p.shape);
+        std::vector<std::int32_t> sessions;
+        std::vector<std::int64_t> positions;
+        std::vector<ttiom::dense::Mode> modes;
+        if (session != 0) {
+            for (std::int64_t r = 0; r < p.rows; ++r) {
+                sessions.push_back(session);
+                positions.push_back(p.start + r);
+                modes.push_back(mode);
+            }
+        }
         const ttiom::dense::Step step{
             .mode = mode,
             .tokens = tokens.subspan(static_cast<std::size_t>(p.start), static_cast<std::size_t>(p.rows)),
             .start_pos = p.start,
-            .logits = mode == ttiom::dense::Mode::Score ? ttiom::dense::Logits::All : ttiom::dense::Logits::Last};
+            .logits = mode == ttiom::dense::Mode::Score ? ttiom::dense::Logits::All : ttiom::dense::Logits::Last,
+            .sessions = sessions,
+            .positions = positions,
+            .modes = modes};
         const int R = p.shape == Shape::Chunk ? chunk_R : kDecodeR;
         for (auto& [name, c] : step_run(step, R, points, call, Padding::zeros)) {
             append(got[name], c.positions, c.values);

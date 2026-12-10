@@ -368,3 +368,53 @@ target_link_libraries(test_qwen4_moe_all_hot
 )
 ttiom_add_test(NAME qwen4_moe_all_hot COMMAND test_qwen4_moe_all_hot
                LABEL model TIMEOUT 900 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
+
+# KV-POLICY: Qwen's Session state KV I/O (src/models/qwen4/dense/kv_io.*, session_state.cpp) on a loaded Recipe of
+# layers {1, 3} with the Engram (all three state parts, ≈ 200 MB of weights), C 8,192 (plan Decisions 1, 2).
+# qwen4_kv_io (suite copy): at 4 Sessions byte round trips of rows [0, 4,096) and a point, neighbouring groups and
+# pooled tile rows untouched by writes, every other Session untouched (also by GdnState::write), in place and R = 0,
+# each bounds error, no allocation, the open check; at 1 Session bfp8_b round trips.
+add_executable(test_qwen4_kv_io
+        test_kv_io.cpp
+)
+target_link_libraries(test_qwen4_kv_io
+    PRIVATE
+        ttiom_qwen4_test_support
+)
+ttiom_add_test(NAME qwen4_kv_io COMMAND test_qwen4_kv_io --test-suite=copy
+               LABEL device NEEDS TTIOM_QWEN4_MODEL_DIR)
+# qwen4_kv_io_golden (suite golden): s1's state/64 loaded into Session 0 by the owners' loaders, its rows and point
+# restored into Session 1; Engram and GDN at layer 1, QSA at layer 3, over Chunk and Score16 [64, 96) + Decode, both
+# Sessions within the per-layer bounds, Session 1 bitwise equal to Session 0. qwen4_kv_io + qwen4_kv_io_golden: 5.1 s
+# and 2.9 s entries with the fixture loads (2026-12-10 Quickcheck, warm kernel cache, load 1.6–2.0); write nothing
+# besides tt-metal's logs.
+ttiom_add_test(NAME qwen4_kv_io_golden COMMAND test_qwen4_kv_io --test-suite=golden
+               LABEL device NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)
+# qwen4_kv_io_golden_l1 (long, suite golden_l1): l1's state/2048 at layers 3 and 39 (QSA's K, V and tails past 2,048
+# positions), Chunk [2,048, 2,560) + Decode; layer 1 loaded only so the GDN part exists. The picks are golden's
+# (index_overrides), so the restored pooled keys reach no compared point here: slice_order_case (copy) and
+# qwen4_kv_io_full (own picks past 2,048) cover them. 2.7 s entry
+# (2026-12-10, warm kernel cache, load 2.9–3.2, io full avg60 20–50).
+#   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_kv_io_golden_l1$'
+ttiom_add_test(NAME qwen4_kv_io_golden_l1 COMMAND test_qwen4_kv_io --test-suite=golden_l1
+               LABEL long LOCKS device TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)
+# qwen4_kv_io_full (long, suite full): restore exactness on a directly opened LayerStack of all 40 layers (dense
+# stages real, the production EngramStage over the Engram File, Routed Experts zeroed, chunk 1,024, C 8,192) at 1 and
+# 4 Sessions: Session 0's reference [0, 1,024) (E), [1,024, 2,047) (O), in place at 2,047, 4 decodes (D at 2,051),
+# [2,051, 3,000) + 8 decodes; a target restored from E, O and D (tail ids seeded as DeviceBackend::restore does)
+# continues with bitwise the reference's logits, from O with other tail ids it differs. Also the bf16 1-Session byte
+# round trip and pooled-key slices. Before each restore the target runs an unrelated stream to 3,009, so every row
+# [0, R) must come from the restore. Entry 35.8 s quiet (2026-12-10, warm kernel cache, load 1.55 and io full avg60
+# 3.8 at start; a build started near the end, load 37 at end): open 4.7 s (1 Session) and 4.5 s (4 Sessions), each
+# restore with its clobber 1.4–6.7 s. Loaded, before the clobbers ran past 1,024 (Round 1, load 1.8–3.0, io full avg60
+# 21–31): ≈ 36 s, open 14.7 s and 7.6 s; quiet then (load 1.66–2.37, io 3.6): 22.4 s.
+#   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_kv_io_full$'
+ttiom_add_test(NAME qwen4_kv_io_full COMMAND test_qwen4_kv_io --test-suite=full
+               LABEL long LOCKS device TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR)
+# qwen4_kv_io_rates (long, suite rates): 1 Session, C 131,072, no stage runs: write and read of rows [0, 131,072)
+# (1.47 GB) and of a point (66 MB), bytes, ms and GB/s printed. 2026-12-10 (load 2.7–3.2, io full avg60 50–55): rows
+# written 243 ms (6.05 GB/s), read 245 ms (6.00 GB/s); point written 10.3 ms (6.41 GB/s), read 10.4 ms (6.37 GB/s);
+# 3.4 s entry.
+#   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_kv_io_rates$'
+ttiom_add_test(NAME qwen4_kv_io_rates COMMAND test_qwen4_kv_io --test-suite=rates
+               LABEL long LOCKS device TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR)

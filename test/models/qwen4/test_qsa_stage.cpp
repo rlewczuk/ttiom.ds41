@@ -46,6 +46,7 @@
 #include "qsa_picks.hpp"
 #include "qsa_state_io.hpp"
 #include "rope_permutation.hpp"
+#include "stage_calls.hpp"
 
 namespace {
 
@@ -350,7 +351,6 @@ CaseResult qsa_case(
     t::Driver d(f, set, layer);
     const t::Golden& g = d.golden();
     q::QsaState& st = state(f);
-    const std::int64_t S = st.S();
     const std::int64_t first = s.from_state, last = s.segments.back().end;
     const auto held = [&](const std::string& point) { return g.holds(layer, point, first, last - first); };
     std::vector<std::string> compare;
@@ -379,13 +379,7 @@ CaseResult qsa_case(
         g.set() << " L" << layer << " [" << first << ", " << last << "): points" << points << "; "
                 << (fed ? "golden picks fed" : "own picks (no golden indexer.topk)"));
     if (fed) {
-        d.index_overrides.push_back(
-            {.point = q::kQsaOwnPicks,
-             .layer = layer,
-             .rows = [&](const ttiom::dense::Step& step, std::span<const std::int64_t> positions) {
-                 const std::vector<int> sets(step.sessions.begin(), step.sessions.end());
-                 return t::golden_picks(g, layer, positions, sets, S);
-             }});
+        t::use_golden_picks(d, layer);
     }
     const int i = q::qsa_index(f.recipe().args(), layer);
     d.on_start_state = [&](std::int64_t R) { t::load_qsa_rows(st, i, 0, t::golden_qsa_rows(g, layer, R)); };
@@ -393,13 +387,7 @@ CaseResult qsa_case(
     std::vector<std::int64_t> checked;
     bool kv = false;
     const auto call = [&](t::StepContext& c) {
-        q::Buffers& b = c.program.buffers();
-        c.write(b.attn_x, "attn.x");
-        c.write(b.attn_x32, "attn.x");
-        d.eager().probe(q::kQsaOwnPicks, layer);
-        d.eager().probe(q::kQsaOwnScores, layer);
-        c.program.slots().qsa->run(layer);
-        c.point("attn.y", b.attn_y);
+        t::qsa_call(d, c, true);
         const std::span<const std::int32_t> picks = d.eager().probed_indices(q::kQsaOwnPicks, layer);
         const std::span<const float> scores = d.eager().probed(q::kQsaOwnScores, layer);
         REQUIRE(picks.size() == static_cast<std::size_t>(c.rows) * t::kQsaPicks);

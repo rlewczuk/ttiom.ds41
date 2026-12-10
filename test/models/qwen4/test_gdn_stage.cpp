@@ -48,6 +48,8 @@
 #include "models/qwen4/dense/gdn_state.hpp"
 #include "models/qwen4/dense/program.hpp"
 #include "models/qwen4/dense/testing.hpp"
+#include "conv_history.hpp"
+#include "stage_calls.hpp"
 
 namespace {
 
@@ -91,17 +93,8 @@ q::GdnState& state(t::Fixture& f) {
 
 void finish() { tt::tt_metal::distributed::Finish(device().mesh_command_queue(0)); }
 
-// HF's conv state [8192, 4] (channels × the last 4 inputs) → the device's history [3, 8192], oldest first.
-std::vector<float> hf_history(const t::HostTensor<float>& conv) {
-    REQUIRE(conv.data.size() == kChannels * 4);
-    std::vector<float> h(kConv);
-    for (std::size_t j = 0; j < 3; ++j) {
-        for (std::size_t c = 0; c < kChannels; ++c) {
-            h[(j * kChannels) + c] = conv.data[(c * 4) + 1 + j];
-        }
-    }
-    return h;
-}
+// HF's conv state [8192, 4] → the device's history [3, 8192] (support/conv_history.hpp).
+std::vector<float> hf_history(const t::HostTensor<float>& conv) { return t::gdn_hf_history(conv.data); }
 
 // state/{R} of `layer` into `set`.
 void restore(t::Fixture& f, const t::Golden& g, int set, std::int64_t R, int layer = kLayer) {
@@ -262,19 +255,14 @@ private:
     std::map<std::pair<const q::Program*, q::GdnVariant>, Stages> stages_;
 };
 
-// Golden attn.x into the stage's input, the config check in a chunk call (when given), the stage, attn_y as point
-// attn.y; at the driver's layer.
+// The shared GDN call (support/stage_calls.hpp) in the variant's inputs, with the config check in a chunk call (when
+// given); at the driver's layer.
 void gdn_call(t::StepContext& c, q::GdnVariant variant, ConfigCheck* check = nullptr, const std::string& what = {}) {
-    q::Buffers& b = c.program.buffers();
-    c.write(b.attn_x, "attn.x");
-    if (variant == q::GdnVariant::B) {
-        c.write(b.attn_x32, "attn.x");
-    }
+    std::function<void()> before;
     if (check != nullptr && c.program.env().R != t::kDecodeR) {
-        check->run(c, variant, what);
+        before = [&] { check->run(c, variant, what); };
     }
-    c.program.slots().gdn->run(c.layer);
-    c.point("attn.y", b.attn_y);
+    t::gdn_call(c, variant == q::GdnVariant::B, before);
 }
 
 // The schedule of qwen4-fast's s1 run: 0 = F1 (Chunk [0, 96) + Decode [96, 104)), 1 = F2 (Rows32 [0, 64) + Score16
@@ -334,15 +322,7 @@ void golden_s1(
             checked.push_back(end);
         }
     };
-    for (const t::Segment& seg : s.segments) {
-        const t::Schedule one{.from_state = seg.begin, .segments = {seg}};
-        std::vector<std::string> compare = kPoints;
-        if (seg.shape == t::Shape::Chunk) {
-            compare.insert(compare.end(), kChunkPoints.begin(), kChunkPoints.end());
-        }
-        const auto got = d.run(one, compare, call);
-        t::expect_compared(d, got, one, compare);
-    }
+    (void)t::run_segments(d, s, kPoints, call, kChunkPoints);
     CHECK(checked == ends);
 }
 

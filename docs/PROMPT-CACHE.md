@@ -15,7 +15,7 @@ The cache is on by default. Its engine keys go in the server's `engine.set`, for
 }
 ```
 
-- **Host Tier** (`prompt_cache.host.mib`, `"auto"`): RAM that holds the KV of recent Requests. Under `"auto"` on this machine it is 1 GiB, taken from the Host Cache. That holds about 3 Entries of 100K tokens. A larger N holds more Entries, and each GiB costs ≈ 1 % of decode speed (`docs/engine.md`, the key's row).
+- **Host Tier** (`prompt_cache.host.mib`, `"auto"`): RAM that holds the KV of recent Requests. Under `"auto"` on this machine it is 1 GiB, taken from the Host Cache. That holds about 3 DeepSeek Entries of 100K tokens, or 0.9 of a Qwen one (`qwen4.kv_format` `bfp8_b`; § Sizes). A larger N holds more Entries, and each GiB costs ≈ 1 % of decode speed (`docs/engine.md`, the key's row).
 - **SSD Tier** (`prompt_cache.ssd.dirs`): directories with a size limit each. KV that leaves the host Tier stays restorable from there. With `prompt_cache.ssd.persist` (default true) it also survives an engine restart. Give it a dir: only the SSD Tier keeps a Conversation over a long pause or a restart (§ Tested). Choose its drive as § Recommended SSD drive says. It leaves `prompt_cache.ssd.min_free_pct` (5) percent of each dir's disk free: when the disk fills up, new KV replaces the oldest on SSD, and with nothing to replace it stays in RAM only.
 - **TTLs:**
   - `prompt_cache.ttl` (259,200 s, 3 days) is an Entry's sliding lifetime;
@@ -29,6 +29,18 @@ The cache is on by default. Its engine keys go in the server's `engine.set`, for
 - **Reproducible Mode** turns the cache off unless `prompt_cache.reproducible=true` (warning `prompt_cache_reproducible`). `prompt_cache.host.mib=0` turns it off completely.
 
 A Request needs no cache field. It reuses any stored KV whose tokens are a prefix of its own prompt. The harness's identity (§ Harness settings) names the Cache Entry that a Conversation continues. Breaks are logged against that Entry, and forks share its KV.
+
+## Sizes
+
+What the Tiers hold per Model and KV form (`docs/MODELS.md` § 6.6). An Entry of 100K tokens is its rows plus one point; forks share Blocks, so a fork costs its own Blocks and point only.
+
+| Model, KV form | Cache Block (512 positions) | Point | Entry of 100K tokens | Entries per GiB |
+|---|---|---|---|---|
+| DeepSeek | 1,638,400 B | 5,201,920 B (+ 12,288 at odd R) | ≈ 325 MB | ≈ 3.3 |
+| Qwen, `qwen4.kv_format` `bfp8_b` | 5,744,640 B | 66,173,952 B | 1,188,173,952 B | 0.90 |
+| Qwen, `bf16` | 10,813,440 B | 66,173,952 B | 2,178,173,952 B | 0.49 |
+
+Qwen's point is fixed (Recurrent State, conv states, the Engram history and the indexer's tail) and ≈ 13 DeepSeek points; its rows are whole 32-position groups.
 
 ## Harness settings
 

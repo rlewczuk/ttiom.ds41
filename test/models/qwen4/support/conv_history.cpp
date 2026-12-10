@@ -48,4 +48,18 @@ std::vector<float> hf_to_slots(std::span<const float> hf, std::int64_t R, int wi
     return slots;
 }
 
+std::vector<float> gdn_hf_history(std::span<const float> hf) {
+    constexpr std::size_t kChannels = 8192;
+    if (hf.size() != kChannels * 4) {
+        throw std::invalid_argument("gdn_hf_history: " + std::to_string(hf.size()) + " values, not 8192 · 4");
+    }
+    std::vector<float> h(3 * kChannels);
+    for (std::size_t j = 0; j < 3; ++j) {
+        for (std::size_t c = 0; c < kChannels; ++c) {
+            h[(j * kChannels) + c] = hf[(c * 4) + 1 + j];
+        }
+    }
+    return h;
+}
+
 }  // namespace ttiom::test::qwen4
