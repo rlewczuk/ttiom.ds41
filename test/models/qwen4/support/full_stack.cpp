@@ -14,8 +14,12 @@
 #include <ttnn/operations/creation/creation.hpp>
 #include <ttnn/operations/data_movement/copy/copy.hpp>
 
+#include "alloc_check.hpp"
+#include "dense/runtime.hpp"
 #include "dense/testing.hpp"
 #include "device_fixture.hpp"
+#include "models/qwen4/dense/kv_io.hpp"
+#include "models/qwen4/kv_policy.hpp"
 #include "models/qwen4/model.hpp"
 #include "qwen4/golden.hpp"
 #include "test_paths.hpp"
@@ -40,6 +44,106 @@ void ZeroMoe::combine(const ttiom::dense::MoeDeviceInput&, ttnn::Tensor& out) {
     ttnn::copy(zeros_.at(out.logical_shape()[-2]), out);
 }
 
+namespace {
+
+int rows_of(const ttnn::Tensor& t) { return static_cast<int>(t.logical_shape()[-2]); }
+
+void log(std::vector<HookCall>& calls, std::string phase, int layer, int R) {
+    calls.push_back(
+        {.phase = std::move(phase), .layer = layer, .R = R, .capturing = ttiom::test::dense::capturing(device())});
+}
+
+}  // namespace
+
+// Forwards every MoeHook virtual to `inner`, logging the call first.
+class LoggingMoe final : public ttiom::dense::MoeHook {
+public:
+    LoggingMoe(ttiom::dense::MoeHook& inner, std::vector<HookCall>& calls, int chunk) :
+        inner_(inner), calls_(calls), chunk_(chunk) {}
+
+    void prepare(const ttiom::dense::Context& ctx) override {
+        log(calls_, "moe.prepare", -1, 0);
+        inner_.prepare(ctx);
+    }
+    void begin(const ttiom::dense::Step& s) override {
+        log(calls_, "moe.begin", -1, R(s));
+        inner_.begin(s);
+    }
+    void end(const ttiom::dense::Step& s) override {
+        log(calls_, "moe.end", -1, R(s));
+        inner_.end(s);
+    }
+    void route(const ttiom::dense::MoeInput& in) override {
+        log(calls_, "moe.route", in.layer, R(in.step));
+        inner_.route(in);
+    }
+    void hot(const ttiom::dense::MoeDeviceInput& in) override {
+        log(calls_, "moe.hot", in.layer, rows_of(in.x));
+        inner_.hot(in);
+    }
+    void cold(const ttiom::dense::MoeInput& in) override {
+        log(calls_, "moe.cold", in.layer, R(in.step));
+        inner_.cold(in);
+    }
+    void cold_sum(const ttiom::dense::MoeInput& in) override {
+        log(calls_, "moe.cold_sum", in.layer, R(in.step));
+        inner_.cold_sum(in);
+    }
+    void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override {
+        log(calls_, "moe.combine", in.layer, rows_of(out));
+        inner_.combine(in, out);
+    }
+
+private:
+    int R(const ttiom::dense::Step& s) const { return s.tokens.size() <= 32 ? 32 : chunk_; }
+
+    ttiom::dense::MoeHook& inner_;
+    std::vector<HookCall>& calls_;
+    int chunk_;
+};
+
+// Forwards every EngramHook virtual to `inner`, logging the call first.
+class LoggingEngram final : public ttiom::dense::EngramHook {
+public:
+    LoggingEngram(ttiom::dense::EngramHook& inner, std::vector<HookCall>& calls, int chunk) :
+        inner_(inner), calls_(calls), chunk_(chunk) {}
+
+    void prepare(const ttiom::dense::Context& ctx) override {
+        log(calls_, "engram.prepare", -1, 0);
+        inner_.prepare(ctx);
+    }
+    void begin(const ttiom::dense::Step& s) override {
+        log(calls_, "engram.begin", -1, R(s));
+        inner_.begin(s);
+    }
+    void end(const ttiom::dense::Step& s) override {
+        log(calls_, "engram.end", -1, R(s));
+        inner_.end(s);
+    }
+    void upload(const ttiom::dense::Step& s, int layer) override {
+        log(calls_, "engram.upload", layer, R(s));
+        inner_.upload(s, layer);
+    }
+    using EngramHook::upload;
+    const ttnn::Tensor& rows(int layer, int R) override {
+        log(calls_, "engram.rows", layer, R);
+        return inner_.rows(layer, R);
+    }
+
+protected:
+    void upload_rows(const ttiom::dense::Step& s, int layer, int first_row, int rows) override {
+        log(calls_, "engram.upload_rows", layer, R(s));
+        inner_.upload(s, layer, first_row, rows);
+    }
+
+private:
+    int R(const ttiom::dense::Step& s) const { return s.tokens.size() <= 32 ? 32 : chunk_; }
+
+    ttiom::dense::EngramHook& inner_;
+    std::vector<HookCall>& calls_;
+    int chunk_;
+};
+
 FullStack::FullStack(const FullStackOptions& o) {
     const auto t0 = std::chrono::steady_clock::now();
     dir_ = std::make_unique<ModelDir>(
@@ -58,12 +162,14 @@ FullStack::FullStack(const FullStackOptions& o) {
         config_.model_keys.emplace("qwen4.kv_format", *o.kv_format);
     }
     ttiom::dense::MoeHook& moe = o.moe ? o.moe(*dir_) : zero_;
+    moe_log_ = std::make_unique<LoggingMoe>(moe, calls_, o.chunk_tokens);
+    engram_log_ = std::make_unique<LoggingEngram>(*engram_, calls_, o.chunk_tokens);
     std::unique_ptr<ttiom::dense::LayerRecipe> recipe = q::model().open_recipe(*dir_, config_);
     recipe_ = dynamic_cast<q::Recipe*>(recipe.get());
     if (recipe_ == nullptr) {
         throw std::logic_error("FullStack: Qwen's open_recipe made no models::qwen4::Recipe");
     }
-    stack_ = ttiom::dense::LayerStack::open(device(), *dir_, config_, std::move(recipe), moe, engram_.get());
+    stack_ = ttiom::dense::LayerStack::open(device(), *dir_, config_, std::move(recipe), *moe_log_, engram_log_.get());
     ttiom::dense::testing::set_replay(*stack_, o.replay);
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::ostringstream line;
@@ -75,6 +181,8 @@ FullStack::FullStack(const FullStackOptions& o) {
 
 FullStack::~FullStack() {
     stack_.reset();
+    engram_log_.reset();
+    moe_log_.reset();
     engram_.reset();
 }
 
@@ -83,6 +191,23 @@ const ttiom::dense::TraceStats& FullStack::traces() const { return ttiom::dense:
 void FullStack::reset(int session) {
     stack_->reset(session);
     engram_->reset(session);
+}
+
+SessionBytes session_bytes(ttiom::dense::LayerStack& stack, int session) {
+    auto& recipe = dynamic_cast<q::Recipe&>(ttiom::dense::detail::recipe(stack));
+    const q::Qwen4KvPolicy policy(recipe.session_state().kv_io().format());
+    SessionBytes b{.R = stack.position(session)};
+    b.rows.resize(policy.rows_bytes(0, b.R));
+    stack.read_rows(session, 0, b.R, b.rows);
+    b.point.resize(policy.point_bytes(b.R));
+    stack.read_point(session, b.R, b.point, 0);
+    return b;
+}
+
+std::int32_t token(int stream, std::int64_t position) {
+    std::uint64_t x = (static_cast<std::uint64_t>(stream) << 32) ^ static_cast<std::uint64_t>(position);
+    x = (x ^ (x >> 31)) * 0x9E3779B97F4A7C15ULL;
+    return 1'000 + static_cast<std::int32_t>((x >> 17) % 100'000);
 }
 
 std::string machine_state() {

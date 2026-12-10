@@ -569,38 +569,20 @@ using Clock = std::chrono::steady_clock;
 
 double seconds_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
-using ttiom::test::qwen4::ZeroMoe;
+using ttiom::test::qwen4::token;
 
-std::int32_t token(int stream, std::int64_t p) {
-    std::uint64_t x = (static_cast<std::uint64_t>(stream) << 32) ^ static_cast<std::uint64_t>(p);
-    x = (x ^ (x >> 31)) * 0x9E3779B97F4A7C15ULL;
-    return 1'000 + static_cast<std::int32_t>((x >> 17) % 100'000);
-}
-
-// The stack, its Engram hook and its policy, opened per case and closed before the next opens.
+// The stack (FullStack: fp32 at the registry default, replay on), opened per case and closed before the next opens.
 struct Stack {
-    std::unique_ptr<ttiom::ModelDir> dir;
-    std::unique_ptr<ttiom::engram::HashPolicy> policy;
-    std::unique_ptr<ttiom::engram::EngramStage> engram;
-    ZeroMoe moe;
-    std::unique_ptr<LayerStack> st;
+    ttiom::test::qwen4::FullStack full;
+    LayerStack* st;
+    ttiom::engram::EngramStage* engram;
     int sessions;
 
-    explicit Stack(int N) : sessions(N) {
-        const auto t0 = Clock::now();
-        dir = std::make_unique<ttiom::ModelDir>(
-            ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_QWEN4_MODEL_DIR"), q::model().files()));
-        policy = q::model().engram_policy(*dir);
-        engram = std::make_unique<ttiom::engram::EngramStage>(dir->engram(), *policy, ttiom::engram::Config{});
-        const ttiom::dense::Config config{.context_length = kC, .chunk_tokens = 1'024, .sessions = N};
-        st = LayerStack::open(
-            device(), *dir, config, std::make_unique<q::Recipe>(*dir, config, q::Precision{}), moe, engram.get());
-        std::cout << "qwen4 kv_io full: LayerStack open at " << N << " Sessions " << seconds_since(t0) << " s\n";
-    }
-    ~Stack() {
-        st.reset();
-        engram.reset();
-    }
+    explicit Stack(int N) :
+        full({.sessions = N, .context_length = kC, .chunk_tokens = 1'024}),
+        st(&full.stack()),
+        engram(&full.engram()),
+        sessions(N) {}
 
     // Session s's rows [first, first + n) of `stream`, one step; the last row's logits bits.
     Bits feed(int s, std::int64_t first, std::int64_t n, Mode mode, int stream) {
@@ -647,13 +629,13 @@ struct Snapshot {
 };
 
 Snapshot snapshot(Stack& k, int s) {
-    Snapshot n{.R = k.st->position(s)};
-    n.rows.resize(q::Qwen4KvPolicy(2).rows_bytes(0, n.R));
-    k.st->read_rows(s, 0, n.R, n.rows);
-    n.point.resize(kPoint);
-    k.st->read_point(s, n.R, n.point, 0);
-    n.tail = {token(0, n.R - 2), token(0, n.R - 1)};
-    return n;
+    ttiom::test::qwen4::SessionBytes b = ttiom::test::qwen4::session_bytes(*k.st, s);
+    REQUIRE(b.point.size() == kPoint);
+    return {
+        .R = b.R,
+        .rows = std::move(b.rows),
+        .point = std::move(b.point),
+        .tail = {token(0, b.R - 2), token(0, b.R - 1)}};
 }
 
 // As DeviceBackend::restore: the Engram's hash history seeded with the tail ids, then the stack's restore.

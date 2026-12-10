@@ -404,16 +404,16 @@ ttiom_add_test(NAME qwen4_kv_io_golden COMMAND test_qwen4_kv_io --test-suite=gol
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_kv_io_golden_l1$'
 ttiom_add_test(NAME qwen4_kv_io_golden_l1 COMMAND test_qwen4_kv_io --test-suite=golden_l1
                LABEL long LOCKS device TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)
-# qwen4_kv_io_full (long, suite full): restore exactness on a directly opened LayerStack of all 40 layers (dense
-# stages real, the production EngramStage over the Engram File, Routed Experts zeroed, chunk 1,024, C 8,192) at 1 and
-# 4 Sessions: Session 0's reference [0, 1,024) (E), [1,024, 2,047) (O), in place at 2,047, 4 decodes (D at 2,051),
-# [2,051, 3,000) + 8 decodes; a target restored from E, O and D (tail ids seeded as DeviceBackend::restore does)
-# continues with bitwise the reference's logits, from O with other tail ids it differs. Also the bf16 1-Session byte
-# round trip and pooled-key slices. Before each restore the target runs an unrelated stream to 3,009, so every row
-# [0, R) must come from the restore. Entry 35.8 s quiet (2026-12-10, warm kernel cache, load 1.55 and io full avg60
-# 3.8 at start; a build started near the end, load 37 at end): open 4.7 s (1 Session) and 4.5 s (4 Sessions), each
-# restore with its clobber 1.4–6.7 s. Loaded, before the clobbers ran past 1,024 (Round 1, load 1.8–3.0, io full avg60
-# 21–31): ≈ 36 s, open 14.7 s and 7.6 s; quiet then (load 1.66–2.37, io 3.6): 22.4 s.
+# qwen4_kv_io_full (long, suite full): restore exactness on the support's FullStack (all 40 layers: dense stages real,
+# qwen4.fp32 at its registry default, the production EngramStage over the Engram File, Routed Experts zeroed, chunk
+# 1,024, C 8,192) at 1 and 4 Sessions: Session 0's reference [0, 1,024) (E), [1,024, 2,047) (O), in place at 2,047, 4
+# decodes (D at 2,051), [2,051, 3,000) + 8 decodes; a target restored from E, O and D (tail ids seeded as
+# DeviceBackend::restore does) continues with bitwise the reference's logits, from O with other tail ids it differs.
+# Also the bf16 1-Session byte round trip and pooled-key slices. Before each restore the target runs an unrelated
+# stream to 3,009, so every row [0, R) must come from the restore. On FullStack (RUNTIME/TRACE): entry 44.2 s loaded
+# (2026-12-10, warm kernel cache, load 17.7 -> 12.3, io full avg60 23): open 15.3 s (1 Session, the first 40-layer open
+# of the run) and 5.3 s (4 Sessions), each restore with its clobber 1.5-3.2 s. Before, on its own open: 35.8 s quiet
+# (load 1.55, io full avg60 3.8), open 4.7 s and 4.5 s.
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_kv_io_full$'
 ttiom_add_test(NAME qwen4_kv_io_full COMMAND test_qwen4_kv_io --test-suite=full
                LABEL long LOCKS device TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR)
@@ -424,6 +424,33 @@ ttiom_add_test(NAME qwen4_kv_io_full COMMAND test_qwen4_kv_io --test-suite=full
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_kv_io_rates$'
 ttiom_add_test(NAME qwen4_kv_io_rates COMMAND test_qwen4_kv_io --test-suite=rates
                LABEL long LOCKS device TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR)
+
+# RUNTIME/TRACE (test_trace.cpp): Qwen's whole program traced on LayerStack at 1 Session, on the support's FullStack
+# (context 8,192, chunk 2,048, dense stages and the production EngramStage real, Routed Experts zeroed), one shared
+# open per entry. qwen4_trace (suite fast): the 81 captures (each > 0 B, total = the device's trace buffers <= the
+# region) and the open line, the hook calls of open (eager at 2,048 and 32, then capturing at 32; no host phase),
+# replay = eager (role buffers, logits, Session 0's rows and point) over Prefill 20, 3 decodes, Score 16 and a decode
+# with the device phases by step kind, no allocation in a traced decode. 7.3 s entry, open 5.0 s (2026-12-10, warm
+# kernel cache, load 6.5 -> 7.5, io full avg60 5.3 -> 5.0); writes 0.1 MiB besides tt-metal's logs (2.8 MiB). Captures
+# 24.8 MiB at 1 Session, largest A_3 1.09 MiB (Routed Experts zeroed).
+add_executable(test_qwen4_trace
+        test_trace.cpp
+)
+target_link_libraries(test_qwen4_trace
+    PRIVATE
+        ttiom_qwen4_test_support
+)
+ttiom_add_test(NAME qwen4_trace COMMAND test_qwen4_trace --test-suite=fast
+               LABEL device NEEDS TTIOM_QWEN4_MODEL_DIR)
+# qwen4_trace_long (long, suite long; user: RUNTIME adds at most 30 s to the Quickcheck's device phase): replay = eager
+# over a 2,048-row chunk, a 100-row chunk at R 2,048, 3 decodes and Score 16; no allocation in a Score Window; the
+# graph peaks of a 2,048-row and a 100-row chunk, dram_peak_bytes < 600 MiB (docs/architecture.md § 4.4), printed:
+# 128 MiB for both (440 buffer allocations, the chunk shape's). 11.7 s entry alone, open 5.0 s (2026-12-10, warm kernel
+# cache, load 6.5 -> 7.5, io full avg60 5.3 -> 5.0); peak RSS 2.3 GB (/usr/bin/time -v); writes 0.1 MiB besides
+# tt-metal's logs (2.8 MiB). Run alone:
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --test-dir build -R '^qwen4_trace_long$'
+ttiom_add_test(NAME qwen4_trace_long COMMAND test_qwen4_trace --test-suite=long
+               LABEL long LOCKS device ram TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR)
 
 # RUNTIME/LAYERS (test_layers.cpp): Qwen's per-layer and free drivers over the 40-layer LayerStack
 # (support/layer_drivers.hpp: FullStack with replay off and an EagerMode), QWEN-GOLDEN's qwen4-fast and qwen4-full run

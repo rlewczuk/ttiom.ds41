@@ -3,16 +3,18 @@
 // Qwen's 40-layer LayerStack on the device fixture: $TTIOM_QWEN4_MODEL_DIR, the production EngramStage over its Engram
 // File, the recipe from models::qwen4::model().open_recipe, so qwen4.fp32 and qwen4.kv_format reach the stages through
 // Config::model_keys. Routed Experts zeroed (ZeroMoe) unless the caller gives its own hook. The one 40-layer open of
-// the support library.
+// the support library. Both hooks reach the stack through forwarders that log every call (calls()).
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <ttnn/tensor/tensor.hpp>
 
@@ -38,6 +40,26 @@ public:
 private:
     std::map<std::uint32_t, ttnn::Tensor> zeros_;
 };
+
+// One hook call: phase "moe.<virtual>" or "engram.<virtual>" (upload_rows: "engram.upload_rows"), layer −1 for a
+// call without one; R the device tensor's rows for a device phase (moe.hot, moe.combine, engram.rows), else 32 for a
+// step of at most 32 rows and the chunk for a longer one, 0 for prepare; capturing: a capture was open on CQ0.
+struct HookCall {
+    std::string phase;
+    int layer;
+    int R;
+    bool capturing;
+};
+
+// Session s's rows [0, R) (read_rows) and point (read_point at R, source 0), R its position; sizes from Qwen's
+// KvPolicy at the stack's qwen4.kv_format.
+struct SessionBytes {
+    std::int64_t R;
+    std::vector<std::byte> rows, point;
+};
+
+class LoggingMoe;
+class LoggingEngram;
 
 struct FullStackOptions {
     int sessions = 1;
@@ -65,17 +87,26 @@ public:
     const ModelDir& dir() const { return *dir_; }
     models::qwen4::Recipe& recipe() { return *recipe_; }  // owned by the stack
     const ttiom::dense::Config& config() const { return config_; }
-    void reset(int session);  // stack().reset(s) and the Engram's per-Session reset
+    std::vector<HookCall>& calls() { return calls_; }  // every hook call since open began; the test clears it
+    void reset(int session);                           // stack().reset(s) and the Engram's per-Session reset
 
 private:
     std::unique_ptr<ModelDir> dir_;
     std::unique_ptr<ttiom::engram::HashPolicy> policy_;
     std::unique_ptr<ttiom::engram::EngramStage> engram_;
     ZeroMoe zero_;
+    std::vector<HookCall> calls_;
+    std::unique_ptr<LoggingMoe> moe_log_;
+    std::unique_ptr<LoggingEngram> engram_log_;
     ttiom::dense::Config config_;
     models::qwen4::Recipe* recipe_ = nullptr;
     std::unique_ptr<ttiom::dense::LayerStack> stack_;
 };
+
+SessionBytes session_bytes(ttiom::dense::LayerStack&, int session);
+
+// Token of `stream` at `position`: a hash into [1,000, 101,000), the same at every call.
+std::int32_t token(int stream, std::int64_t position);
 
 // "1-min load L, io full avg60 P" from /proc (test/models/deepseek/support/model_stack.cpp's helper, a copy).
 std::string machine_state();
