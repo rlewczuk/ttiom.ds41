@@ -241,7 +241,8 @@ def test_a_device_entrys_tt_metal_cache_line_counts_the_files_put_into_any_direc
     # .o, .elf and .xip.elf renamed into <hash>/<risc>/), so each file it writes is in a directory whose mtime moved; a
     # warm open writes nothing. The guard counts the changed files of those directories only, in any key, with no
     # device-open signal (kernels/cq_*/ is not special). A file rewritten in place in a directory that got no new entry
-    # is not counted.
+    # is not counted. Each change writes over TTIOM_TEST_CACHE_WALK_MIN (64 KiB here, 1 MiB by default) outside the
+    # logs, so the guard looks (see the next test).
     unit = 64 << 10  # KiB-sized files keep the case well under the 8 MiB per-test write limit
     writes, cache = disk_tmp_path / "writes.tsv", disk_tmp_path / "root" / "tt-metal-cache"
     key = cache / "K"
@@ -269,12 +270,17 @@ def test_a_device_entrys_tt_metal_cache_line_counts_the_files_put_into_any_direc
         command = f"mkdir -p {fresh}; head -c {2 * unit} /dev/zero > {fresh}/e.elf; : > {fresh.parent}/chlkc.h"
         expected = 2 * unit
     elif change == "warm open":
-        command = "true"
+        command = f"head -c {2 * unit} /dev/zero > {disk_tmp_path}/beside.bin"  # over the minimum, outside the cache
         expected = 0
     else:
         command = f"mkdir -p {cache}/N/kernels; head -c {2 * unit} /dev/zero > {cache}/N/kernels/n.elf"
         expected = 2 * unit
-    env = clean_env(TTIOM_TEST_WRITES=str(writes), TTIOM_LOCKS_HELD="device", TT_METAL_CACHE=str(cache.parent))
+    env = clean_env(
+        TTIOM_TEST_WRITES=str(writes),
+        TTIOM_LOCKS_HELD="device",
+        TT_METAL_CACHE=str(cache.parent),
+        TTIOM_TEST_CACHE_WALK_MIN=str(unit),
+    )
     env.pop("TT_METAL_LOGS_PATH", None)
     result = subprocess.run(
         [GUARD, "--name", "t", "--timeout", "10", "--lock", "device", "--", "sh", "-c", stray + command],
@@ -287,6 +293,38 @@ def test_a_device_entrys_tt_metal_cache_line_counts_the_files_put_into_any_direc
     assert result.returncode == 0, result.stderr
     [rewritten] = [int(written) for written, _, case in rows(writes) if case == "(tt-metal cache)"]
     assert rewritten == expected
+
+
+def test_a_device_entry_that_wrote_at_most_1_mib_outside_tt_metals_logs_gets_a_0_cache_line_without_the_walk(
+    disk_tmp_path,
+):
+    # The walk of the kernel cache's directories takes ~0.23 s (54,000 of them, 2026-12-10), ~10 s over the Quickcheck's
+    # device entries, which write ~100-230 KiB each outside the logs when warm, while a kernel compile writes ~1 MiB
+    # (test_times.hpp's per-case rule). So an entry under that does not walk: its cache line is 0 and any rewrite
+    # there stays in its own bytes, the entry line (007-QWEN4-35B/QUICKCHECK-OPTIMIZE).
+    writes, cache = disk_tmp_path / "writes.tsv", disk_tmp_path / "root" / "tt-metal-cache"
+    logs = disk_tmp_path / "logs" / "generated"
+    (cache / "K").mkdir(parents=True)
+    logs.mkdir(parents=True)
+    command = (
+        f"head -c {64 << 10} /dev/zero > {cache}/K/new.elf; "
+        f"head -c {MiB + (64 << 10)} /dev/zero > {logs}/programs_log.yaml"  # the logs do not count toward the 1 MiB
+    )
+    env = clean_env(TTIOM_TEST_WRITES=str(writes), TTIOM_LOCKS_HELD="device", TT_METAL_CACHE=str(cache.parent))
+    env["TT_METAL_LOGS_PATH"] = str(logs.parent)
+    result = subprocess.run(
+        [GUARD, "--name", "t", "--timeout", "10", "--lock", "device", "--", "sh", "-c", command],
+        env=env,
+        cwd=disk_tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = {case: int(written) for written, _, case in rows(writes)}
+    assert lines["(tt-metal cache)"] == 0
+    assert lines["(tt-metal logs)"] == MiB + (64 << 10)
+    assert lines["-"] >= MiB + (128 << 10)
 
 
 @pytest.mark.parametrize("measured", [False, True], ids=["exec", "writes"])

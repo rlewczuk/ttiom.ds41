@@ -64,7 +64,8 @@ ttiom_add_test(NAME moe_waves_kernel COMMAND test_moe_waves_kernel LABEL host TI
 # avg60 2.9-6.4, 2026-11-24, 003-SERVER/CONSTRAINED-DECODING/DEVICE-TESTS-212S), 22.5 s (load 26.7 -> 20.0, io full
 # avg60 0.09 -> 0.71, 2026-11-21); before, on the mapped Host Pack,
 # 14.6-16.4 s (load 7.0-11.6, io full avg60 1.1-5.5, 2026-11-18; the 100-row chunk's graph dram peak 82 MiB,
-# 85983232 B, against the 600 MiB transient reserve). Its three 2-layer opens and the Open case's initial load read the
+# 85983232 B, against the 600 MiB transient reserve); 17.6-18.6 s at load 3-10 (2026-12-10). Its two 2-layer opens and
+# the Open case's initial load read the
 # model files with O_DIRECT, so a saturated test disk slows them several-fold: on the retired Native Form path, 80 s with
 # 6 direct readers (io full avg60 48-66), and killed at 180 s once at io full avg60 ~78 (opens 41 s and 53 s). TIMEOUT 450
 # holds it under such load.

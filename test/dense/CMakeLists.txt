@@ -141,7 +141,14 @@ target_link_libraries(test_dense_runtime
         ttiom_dense_test_support
 )
 
-ttiom_add_test(NAME device_dense_runtime COMMAND test_dense_runtime LABEL device NEEDS TTIOM_MODEL_DIR)
+ttiom_add_test(NAME device_dense_runtime COMMAND test_dense_runtime "--test-case-exclude=*every page unchanged" LABEL device
+               NEEDS TTIOM_MODEL_DIR)
+# The readback of every uploaded page (2.7 GB) after the shared open: 2.4 s more than the default case's one tensor of
+# each kind, 10.5 s with the open (load 17-21, 2026-12-10, 007-QWEN4-35B/QUICKCHECK-OPTIMIZE); writes nothing but
+# tt-metal's logs.
+#   scripts/device-run --device --timeout 600 -- ctest --test-dir build -R '^device_dense_runtime_pages$'
+ttiom_add_test(NAME device_dense_runtime_pages COMMAND test_dense_runtime "--test-case=*every page unchanged" LABEL long
+               LOCKS device TIMEOUT 300 NEEDS TTIOM_MODEL_DIR)
 
 # TRACE: the Traced Segments; the host half (names, order, the replay rule, TraceStats).
 add_executable(test_dense_trace_host

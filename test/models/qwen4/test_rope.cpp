@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <tt-metalium/bfloat16.hpp>
@@ -88,6 +89,40 @@ TEST_CASE("Qwen rope: cos and sin rows within 1 bf16 ulp, each pair's value twic
                 worst = std::max(worst, ulps(static_cast<float>(row[2 * i]), expected));
             }
             CHECK(worst <= 1);
+        }
+    }
+}
+
+// rope_values and rope_table build long tables on several threads (QSA's holder at S 131,072, rebuilt whenever no stage
+// holds it; 007-QWEN4-35B/QUICKCHECK-OPTIMIZE): bitwise this serial formula at every length and start, on both sides of
+// the threading threshold.
+TEST_CASE("Qwen rope: rope_values and rope_table at any length are bitwise the serial per-element formula") {
+    const ttiom::dense::RopeFreqs freqs = q::rope_freqs(real_args());
+    for (const auto& [first, n] :
+         {std::pair<std::int64_t, std::int64_t>{0, 1}, {5, 4'095}, {0, 4'096}, {3, 70'001}, {0, 131'072}}) {
+        for (const bool sine : {false, true}) {
+            CAPTURE(first);
+            CAPTURE(n);
+            CAPTURE(sine);
+            const std::vector<float> values = ttiom::dense::rope_values(freqs, sine, first, n);
+            const std::vector<bfloat16> table = ttiom::dense::rope_table(freqs, sine, first, n);
+            REQUIRE(values.size() == static_cast<std::size_t>(n) * 64);
+            REQUIRE(table.size() == values.size());
+            std::size_t differ = 0, table_differ = 0;
+            for (std::int64_t r = 0; r < n; ++r) {
+                const auto pos = static_cast<float>(first + r);
+                for (std::size_t i = 0; i < 32; ++i) {
+                    const auto angle = static_cast<double>(pos * freqs[i]);
+                    const auto want = static_cast<float>(sine ? std::sin(angle) : std::cos(angle));
+                    for (const std::size_t c : {2 * i, (2 * i) + 1}) {
+                        const std::size_t k = (static_cast<std::size_t>(r) * 64) + c;
+                        differ += std::bit_cast<std::uint32_t>(values[k]) != std::bit_cast<std::uint32_t>(want) ? 1 : 0;
+                        table_differ += table[k] == bfloat16(want) ? 0 : 1;
+                    }
+                }
+            }
+            CHECK(differ == 0);
+            CHECK(table_differ == 0);
         }
     }
 }

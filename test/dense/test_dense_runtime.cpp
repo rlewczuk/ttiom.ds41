@@ -122,14 +122,18 @@ ttnn::Shape stored_shape(const PackTensor& t) {
     return t.shape[0] == 1 ? ttnn::Shape({t.shape[1], t.shape[2]}) : ttnn::Shape({t.shape[0], t.shape[1], t.shape[2]});
 }
 
-void check_upload(const PackTensor& t, const ttnn::Tensor& d) {
+// `pages` false: the tensor's dtype, layout, shape and placement only, no readback (the default upload case reads back
+// one tensor of each kind; device_dense_runtime_pages every one).
+void check_upload(const PackTensor& t, const ttnn::Tensor& d, bool pages = true) {
     CAPTURE(t.name);
     CHECK(d.dtype() == ttiom::to_data_type(t.format));
     CHECK(d.layout() == ttnn::Layout::TILE);
     CHECK(d.logical_shape() == stored_shape(t));
     CHECK(d.memory_config().buffer_type() == tt::tt_metal::BufferType::DRAM);
     CHECK(d.memory_config().memory_layout() == tt::tt_metal::TensorMemoryLayout::INTERLEAVED);
-    CHECK(pack().verify(t, raw(d)));
+    if (pages) {
+        CHECK(pack().verify(t, raw(d)));
+    }
 }
 
 // The table key of a checkpoint name (src/dense/dram_sharded.hpp): without "layers.L.".
@@ -154,14 +158,14 @@ std::size_t padding_bytes(const PackTensor& t) {
 }
 
 // A loaded weight of DeepSeek's table (`kDramShardedTable`): sharded as ds plans it, its logical pages the payload's (a
-// padded or chunked one's the payload's tile columns, zero past N). Other tensors: check_upload.
-void check_weight(const PackTensor& t, std::span<const ttnn::Tensor> chunks) {
+// padded or chunked one's the payload's tile columns, zero past N). Other tensors: check_upload. `pages` as there.
+void check_weight(const PackTensor& t, std::span<const ttnn::Tensor> chunks, bool pages = true) {
     CAPTURE(t.name);
     const ttiom::dense::ds::Entry* e =
         ttiom::dense::ds::entry(ttiom::models::deepseek::kDramShardedTable, table_name(t.name));
     if (e == nullptr) {
         REQUIRE(chunks.size() == 1);
-        check_upload(t, chunks.front());
+        check_upload(t, chunks.front(), pages);
         return;
     }
     if (e->readers == 0) {  // batched: one group per bank
@@ -173,7 +177,9 @@ void check_weight(const PackTensor& t, std::span<const ttnn::Tensor> chunks) {
                                      ttiom::dense::ds::plan_batched(
                                          t.shape[0], t.shape[1], t.shape[2], ttiom::dense::ds::device_facts(device())),
                                      device()));
-        CHECK(pack().verify(t, raw(d)));
+        if (pages) {
+            CHECK(pack().verify(t, raw(d)));
+        }
         return;
     }
     // The chunks' pages put back in the payload's order (tile row r of chunk c: the payload's tile columns from
@@ -191,6 +197,9 @@ void check_weight(const PackTensor& t, std::span<const ttnn::Tensor> chunks) {
         CHECK(d.dtype() == ttiom::to_data_type(t.format));
         CHECK(d.logical_shape() == ttnn::Shape({t.shape[1], p.chunk_tiles * 32}));
         CHECK(d.memory_config() == ttiom::dense::ds::weight_memory_config(p, device()));
+        if (!pages) {
+            continue;
+        }
         const auto got = raw(d);
         REQUIRE(got.size() == std::size_t{p.k_tiles} * p.chunk_tiles * page);
         const std::uint32_t first = c * p.chunk_tiles;
@@ -207,13 +216,23 @@ void check_weight(const PackTensor& t, std::span<const ttnn::Tensor> chunks) {
         }
         CHECK(padding_zero);
     }
-    CHECK(pack().verify(t, payload));
+    if (pages) {
+        CHECK(pack().verify(t, payload));
+    }
 }
 
 // hc_*_fn's halves (docs/architecture.md § 3.9): bf16 TILE of the stored shape, their pages split_bf16 of the
-// payload's fp32 values, element for element.
-void check_split_upload(const PackTensor& t, const ttnn::Tensor& hi, const ttnn::Tensor& lo) {
+// payload's fp32 values, element for element. `pages` false: dtype, layout and shape only.
+void check_split_upload(const PackTensor& t, const ttnn::Tensor& hi, const ttnn::Tensor& lo, bool pages = true) {
     CAPTURE(t.name);
+    if (!pages) {
+        for (const ttnn::Tensor* d : {&hi, &lo}) {
+            CHECK(d->dtype() == ttnn::DataType::BFLOAT16);
+            CHECK(d->layout() == ttnn::Layout::TILE);
+            CHECK(d->logical_shape() == stored_shape(t));
+        }
+        return;
+    }
     ttiom::io::AlignedBuffer buf;
     const auto payload = pack().read(t.bytes, buf);
     std::vector<float> values(payload.size() / sizeof(float));
@@ -541,13 +560,23 @@ TEST_CASE("open refuses a Config DENSE does not run") {
     }
 }
 
-// 6.1-6.4 s quiet (load 3.6, io full 4), 9.3 s at CPU load 32 (11.8 s in a Quickcheck at load 60; 2026-12-07,
-// RUNTIME-OPEN-UPLOADS-12S-AT-LOAD-60), the shared open included: reads back
-// every uploaded page (2.7 GB) without reading the Pack again;
-// the smallest set covering every tensor class.
-TEST_CASE("open uploads exactly the dense tensors of the chosen layers, pages unchanged") {
+namespace {
+
+// Every tensor open uploads, by name, with its dtype, shape, split or chunks and placement; the pages read back of
+// `every_page` (device_dense_runtime_pages) or else of the first tensor of each kind: a plain layer weight, a batched
+// and a chunked one of the sharded table, an hc_*_fn split and a plain top tensor. head.weight (half the 2.7 GB) only
+// by its chunks' dtype, shape and placement there: its pages take the chunked path that Engram's wkv, several chunks
+// through upload_sharded, takes in full below. With the Engram's Context::upload and upload_sharded after open.
+void check_open_uploads(bool every_page) {
     Shared& s = shared();
     const auto& weights = testing::weights(*s.stack);
+    std::set<std::string> read_back;  // the kinds whose first tensor's pages were read back
+    const auto pages = [&](const std::string& kind) { return read_back.insert(kind).second || every_page; };
+    const auto kind = [](const PackTensor& t) -> std::string {
+        const ttiom::dense::ds::Entry* e =
+            ttiom::dense::ds::entry(ttiom::models::deepseek::kDramShardedTable, table_name(t.name));
+        return e == nullptr ? "plain" : e->readers == 0 ? "batched" : "chunked";
+    };
     std::size_t expected = 0;
     for (const PackTensor& t : pack().tensors()) {
         if (!uploaded(t.name, kWeightLayers)) {
@@ -557,10 +586,10 @@ TEST_CASE("open uploads exactly the dense tensors of the chosen layers, pages un
         if (top) {
             ++expected;
             if (t.name == "head.weight") {
-                check_weight(t, weights.top_chunks(t.name));
+                check_weight(t, weights.top_chunks(t.name), every_page);
                 CHECK_THROWS_AS(weights.top(t.name), std::out_of_range);
             } else {
-                check_upload(t, weights.top(t.name));
+                check_upload(t, weights.top(t.name), pages("top"));
             }
             continue;
         }
@@ -569,14 +598,15 @@ TEST_CASE("open uploads exactly the dense tensors of the chosen layers, pages un
         const std::string name = t.name.substr(dot + 1);
         if (name == "hc_attn_fn" || name == "hc_ffn_fn") {
             expected += 2;
-            check_split_upload(t, weights.at(layer, name + ".hi"), weights.at(layer, name + ".lo"));
+            check_split_upload(t, weights.at(layer, name + ".hi"), weights.at(layer, name + ".lo"), pages("split"));
             CHECK_THROWS_AS(weights.at(layer, name), std::out_of_range);
         } else {
             ++expected;
-            check_weight(t, std::span(&weights.at(layer, name), 1));
+            check_weight(t, std::span(&weights.at(layer, name), 1), pages(kind(t)));
         }
     }
     CHECK(weights.size() == expected);
+    CHECK(read_back == std::set<std::string>{"batched", "chunked", "plain", "split", "top"});
     CHECK_THROWS_AS(weights.at(1, "attn.wq_a.weight"), std::out_of_range);
 
     // Context::upload, saved by the Engram hook, after open.
@@ -589,6 +619,22 @@ TEST_CASE("open uploads exactly the dense tensors of the chosen layers, pages un
     check_weight(wkv, s.engram.context->upload_sharded(ttiom::models::deepseek::kDramShardedTable, wkv.name));
     CHECK_THROWS_AS(
         s.engram.context->upload_sharded(ttiom::models::deepseek::kDramShardedTable, q.name), std::invalid_argument);
+}
+
+}  // namespace
+
+// 5.9-6.2 s with the shared open (load 15-17, 2026-12-10): every tensor's placement and one of each kind's pages.
+// Each kind is one upload path, so a dropped, misplaced or reordered tensor class shows on its first tensor; the
+// readback of every page (2.7 GB, 2.4 s more) runs in device_dense_runtime_pages (007-QWEN4-35B/QUICKCHECK-OPTIMIZE).
+TEST_CASE("open uploads exactly the dense tensors of the chosen layers; one tensor's pages of each kind unchanged") {
+    check_open_uploads(false);
+}
+
+// 6.1-6.4 s quiet (load 3.6, io full 4), 9.3 s at CPU load 32 (11.8 s in a Quickcheck at load 60; 2026-12-07,
+// RUNTIME-OPEN-UPLOADS-12S-AT-LOAD-60), the shared open included: reads back every uploaded page (2.7 GB) without
+// reading the Pack again. Only in device_dense_runtime_pages (opt-in).
+TEST_CASE("open uploads exactly the dense tensors of the chosen layers, every page unchanged") {
+    check_open_uploads(true);
 }
 
 // Regression: a prefill chunk of another size than 2,048 (moe_repro's 256 rows) must run ds's R > 32 path. ttnn's own

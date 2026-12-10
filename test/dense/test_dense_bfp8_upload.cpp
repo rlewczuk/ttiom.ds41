@@ -14,6 +14,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -76,11 +77,19 @@ TEST_CASE("ds::Linear: a bfp8_b (5 chunks) and a bf16 (7 chunks) head chunk with
         const ds::Plan p = ds::plan(kK, kVocab, 2, chunks, ds::device_facts(dev), ttnn::DataType::FLOAT32, dtype);
         const std::uint32_t n = p.chunk_tiles * 32;
 
+        // w: ~N(0, 0.02²) from four uniforms of a 64-bit LCG each (Irwin-Hall); its ~100 M values took ~1 s from
+        // std::normal_distribution (007-QWEN4-35B/QUICKCHECK-OPTIMIZE). Any spread checks the format.
         std::mt19937 rng(7);
         std::normal_distribution<float> normal(0.0F, 1.0F);
         std::vector<float> w(std::size_t{kK} * n);
+        std::uint64_t z = 7;
         for (float& v : w) {
-            v = 0.02F * normal(rng);
+            float sum = 0.0F;
+            for (int u = 0; u < 4; ++u) {
+                z = (z * 6'364'136'223'846'793'005ULL) + 1'442'695'040'888'963'407ULL;
+                sum += static_cast<float>(z >> 40) * 0x1.0p-24F;
+            }
+            v = 0.02F * 1.7320508F * (sum - 2.0F);
         }
         const auto tile_spec =
             [](ttnn::DataType dtype, const ttnn::Shape& shape, const tt::tt_metal::MemoryConfig& mc) {
@@ -109,15 +118,24 @@ TEST_CASE("ds::Linear: a bfp8_b (5 chunks) and a bf16 (7 chunks) head chunk with
         linear.run(xd, wd, out);
         const std::vector<float> got = out.to_vector<float>();
 
+        // The host product by rows on 8 threads (~1.5 s on one); each row's sums in the same order as alone.
         std::vector<float> want(std::size_t{kRows} * n, 0.0F);
-        for (std::uint32_t r = 0; r < kRows; ++r) {
-            float* o = want.data() + (std::size_t{r} * n);
-            for (std::uint32_t k = 0; k < kK; ++k) {
-                const float xv = x[(std::size_t{r} * kK) + k];
-                const float* wr = w.data() + (std::size_t{k} * n);
-                for (std::uint32_t c = 0; c < n; ++c) {
-                    o[c] += xv * wr[c];
-                }
+        {
+            constexpr std::uint32_t kThreads = 8;
+            std::vector<std::jthread> threads;
+            for (std::uint32_t t = 0; t < kThreads; ++t) {
+                threads.emplace_back([&, t] {
+                    for (std::uint32_t r = t; r < kRows; r += kThreads) {
+                        float* o = want.data() + (std::size_t{r} * n);
+                        for (std::uint32_t k = 0; k < kK; ++k) {
+                            const float xv = x[(std::size_t{r} * kK) + k];
+                            const float* wr = w.data() + (std::size_t{k} * n);
+                            for (std::uint32_t c = 0; c < n; ++c) {
+                                o[c] += xv * wr[c];
+                            }
+                        }
+                    }
+                });
             }
         }
         REQUIRE(got.size() == want.size());

@@ -79,6 +79,13 @@ set -a; . .cswd/machine.env; set +a; uv run --project python pytest -m long pyth
 
 `scripts/fullcheck full` runs every test, opt-in ones included; its other steps leave out `model` and `long`. With systemd-oomd active, a long run can be killed with its whole session; turn it off first (`docs/SETUP.md` § systemd-oomd).
 
+Cases kept out of the Quickcheck by `007-QWEN4-35B/QUICKCHECK-OPTIMIZE` (each a `long` entry of the same binary, `LOCKS device`, run with `scripts/device-run --device --timeout 600 -- ctest --test-dir build -R '^<entry>$'`):
+
+| Entry | Case | Why | Fast default check |
+|---|---|---|---|
+| `dense_blocks_times` | `dense_blocks`' "HEAD: row sampling times, printed" | prints architecture.md § 3.6's numbers and checks nothing (2.2 s) | none needed: no check moved |
+| `device_dense_runtime_pages` | "open uploads exactly the dense tensors of the chosen layers, every page unchanged" | reads back all 2.7 GB of the uploaded weights (2.4 s over the default case) | `device_dense_runtime`'s "...; one tensor's pages of each kind unchanged": every tensor's name, dtype, shape, split or chunks and placement, and the pages of the first tensor of each upload kind and of Engram's upload and upload_sharded |
+
 ### Keeping the coverage when a test is opt-in
 
 - A test made opt-in leaves a fast default test of its crucial aspects: the one property, path or boundary that matters most, on the smallest input that shows it, rather than a smaller copy of its whole scope. Whoever makes it opt-in writes that test in the same change.
@@ -116,7 +123,7 @@ Entries over a rule, each with its reason. One is not "too slow" while a quiet r
 
 | Entry | Over | Recorded time | Why, and its fast default check |
 |---|---|---|---|
-| `dense_blocks` | the ×2 rule (two parts' cases, ≤ 90 s) | 71.6 s (× 2 = 143 s) | each case is one path the parts' Specs keep (chunks after open, the indexer's real top-512, golden and synthetic candidates, the HEAD cases). More recent runs: 25.1 s |
+| `dense_blocks` | the ×2 rule (two parts' cases, ≤ 90 s) | 71.6 s (× 2 = 143 s) | each case is one path the parts' Specs keep (chunks after open, the indexer's real top-512, golden and synthetic candidates, the HEAD cases). More recent runs: 23.2–24.2 s at load 2–9 (2026-12-10) |
 | `dense_stack` | the ×2 rule | 107 s (× 2 = 214 s) | every eager step of the 40 layers takes ~3 s and the open uploads all layers; `forced` and `per-layer` at 0 and 20 run only in `dense_stack_full`. It also runs the sessions cases (4 and 32 Sessions, SESSIONS-TEST) on the same upload. Quiet runs: 37.9 s (load 5-8) |
 | `batch_repro` | device hold | 1820 s | three engines in sequence, one Epic criterion per entry. Opt-in, run with `scripts/device-run --device --ram --timeout 21600`. Fast check: `host_engine_batch`'s repro body |
 | `batch_repro_capped` | device hold | 1355 s | four engines at a 64 GB cap, 32 Sessions and streamed chunks at minimum shape. Opt-in, same command. Fast check: `host_engine_batch`'s "batch_repro_capped's body on the fake" |
@@ -155,7 +162,7 @@ These are counted on lines of their own, outside the cases and the run budget:
 
 | What | Line | Budget |
 |---|---|---|
-| tt-metal's kernel cache (`$TT_METAL_CACHE/tt-metal-cache`, else `~/.cache/tt-metal-cache`), written only when a kernel is compiled or relinked; measured by the files changed during an entry that holds the device lock | `(tt-metal cache)`, a device case's share `<case> (tt-metal cache)` | 512 MiB a run (0 when warm) |
+| tt-metal's kernel cache (`$TT_METAL_CACHE/tt-metal-cache`, else `~/.cache/tt-metal-cache`), written only when a kernel is compiled or relinked; measured by the files changed during an entry that holds the device lock, when the entry wrote over 1 MiB outside tt-metal's logs (a warm entry writes ~0.1–0.2 MiB; below that the line is 0 and any rewrite stays in the entry's own bytes) | `(tt-metal cache)`, a device case's share `<case> (tt-metal cache)` | 512 MiB a run (0 when warm) |
 | tt-metal's logs (`$TT_METAL_LOGS_PATH/generated/`), rewritten by every device process and needed for triage (`docs/DEBUGGING.md`) | `(tt-metal logs)`, a device case's share `<case> (tt-metal logs)` | 64 MiB a run (~14 MiB today): a cap against a logger left on |
 | A cold kernel compile's temporaries in `$TMPDIR` | `<case> (kernel compile)` | not judged |
 | Generated inputs (below) | `(generated)`, `<name> (generated)` | 2 GiB a run that writes them all (~1.45 GiB, 2026-12-07) |

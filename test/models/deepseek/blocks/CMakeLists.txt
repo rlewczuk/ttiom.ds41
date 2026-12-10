@@ -82,7 +82,15 @@ target_link_libraries(test_dense_blocks
 # Recorded exception (docs/TESTING_MANUAL.md § Recorded exceptions): 67.5 s quiet (load 1.3), x 2 = 135 s over the
 # Epic's 90 s; INDEXER's four cases (8.8 s) and COMPRESS's each keep one path their Spec requires
 # (002-ENGINE/DENSE/INDEXER, 002-ENGINE/DENSE/COMPRESS); the other parts' cases are outside their Scope.
-ttiom_add_test(NAME dense_blocks COMMAND test_dense_blocks LABEL device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+# HEAD's row sampling times print architecture.md § 3.6's numbers and check nothing, so they run only in
+# dense_blocks_times (007-QWEN4-35B/QUICKCHECK-OPTIMIZE: 2.2 s of the device phase).
+ttiom_add_test(NAME dense_blocks COMMAND test_dense_blocks "--test-case-exclude=HEAD: row sampling times*" LABEL device
+               NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+
+# HEAD: row sampling times, printed: the open and the case, ~8 s quiet; writes nothing but tt-metal's logs.
+#   scripts/device-run --device --timeout 600 -- ctest --test-dir build -R '^dense_blocks_times$'
+ttiom_add_test(NAME dense_blocks_times COMMAND test_dense_blocks "--test-case=HEAD: row sampling times*" LABEL long
+               LOCKS device TIMEOUT 300 NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
 
 # ttiom_dense_full_test(<part> [TIMEOUT <s>] <sources>...): a part's opt-in breadth
 # (test/models/deepseek/blocks/<part>_full.cpp). Adds test_dense_<part>_full from the sources, linked with

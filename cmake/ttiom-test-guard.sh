@@ -21,7 +21,8 @@
 # ($TT_METAL_CACHE/tt-metal-cache, else ~/.cache/tt-metal-cache) that changed while it ran
 # (tt-metal's kernel compiles and relinks), found in the directories whose mtime moved
 # (tt_metal_rewritten below), an estimate, since another process may write there too
-# and a file rewritten in place is missed; CMD gets that directory as
+# and a file rewritten in place is missed, and 0 without looking when CMD wrote at most 1 MiB
+# outside tt-metal's logs (a kernel compile writes more); CMD gets that directory as
 # TTIOM_TEST_TT_METAL_CACHE, for its per-case lines. It also gets "<bytes>\tTEST\t(tt-metal logs)":
 # the sizes of the files under tt-metal's logs ($TT_METAL_LOGS_PATH/generated, else generated/ in
 # the working directory: inspector, watcher) that changed while it ran, an estimate, since each
@@ -315,10 +316,15 @@ if [ -n "${TTIOM_TEST_WRITES:-}" ]; then
     printf '%s\t%s\t-\n' "$bytes" "$name" >> "$TTIOM_TEST_WRITES"
     [ -z "$output" ] || printf '%s\t%s\t(generated)\n' "$bytes" "$name" >> "$TTIOM_TEST_WRITES"
     if [ -n "$tt_metal_since" ]; then
-        rewritten=$(tt_metal_rewritten "$tt_metal_cache" "$tt_metal_since")
-        printf '%s\t%s\t(tt-metal cache)\n' "$rewritten" "$name" >> "$TTIOM_TEST_WRITES"
         logged=$(find "$tt_metal_logs"/ -type f -newer "$tt_metal_since" -printf '%s\n' 2>/dev/null |
             awk '{ s += $1 } END { printf "%d", s }')
+        # The cache's walk (~0.23 s over its ~54,000 directories) only when the entry wrote over 1 MiB outside the
+        # logs, as a kernel compile does (test_times.hpp's per-case rule); a warm entry writes ~100-230 KiB, and what
+        # a smaller rewrite there wrote stays on the entry line. TTIOM_TEST_CACHE_WALK_MIN (bytes) is for the guard's
+        # own tests (python/tests/test_cmake_helper.py), so their cache cases stay small.
+        rewritten=0
+        [ $((bytes - logged)) -le "${TTIOM_TEST_CACHE_WALK_MIN:-$((1 << 20))}" ] || rewritten=$(tt_metal_rewritten "$tt_metal_cache" "$tt_metal_since")
+        printf '%s\t%s\t(tt-metal cache)\n' "$rewritten" "$name" >> "$TTIOM_TEST_WRITES"
         printf '%s\t%s\t(tt-metal logs)\n' "$logged" "$name" >> "$TTIOM_TEST_WRITES"
         rm -f "$tt_metal_since"
     fi

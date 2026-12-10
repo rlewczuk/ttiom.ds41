@@ -4,8 +4,11 @@
 
 #include <cmath>
 #include <cstddef>
+#include <algorithm>
 #include <functional>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include <ttnn/operations/creation/creation.hpp>
 #include <ttnn/operations/data_movement/slice/slice.hpp>
@@ -30,24 +33,54 @@ ttnn::Tensor from_vector(
     return ttnn::Tensor::from_vector(std::move(host), spec, &device);
 }
 
+// fn(begin, end) over [0, count) rows: on up to 8 threads for long tables (QSA's holder builds 131,072-row tables, ~0.3
+// s on one thread), else inline. Each row is written by one call, so the result does not depend on the split.
+void for_rows(std::int64_t count, const std::function<void(std::int64_t, std::int64_t)>& fn) {
+    constexpr std::int64_t kMinRows = 4'096;  // per thread
+    const auto hw = static_cast<std::int64_t>(std::max(1U, std::thread::hardware_concurrency()));
+    const std::int64_t threads = std::clamp<std::int64_t>(count / kMinRows, 1, std::min<std::int64_t>(8, hw));
+    if (threads == 1) {
+        fn(0, count);
+        return;
+    }
+    std::vector<std::jthread> pool;
+    const std::int64_t per = (count + threads - 1) / threads;
+    for (std::int64_t t = 0; t < threads; ++t) {
+        const std::int64_t begin = t * per;
+        const std::int64_t end = std::min(count, begin + per);
+        if (begin < end) {
+            pool.emplace_back(fn, begin, end);
+        }
+    }
+}
+
 }  // namespace
 
 std::vector<float> rope_values(const RopeFreqs& freqs, bool sine, std::int64_t first_pos, std::int64_t count) {
     std::vector<float> table(static_cast<std::size_t>(count) * kRopeDim);
-    for (std::int64_t r = 0; r < count; ++r) {
-        const auto pos = static_cast<float>(first_pos + r);  // exact below 2^24
-        float* row = &table[static_cast<std::size_t>(r) * kRopeDim];
-        for (std::size_t i = 0; i < kRopeDim / 2; ++i) {
-            const auto angle = static_cast<double>(pos * freqs[i]);  // torch.outer in fp32
-            row[2 * i] = row[(2 * i) + 1] = static_cast<float>(sine ? std::sin(angle) : std::cos(angle));
+    for_rows(count, [&](std::int64_t begin, std::int64_t end) {
+        for (std::int64_t r = begin; r < end; ++r) {
+            const auto pos = static_cast<float>(first_pos + r);  // exact below 2^24
+            float* row = &table[static_cast<std::size_t>(r) * kRopeDim];
+            for (std::size_t i = 0; i < kRopeDim / 2; ++i) {
+                const auto angle = static_cast<double>(pos * freqs[i]);  // torch.outer in fp32
+                row[2 * i] = row[(2 * i) + 1] = static_cast<float>(sine ? std::sin(angle) : std::cos(angle));
+            }
         }
-    }
+    });
     return table;
 }
 
 std::vector<bfloat16> rope_table(const RopeFreqs& freqs, bool sine, std::int64_t first_pos, std::int64_t count) {
     const std::vector<float> values = rope_values(freqs, sine, first_pos, count);
-    return {values.begin(), values.end()};  // bfloat16(float) rounds to nearest even
+    std::vector<bfloat16> table(values.size());
+    for_rows(count, [&](std::int64_t begin, std::int64_t end) {
+        const auto b = static_cast<std::size_t>(begin) * kRopeDim, e = static_cast<std::size_t>(end) * kRopeDim;
+        for (std::size_t k = b; k < e; ++k) {
+            table[k] = bfloat16(values[k]);  // rounds to nearest even
+        }
+    });
+    return table;
 }
 
 ttnn::Tensor upload_rope_table(ttnn::MeshDevice& device, const RopeFreqs& freqs, bool sine, std::int64_t n) {

@@ -145,6 +145,7 @@ struct Shared {
     std::shared_ptr<AllocationLog> allocations;
     std::vector<std::vector<int>> hot;
     Recorder recorder;
+    placement::CardBudget budgets;  // the "auto" budget MoeStep::prepare saw at the open (REOPEN-DRAM's case)
     std::unique_ptr<moe::MoeStack> stack;
     double open_s = 0, load_s = 0;
     // What the stack has run since its open, so a case warms up, or runs a chunk, only when an earlier case has not:
@@ -185,7 +186,11 @@ Shared& shared() {
             {.moe = {.overlap = true, .forced = moe::forced_placement(ttiom::test::kDeepSeekShape, s->hot)},
              .pool_size = 8});
         s->recorder.moe = &kit->step();
+        s->recorder.before_prepare = [&b = s->budgets] {
+            b = ttiom::ExpertCache::budgets(device(), moe::model_dir().coded_pack(), ttiom::ExpertCacheConfig{});
+        };
         const auto t0 = Clock::now();
+        // REOPEN-DRAM's second open: its options before prepare must equal that case's own open, or the budgets differ.
         s->stack = std::make_unique<moe::MoeStack>(
             device(),
             moe::model_dir(),
@@ -233,59 +238,44 @@ void chunk(moe::MoeStack& stack) {
 
 }  // namespace
 
-// 002-ENGINE/MOE/REOPEN-DRAM: closing a stack leaves the device's free DRAM as before its open, so a second "auto"
-// open in the process gets the same budget and placement. First in the file: no other stack may be alive. Two opens
-// with the 81 captures each; none shorter reaches the captures that compile after the budget. ~8.1-8.9 s quiet (load
-// 14-17, io full avg60 2.2-2.9; 8.9 s at load 48-29, io 0.2), up to 11.0 s at load 81-89 (io full avg60 0.18-0.00)
-// and 13.1 s in a Quickcheck at load 13-27 (io 0.1-3.8, beside another checkout's runs); no faster version keeps its
-// coverage: two full "auto" opens, each with the 81 captures compiled after the budget
-// (005-SSD-STREAMING/MOE-DEVICE-TWO-AUTO-OPENS-10S-AT-LOAD-70).
-TEST_CASE("Two \"auto\" opens in one process: the same cache budget and slot counts") {
-    struct Round {
-        placement::CardBudget budgets;
-        std::vector<int> slots;
-        std::size_t dram_after_close = 0;
-        double open_s = 0;
-    };
+// 002-ENGINE/MOE/REOPEN-DRAM: closing a stack leaves the device's free DRAM as before its open, so a second open in the
+// process gets the same "auto" budget. First in the file: no other stack may be alive. An "auto" open with the 81
+// captures (none shorter reaches the captures that compile after the budget), closed, then the shared stack's open as
+// the second: its budget is measured the same way before MoeStep::prepare, whatever placement it then forces. The
+// same slot counts follow from the same budget (Policy::initial); comparing them took a third open, ~3.7 s
+// (007-QWEN4-35B/QUICKCHECK-OPTIMIZE; before, 7.4-8.9 s quiet with two "auto" opens,
+// 005-SSD-STREAMING/MOE-DEVICE-TWO-AUTO-OPENS-10S-AT-LOAD-70).
+TEST_CASE("Two opens in one process: DRAM back after the first's close, the same \"auto\" cache budget") {
+    REQUIRE(shared_state == nullptr);
     (void)embedding_read();
     const std::size_t dram_before = ttiom::test::dense::alloc_totals(device()).dram;
-    std::vector<Round> rounds;
-    for (int round = 0; round < 2; ++round) {
-        Round r;
-        {
-            auto kit = moe::make_moe_step(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), {.pool_size = 8});
-            Recorder probe;  // records the "auto" budget that MoeStep::prepare will see
-            probe.moe = &kit->step();
-            probe.before_prepare = [&r] {
-                r.budgets =
-                    ttiom::ExpertCache::budgets(device(), moe::model_dir().coded_pack(), ttiom::ExpertCacheConfig{});
-            };
-            const auto t0 = Clock::now();
-            moe::MoeStack stack(
-                device(),
-                moe::model_dir(),
-                std::move(kit),
-                moe::StackOptions{
-                    .config = {.context_length = 1'024, .chunk_tokens = kChunk},
-                    .weight_layers = kOpened,
-                    .top_weights = true,
-                    .hook = &probe,
-                    .initial_load = moe::InitialLoad::None,
-                    .embedding = embedding()});
-            r.open_s = seconds_since(t0);
-            for (int l = 0; l < kLayers; ++l) {
-                r.slots.push_back(stack.moe().cache().slots(l).count);
-            }
-        }
-        r.dram_after_close = ttiom::test::dense::alloc_totals(device()).dram;
-        std::clog << "moe_device: round " << round << ": open " << r.open_s << " s, cache_bytes "
-                  << r.budgets.cache_bytes << ", DRAM allocated before the first open " << dram_before
-                  << ", after this close " << r.dram_after_close << "\n";
-        rounds.push_back(std::move(r));
+    placement::CardBudget first;
+    {
+        auto kit = moe::make_moe_step(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), {.pool_size = 8});
+        Recorder probe;  // records the "auto" budget that MoeStep::prepare will see
+        probe.moe = &kit->step();
+        probe.before_prepare = [&first] {
+            first = ttiom::ExpertCache::budgets(device(), moe::model_dir().coded_pack(), ttiom::ExpertCacheConfig{});
+        };
+        const auto t0 = Clock::now();
+        moe::MoeStack stack(
+            device(),
+            moe::model_dir(),
+            std::move(kit),
+            moe::StackOptions{
+                .config = {.context_length = 1'024, .chunk_tokens = kChunk},
+                .weight_layers = kOpened,
+                .top_weights = true,
+                .hook = &probe,
+                .initial_load = moe::InitialLoad::None,
+                .embedding = embedding()});
+        std::clog << "moe_device: \"auto\" open " << seconds_since(t0) << " s, cache_bytes " << first.cache_bytes
+                  << "\n";
     }
-    CHECK(rounds[1].budgets.cache_bytes == rounds[0].budgets.cache_bytes);
-    CHECK(rounds[1].slots == rounds[0].slots);
-    CHECK(rounds[0].dram_after_close == dram_before);
+    const std::size_t dram_after_close = ttiom::test::dense::alloc_totals(device()).dram;
+    CHECK(dram_after_close == dram_before);
+    const Shared& s = shared();
+    CHECK(s.budgets.cache_bytes == first.cache_bytes);
 }
 
 TEST_CASE("forced_placement: 40 layers of distinct experts in 0..383, load i to slot i") {
