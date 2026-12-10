@@ -93,7 +93,7 @@ Every key of `docs/engine.md` § Configuration keys (by key or key group), every
 | `reproducible` | shared | works | later: `QWEN-STACK/ASSEMBLY` (R6) | `docs/engine.md` |
 | new `moe.reproducible_tier` (`frozen`, `host`) | shared | works (`frozen` default: today's behaviour) | later: `QWEN-RUNS/REPRO`; `host` gives output independent of the Expert Cache's size (§ 6.11 item 6) | `docs/engine.md` |
 | `step_timeout_ms`, `input.max_line_bytes` | shared | works | works | — |
-| `device.id`, `device.trace_region_mib` | shared | works | works (region sized for Qwen's traces in `QWEN-STACK/ASSEMBLY`) | `docs/engine.md` |
+| `device.id`, `device.trace_region_mib` | shared | works | works (160 MiB covers Qwen's captures with the all-Hot MoeStep, 86.4 MiB; `QWEN-STACK/RUNTIME/MOE-TRACE-SIZE`) | `docs/engine.md` |
 | `prefill.chunk_tokens`, `prefill.shared_chunk_tokens` | shared, granule from `ModelLimits` | multiple of 32, of 256 above 256 | the same granule (`qsa_attention` takes any multiple of 32) | `docs/engine.md` |
 | `prefill.sweep_tokens` (Prefill Sweep) | shared (generalized) | works | works: a sweep runs each layer's chunks in order, so the Recurrent State and KV of layer L flow from chunk c − 1 to c (§ 6.3); later: `QWEN-STACK/ASSEMBLY` | `docs/architecture.md` § 11 |
 | `prefill.layer_skip` (prefill layer skip) | per-Model: DeepSeek's (its ratio-1 KV source, `docs/architecture.md` § 8.2.10 rule 5) | works | config error: every Qwen layer's state is needed for later rows | `docs/engine.md` |

@@ -26,13 +26,22 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
+#include <tt-metalium/experimental/allocation_context.hpp>
+#include <tt-metalium/experimental/trace_allocation_tracker.hpp>
+
+#include "dense/testing.hpp"
+#include "dense/trace.hpp"
 #include "device_fixture.hpp"
 #include "layer_drivers.hpp"
 #include "models/qwen4/dense/kv_io.hpp"
 #include "models/qwen4/dense/session_state.hpp"
 #include "models/qwen4/fp32.hpp"
+#include "transients.hpp"
+#include "ttiom/dense/device.hpp"
 
 namespace {
 
@@ -40,6 +49,7 @@ namespace t = ttiom::test::qwen4;
 namespace q = ttiom::models::qwen4;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
+using ttiom::test::dense::device;
 
 // ---- host
 
@@ -336,14 +346,81 @@ TEST_SUITE("fast_fp32_none") {
     }
 }
 
+// docs/architecture.md § 4.3 item 5, on the open with the MoeStep (ops without an output allocate transients in the
+// captures from A_1 on, among them the MoeStep's combine, which tilizes the Cold rows in A_{L+1} and H; tt-metal warns
+// at the first allocation once a trace exists): what was allocated while a capture was open is freed within it (printed
+// by segment kind, type and size per bank); nothing alive and allocated after a capture lies in its transients; and
+// every buffer tt-metal's tracker (under TT_METAL_TRACE_ALLOC_TRACKING=1, an independent source) lists as unsafe for a
+// capture was allocated outside the captures, printed with its context: the kernel binaries of programs first compiled
+// after them (load_initial_experts' Promotions), which § 4.3 accepts and the transients check bounds by address.
+void check_capture_allocations(const ttiom::test::dense::AllocationLog& log, const ttiom::dense::LayerStack& stack) {
+    using ttiom::test::dense::AllocationRecord;
+    const std::vector<AllocationRecord> records = log.records();
+    const auto& ids = ttiom::dense::testing::trace_ids(stack);
+    const auto order = ttiom::dense::segment_order(static_cast<int>(ids.size() / 2));  // 2 · layers + 1
+    std::map<std::uint32_t, char> kind;                                                // trace id -> 'A', 'B', 'H'
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        kind[*ids[i]] = ttiom::dense::name(order.at(i))[0];
+    }
+    std::map<std::tuple<char, std::string, std::uint64_t>, int> during;  // (kind, type, size per bank) -> count
+    int alive = 0;
+    for (const AllocationRecord& r : records) {
+        if (r.trace && kind.contains(*r.trace)) {
+            ++during[{kind.at(*r.trace), r.type == tt::tt_metal::BufferType::DRAM ? "DRAM" : "L1", r.size_per_bank}];
+            alive += r.alive ? 1 : 0;
+        }
+    }
+    for (const auto& [key, count] : during) {
+        std::cout << "allocated during a capture: " << std::get<0>(key) << " segments, " << count << " x "
+                  << std::get<1>(key) << " " << std::get<2>(key) << " B per bank\n";
+    }
+    CHECK(alive == 0);
+    ttiom::test::dense::expect_no_buffer_in_transients(device(), log, ids);
+    if (!tt::tt_metal::trace_allocation_tracking_enabled()) {
+        std::cout << "tracker check skipped: needs TT_METAL_TRACE_ALLOC_TRACKING=1\n";
+        return;
+    }
+    std::map<std::size_t, const AllocationRecord*> by_uid;
+    for (const AllocationRecord& r : records) {
+        by_uid[r.uid] = &r;
+    }
+    std::map<std::size_t, std::pair<std::string, int>> unsafe;  // uid -> (context, captures it is unsafe for)
+    for (const auto& id : ids) {
+        for (const auto& [uid, context] :
+             tt::tt_metal::distributed::trace_allocation_tracker::get_unsafe_tracked_ids(&device(), id)) {
+            auto& u = unsafe[uid];
+            u.first = context;
+            ++u.second;
+        }
+    }
+    for (const auto& [uid, u] : unsafe) {
+        CAPTURE(uid);
+        CAPTURE(u.first);
+        const auto it = by_uid.find(uid);
+        REQUIRE(it != by_uid.end());
+        const AllocationRecord& r = *it->second;
+        CHECK_FALSE(r.trace.has_value());
+        std::cout << "tracker: unsafe for " << u.second << " captures: uid " << uid << ", "
+                  << (r.type == tt::tt_metal::BufferType::DRAM ? "DRAM" : "L1") << " at " << r.address << ", "
+                  << r.size_per_bank << " B per bank, " << (r.after_open ? "after open" : "in open") << ", "
+                  << (r.alive ? "alive" : "freed") << "; " << u.first << "\n";
+    }
+}
+
 TEST_SUITE("full") {
     TEST_CASE("qwen4_layers_full: qwen4-full's five Runs with real Routed Experts (MXFP4 MoeStep)") {
-        // The MoeStep's segments capture 211.4 MiB in all (each B segment 4.93 MB), past DeviceConfig's 160 MiB: 320
-        // MiB, the smallest 16 MiB multiple ≥ 1.5 × that (user, LAYERS round 2 Q1 a). Replay stays off; open captures
-        // anyway.
-        ttiom::test::dense::set_trace_region_bytes(std::size_t{320} << 20);
+        // Open at DeviceConfig's trace region, as DeviceBackend opens: the MoeStep's 81 captures with all experts Hot
+        // (S = 256 a layer, the most) must fit it by the 1.5 x rule (RUNTIME/MOE-TRACE-SIZE). Replay stays off; open
+        // captures anyway.
+        const std::shared_ptr<ttiom::test::dense::AllocationLog> log =
+            ttiom::test::dense::AllocationLog::install(device());
         const std::unique_ptr<t::LayersStack> ls = t::LayersStack::open({.routed = t::Routed::real});
-        CHECK(ls->full().traces().region_bytes == std::size_t{320} << 20);
+        log->mark_open_done();
+        const ttiom::dense::TraceStats& traces = ls->full().traces();
+        traces.print_summary(std::cout);
+        CHECK(traces.region_bytes == ttiom::dense::DeviceConfig{}.trace_region_bytes);
+        CHECK(3 * traces.total_bytes <= 2 * traces.region_bytes);
+        check_capture_allocations(*log, ls->stack());
         CHECK(ls->recipe().precision().str() == "hc,qsa,indexer,router");
         std::vector<std::string> misses;
         t::WorstTable worst;

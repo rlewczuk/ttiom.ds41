@@ -13,7 +13,8 @@ namespace ttiom::dense {
 
 struct DeviceConfig {
     int device_id = 0;
-    // device.trace_region_mib: the smallest 16 MiB multiple >= 1.5 x the 81 captures' 98.0 MiB (DENSE/STACK)
+    // device.trace_region_mib: the smallest 16 MiB multiple >= 1.5 x the larger Model's 81 captures: DeepSeek's 98.0
+    // MiB (DENSE/STACK); Qwen's 86.4 MiB with the MoeStep at every expert Hot (RUNTIME/MOE-TRACE-SIZE)
     std::size_t trace_region_bytes = std::size_t{160} << 20;
     int command_queues = 2;  // CQ0 compute, CQ1 Promotions
     std::size_t l1_small_bytes = 0;

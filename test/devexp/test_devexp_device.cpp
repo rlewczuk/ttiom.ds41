@@ -14,14 +14,17 @@
 #include <cstring>
 #include <future>
 #include <memory>
+#include <optional>
 #include <random>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/allocator.hpp>
 #include <tt-metalium/mesh_command_queue.hpp>
+#include <ttnn/operations/eltwise/binary/binary.hpp>
 #include <ttnn/operations/trace.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
@@ -732,6 +735,118 @@ TEST_SUITE("device") {
                 (us[1] - us[0]) / 6,
                 " us per active slot");
         }
+    }
+}
+
+TEST_SUITE("device") {
+    // Not a bound: the trace bytes and device time of the 32-row scan's slot-sum add ([1, 1, 32, dim] fp32, out += y)
+    // by core grid, at DeepSeek's and Qwen's dim (docs/architecture.md § 5.2, RUNTIME/MOE-TRACE-SIZE). Each grid
+    // captures 32 adds in one trace and replays it 20 times.
+    TEST_CASE("scan slot sum, printed: trace bytes and device time per add by core grid") {
+        auto& d = device();
+        const tt::tt_metal::CoreCoord grid = d.compute_with_storage_grid_size();
+        MESSAGE("compute grid ", grid.x, " x ", grid.y);
+        for (const int dim : {2048, kDim}) {
+            const ttnn::Tensor y = device_out(32, dim);
+            ttnn::Tensor out = device_out(32, dim);
+            for (const int cores : {0, 80, 64, 40, 32, 20, 16, 8}) {
+                std::optional<tt::tt_metal::CoreRangeSet> cells;
+                if (cores > 0) {
+                    int cols = std::min<int>(cores, static_cast<int>(grid.x));
+                    while (cores % cols != 0) {
+                        --cols;
+                    }
+                    cells = tt::tt_metal::CoreRangeSet(
+                        tt::tt_metal::CoreRange({0, 0}, {std::size_t(cols - 1), std::size_t(cores / cols - 1)}));
+                }
+                const auto add = [&] {
+                    ttnn::add(out, y, std::nullopt, std::nullopt, out, {}, {}, {}, std::nullopt, cells);
+                };
+                add();
+                const std::size_t before = d.get_trace_buffers_size();
+                const auto trace = ttnn::operations::trace::begin_trace_capture(&d, ttnn::QueueId(0));
+                for (int i = 0; i < 32; ++i) {
+                    add();
+                }
+                ttnn::operations::trace::end_trace_capture(&d, trace, ttnn::QueueId(0));
+                const double bytes = static_cast<double>(d.get_trace_buffers_size() - before) / 32;
+                ttnn::operations::trace::execute_trace(&d, trace, ttnn::QueueId(0), true);
+                const auto start = std::chrono::steady_clock::now();
+                for (int i = 0; i < 20; ++i) {
+                    ttnn::operations::trace::execute_trace(&d, trace, ttnn::QueueId(0), false);
+                }
+                tt::tt_metal::distributed::Finish(d.mesh_command_queue(0));
+                const double us =
+                    std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 20 /
+                    32;
+                ttnn::operations::trace::release_trace(&d, trace);
+                MESSAGE(
+                    "dim ",
+                    dim,
+                    ", ",
+                    cores == 0 ? "full grid" : std::to_string(cores) + " cores",
+                    ": ",
+                    bytes,
+                    " B and ",
+                    us,
+                    " us per add");
+            }
+        }
+    }
+
+    // The bytes and device time (20 replays) of one traced 32-row enqueue() of a Qwen-like layer at 8 and 40 slots,
+    // and the bytes per slot (S + 1 slot-sum adds a layer), bounded: the slot sum on its small grid takes 5,888 B a
+    // slot (18,688 on the full grid, which overflowed the trace region with Qwen's 256 slots a layer;
+    // RUNTIME/MOE-TRACE-SIZE). The time is printed, not bounded.
+    TEST_CASE("scan slot sum: trace bytes per slot of a Qwen-like 32-row call at 8 and 40 slots") {
+        auto& d = device();
+        static std::unique_ptr<HotExpertFfn> ffn;
+        static std::vector<Layer> layers;
+        ffn = std::make_unique<HotExpertFfn>(d, kQwenLike, 32);
+        layers.clear();
+        layers.push_back(make_layer(8, 5, {}, qwen_base));
+        layers.push_back(make_layer(40, 6, {}, qwen_base));
+        test::dense::before_device_close([] {
+            ffn.reset();
+            layers.clear();
+        });
+        ffn->allocate_scan(std::vector<std::uint16_t>{8, 40});
+        const ttnn::Tensor x = device_x(std::vector<float>(kQwenLike.dim, 0.5F), 32, kQwenLike.dim);
+        ttnn::Tensor out = device_out(32, kQwenLike.dim);
+        double bytes[2] = {}, us[2] = {};
+        for (const int layer : {0, 1}) {
+            const Layer& l = layers[static_cast<std::size_t>(layer)];
+            ffn->run(layer, l.slots, x, picks_for(l, 1, kQwenLike.k, 0), out);
+            const std::size_t before = d.get_trace_buffers_size();
+            const auto trace = ttnn::operations::trace::begin_trace_capture(&d, ttnn::QueueId(0));
+            ffn->enqueue(layer, l.slots, x, out);
+            ttnn::operations::trace::end_trace_capture(&d, trace, ttnn::QueueId(0));
+            bytes[layer] = static_cast<double>(d.get_trace_buffers_size() - before);
+            ttnn::operations::trace::execute_trace(&d, trace, ttnn::QueueId(0), true);
+            const auto start = std::chrono::steady_clock::now();
+            for (int i = 0; i < 20; ++i) {
+                ttnn::operations::trace::execute_trace(&d, trace, ttnn::QueueId(0), false);
+            }
+            tt::tt_metal::distributed::Finish(d.mesh_command_queue(0));
+            us[layer] =
+                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 20;
+            ttnn::operations::trace::release_trace(&d, trace);
+        }
+        MESSAGE(
+            "Qwen-like 32-row call: ",
+            bytes[0],
+            " B and ",
+            us[0],
+            " us at 8 slots, ",
+            bytes[1],
+            " B and ",
+            us[1],
+            " us at 40 slots: ",
+            (bytes[1] - bytes[0]) / 32,
+            " B per slot");
+        CHECK((bytes[1] - bytes[0]) / 32 <= 5888 * 1.25);
+        ffn.reset();
+        layers.clear();
     }
 }
 

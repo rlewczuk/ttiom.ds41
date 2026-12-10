@@ -137,6 +137,13 @@ struct FfnViews {
     ttnn::Tensor gate, up, gate32, up32, h, y;
 };
 
+// State::sum_cores: an 8 x 4 rectangle from (0, 0), clamped to the device's compute grid.
+ttnn::CoreRangeSet slot_sum_cores(ttnn::MeshDevice& device) {
+    const auto grid = device.compute_with_storage_grid_size();
+    const std::size_t cols = std::min<std::size_t>(8, grid.x), rows = std::min<std::size_t>(4, grid.y);
+    return ttnn::CoreRangeSet(ttnn::CoreRange({0, 0}, {cols - 1, rows - 1}));
+}
+
 struct LayerTables {
     int slots = 0;
     ttnn::Tensor mask;           // [1, 1, 1, S] bf16 ROW_MAJOR
@@ -169,6 +176,12 @@ struct HotExpertFfn::State {
     std::vector<ttnn::Tensor> y_slot;  // [1, 1, 32, dim] views of y, per slot, when dim / 32 pages are whole bank rows
     ttnn::Tensor y_one;                // else: [1, 1, 32, dim], each slot's y copied there in turn
     std::vector<LayerTables> layers;
+    // The cores of the 32-row scan's slot-sum adds (S + 1 a layer, in every traced MoE segment): binary_ng puts its
+    // kernels and runtime args on every core of its grid, so a traced add's bytes grow with the grid (18.9 KB on the
+    // p150a's 110 cores, 6.1 KB on 8 x 4), and Qwen's all-Hot layers (S = 256) outgrew the trace region. 8 x 4 is the
+    // smallest grid no slower than the full one at Qwen's and DeepSeek's dim (4.1 / 5.4 us at 2,048, 6.2 / 7.1 us at
+    // 5,120; docs/architecture.md § 5.2). The same SFPU add per element, so the same bits.
+    ttnn::CoreRangeSet sum_cores;
 
     // The prefill shape (R = max_rows > 32): buffers for ARCH's 2R grouped rows (x, gate, up and h bf16; y fp32, which
     // also holds gate's and up's fp32 copies); the row-major fp32 [R, dim] stage of the back-scatter over x's memory,
@@ -200,7 +213,8 @@ struct HotExpertFfn::State {
         dim(static_cast<std::uint32_t>(s.dim)),
         inter(static_cast<std::uint32_t>(s.inter)),
         max_rows(rows),
-        banks(d.allocator()->get_num_banks(mt::BufferType::DRAM)) {
+        banks(d.allocator()->get_num_banks(mt::BufferType::DRAM)),
+        sum_cores(slot_sum_cores(d)) {
         if (max_rows > static_cast<int>(kTile)) {
             const auto T = static_cast<std::uint32_t>(2 * max_rows);
             pre_x = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, dim}));
@@ -529,9 +543,9 @@ struct HotExpertFfn::State {
         };
         // The fp32 sum over slots in ascending slot order from +0, as the prefill path adds (slot 0 plus +0, then
         // the others, one path for every S); inactive slots add exactly 0.
-        ttnn::add(slot_y(0), 0.0F, std::nullopt, std::nullopt, out);
+        ttnn::add(slot_y(0), 0.0F, std::nullopt, std::nullopt, out, {}, {}, {}, std::nullopt, sum_cores);
         for (int s = 1; s < t.slots; ++s) {
-            ttnn::add(out, slot_y(s), std::nullopt, std::nullopt, out);
+            ttnn::add(out, slot_y(s), std::nullopt, std::nullopt, out, {}, {}, {}, std::nullopt, sum_cores);
         }
     }
 };
