@@ -418,3 +418,51 @@ ttiom_add_test(NAME qwen4_kv_io_full COMMAND test_qwen4_kv_io --test-suite=full
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_kv_io_rates$'
 ttiom_add_test(NAME qwen4_kv_io_rates COMMAND test_qwen4_kv_io --test-suite=rates
                LABEL long LOCKS device TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR)
+
+# RUNTIME/LAYERS (test_layers.cpp): Qwen's per-layer and free drivers over the 40-layer LayerStack
+# (support/layer_drivers.hpp: FullStack with replay off and an EagerMode), QWEN-GOLDEN's qwen4-fast and qwen4-full run
+# through them, every number printed beside its c and bound (bounds.hpp, unchanged). host_qwen4_layers (suite host): the
+# step plans, golden pick weights, set comparison and worst table on synthetic rows and golden-tiny's report (< 1 s,
+# writes nothing). Each device entry is one case (one 40-layer open shared by the entry's Runs).
+add_executable(test_qwen4_layers
+        test_layers.cpp
+)
+target_link_libraries(test_qwen4_layers
+    PRIVATE
+        ttiom_qwen4_test_support
+)
+target_compile_definitions(test_qwen4_layers
+    PRIVATE
+        TTIOM_QWEN4_GOLDEN_TINY="${PROJECT_SOURCE_DIR}/test/data/qwen4/golden-tiny"
+)
+ttiom_add_test(NAME host_qwen4_layers COMMAND test_qwen4_layers --test-suite=host LABEL host)
+# qwen4_layers_fast, _kv_bf16, _fp32_none (long: over 10 s, one 40-layer open shared by the entry's Runs, open ≈ 5 s):
+# qwen4-fast's two per-layer Runs, Routed Experts zeroed (golden routed.out fed), at the defaults, qwen4.kv_format bf16
+# and qwen4.fp32 "" (plus the "differs" case: s1's first Chunk's out at the fast layers, "" stack against the default).
+# The own router.picks and indexer.topk untied fractions are reported only (user, LAYERS rounds 1, 3).
+# 2026-12-10 quiet, warm kernel cache: 14.3 s, 13.3 s and 18.4 s (two more opens) (load 4.1 -> 2.8, io full avg60
+# 1.0 -> 2.5); rerun alone 13.3, 13.0 and 18.2 s (load 5.7 -> 3.1, io full avg60 5.0 -> 4.8). Peak RSS 2.5 GB; each
+# writes 0.1 MiB besides tt-metal's logs (2.8, 2.8 and 5.6 MiB). Worst ratio number / bound: out/mid 0.060, 0.060,
+# 0.058; other points 0.369, 0.362, 0.460 (shared.out decode); own indexer.topk 0. Reported only: own router.picks
+# untied 25.0, 12.5 (l1 L39 Decode, 0.25 and 0.125 against 0.01), 1.56 (s1 L3 Rows32). Run each alone:
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --test-dir build -R '^qwen4_layers_fast$'
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --test-dir build -R '^qwen4_layers_fast_kv_bf16$'
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --test-dir build -R '^qwen4_layers_fast_fp32_none$'
+# qwen4_layers_full (model): qwen4-full's five Runs with real Routed Experts (an MXFP4 MoeStep, uniform Usage Profile
+# of a few KiB in test temp), the test device at a 320 MiB trace region (its captures 211.4 MiB; user, LAYERS round 2).
+# 100.8 s (2026-12-10, load 6.5 -> 16.5, io full avg60 9.7 -> 25.2; open 21.1 s with the 14.7 s initial load), peak
+# RSS 14.4 GB; writes 1.9 MiB besides tt-metal's cache (103.5 MiB, cold compiles) and logs (5.1 MiB); rerun alone,
+# warm, 81.9 s (load 3.1 -> 1.5, io full avg60 4.8 -> 7.7), 0.2 MiB. Worst ratio number / bound: out/mid 0.629 (s1 L23
+# Rows32 out), other points 0.537 (s1 L23 Decode shared.out), free top-1 0.870 (s1 prefill). Reported only (user,
+# LAYERS rounds 1, 3): free mean KL, worst 1.546 (s1 prefill 0.512, c 0.166) until QUANT-METHODS sets the quant target;
+# own indexer.topk untied, worst 1.56 (l1 L15 Chunk, one pick, gap 0.0110); own router.picks untied, worst 25.0 (l1
+# L39 Decode, 0.25 against 0.01). Alone, ≥ 16 GB RAM free, no build running:
+#   scripts/device-run --device --ram --wait 1800 --timeout 1800 -- ctest --test-dir build -R '^qwen4_layers_full$'
+ttiom_add_test(NAME qwen4_layers_fast COMMAND test_qwen4_layers --test-suite=fast
+               LABEL long TIMEOUT 900 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)
+ttiom_add_test(NAME qwen4_layers_fast_kv_bf16 COMMAND test_qwen4_layers --test-suite=fast_kv_bf16
+               LABEL long TIMEOUT 900 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)
+ttiom_add_test(NAME qwen4_layers_fast_fp32_none COMMAND test_qwen4_layers --test-suite=fast_fp32_none
+               LABEL long TIMEOUT 900 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)
+ttiom_add_test(NAME qwen4_layers_full COMMAND test_qwen4_layers --test-suite=full
+               LABEL model TIMEOUT 1800 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)

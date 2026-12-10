@@ -6,7 +6,9 @@
 #include <sched.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 #include <tt-metalium/mesh_device.hpp>
@@ -17,6 +19,7 @@
 #include <ttnn/types.hpp>
 
 #include "device_fixture.hpp"
+#include "ttiom/dense/device.hpp"
 
 using ttiom::test::dense::device;
 
@@ -52,6 +55,14 @@ TEST_CASE("device() opens the device with two CQs and leaves the caller's mask")
 }
 
 TEST_CASE("device() returns the same device in a second test case") { check_same_device(); }
+
+TEST_CASE("set_trace_region_bytes on an open device: its region again is a no-op, another throws") {
+    check_same_device();
+    const std::size_t region = ttiom::dense::DeviceConfig{}.trace_region_bytes;
+    CHECK_NOTHROW(ttiom::test::dense::set_trace_region_bytes(region));
+    CHECK_THROWS_AS(ttiom::test::dense::set_trace_region_bytes(region * 2), std::logic_error);
+    check_same_device();
+}
 
 TEST_CASE("an op runs, and a trace of it replays with new inputs") {
     ttnn::MeshDevice* mesh = &device();

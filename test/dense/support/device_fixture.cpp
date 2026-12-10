@@ -5,6 +5,8 @@
 #include <doctest/doctest.h>
 
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -15,6 +17,7 @@ namespace ttiom::test::dense {
 namespace {
 
 std::shared_ptr<ttnn::MeshDevice> opened;
+ttiom::dense::DeviceConfig config;            // set_trace_region_bytes changes its region before the open
 std::vector<std::function<void()>> releases;  // before_device_close's, in registration order
 
 // Runs the releases, then closes the device, once after the run. It sits in this file so that the static library links
@@ -48,9 +51,18 @@ DOCTEST_REGISTER_LISTENER("ttiom_close_device", 1, CloseDeviceAtRunEnd);
 
 ttnn::MeshDevice& device() {
     if (!opened) {
-        opened = ttiom::dense::open_device(ttiom::dense::DeviceConfig{});
+        opened = ttiom::dense::open_device(config);
     }
     return *opened;
+}
+
+void set_trace_region_bytes(std::size_t bytes) {
+    if (opened && bytes != config.trace_region_bytes) {
+        throw std::logic_error(
+            "set_trace_region_bytes: the device is open with a trace region of " +
+            std::to_string(config.trace_region_bytes) + " B");
+    }
+    config.trace_region_bytes = bytes;
 }
 
 void before_device_close(std::function<void()> release) { releases.push_back(std::move(release)); }

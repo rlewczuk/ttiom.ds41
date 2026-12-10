@@ -32,7 +32,6 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "alloc_check.hpp"
-#include "conv_history.hpp"
 #include "dense/runtime.hpp"
 #include "golden_engram_source.hpp"
 #include "models/qwen4/dense/program.hpp"
@@ -47,6 +46,8 @@
 #include <ttnn/operations/data_movement/copy/copy.hpp>
 #include "device_fixture.hpp"
 #include "driver.hpp"
+#include "full_stack.hpp"
+#include "golden_state.hpp"
 #include "models/qwen4/dense/engram_history.hpp"
 #include "models/qwen4/dense/gdn_state.hpp"
 #include "models/qwen4/dense/kv_io.hpp"
@@ -449,28 +450,7 @@ Fixture& golden_fixture(std::vector<int> layers) {
 // held), QSA K/V [0, R), pooled keys and tail at the QSA layers given.
 void load_source(
     Fixture& f, const t::Golden& g, std::int64_t R, const std::vector<int>& gdn, const std::vector<int>& qsa) {
-    q::SessionState& st = state(f);
-    st.reset(0);
-    for (const int L : gdn) {
-        dynamic_cast<q::GdnState&>(*st.gdn).write(
-            0, L, g.state(R, L, "gdn.state").data, t::gdn_hf_history(g.state(R, L, "gdn.conv").data));
-    }
-    if (!gdn.empty()) {  // the s1 case: layer 1's Engram history too
-        auto& h = dynamic_cast<q::EngramHistory&>(*st.engram);
-        const std::vector<float> slots =
-            t::hf_to_slots(g.state(R, t::kEngramLayer, "engram.conv").data, R, q::EngramHistory::kWidth);
-        auto& queue = device().mesh_command_queue(0);
-        ttnn::copy_to_device(
-            queue,
-            reinterpret_cast<const std::byte*>(slots.data()),
-            h.tensor(),
-            tt::tt_metal::BufferRegion{0, slots.size() * sizeof(float)});
-        tt::tt_metal::distributed::Finish(queue);
-    }
-    for (const int L : qsa) {
-        t::load_qsa_rows(
-            dynamic_cast<q::QsaState&>(*st.qsa), q::qsa_index(f.recipe().args(), L), 0, t::golden_qsa_rows(g, L, R));
-    }
+    t::load_golden_state(state(f), f.recipe().args(), g, R, 0, gdn, qsa, !gdn.empty());
 }
 
 // Session 0's rows [0, R) and point restored into Session 1 through the KV I/O.
@@ -589,30 +569,7 @@ using Clock = std::chrono::steady_clock;
 
 double seconds_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
-// Routed Experts zeroed: combine writes [1, 1, R, 2048] fp32 TILE zeros (Qwen's width; DeepSeek's ZeroMoeHook is
-// 5,120 wide).
-class ZeroMoe final : public ttiom::dense::MoeHook {
-public:
-    void prepare(const ttiom::dense::Context& ctx) override {
-        for (const int R : {ctx.decode_rows, ctx.chunk_tokens}) {
-            zeros_[static_cast<std::uint32_t>(R)] = ttnn::zeros(
-                ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(t::kDim)}),
-                ttnn::DataType::FLOAT32,
-                ttnn::Layout::TILE,
-                std::ref(ctx.device),
-                tt::tt_metal::MemoryConfig{});
-        }
-    }
-    void route(const ttiom::dense::MoeInput&) override {}
-    void hot(const ttiom::dense::MoeDeviceInput&) override {}
-    void cold(const ttiom::dense::MoeInput&) override {}
-    void combine(const ttiom::dense::MoeDeviceInput&, ttnn::Tensor& out) override {
-        ttnn::copy(zeros_.at(out.logical_shape()[-2]), out);
-    }
-
-private:
-    std::map<std::uint32_t, ttnn::Tensor> zeros_;
-};
+using ttiom::test::qwen4::ZeroMoe;
 
 std::int32_t token(int stream, std::int64_t p) {
     std::uint64_t x = (static_cast<std::uint64_t>(stream) << 32) ^ static_cast<std::uint64_t>(p);
