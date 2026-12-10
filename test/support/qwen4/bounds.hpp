@@ -50,6 +50,9 @@ struct ChainedBound {
     std::vector<std::int64_t> top1_positions;
 };
 ChainedBound chained_bound(const CeilingLogits& c);
+// The chained mean-KL bound with real MXFP4 Routed Experts, which c lacks: max(kKlFloor, kChainedFactor max(c, h)),
+// h the same Coded Pack's host reference (007-QWEN4-35B/QWEN-STACK/FREE-KL-GAP); a NaN c or h gives NaN.
+double free_kl_bound(double c, double h);
 
 // The same with c from the report: point_bound and untied_bound from `per-layer` (Decode: decode_max,
 // sets_decode_max), chained_bound from `free`. A missing c throws std::runtime_error naming the set, mode, phase,

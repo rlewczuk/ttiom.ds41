@@ -54,6 +54,10 @@ ChainedBound chained_bound(const CeilingLogits& c) {
     return out;
 }
 
+double free_kl_bound(double c, double h) {
+    return floor_max(kKlFloor, kChainedFactor, std::isnan(h) ? h : std::max(c, h));
+}
+
 std::optional<double> point_bound(const CeilingReport& report, Phase phase, int layer, std::string_view point) {
     if (std::find(kReportedOnly.begin(), kReportedOnly.end(), point) != kReportedOnly.end()) {
         return std::nullopt;

@@ -317,6 +317,7 @@ rm -rf $T
 | `routed.out`, `ffn.y` | reported only (MXFP4 is not in the ceiling; QWEN-STACK/MOE bounds them against `ttiom_devexp_testkit`) |
 | own `router.picks`, `indexer.topk` before feeding | untied rows ≤ max(1 %, 2 × c's untied fraction) (`untied_bound`; 0 rows: 1 %) |
 | chained (`free`), per set and phase (decode: every step's positions) | mean KL over all positions ≤ max(0.05, 2 × c's mean KL); top-1 disagreement on the confident positions (report `margin` > 1 nat, `ChainedBound::top1_positions`) ≤ max(15 %, 2 × (1 − c's `confident_top1`)), the 15 % floor alone where the report has no confident position (`chained_bound`; user decision of 2026-12-06) |
+| chained (`free`) with real MXFP4 Routed Experts (`qwen4_layers_full`) | mean KL ≤ max(0.05, 2 × max(c, h)), h the same Coded Pack's host reference: the ceiling's free mode on the pack's decoded checkpoint with the device's dense, KV and Engram mix (`test/models/qwen4/free_mxfp4_ref.py`; `free_kl_bound`; h with the pack identity and the c it was measured beside in `layer_drivers.cpp`, and another pack or c is a miss; 007-QWEN4-35B/QWEN-STACK/FREE-KL-GAP); top-1 as above, on c |
 
 A NaN or infinite c is never replaced by the floor: a NaN c gives a NaN bound, which fails the device test, and `host_qwen4_testkit_golden` rejects any non-finite bound before a device test runs.
 

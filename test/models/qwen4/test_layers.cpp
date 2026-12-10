@@ -9,9 +9,10 @@
 // Suite `full`: qwen4-full's five Runs with real Routed Experts (an MXFP4 MoeStep).
 // Each device suite is one case: one 40-layer open shared by the entry's Runs. Reported only, not bounded (user, LAYERS
 // rounds 1-3): the own router.picks and indexer.topk untied fractions in per-layer runs (near-ties flip on the
-// device's own inputs) and the free mean KL (until QUANT-METHODS sets the quant target). Every float point, the free
-// confident top-1 and the precision and format checks keep their bounds. Every number is printed beside its c and
-// bound; no bound is loosened (a miss fails the case and is reported).
+// device's own inputs). The free mean KL is bounded on max(c, h), h the same Coded Pack's host reference (FREE-KL-GAP;
+// c has no MXFP4 Routed Experts). Every float point, the free confident top-1 and the precision and format checks keep
+// their bounds. Every number is printed beside its c and bound; no bound is loosened (a miss fails the case and is
+// reported).
 
 #include <doctest/doctest.h>
 
@@ -295,9 +296,39 @@ TEST_SUITE("host") {
         CHECK(a.entries().at(t::WorstTable::kFreeKl).where == "kl");
         a.add(t::WorstTable::kOutMid, 1.0, 0.1, "after nan");
         CHECK(a.entries().at(t::WorstTable::kOutMid).where == "nan");
-        CHECK(
-            a.str().find("free KL (reported only): ratio 0.500 (1.000e-01 / bound 2.000e-01) at kl\n") !=
-            std::string::npos);
+        CHECK(a.str().find("free KL: ratio 0.500 (1.000e-01 / bound 2.000e-01) at kl\n") != std::string::npos);
+    }
+
+    TEST_CASE(
+        "free_kl_bound: max(kKlFloor, kChainedFactor max(c, h)), NaN kept; h per set and phase; pack and c checked") {
+        CHECK(t::free_kl_bound(0.1, 0.3) == doctest::Approx(0.6));
+        CHECK(t::free_kl_bound(0.3, 0.1) == doctest::Approx(0.6));  // never tighter than the chained bound on c
+        CHECK(t::free_kl_bound(0.01, 0.02) == doctest::Approx(t::kKlFloor));
+        constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+        CHECK(std::isnan(t::free_kl_bound(kNan, 0.3)));  // never the floor (REFDATA: a NaN c gives a NaN bound)
+        CHECK(std::isnan(t::free_kl_bound(kNan, 0)));
+        CHECK(std::isnan(t::free_kl_bound(0.3, kNan)));
+        for (const char* set : {"s1", "l1"}) {
+            for (const t::Phase phase : {t::Phase::Prefill, t::Phase::Decode}) {
+                const double h = t::free_ref_kl(set, phase);
+                CHECK(h > 0);
+                CHECK(h < 2);
+            }
+        }
+        CHECK_THROWS_WITH_AS(
+            t::free_ref_kl("x9", t::Phase::Decode), doctest::Contains("x9 decode"), std::runtime_error);
+        // h holds beside the c it was measured with: the ceiling report's s1 prefill c, and any other
+        CHECK_FALSE(t::free_ref_c_miss("s1", t::Phase::Prefill, 0.16559826272005362));
+        const std::optional<std::string> stale = t::free_ref_c_miss("s1", t::Phase::Prefill, 0.1656);
+        REQUIRE(stale);
+        CHECK(stale->find("s1 prefill") != std::string::npos);
+        CHECK(stale->find("free_mxfp4_ref.py") != std::string::npos);
+        CHECK_FALSE(t::free_ref_pack_miss(t::kFreeRefPack));
+        const std::optional<std::string> miss = t::free_ref_pack_miss("rtn");
+        REQUIRE(miss);
+        CHECK(miss->find("\"rtn\"") != std::string::npos);
+        CHECK(miss->find(t::kFreeRefPack) != std::string::npos);
+        CHECK(miss->find("free_mxfp4_ref.py") != std::string::npos);
     }
 }
 

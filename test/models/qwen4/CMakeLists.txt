@@ -454,12 +454,12 @@ ttiom_add_test(NAME host_qwen4_layers COMMAND test_qwen4_layers --test-suite=hos
 # of a few KiB in test temp) at DeviceConfig's 160 MiB trace region: its captures 86.4 MiB, largest B_0 1.65 MB
 # (211.4 MiB before RUNTIME/MOE-TRACE-SIZE); the allocations during the captures, the transients and, under
 # TT_METAL_TRACE_ALLOC_TRACKING=1, tt-metal's tracker are checked. 83.0 s warm (2026-12-10, load 0.8 -> 1.1, io full
-# avg60 7.1; open 19.9 s with the 14.4 s initial load), peak RSS 14.3 GB; writes 0.2 MiB besides tt-metal's logs
-# (5.1 MiB); cold, LAYERS measured 100.8 s (load 6.5 -> 16.5) and 103.5 MiB of tt-metal's cache. Worst ratio number /
-# bound: out/mid 0.629 (s1 L23 Rows32 out), other points 0.537 (s1 L23 Decode shared.out), free top-1 0.870 (s1
-# prefill). Reported only (user,
-# LAYERS rounds 1, 3): free mean KL, worst 1.546 (s1 prefill 0.512, c 0.166) until QUANT-METHODS sets the quant target;
-# own indexer.topk untied, worst 1.56 (l1 L15 Chunk, one pick, gap 0.0110); own router.picks untied, worst 25.0 (l1
+# avg60 7.1; open 19.9 s with the 14.4 s initial load), 100.4 s at load 10.9 (io full avg60 10.5; open 28.5 s),
+# peak RSS 14.3 GB; writes 0.2 MiB besides tt-metal's logs (5.1 MiB); cold, LAYERS measured 100.8 s (load 6.5 -> 16.5)
+# and 103.5 MiB of tt-metal's cache. Worst ratio number / bound: out/mid 0.629 (s1 L23 Rows32 out), other points 0.537
+# (s1 L23 Decode shared.out), free top-1 0.870 (s1 prefill), free KL 0.708 (l1 decode 1.049; bound max(0.05,
+# 2 max(c, h)), h the M2 Coded Pack's host reference, FREE-KL-GAP). Reported only (user, LAYERS rounds 1, 3): own
+# indexer.topk untied, worst 1.56 (l1 L15 Chunk, one pick, gap 0.0110); own router.picks untied, worst 25.0 (l1
 # L39 Decode, 0.25 against 0.01). Alone, ≥ 16 GB RAM free, no build running:
 #   scripts/device-run --device --ram --wait 1800 --timeout 1800 -- ctest --test-dir build -R '^qwen4_layers_full$'
 ttiom_add_test(NAME qwen4_layers_fast COMMAND test_qwen4_layers --test-suite=fast

@@ -236,6 +236,59 @@ std::vector<SetResult> compare_set_buckets(
     return out;
 }
 
+// ---- the free KL's host reference
+
+namespace {
+
+struct FreeRef {
+    std::string_view set;
+    Phase phase;
+    double c, h;
+};
+// FREE-KL-GAP findings.md § Host reference: h is Hmix, free_mxfp4_ref.py --quant device on the decoded kFreeRefPack;
+// c is the ceiling report's free mean KL it was measured beside (R0, --quant none on the original checkpoint, equal).
+constexpr FreeRef kFreeRefs[] = {
+    {"s1", Phase::Prefill, 0.16559826272005362, 0.4573048682352831},
+    {"s1", Phase::Decode, 0.15301463360292353, 0.1602321698888523},
+    {"l1", Phase::Prefill, 0.5967668569529209, 0.779647361955694},
+    {"l1", Phase::Decode, 0.4183915071644124, 0.7403567596554312},
+};
+
+const FreeRef& free_ref(std::string_view set, Phase phase) {
+    for (const FreeRef& r : kFreeRefs) {
+        if (r.set == set && r.phase == phase) {
+            return r;
+        }
+    }
+    throw std::runtime_error(
+        "free KL: no host reference h for " + std::string(set) + " " + std::string(name(phase)) +
+        " (rerun test/models/qwen4/free_mxfp4_ref.py, FREE-KL-GAP findings.md)");
+}
+
+}  // namespace
+
+double free_ref_kl(std::string_view set, Phase phase) { return free_ref(set, phase).h; }
+
+std::optional<std::string> free_ref_c_miss(std::string_view set, Phase phase, double c) {
+    const FreeRef& r = free_ref(set, phase);
+    if (std::abs(c - r.c) <= 1e-9 * r.c) {
+        return std::nullopt;
+    }
+    char got[64];
+    std::snprintf(got, sizeof got, "%.17g, the host reference h was measured beside c %.17g", c, r.c);
+    return "free KL: " + std::string(set) + " " + std::string(name(phase)) + "'s ceiling c is " + got +
+           " (a regenerated golden set or ceiling report): rerun test/models/qwen4/free_mxfp4_ref.py";
+}
+
+std::optional<std::string> free_ref_pack_miss(std::string_view quant) {
+    if (quant == kFreeRefPack) {
+        return std::nullopt;
+    }
+    return "free KL: the Coded Pack's ttiom-coded.quant is \"" + std::string(quant) +
+           "\", the host reference h is of \"" + kFreeRefPack +
+           "\": rerun test/models/qwen4/free_mxfp4_ref.py on its decoded checkpoint";
+}
+
 void WorstTable::add(const std::string& kind, double number, double bound, const std::string& where) {
     const double ratio = number / bound;
     const auto it = worst_.find(kind);
@@ -694,6 +747,16 @@ FreeResult free(LayersStack& ls, const Run& run) {
         throw std::runtime_error("free: " + g.set() + "'s ceiling report has no free prefill logits");
     }
     const std::int64_t first_report = *std::min_element(prefill->positions.begin(), prefill->positions.end());
+    // The mean KL's host reference h is of one Coded Pack; with Routed Experts zeroed there is none (c alone).
+    const bool real = ls.routed() == Routed::real;
+    if (real) {
+        if (const std::optional<std::string> miss =
+                free_ref_pack_miss(ls.full().dir().coded_pack().metadata().get<std::string>("ttiom-coded.quant"))) {
+            const std::string line = *miss + "  MISS";
+            std::cout << line << "\n";
+            res.misses.push_back(line);
+        }
+    }
     for (const Schedule& s : run.schedules) {
         const auto t0 = std::chrono::steady_clock::now();
         ls.start_at(g, s.from_state);
@@ -759,20 +822,33 @@ FreeResult free(LayersStack& ls, const Run& run) {
             }
             const std::vector<double> kl = dense::kl_full_vocab(want, dev, kVocab);
             const double mean_kl = std::accumulate(kl.begin(), kl.end(), 0.0) / static_cast<double>(kl.size());
-            // Reported only until QUANT-METHODS sets the quant target (user, LAYERS round 3 Q1 a): the ceiling has
-            // no MXFP4 Routed Experts.
+            // c has no MXFP4 Routed Experts: with real ones the bound takes h, the same pack's host reference.
+            const double h = real ? free_ref_kl(g.set(), phase) : 0.0;
+            if (real) {
+                if (const std::optional<std::string> miss = free_ref_c_miss(g.set(), phase, c->mean_kl)) {
+                    const std::string line = *miss + "  MISS";
+                    std::cout << line << "\n";
+                    res.misses.push_back(line);
+                }
+            }
+            const double kl_bound = free_kl_bound(c->mean_kl, h);
+            const bool kl_miss = !(mean_kl <= kl_bound);
             std::string line = what + " mean KL over " + std::to_string(kl.size()) + " positions: " + fmt(mean_kl) +
-                               " | ceiling " + fmt(c->mean_kl) + " | 2c " + fmt(2 * c->mean_kl) + " | bound " +
-                               fmt(bound.mean_kl) + " (reported only)";
+                               " | ceiling " + fmt(c->mean_kl) + (real ? " | host MXFP4 " + fmt(h) : std::string()) +
+                               " | bound " + fmt(kl_bound) + (kl_miss ? "  MISS" : "");
             std::cout << line << "\n";
-            res.worst.add(WorstTable::kFreeKl, mean_kl, bound.mean_kl, what);
+            if (kl_miss) {
+                res.misses.push_back(line);
+            }
+            res.worst.add(WorstTable::kFreeKl, mean_kl, kl_bound, what);
             FreePhase& fp = res.phases.emplace_back(FreePhase{
                 .from_state = s.from_state,
                 .phase = phase,
                 .positions = static_cast<std::int64_t>(kl.size()),
                 .mean_kl = mean_kl,
                 .c_mean_kl = c->mean_kl,
-                .kl_bound = bound.mean_kl,
+                .h_mean_kl = h,
+                .kl_bound = kl_bound,
                 .confident = static_cast<std::int64_t>(dev_top.size() / vocab),
                 .report_confident = c->confident,
                 .top1_disagreement = std::nullopt,

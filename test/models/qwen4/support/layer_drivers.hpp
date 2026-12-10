@@ -7,8 +7,8 @@
 // golden set holds and the program emits per shape bucket (compare_buckets), and the own router.picks and
 // indexer.topk as sets modulo ties, reported only (user, LAYERS round 1 Q1 a, round 3 Q2 a: near-ties flip on the
 // device's own inputs). free feeds only the ids and compares the logits at the ceiling report's positions
-// (confident top-1 bounded; mean KL reported only until QUANT-METHODS sets the quant target, user, LAYERS round 3
-// Q1 a). Every number is printed beside its c and bound (bounds.hpp); no bound is loosened here.
+// (confident top-1 bounded on c; mean KL on max(c, h) with real Routed Experts, free_kl_bound). Every number is
+// printed beside its c and bound (bounds.hpp); no bound is loosened here.
 // The host pieces (step plans, pick weights, set comparison, the worst table) have their own host entry.
 
 #pragma once
@@ -20,6 +20,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "dense/eager_mode.hpp"
@@ -101,7 +102,7 @@ public:
     static constexpr const char* kOther = "per-layer other points";
     static constexpr const char* kUntiedTopk = "untied indexer.topk (reported only)";
     static constexpr const char* kUntiedRouter = "untied router.picks (reported only)";
-    static constexpr const char* kFreeKl = "free KL (reported only)";
+    static constexpr const char* kFreeKl = "free KL";
     static constexpr const char* kFreeTop1 = "free top-1";
 
     struct Entry {
@@ -117,6 +118,20 @@ public:
 private:
     std::map<std::string, Entry> worst_;
 };
+
+// The free mean KL with real Routed Experts (007-QWEN4-35B/QWEN-STACK/FREE-KL-GAP findings.md): c has no MXFP4
+// experts, so its bound is the chained one with h, the host reference of the same Coded Pack, in c's place where h is
+// larger. h is the ceiling's free mode on the pack's decoded checkpoint with the device's dense, KV and Engram mix
+// (test/models/qwen4/free_mxfp4_ref.py --quant device). kFreeRefPack is the pack's ttiom-coded.quant it holds for.
+inline constexpr const char* kFreeRefPack =
+    "m2 damp=1.0 stats=42db3b4667f16c3637dea923b7aeb1e52a9a4c8eb7989ab3d7789a2b6ac5a80b";
+// h of a set's phase (bound by free_kl_bound, bounds.hpp); std::runtime_error naming them when there is none.
+double free_ref_kl(std::string_view set, Phase phase);
+// nullopt when `c` is the ceiling report's c that h was measured beside (h depends on the golden set too); else the
+// miss naming the set, phase, both c and the generator to rerun. std::runtime_error as free_ref_kl.
+std::optional<std::string> free_ref_c_miss(std::string_view set, Phase phase, double c);
+// nullopt when `quant` is kFreeRefPack; else the miss naming both and the generator to rerun.
+std::optional<std::string> free_ref_pack_miss(std::string_view quant);
 
 // ---- the stack and the drivers
 
@@ -222,8 +237,8 @@ struct PerLayerResult {
 struct FreePhase {
     std::int64_t from_state;
     Phase phase;
-    std::int64_t positions;               // compared for the mean KL
-    double mean_kl, c_mean_kl, kl_bound;  // the mean KL is reported only
+    std::int64_t positions;  // compared for the mean KL
+    double mean_kl, c_mean_kl, h_mean_kl, kl_bound;
     std::int64_t confident, report_confident;
     std::optional<double> top1_disagreement;
     double c_top1_disagreement, top1_bound;
@@ -239,8 +254,9 @@ struct FreeResult {
 // compared.
 PerLayerResult per_layer(LayersStack&, const Run&);
 // One free Run on Session 0 (free_steps over the ceiling report's first prefill logits position); per phase the mean
-// KL over the report's positions and the top-1 disagreement over its confident ones, against chained_bound, printed
-// with c, the position count and the confident count.
+// KL over the report's positions (against free_kl_bound, h with Routed::real, else c alone) and the top-1
+// disagreement over its confident ones (against chained_bound), printed with c, h, the position count and the
+// confident count. With Routed::real a Coded Pack other than kFreeRefPack is a miss.
 FreeResult free(LayersStack&, const Run&);
 
 }  // namespace ttiom::test::qwen4
