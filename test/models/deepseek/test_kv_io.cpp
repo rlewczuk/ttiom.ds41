@@ -5,9 +5,11 @@
 // other Sessions untouched, the TILE copy rebuilt at restore against attn::tile_index_keys of the same keys, the bounds
 // checks change nothing, and a stale TILE copy stops a step. On dense_blocks' layers with zero MoE: a Session restored
 // from another's rows and point (even and odd call ends, and a mid-call R cut in place from the chunk ring) continues
-// with bitwise the logits of the run it is compared with. Opt-in: the every-layer ring reach of KV-ROUNDTRIP
-// (dense_kv_io_reach) and the copy rates and Copy cost (dense_kv_io_rates). Expected values come from the Spec's rules
-// and independent reference op chains, never from kv_io's code.
+// with bitwise the final streams of the run it is compared with: these Restore cases upload no head, and equal streams
+// give equal logits (dense_stack and dense_blocks check the head; 007-QWEN4-35B/DENSE-KV-IO-OPEN4-SLOW-UNDER-LOAD, user
+// 2026-12-10). Opt-in: the every-layer ring reach of KV-ROUNDTRIP (dense_kv_io_reach) and the copy rates and Copy cost
+// (dense_kv_io_rates). Expected values come from the Spec's rules and independent reference op chains, never from
+// kv_io's code.
 
 #include <doctest/doctest.h>
 
@@ -39,6 +41,7 @@
 
 #include "alloc_check.hpp"
 #include "dense/embedding.hpp"
+#include "dense/step_checks.hpp"
 #include "models/deepseek/dense/kv_io.hpp"
 #include "models/deepseek/dense/kv_state.hpp"
 #include "models/deepseek/dense/layer_table.hpp"
@@ -83,7 +86,7 @@ public:
 
 enum class Weights : std::uint8_t {
     none,    // identity stages, no weights: the copies only
-    blocks,  // dense_blocks' layers (2: ratio 2; 20: ratio 1; 24: its consumer), the others identity
+    blocks,  // dense_blocks' layers (2: ratio 2; 20: ratio 1; 24: its consumer), the others and the head identity
     all,     // every layer's dense weights
 };
 
@@ -94,7 +97,7 @@ struct Open {
     CountingMoeHook* counting = nullptr;         // moe, except with every layer's weights
     Config config{};
     Weights weights = Weights::none;
-    std::shared_ptr<const ttiom::dense::Weights> blocks;  // Weights::blocks' layers and top, while its opens last
+    std::shared_ptr<const ttiom::dense::Weights> blocks;  // Weights::blocks' layers (no top), while its opens last
     std::shared_ptr<const ttiom::dense::EmbeddingTable> embedding;
     std::unique_ptr<LayerStack> stack;
 };
@@ -119,7 +122,7 @@ LayerStack& stack_for(const Config& config, Weights weights) {
         o.config.context_length != config.context_length || o.config.sweep_tokens != config.sweep_tokens) {
         o.stack.reset();
         if (weights != Weights::blocks) {
-            o.blocks.reset();  // so an every-layer open does not carry dense_blocks' 3.75 GB too
+            o.blocks.reset();  // so an every-layer open does not carry dense_blocks' ~2 GB too
         }
         if (weights == Weights::all) {  // its cold_sum runs Prefill Sweeps
             o.moe = std::make_unique<ttiom::test::dense::SweepMoeHook>();
@@ -146,7 +149,7 @@ LayerStack& stack_for(const Config& config, Weights weights) {
                     ttiom::models::deepseek::kDramShardedTable,
                     ttiom::models::deepseek::upload_rule(),
                     ttiom::test::dense::kBlocksLayers,
-                    true);
+                    false);  // no head.weight: 1.32 GB less to read from the Model Directory disk
                 what = "dense_blocks' layers (shared, uploaded now)";
             }
             options.weights = o.blocks;
@@ -207,9 +210,6 @@ Bits run(LayerStack& st, const std::vector<Part>& parts, bool logits = false) {
     std::transform(l.begin(), l.end(), bits.begin(), [](float v) { return std::bit_cast<std::uint32_t>(v); });
     return bits;
 }
-
-// Session s's one-row step at its position, with its logits.
-Bits decode(LayerStack& st, int s, int stream) { return run(st, {{s, st.position(s), 1, Mode::Decode, stream}}, true); }
 
 // Rows [row, row + rows) of a tensor of `row_bytes` pages, raw.
 Bytes read_pages(const ttnn::Tensor& t, std::int64_t row, std::int64_t rows, std::size_t row_bytes) {
@@ -468,16 +468,42 @@ void restore_from(LayerStack& st, int s, const Snapshot& snap) {
     st.restore(s, snap.R, snap.point);
 }
 
-// Calls of Session s carrying stream 0, each to its `ends` from position(s), the last-row logits of each; then
-// `decodes` decode steps' logits.
+// The fp32 bits of row rows − 1 of the last step's final streams (testing::buffers(st, R).streams, [1,1,R,4·5,120]
+// fp32 TILE, R = step_shape(rows)), in column order. Reads only that row's tile row, 640 tiles of 4 KiB, and never
+// compares whole tiles: a step's padding rows can hold stale data.
+Bits last_streams(LayerStack& st, std::int64_t rows) {
+    constexpr int kCols = ttiom::dense::kStreams * 5'120;
+    constexpr int kTiles = kCols / 32;
+    constexpr std::size_t kTileBytes = 32 * 32 * sizeof(float);
+    const int R = ttiom::dense::step_shape(rows, opened().config.chunk_tokens);
+    const std::int64_t r = rows - 1;
+    finish();
+    const Bytes tiles = read_pages(testing::buffers(st, R).streams, r / 32, 1, kTiles * kTileBytes);
+    const auto i = static_cast<int>(r % 32);
+    Bits bits(kCols);
+    for (int c = 0; c < kCols; ++c) {
+        const int j = c % 32;
+        const std::size_t at =
+            (static_cast<std::size_t>(c / 32) * kTileBytes) +
+            (static_cast<std::size_t>(((i / 16) * 2 + j / 16) * 256 + (i % 16) * 16 + j % 16) * sizeof(float));
+        std::memcpy(&bits[static_cast<std::size_t>(c)], tiles.data() + at, sizeof(float));
+    }
+    return bits;
+}
+
+// Calls of Session s carrying stream 0, each to its `ends` from position(s), the last row's final streams of each;
+// then `decodes` decode steps' final streams. No logits: the Restore cases' stack has no head (Weights::blocks).
 std::vector<Bits> continue_run(LayerStack& st, int s, const std::vector<std::int64_t>& ends, int decodes) {
     std::vector<Bits> out;
+    const auto step = [&](int rows, Mode mode) {
+        run(st, {{s, st.position(s), rows, mode, 0}});
+        out.push_back(last_streams(st, rows));
+    };
     for (const std::int64_t e : ends) {
-        const std::int64_t p = st.position(s);
-        out.push_back(run(st, {{s, p, static_cast<int>(e - p), Mode::Prefill, 0}}, true));
+        step(static_cast<int>(e - st.position(s)), Mode::Prefill);
     }
     for (int i = 0; i < decodes; ++i) {
-        out.push_back(decode(st, s, 0));
+        step(1, Mode::Decode);
     }
     return out;
 }
@@ -491,12 +517,12 @@ std::vector<Bits> tail(const std::vector<Bits>& v, std::size_t n) {
 // keeps the state), [4,095, 6,143) (snapshot M at the
 // mid-call 5,000, from the chunk ring at 4 Sessions), then 8 decodes: the reference. Mid-call: Session 0 cut in place
 // at 5,000 and Session t restored from M continue alike; odd and even: Session t restored from O and E continue with
-// the reference's logits. t is 2 at 4 Sessions; at 1 Session it is Session 0 after reset, an unrelated prompt and a
-// decode (stream 9).
+// the reference's final streams. t is 2 at 4 Sessions; at 1 Session it is Session 0 after reset, an unrelated prompt
+// and a decode (stream 9).
 //
 // Two parts, so that the 1-Session work runs as two cases under the 10 s case threshold: restore_reference (the
 // reference and the mid-call, which cuts Session 0 in place and so needs its device state as the reference left it)
-// and restore_odd_even (only the reference's host bytes: its logits and the snapshots E and O; at 1 Session the
+// and restore_odd_even (only the reference's host bytes: its streams and the snapshots E and O; at 1 Session the
 // clobber overwrites Session 0 first). The reference of N is kept here until exit; restore_odd_even computes it
 // when no case did, so each case also runs alone under a filter.
 Config restore_config(int N) { return Config{.context_length = 8'192, .chunk_tokens = 2'048, .sessions = N}; }
@@ -545,7 +571,10 @@ LayerStack& restore_reference(int N) {
     // After the decodes: they leave the chunk ring (rule 4); at one Session they overwrite slots of positions before
     // 4,873 only.
     r.M = snapshot(st, 0, 5'000, mid_ring(N));
-    REQUIRE(r.ref.back().size() == 129'280);
+    REQUIRE(r.ref.back().size() == 4 * 5'120);
+    // Not a buffer the steps never write: the last two decodes' rows differ, and one is not all zero.
+    CHECK(r.ref.back() != r.ref[r.ref.size() - 2]);
+    CHECK(std::any_of(r.ref.back().begin(), r.ref.back().end(), [](std::uint32_t b) { return (b << 1) != 0; }));
     stored_ref(N) = std::move(r);
     std::cout << "kv_io restore N=" << N << ": reference " << seconds_since(t0) << " s\n";
     return st;
@@ -567,7 +596,7 @@ void restore_mid_call(int N) {
     std::cout << "kv_io restore N=" << N << ": mid-call R 5000 " << seconds_since(t0) << " s\n";
 }
 
-// Session t restored from O and from E continues with the reference's logits.
+// Session t restored from O and from E continues with the reference's final streams.
 void restore_odd_even(int N) {
     if (!stored_ref(N)) {
         restore_reference(N);
@@ -730,7 +759,8 @@ TEST_CASE("Warm-up and transients") { warm_case(); }
 TEST_CASE("Bytes at 1 Session") { bytes_case(1); }
 TEST_CASE("Bounds at 1 Session") { bounds_case(1); }
 TEST_CASE("Stale TILE at 1 Session") { stale_case(1); }
-// Holds the shared upload of dense_blocks' layers and the 4-Session open, so that neither Restore case carries it.
+// Holds the shared upload of dense_blocks' layers and the 4-Session open, so that neither Restore case carries it. Its
+// ~2.1 GB of Model Directory reads: 2.2 s alone, 5.4-5.9 s beside one competing reader (CMakeLists.txt).
 TEST_CASE("Open with dense_blocks' layers at 4 Sessions") {
     LayerStack& st = stack_for(restore_config(4), Weights::blocks);
     CHECK(testing::layer_table(st).sessions() == 4);

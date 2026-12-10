@@ -247,14 +247,17 @@ ttiom_add_test(NAME dense_rows COMMAND test_dense_rows LABEL device NEEDS TTIOM_
 # src/models/deepseek/dense/kv_io.
 # dense_kv_io: on identity stages (context 8,192, chunk 2,048, 1 and 4 Sessions) the byte round trip, the TILE copy
 # rebuilt at restore, the bounds checks and the stale TILE mark; on dense_blocks' layers with zero MoE the restore
-# exactness. The Restore cases share one upload of dense_blocks' layers and every open one embedding table
-# (testing::OpenOptions::weights); the upload is its own case (Open with dense_blocks' layers at 4 Sessions, 3.8 s), a
-# precondition of both Restore cases rather than a check of either, so neither carries it (Restore at 4 Sessions was
-# 11.7 s with it at load 19-46). Then Restore at 4 Sessions 3.9 s (8 chunks of up to 2,048 rows and 40 decodes), and
-# Restore at 1 Session as two cases (one case was 10.3 s at load 9-16): reference and mid-call 3.2 s, odd and even
-# 2.4 s; 15.3 s in all (open 3.7 s; a Quickcheck -R at load 9.4-4.5, io full avg60 1.0-1.9, 2026-12-07,
-# 007-QWEN4-35B/QWEN-EXPERT-PACKS/DENSE-KV-IO-RESTORE1-SLOW-UNDER-LOAD). Exit 77 while $TTIOM_MODEL_DIR holds no
-# manifest.json. Writes nothing but tt-metal's logs and kernel cache.
+# exactness, checked on the final streams (no head upload). The Restore cases share one upload of dense_blocks' layers
+# and every open one embedding table (testing::OpenOptions::weights); the upload is its own case (Open with
+# dense_blocks' layers at 4 Sessions), a precondition of both Restore cases rather than a check of either, so neither
+# carries it (Restore at 4 Sessions was 11.7 s with it at load 19-46). Then Restore at 4 Sessions (8 chunks of up to
+# 2,048 rows and 40 decodes), and Restore at 1 Session as two cases (one case was 10.3 s at load 9-16). Times, alone
+# (load 1.4-1.9, io full avg60 2.5-3.1, 2026-12-10): open 2.2 s, Restore at 4 Sessions 3.7 s, reference and mid-call
+# 3.1 s, odd and even 2.3 s, 11.3 s in all. The open is bound by ~2.1 GB of O_DIRECT reads of the QLC Model Directory
+# disk, which other jobs share: beside one competing O_DIRECT reader (dd of host-pack.gguf) it took 5.4-5.9 s, the
+# rest unchanged (007-QWEN4-35B/DENSE-KV-IO-OPEN4-SLOW-UNDER-LOAD; 12.8 s with the head's 1.32 GB too under an
+# engine's expert reads). Exit 77 while $TTIOM_MODEL_DIR holds no manifest.json. Writes nothing but tt-metal's logs and
+# kernel cache.
 add_executable(test_kv_io
         test_kv_io.cpp
 )
