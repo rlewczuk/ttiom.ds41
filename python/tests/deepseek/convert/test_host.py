@@ -44,6 +44,13 @@ def _pad(x: int) -> int:
 forkserver_workers = forked.forkserver_workers("ttiom.deepseek.convert.host")
 
 
+@pytest.fixture(autouse=True)
+def fixed_converter(monkeypatch):
+    """Every run here uses coded-base's and host-result's fixed converter string, so that a step or build on their links
+    matches their plan hash and header. A forked child inherits it; the forkserver workers write payloads only."""
+    monkeypatch.setattr(plan, "converter", lambda: testing.CONVERTER)
+
+
 @pytest.fixture
 def hollow(monkeypatch):
     """The step writes its header hollow (a few KiB instead of D) and reserves nothing: on pytest_host's tmpfs a
@@ -146,13 +153,15 @@ def _snapshot(model: Path) -> dict:
 def _write_result(out: Path, base: Path) -> None:
     model = _link_model(out / "model", base / "model", skip=(".ttiom-convert.journal",))
     (out / "snapshot.json").write_text(json.dumps(_snapshot(model)))
-    host.host_pack(model, 2)
+    with testing.fixed_converter():
+        host.host_pack(model, 2)
 
 
 def _result_root(cached_dir, coded_base: Path, write=_write_result) -> Path:
     # Keyed by coded-base's entry too: its writer is in conftest.py, outside this key, and its manifest's "created"
-    # differs per write, so a host-result of an earlier coded-base fails test_other_files_are_unchanged_...
-    extra = f"{SHAPE!r} {plan.converter()} {coded_base.name}"
+    # differs per write, so a host-result of an earlier coded-base fails test_other_files_are_unchanged_... Not by the
+    # commit: both are written under testing.CONVERTER, so their bytes do not name it.
+    extra = f"{SHAPE!r} {coded_base.name}"
     return cached_dir("host-result", lambda out: write(out, coded_base), extra=extra)
 
 
@@ -255,7 +264,7 @@ def test_the_header_follows_formats_md(result, result_root):
         assert (value(f"{a}.version_major"), value(f"{a}.version_minor"), value(f"{a}.converter")) == (
             1,
             0,
-            plan.converter(),
+            testing.CONVERTER,
         )
         for k in ("config.hf", "config.inference"):
             assert value(f"{a}.{k}") == pack.get_field(f"ttiom-pack.{k}").contents()

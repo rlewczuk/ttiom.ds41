@@ -13,11 +13,11 @@ from ttiom.convert import coded, rtn, tiles, verify
 from ttiom.convert import gguf as ttgguf
 from ttiom.convert.plan import PACK_D, PlanError
 from ttiom.convert.rules import FileRole
-from ttiom.convert.testing import write_hollow_header
+from ttiom.convert.testing import CONVERTER, write_hollow_header
 from ttiom.deepseek.convert import sources as ds_sources
 from ttiom.deepseek.convert.rules import RULES as DS_RULES
 
-CONV = "ttiom-convert 0.0.0+gfixture"
+CONV = CONVERTER
 # DeepSeek's mini coded-pack.gguf (coded_base's sources, CONV, a hollow header), recorded at da614605, before the
 # writer knew version 2. A real header gives 6305372871c0feee038d2ba368102585bce6743eb61da6301207c5c26ba4f01c.
 DEEPSEEK_V1_SHA256 = "ca51ec25825b2352b9a618c17700b4527b6658cc64e012d577da00a7eca656b6"

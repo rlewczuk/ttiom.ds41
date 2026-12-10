@@ -14,10 +14,10 @@ import gguf
 import numpy as np
 import pytest
 
-from ttiom.convert import plan, quant, verify
+from ttiom.convert import quant, verify
 from ttiom.convert.gguf import cs, cs_file
 from ttiom.convert.sources import Checkpoint
-from ttiom.convert.testing import restore_blocks
+from ttiom.convert.testing import CONVERTER, restore_blocks
 from ttiom.deepseek.convert import testing
 
 from . import checks, coded_decode
@@ -130,8 +130,9 @@ def test_the_layout_and_keys_follow_formats_md(result, base, checkpoint):
         assert (value(f"{a}.version_major"), value(f"{a}.version_minor"), value(f"{a}.converter")) == (
             1,
             0,
-            plan.converter(),
+            CONVERTER,
         )
+        assert json.loads((result / MANIFEST).read_text())["converter"] == CONVERTER  # no commit in coded-base's bytes
         assert value(f"{a}.config.hf") == (ckpt / "config.json").read_text()
         assert value(f"{a}.config.inference") == (ckpt / "inference" / "config.json").read_text()
         assert (value(f"{a}.expert.layers"), value(f"{a}.expert.count")) == (SHAPE.layers, SHAPE.experts)

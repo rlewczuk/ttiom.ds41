@@ -443,7 +443,7 @@ def _cache_lock(root: Path, kind: int):
 
 def _cached_dir(name, write, inputs=(), root=None, extra="") -> Path:
     """<root>/<name>-<key>, written by write(dir) only when it is missing: the key is the SHA-256 of name, of extra
-    (what else the output depends on, e.g. the converter version, which names the commit), of PYTHON_INPUTS, of the
+    (what else the output depends on and is not a file, e.g. a shape), of PYTHON_INPUTS, of the
     file that defines write and of these inputs' contents and paths in the checkout (__pycache__ left out), so the
     directory is written once per machine while they stay the same. root defaults to cache_root(). Each use touches
     <name>-<key>.used; writing a new entry removes the name's entries unused for CACHE_UNUSED. write gets an empty
@@ -596,17 +596,21 @@ def mini_plan(mini_checkpoint, mini_ista):
 @pytest.fixture(scope="session")
 def coded_base(cached_dir):
     """build_mini_dir at test_build.py's shape, without its Host Pack: base/checkpoint, base/ista, base/profile and
-    base/model, the base of test_coded_pack.py and of test_host.py's host-result. The converter names the commit and so
-    enters the manifest and the plan hash."""
-    from ttiom.convert import plan
+    base/model, the base of test_coded_pack.py and of test_host.py's host-result. Built under the fixed converter string
+    ttiom.convert.testing.CONVERTER: the converter enters the headers, the manifest and the plan hash, and the live one
+    names the commit, so the entry would be rewritten after every commit. ~67 MiB, over the 64 MiB line for generated
+    inputs: the Device Pack (32 MiB) and Coded Pack (16.8 MiB) carry full 16 MiB headers, which verify's quick and full
+    checks and the host step read, plus the 11 MiB checkpoint; written once per machine while python/src and this file
+    stay the same."""
+    from ttiom.convert.testing import fixed_converter
     from ttiom.deepseek.convert import testing
 
+    def write(out):
+        with fixed_converter():
+            testing.build_mini_dir(out, shape, host_pack=False)
+
     shape = testing.MiniShape(experts=2, hidden=256, hc_mult=1)
-    return cached_dir(
-        "coded-base",
-        lambda out: testing.build_mini_dir(out, shape, host_pack=False),
-        extra=f"{shape!r} {plan.converter()}",
-    )
+    return cached_dir("coded-base", write, extra=f"{shape!r}")
 
 
 @pytest.fixture

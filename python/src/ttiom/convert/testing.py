@@ -3,6 +3,7 @@
 change, and the hollow files (a fixed-D GGUF whose filler is a hole). A Model's mini sources are its own
 (ttiom.<model>.convert.testing)."""
 
+import contextlib
 import errno
 import os
 from pathlib import Path
@@ -12,6 +13,24 @@ from ttiom.convert.hollow import filler_range, write_hollow_header  # noqa: F401
 # A test's copy of a Model Directory hard-links its files over this size (the Pack, the Engram File, the shards) to one
 # shared writable copy, and copies only the smaller ones (docs/TESTING_MANUAL.md § Test disk writes).
 LINKED = 64 << 10
+
+# The converter string of the cached test bases (coded-base, host-result): fixed, so that neither their bytes nor their
+# cache keys name the commit and a commit outside python/ does not rewrite them.
+CONVERTER = "ttiom-convert 0.0.0+gfixture"
+
+
+@contextlib.contextmanager
+def fixed_converter():
+    """ttiom.convert.plan.converter() returns CONVERTER inside the block (every plan, Coded Pack and Host Pack header
+    takes its string from there), the live one again after it."""
+    from ttiom.convert import plan
+
+    live = plan.converter
+    plan.converter = lambda: CONVERTER
+    try:
+        yield
+    finally:
+        plan.converter = live
 
 
 def restore_blocks(path: Path | str, want: bytes, block: int = 4096) -> None:
