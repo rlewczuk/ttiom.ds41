@@ -180,7 +180,8 @@ public:
         env_.point("gdn.beta", layer, beta_);
     }
 
-    // o ([32, R, 128] head-major, fp32) → the gated norm (bf16, the stage's one transient) → out_proj into attn_y.
+    // o ([32, R, 128] head-major, fp32) → the gated norm (bf16; the 32-row shape's one transient, one of the chunk
+    // shape's, which arch § 11.1 rows 10 and 12 list) → out_proj into attn_y.
     void output(int layer, const LayerConsts& k, const ttnn::Tensor& o) {
         const ttnn::Tensor normed = ttnn::experimental::kda::sigmoid_gated_rms_norm(
             o, z3_, k.norm_w, kHeads, eps_, std::nullopt, norm_, ttnn::DataType::BFLOAT16);
@@ -390,11 +391,15 @@ public:
         // Rows past n: g = 0 (no decay) and β = 0 (no write), so the Recurrent State sees only the valid rows.
         mul(common_.g(), mask_, common_.g());
         mul(common_.beta(), mask_, common_.beta());
-        // [history ‖ qkv]: the set's history, then the chunk's qkv in fp32 (exact: A's bf16 widens).
+        // [history ‖ qkv]: the set's history, then the chunk's qkv in fp32 (exact: A's bf16 widens). A's fp32 copy
+        // and the untilized rows are temporaries of this one expression, freed before the conv (CHUNK review R1-1).
         ops::write_rows(state_.conv(layer), env.tables.tensor(kHistoryIn), hq_, 0);
-        const ttnn::Tensor qkv32 =
-            variant_ == GdnVariant::A ? ttnn::typecast(common_.qkv(), ttnn::DataType::FLOAT32) : common_.qkv();
-        ops::write_rows(ttnn::untilize(qkv32), iota_, hq_, kHistory);
+        ops::write_rows(
+            ttnn::untilize(
+                variant_ == GdnVariant::A ? ttnn::typecast(common_.qkv(), ttnn::DataType::FLOAT32) : common_.qkv()),
+            iota_,
+            hq_,
+            kHistory);
 
         auto [q, kk, v] = conv(layer);
         point("gdn.q", layer, q, kQK);

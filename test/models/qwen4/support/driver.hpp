@@ -165,6 +165,9 @@ public:
     // For siblings: called before each step's call, and once before a run whose schedule starts at state R > 0.
     std::function<void(const ttiom::dense::Step&)> before_step;
     std::function<void(std::int64_t R)> on_start_state;
+    // The R of run()'s Chunk steps, and the chunk size its schedule is cut by: kChunkR unless a case sets another
+    // multiple of 32 above 32 before its first run (GDN/BREADTH: 1,024 and 2,048).
+    int chunk_R = kChunkR;
     // (point, layer): each step's valid rows of the point's golden at that layer override the point when a stage
     // emits it (after a probe of the same point reads it); rows the set does not hold are 0.
     std::vector<std::pair<std::string, int>> golden_overrides;
@@ -174,7 +177,7 @@ public:
     ttiom::dense::MoeHook* moe_hook = nullptr;
 
     using Call = std::function<void(StepContext&)>;
-    // The schedule's steps (Chunk at kChunkR, the rest at kDecodeR; ids from golden().tokens()). `compare`'s points
+    // The schedule's steps (Chunk at chunk_R, the rest at kDecodeR; ids from golden().tokens()). `compare`'s points
     // are captured and compared per bucket after the run on the captured positions the set holds (lines printed, and
     // the count of unheld rows skipped; a miss fails the case); `capture`'s are only captured. A compare point the
     // set holds at no position of the schedule at the layer is std::invalid_argument before any step. A point's

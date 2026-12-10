@@ -167,8 +167,12 @@ add_subdirectory(support)
 # padding invariance, the n = 2 handover, the same chunk twice and the program cache, replay = eager and no
 # allocation; 1.9 s entry with the fixture load, CHUNK's five cases 0.27 s (2026-12-09, warm kernel cache, load 0.5,
 # io full avg60 0.2); wrote 0.38 MiB (397,312 B: 294,912 in F2, 98,304 in F1) besides tt-metal's logs.
-# qwen4_gdn_full (long, suite full; BREADTH extends it): F2 and F1 in variant B; 1.5 s, wrote 0.40 MiB (421,888 B)
-# besides tt-metal's logs (same run).
+# qwen4_gdn_full (long, suite full; GDN/BREADTH): the 30 GDN layers loaded once (1 set). s1 at layers 0, 1, 2, 38 in
+# F1, F2 and F3 (Rows32 [0, 64) + Chunk [64, 96) + Decode), and F1 at chunk R 1,024; l1 at all 30 GDN layers from
+# state/2496, Chunk [2496, 2560) at R 2,048 + 8 decode steps (attn.y, both states at 2,560 and 2,568); both conv
+# variants everywhere, and in each chunk call the fused config against the phased one bitwise (GDN's config rule); the
+# transient DRAM peak (< 600 MiB) and the times of one layer at R 2,048 and 32 rows, printed. 32.6 s entry (2026-12-10,
+# load 13, warm kernel cache); wrote 0.84 MiB (876,544 B) besides 0.7 MiB of tt-metal's logs, 0 B into its kernel cache.
 #   scripts/device-run --device --timeout 450 -- ctest --test-dir build -R '^qwen4_gdn_full$'
 add_executable(test_qwen4_gdn
         test_gdn_host.cpp

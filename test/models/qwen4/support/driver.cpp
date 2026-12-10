@@ -531,7 +531,7 @@ std::map<std::string, Captured> Driver::run(
     const Call& call,
     const std::vector<std::string>& capture) {
     const std::span<const std::int32_t> tokens(golden_.tokens());
-    const std::vector<PlannedStep> planned = schedule.steps(kChunkR);
+    const std::vector<PlannedStep> planned = schedule.steps(chunk_R);
     if (planned.empty()) {
         return {};
     }
@@ -565,7 +565,7 @@ std::map<std::string, Captured> Driver::run(
             .tokens = tokens.subspan(static_cast<std::size_t>(p.start), static_cast<std::size_t>(p.rows)),
             .start_pos = p.start,
             .logits = mode == ttiom::dense::Mode::Score ? ttiom::dense::Logits::All : ttiom::dense::Logits::Last};
-        const int R = p.shape == Shape::Chunk ? kChunkR : kDecodeR;
+        const int R = p.shape == Shape::Chunk ? chunk_R : kDecodeR;
         for (auto& [name, c] : step_run(step, R, points, call, Padding::zeros)) {
             append(got[name], c.positions, c.values);
         }

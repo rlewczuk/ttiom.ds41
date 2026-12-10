@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// GDN/ROWS32 and GDN/CHUNK: Qwen's GDN stage in its 32-row and chunk shapes (src/models/qwen4/dense/gdn.cpp) on the
-// stage-test driver (support/driver.hpp) at layer 0, run directly (program.slots().gdn->run), fed golden attn.x: s1's
-// F2 schedule (Rows32 [0, 64) + Score16 [64, 96) + Decode) and F1 schedule (Chunk [0, 96) + Decode) in variant A
-// (suite `stage`) and B (suite `full`), both states at the call ends against state/{64,96,104}; two parts against one;
-// the stage without a GdnState and the refused chunk options; chunk padding invariance, the n = 2 handover,
-// determinism and the program cache; replay = eager and no allocation. Every number is printed with its c
+// GDN/ROWS32, GDN/CHUNK and GDN/BREADTH: Qwen's GDN stage in its 32-row and chunk shapes
+// (src/models/qwen4/dense/gdn.cpp) on the stage-test driver (support/driver.hpp), run directly
+// (program.slots().gdn->run), fed golden attn.x. Suite `stage` (layer 0, 3 sets): s1's F2 schedule (Rows32 [0, 64) +
+// Score16 [64, 96) + Decode) and F1 schedule (Chunk [0, 96) + Decode) in variant A, both states at the call ends
+// against state/{64,96,104}; two parts against one; the stage without a GdnState and the refused chunk options; chunk
+// padding invariance, the n = 2 handover, determinism and the program cache; replay = eager and no allocation. Suite
+// `full` (the 30 GDN layers, 1 set): s1 at layers 0, 1, 2, 38 in F1, F2 and F3 (Rows32 [0, 64) + Chunk [64, 96) +
+// Decode) and F1 at chunk R 1,024; l1 at all 30 GDN layers from state/2496, Chunk [2496, 2560) at R 2,048 + 8 decode
+// steps; both variants everywhere, and in every chunk call the fused config against the phased one bitwise (the
+// config rule); the transient peak and times of one layer at R 2,048 and 32 rows. Every number is printed with its c
 // (bounds.hpp); no bound is loosened.
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +30,8 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include <tt-metalium/distributed.hpp>
@@ -30,6 +40,7 @@
 #include <ttnn/operations/trace.hpp>
 
 #include "alloc_check.hpp"
+#include "dense/points.hpp"
 #include "dense/runtime.hpp"
 #include "device_fixture.hpp"
 #include "driver.hpp"
@@ -55,6 +66,23 @@ t::Fixture& fixture() {
     return t::Fixture::get({.layers = {kLayer}, .precision = std::nullopt, .top = false, .sessions = 3});
 }
 
+// The 30 GDN layers (every layer but QSA's) and 1 state set: the breadth cases' recipe (suite `full`).
+std::vector<int> gdn_layers() {
+    std::vector<int> layers;
+    for (int layer = 0; layer < t::kLayers; ++layer) {
+        if (std::find(t::kQsaLayers.begin(), t::kQsaLayers.end(), layer) == t::kQsaLayers.end()) {
+            layers.push_back(layer);
+        }
+    }
+    return layers;
+}
+t::Fixture& breadth() {
+    return t::Fixture::get({.layers = gdn_layers(), .precision = std::nullopt, .top = false, .sessions = 1});
+}
+// s1's GDN layers with gdn.* points; l1's chunk R.
+constexpr std::array<int, 4> kS1Layers = {0, 1, 2, 38};
+constexpr int kLongR = 2048;
+
 q::GdnState& state(t::Fixture& f) {
     auto* s = dynamic_cast<q::GdnState*>(f.recipe().session_state().gdn.get());
     REQUIRE(s != nullptr);
@@ -62,26 +90,6 @@ q::GdnState& state(t::Fixture& f) {
 }
 
 void finish() { tt::tt_metal::distributed::Finish(device().mesh_command_queue(0)); }
-
-// qwen4-fast's s1 F2: Rows32 [0, 64) + Score16 [64, 96) + Decode [96, 104).
-const t::Schedule& f2() {
-    for (const t::Run& r : t::qwen4_fast().runs) {
-        if (r.set == "s1") {
-            return r.schedules.at(1);
-        }
-    }
-    throw std::logic_error("qwen4-fast has no run of s1");
-}
-
-// qwen4-fast's s1 F1: Chunk [0, 96) + Decode [96, 104).
-const t::Schedule& f1() {
-    for (const t::Run& r : t::qwen4_fast().runs) {
-        if (r.set == "s1") {
-            return r.schedules.at(0);
-        }
-    }
-    throw std::logic_error("qwen4-fast has no run of s1");
-}
 
 // HF's conv state [8192, 4] (channels × the last 4 inputs) → the device's history [3, 8192], oldest first.
 std::vector<float> hf_history(const t::HostTensor<float>& conv) {
@@ -95,32 +103,35 @@ std::vector<float> hf_history(const t::HostTensor<float>& conv) {
     return h;
 }
 
-// state/{R} of layer 0 into `set`.
-void restore(t::Fixture& f, const t::Golden& g, int set, std::int64_t R) {
-    const t::HostTensor<float> s = g.state(R, kLayer, "gdn.state");
-    state(f).write(set, kLayer, s.data, hf_history(g.state(R, kLayer, "gdn.conv")));
+// state/{R} of `layer` into `set`.
+void restore(t::Fixture& f, const t::Golden& g, int set, std::int64_t R, int layer = kLayer) {
+    const t::HostTensor<float> s = g.state(R, layer, "gdn.state");
+    state(f).write(set, layer, s.data, hf_history(g.state(R, layer, "gdn.conv")));
 }
 
 struct States {
     std::vector<float> recurrent = std::vector<float>(kRecurrent), conv = std::vector<float>(kConv);
 };
 
-States read_states(t::Fixture& f, int set) {
+States read_states(t::Fixture& f, int set, int layer = kLayer) {
     finish();
     States s;
-    state(f).read(set, kLayer, s.recurrent, s.conv);
+    state(f).read(set, layer, s.recurrent, s.conv);
     return s;
 }
 
-std::optional<t::CeilingPoint> ceiling(const t::CeilingReport& r, t::Phase phase, const std::string& point) {
-    return phase == t::Phase::Prefill ? r.point(t::Mode::PerLayer, std::nullopt, kLayer, point)
-                                      : r.decode_max(t::Mode::PerLayer, kLayer, point);
+std::optional<t::CeilingPoint> ceiling(
+    const t::CeilingReport& r, t::Phase phase, const std::string& point, int layer = kLayer) {
+    return phase == t::Phase::Prefill ? r.point(t::Mode::PerLayer, std::nullopt, layer, point)
+                                      : r.decode_max(t::Mode::PerLayer, layer, point);
 }
 
-// Set `set`'s Recurrent State and conv state at R against state/{R}: the Recurrent State bounded by gdn.core's
-// bound and c, the conv state by gdn.qkv's.
+// Set `set`'s Recurrent State and conv state at the driver's layer at R against state/{R}: the Recurrent State
+// bounded by gdn.core's bound and c, the conv state by gdn.qkv's. A report without that point at the layer (l1's
+// holds no gdn.* point) gives c = 0, so the bound is the 5e-2 floor, printed with "ceiling —".
 void check_states(t::Driver& d, t::Fixture& f, int set, std::int64_t R, t::Phase phase, const std::string& what) {
-    const States got = read_states(f, set);
+    const int layer = d.layer();
+    const States got = read_states(f, set, layer);
     const t::Golden& g = d.golden();
     struct Item {
         const char* name;
@@ -129,14 +140,17 @@ void check_states(t::Driver& d, t::Fixture& f, int set, std::int64_t R, t::Phase
         const char* point;
     };
     for (const Item& item :
-         {Item{"Recurrent State", got.recurrent, g.state(R, kLayer, "gdn.state").data, "gdn.core"},
-          Item{"conv state", got.conv, hf_history(g.state(R, kLayer, "gdn.conv")), "gdn.qkv"}}) {
+         {Item{"Recurrent State", got.recurrent, g.state(R, layer, "gdn.state").data, "gdn.core"},
+          Item{"conv state", got.conv, hf_history(g.state(R, layer, "gdn.conv")), "gdn.qkv"}}) {
         const ttiom::test::dense::Metrics m = ttiom::test::dense::compare(item.device, item.golden);
-        const std::optional<double> bound = t::point_bound(d.report(), phase, kLayer, item.point);
+        const std::optional<t::CeilingPoint> c = ceiling(d.report(), phase, item.point, layer);
+        const std::optional<double> bound =
+            c ? t::point_bound(d.report(), phase, layer, item.point) : t::point_bound(item.point, 0.0);
         MESSAGE(t::report_line(
-            what + " L0 " + item.name + " at " + std::to_string(R) + " (c, bound: " + item.point + ")",
+            what + " L" + std::to_string(layer) + " " + item.name + " at " + std::to_string(R) +
+                " (c, bound: " + item.point + ")",
             m,
-            ceiling(d.report(), phase, item.point),
+            c,
             bound));
         REQUIRE(bound.has_value());
         CHECK(m.nonfinite_equal);
@@ -144,86 +158,209 @@ void check_states(t::Driver& d, t::Fixture& f, int set, std::int64_t R, t::Phase
     }
 }
 
-// Golden attn.x into the stage's input, the stage, attn_y as point attn.y.
-void gdn_call(t::StepContext& c, q::GdnVariant variant) {
+std::string name(q::GdnVariant variant) { return variant == q::GdnVariant::A ? "A" : "B"; }
+
+// Records gdn.core (o, token-major [R, 4096]: a pure permute of o) of the stage runs it sees.
+class CoreSink : public ttiom::dense::PointSink {
+public:
+    std::vector<float> core;
+    void step_begin(const ttiom::dense::Step&) override {}
+    bool runs_layer(int /*layer*/) const override { return true; }
+    void at_point(
+        std::string_view n, int /*layer*/, ttnn::Tensor& t, int /*rows*/, const ttiom::dense::PointMap*) override {
+        if (n == "gdn.core") {
+            core = t::read_floats(t);
+        }
+    }
+    void step_end() override {}
+};
+
+// The elements of a and b whose bits differ, and their largest absolute difference.
+struct Diff {
+    std::size_t differing = 0;
+    double max_abs = 0;
+};
+Diff diff(std::span<const float> a, std::span<const float> b) {
+    REQUIRE(a.size() == b.size());
+    Diff d;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0) {
+            ++d.differing;
+            d.max_abs = std::max(d.max_abs, static_cast<double>(std::abs(a[i] - b[i])));
+        }
+    }
+    return d;
+}
+
+// GDN's config rule (spec § Reproducible Mode): in every chunk call, before the slot's golden run, the fused and
+// the phased program config (forward substitution both) run from the set's state, and their o (gdn.core, all R
+// rows) and final Recurrent State are compared bitwise; the state is put back after each. Two stages per program
+// and variant, made on first use over the program's env; every run is on set 0, so they need no tables() call (their
+// set list defaults to {0}). Declare it after its Driver (it holds stages over the driver's programs).
+// The config checks of a case: chunk calls, and those bitwise equal.
+struct Tally {
+    int calls = 0, equal = 0;
+
+    // The summary line; with the fused config the factory's default, every call must have been equal.
+    void finish(const std::string& what) const {
+        MESSAGE("config check " << what << ": " << equal << " of " << calls << " chunk calls bitwise equal");
+        CHECK(calls > 0);
+        if (std::holds_alternative<ttnn::transformer::ChunkGdnFusedProgramConfig>(q::GdnChunkOptions{}.config)) {
+            CHECK(equal == calls);
+        }
+    }
+};
+
+class ConfigCheck {
+public:
+    ConfigCheck(t::Fixture& f, Tally& tally) : f_(f), tally_(tally) {}
+
+    void run(t::StepContext& c, q::GdnVariant variant, const std::string& what) {
+        namespace tr = ttnn::transformer;
+        Stages& s = stages_[{&c.program, variant}];
+        if (!s.fused) {
+            s.fused = q::make_gdn(c.program.env(), variant, {.config = tr::ChunkGdnFusedProgramConfig{}});
+            s.phased = q::make_gdn(c.program.env(), variant, {.config = tr::ChunkGdnPhasedProgramConfig{}});
+        }
+        const int layer = c.layer;
+        const States s0 = read_states(f_, 0, layer);
+        const auto one = [&](q::Stage& stage, std::vector<float>& core) {
+            ttiom::dense::ShapeEnv& env = c.driver.env(c.program.env().R);
+            ttiom::dense::PointSink* points = env.points;
+            CoreSink sink;
+            env.points = &sink;
+            stage.run(layer);
+            env.points = points;
+            core = std::move(sink.core);
+            const States after = read_states(f_, 0, layer);
+            state(f_).write(0, layer, s0.recurrent, s0.conv);
+            return after.recurrent;
+        };
+        std::vector<float> core_fused, core_phased;
+        const std::vector<float> state_fused = one(*s.fused, core_fused);
+        const std::vector<float> state_phased = one(*s.phased, core_phased);
+        REQUIRE(!core_fused.empty());
+        const Diff o = diff(core_fused, core_phased), st = diff(state_fused, state_phased);
+        const bool equal = o.differing == 0 && st.differing == 0;
+        ++tally_.calls;
+        tally_.equal += equal ? 1 : 0;
+        MESSAGE(
+            "config check " << what << " L" << layer << " variant " << name(variant) << " chunk [" << c.first << ", "
+                            << c.first + c.rows << ") at R " << c.program.env().R << ": fused vs phased "
+                            << std::string(equal ? "bitwise equal" : "DIFFER") << " (o: " << o.differing << " of "
+                            << core_fused.size() << " differ, max abs " << o.max_abs
+                            << "; Recurrent State: " << st.differing << " of " << state_fused.size()
+                            << " differ, max abs " << st.max_abs << ")");
+    }
+
+private:
+    struct Stages {
+        std::unique_ptr<q::Stage> fused, phased;
+    };
+    t::Fixture& f_;
+    Tally& tally_;
+    std::map<std::pair<const q::Program*, q::GdnVariant>, Stages> stages_;
+};
+
+// Golden attn.x into the stage's input, the config check in a chunk call (when given), the stage, attn_y as point
+// attn.y; at the driver's layer.
+void gdn_call(t::StepContext& c, q::GdnVariant variant, ConfigCheck* check = nullptr, const std::string& what = {}) {
     q::Buffers& b = c.program.buffers();
     c.write(b.attn_x, "attn.x");
     if (variant == q::GdnVariant::B) {
         c.write(b.attn_x32, "attn.x");
     }
-    c.program.slots().gdn->run(kLayer);
+    if (check != nullptr && c.program.env().R != t::kDecodeR) {
+        check->run(c, variant, what);
+    }
+    c.program.slots().gdn->run(c.layer);
     c.point("attn.y", b.attn_y);
 }
 
-void golden_f2(q::GdnVariant variant) {
-    t::Fixture& f = fixture();
-    t::Driver d(f, "s1", kLayer);
-    q::Program& program = d.program(t::kDecodeR);
-    if (variant == q::GdnVariant::B) {
-        q::testing::set_slot(program, "gdn", q::make_gdn(program.env(), variant));
-    }
-    state(f).reset(0);
-    const t::Schedule& s = f2();
-    const std::vector<std::int64_t>& state_at = d.golden().state_at();
-    std::vector<std::int64_t> checked;
-    const auto got = d.run(s, kPoints, [&](t::StepContext& c) {
-        gdn_call(c, variant);
-        const std::int64_t end = c.first + c.rows;
-        if (std::find(state_at.begin(), state_at.end(), end) != state_at.end()) {
-            const t::Phase phase = c.step.mode == ttiom::dense::Mode::Decode ? t::Phase::Decode : t::Phase::Prefill;
-            check_states(d, f, 0, end, phase, std::string("s1 variant ") + (variant == q::GdnVariant::A ? "A" : "B"));
-            checked.push_back(end);
+// The schedule of qwen4-fast's s1 run: 0 = F1 (Chunk [0, 96) + Decode [96, 104)), 1 = F2 (Rows32 [0, 64) + Score16
+// [64, 96) + Decode).
+const t::Schedule& fast_s1(std::size_t i) {
+    for (const t::Run& r : t::qwen4_fast().runs) {
+        if (r.set == "s1") {
+            return r.schedules.at(i);
         }
-    });
-    CHECK(checked == std::vector<std::int64_t>{64, 96, 104});
-    t::expect_compared(d, got, s, kPoints);
+    }
+    throw std::logic_error("qwen4-fast has no run of s1");
+}
+const t::Schedule& f1() { return fast_s1(0); }
+const t::Schedule& f2() { return fast_s1(1); }
+// GDN's F3: Rows32 [0, 64) + Chunk [64, 96) + Decode [96, 104), the handover from gdn_step into the chunk.
+const t::Schedule& f3() {
+    static const t::Schedule s{
+        .from_state = 0,
+        .segments = {{t::Shape::Rows32, 0, 64}, {t::Shape::Chunk, 64, 96}, {t::Shape::Decode, 96, 104}}};
+    return s;
 }
 
 // The chunk calls compare gdn.q, gdn.k and gdn.v too (the 32-row shape does not emit them).
 const std::vector<std::string> kChunkPoints = {"gdn.q", "gdn.k", "gdn.v"};
 
-// The variant's stage in both of the driver's programs (A is the programs' own).
+// The variant's stage in the driver's programs at R 32 and its chunk R (A is the programs' own).
 void use_variant(t::Driver& d, q::GdnVariant variant) {
     if (variant == q::GdnVariant::B) {
-        for (const int R : {t::kDecodeR, t::kChunkR}) {
+        for (const int R : {t::kDecodeR, d.chunk_R}) {
             q::Program& program = d.program(R);
             q::testing::set_slot(program, "gdn", q::make_gdn(program.env(), variant));
         }
     }
 }
 
-const char* name(q::GdnVariant variant) { return variant == q::GdnVariant::A ? "A" : "B"; }
+// s1 at the driver's layer in a schedule from a fresh set 0, one run per segment (the driver needs every captured
+// point emitted in every step; the chunk's run also compares kChunkPoints), both states at every call end the set's
+// state_at holds, which must be `ends`. The driver's stage is the variant's already (use_variant).
+void golden_s1(
+    t::Driver& d,
+    t::Fixture& f,
+    const t::Schedule& s,
+    const std::vector<std::int64_t>& ends,
+    q::GdnVariant variant,
+    const std::string& what,
+    ConfigCheck* check = nullptr) {
+    REQUIRE(s.from_state == 0);
+    state(f).reset(0);
+    const std::vector<std::int64_t>& state_at = d.golden().state_at();
+    std::vector<std::int64_t> checked;
+    const auto call = [&](t::StepContext& c) {
+        gdn_call(c, variant, check, what);
+        const std::int64_t end = c.first + c.rows;
+        if (std::find(state_at.begin(), state_at.end(), end) != state_at.end()) {
+            const t::Phase phase = c.step.mode == ttiom::dense::Mode::Decode ? t::Phase::Decode : t::Phase::Prefill;
+            check_states(d, f, 0, end, phase, what + " variant " + name(variant));
+            checked.push_back(end);
+        }
+    };
+    for (const t::Segment& seg : s.segments) {
+        const t::Schedule one{.from_state = seg.begin, .segments = {seg}};
+        std::vector<std::string> compare = kPoints;
+        if (seg.shape == t::Shape::Chunk) {
+            compare.insert(compare.end(), kChunkPoints.begin(), kChunkPoints.end());
+        }
+        const auto got = d.run(one, compare, call);
+        t::expect_compared(d, got, one, compare);
+    }
+    CHECK(checked == ends);
+}
 
-// F1 as two runs on set 0, the chunk's (compare: kPoints and kChunkPoints) and the Decode's (kPoints), since the
-// driver needs every captured point emitted in every step.
+const std::vector<std::int64_t> kEndsChunk = {96, 104};   // F1: the chunk ends at 96
+const std::vector<std::int64_t> kEnds32 = {64, 96, 104};  // F2, F3
+
+void golden_f2(q::GdnVariant variant) {
+    t::Fixture& f = fixture();
+    t::Driver d(f, "s1", kLayer);
+    use_variant(d, variant);
+    golden_s1(d, f, f2(), kEnds32, variant, "s1 F2");
+}
+
 void golden_f1(q::GdnVariant variant) {
     t::Fixture& f = fixture();
     t::Driver d(f, "s1", kLayer);
     use_variant(d, variant);
-    state(f).reset(0);
-    const t::Schedule& f1s = f1();
-    REQUIRE(f1s.from_state == 0);
-    REQUIRE(f1s.segments.size() == 2);
-    const std::vector<std::int64_t>& state_at = d.golden().state_at();
-    std::vector<std::int64_t> checked;
-    const auto call = [&](t::StepContext& c) {
-        gdn_call(c, variant);
-        const std::int64_t end = c.first + c.rows;
-        if (std::find(state_at.begin(), state_at.end(), end) != state_at.end()) {
-            const t::Phase phase = c.step.mode == ttiom::dense::Mode::Decode ? t::Phase::Decode : t::Phase::Prefill;
-            check_states(d, f, 0, end, phase, std::string("s1 F1 variant ") + name(variant));
-            checked.push_back(end);
-        }
-    };
-    const t::Schedule chunk{.from_state = 0, .segments = {f1s.segments[0]}};
-    const t::Schedule decode{.from_state = f1s.segments[1].begin, .segments = {f1s.segments[1]}};
-    std::vector<std::string> compare = kPoints;
-    compare.insert(compare.end(), kChunkPoints.begin(), kChunkPoints.end());
-    const auto got_chunk = d.run(chunk, compare, call);
-    const auto got_decode = d.run(decode, kPoints, call);
-    CHECK(checked == std::vector<std::int64_t>{96, 104});
-    t::expect_compared(d, got_chunk, chunk, compare);
-    t::expect_compared(d, got_decode, decode, kPoints);
+    golden_s1(d, f, f1(), kEndsChunk, variant, "s1 F1");
 }
 
 bool bitwise(std::span<const float> a, std::span<const float> b) {
@@ -551,11 +688,165 @@ TEST_SUITE("stage") {
 }  // TEST_SUITE
 
 TEST_SUITE("full") {
-    TEST_CASE("gdn: s1 layer 0 F2 variant B, golden points and both states at 64, 96, 104") {
-        golden_f2(q::GdnVariant::B);
+    TEST_CASE(
+        "gdn: breadth s1 layers 0 1 2 38 in F1 F2 F3, variants A and B, every point and both states; fused "
+        "against phased in each chunk call") {
+        t::Fixture& f = breadth();
+        Tally tally;
+        for (const int layer : kS1Layers) {
+            for (const q::GdnVariant variant : {q::GdnVariant::A, q::GdnVariant::B}) {
+                CAPTURE(layer);
+                const std::string variant_name = name(variant);
+                CAPTURE(variant_name);
+                t::Driver d(f, "s1", layer);
+                use_variant(d, variant);
+                ConfigCheck check(f, tally);
+                golden_s1(d, f, f1(), kEndsChunk, variant, "s1 F1", &check);
+                golden_s1(d, f, f2(), kEnds32, variant, "s1 F2", &check);
+                golden_s1(d, f, f3(), kEnds32, variant, "s1 F3", &check);
+            }
+        }
+        tally.finish("s1 F1 and F3");
     }
 
-    TEST_CASE("gdn: s1 layer 0 F1 variant B, all eleven points and both states at 96 and 104") {
-        golden_f1(q::GdnVariant::B);
+    TEST_CASE("gdn: breadth s1 layer 0 F1 at chunk R 1024, variants A and B; fused against phased") {
+        t::Fixture& f = breadth();
+        Tally tally;
+        for (const q::GdnVariant variant : {q::GdnVariant::A, q::GdnVariant::B}) {
+            const std::string variant_name = name(variant);
+            CAPTURE(variant_name);
+            t::Driver d(f, "s1", kLayer);
+            d.chunk_R = 1024;
+            use_variant(d, variant);
+            ConfigCheck check(f, tally);
+            golden_s1(d, f, f1(), kEndsChunk, variant, "s1 F1 R 1024", &check);
+        }
+        tally.finish("s1 F1 at R 1024");
+    }
+
+    TEST_CASE(
+        "gdn: breadth l1 all 30 GDN layers from state 2496, Chunk at R 2048 and 8 decode steps, variants A and "
+        "B; fused against phased") {
+        t::Fixture& f = breadth();
+        Tally tally;
+        const t::Schedule s{
+            .from_state = 2496, .segments = {{t::Shape::Chunk, 2496, 2560}, {t::Shape::Decode, 2560, 2568}}};
+        const std::vector<std::string> compare = {"attn.y"};
+        for (const q::GdnVariant variant : {q::GdnVariant::A, q::GdnVariant::B}) {
+            for (const int layer : gdn_layers()) {
+                CAPTURE(layer);
+                const std::string variant_name = name(variant);
+                CAPTURE(variant_name);
+                t::Driver d(f, "l1", layer);
+                d.chunk_R = kLongR;
+                use_variant(d, variant);
+                ConfigCheck check(f, tally);
+                const t::Golden& g = d.golden();
+                d.on_start_state = [&](std::int64_t R) { restore(f, g, 0, R, layer); };
+                std::vector<std::int64_t> checked;
+                const auto got = d.run(s, compare, [&](t::StepContext& c) {
+                    gdn_call(c, variant, &check, "l1");
+                    const std::int64_t end = c.first + c.rows;
+                    if (end == 2560 || end == 2568) {
+                        const t::Phase phase =
+                            c.step.mode == ttiom::dense::Mode::Decode ? t::Phase::Decode : t::Phase::Prefill;
+                        check_states(d, f, 0, end, phase, std::string("l1 variant ") + name(variant));
+                        checked.push_back(end);
+                    }
+                });
+                CHECK(checked == std::vector<std::int64_t>{2560, 2568});
+                t::expect_compared(d, got, s, compare);
+            }
+        }
+        tally.finish("l1 at R 2048");
+    }
+
+    TEST_CASE("gdn: one layer at R 2048: transient peak below the reserve; times at 2048 and 32 rows") {
+        namespace tr = ttnn::transformer;
+        namespace trace = ttnn::operations::trace;
+        using Clock = std::chrono::steady_clock;
+        t::Fixture& f = breadth();
+        t::Driver d(f, "l1", kLayer);
+        const t::Golden& g = d.golden();
+        const auto median_ms = [](const std::function<void()>& prepare, const std::function<void()>& timed) {
+            std::vector<double> ms;
+            for (int i = 0; i < 5; ++i) {
+                prepare();
+                finish();
+                const Clock::time_point t0 = Clock::now();
+                timed();
+                finish();
+                ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+            }
+            std::sort(ms.begin(), ms.end());
+            return ms[2];
+        };
+
+        // The chunk shape, points off: l1 Chunk [2496, 2560) from state/2496 (64 valid rows, 1,984 padding rows).
+        q::Program& chunk = d.program(kLongR);
+        ttiom::dense::ShapeEnv& chunk_env = d.env(kLongR);
+        d.run_step(ChunkRows(g, 0, 2496, 64).step(), kLongR, {}, [&](t::StepContext& c) {
+            c.write(chunk.buffers().attn_x, "attn.x");
+            ttiom::dense::PointSink* sink = chunk_env.points;
+            chunk_env.points = nullptr;
+            const auto prepare = [&] { restore(f, g, 0, 2496); };
+            const auto run = [&] { chunk.slots().gdn->run(kLayer); };
+            prepare();
+            run();  // warm-up: compiles the programs
+            prepare();
+            finish();
+            const ttiom::test::dense::GraphPeak peak = ttiom::test::dense::graph_peak(device(), run);
+            constexpr long long kReserve = 600LL << 20;  // cache.reserve_mib's default (arch § 4.3)
+            MESSAGE(
+                "GDN layer 0 chunk at R " << kLongR << " (the default stage): transient DRAM peak "
+                                          << peak.dram_peak_bytes << " B (" << peak.dram_peak_bytes / double(1 << 20)
+                                          << " MiB; reserve " << kReserve << " B), " << peak.buffer_allocations
+                                          << " buffer allocations, L1 peak " << peak.l1_peak_bytes << " B");
+            CHECK(peak.dram_peak_bytes < kReserve);
+            for (const auto& [config_name, config] :
+                 {std::pair<std::string, tr::ChunkGdnProgramConfig>{"phased", tr::ChunkGdnPhasedProgramConfig{}},
+                  {"fused", tr::ChunkGdnFusedProgramConfig{}}}) {
+                std::unique_ptr<q::Stage> stage = q::make_gdn(chunk.env(), q::GdnVariant::A, {.config = config});
+                prepare();
+                stage->run(kLayer);  // warm-up
+                const double ms = median_ms(prepare, [&] { stage->run(kLayer); });
+                MESSAGE(
+                    "GDN layer 0 chunk at R " << kLongR << ", variant A, " << config_name
+                                              << " config, eager: median of 5 " << ms << " ms");
+            }
+            chunk_env.points = sink;
+        });
+
+        // The 32-row shape, points off, by trace replay: a 32-row step of one Session and a 1-row decode.
+        q::Program& rows32 = d.program(t::kDecodeR);
+        ttiom::dense::ShapeEnv& rows32_env = d.env(t::kDecodeR);
+        const ChunkRows rows32_step(g, 0, 2496, 32);  // owns the step's ids and Sessions
+        const std::vector<std::int32_t> one_id = {g.tokens().at(2496)};
+        const ttiom::dense::Step decode{
+            .mode = ttiom::dense::Mode::Decode,
+            .tokens = one_id,
+            .start_pos = 2496,
+            .logits = ttiom::dense::Logits::Last};
+        for (const auto& [what, step] :
+             {std::pair<std::string, ttiom::dense::Step>{"32-row Prefill step", rows32_step.step()},
+              {"1-row decode", decode}}) {
+            d.run_step(step, t::kDecodeR, {}, [&](t::StepContext& c) {
+                c.write(rows32.buffers().attn_x, "attn.x");
+                ttiom::dense::PointSink* sink = rows32_env.points;
+                rows32_env.points = nullptr;
+                const auto prepare = [&] { restore(f, g, 0, 2496); };
+                const auto run = [&] { rows32.slots().gdn->run(kLayer); };
+                prepare();
+                run();  // warm-up
+                const ttnn::MeshTraceId id = trace::begin_trace_capture(&device(), ttnn::QueueId(0));
+                run();
+                trace::end_trace_capture(&device(), id, ttnn::QueueId(0));
+                const double ms =
+                    median_ms(prepare, [&] { trace::execute_trace(&device(), id, ttnn::QueueId(0), false); });
+                trace::release_trace(&device(), id);
+                MESSAGE("GDN layer 0 32-row shape, " << what << ", trace replay: median of 5 " << ms << " ms");
+                rows32_env.points = sink;
+            });
+        }
     }
 }  // TEST_SUITE

@@ -117,8 +117,8 @@ Every key of `docs/engine.md` § Configuration keys (by key or key group), every
 | `fake.*` (16 keys, with `fake.model`) | shared fake, Model from `fake.model` | `fake.model` `deepseek` (default) | works: `fake.model` `qwen4`, Qwen's specials, end ids, run rule and KV rules | `docs/engine.md` |
 | Step Thread, Traced Segment, Hook Phase | shared mechanism, segment contents per recipe | works | later: `QWEN-STACK/ASSEMBLY` | `docs/architecture.md` § 11 |
 | KV Group | per-Model: DeepSeek's | works | none (Qwen's QSA layers each keep their own KV) | — |
-| Recurrent State | per-Model: Qwen's | none | later: `QWEN-STACK/GDN` | `docs/architecture.md` § 11 |
-| Score Window | shared (generalized) | works | later: `QWEN-STACK/GDN` (`OP-GDN-STEP` runs a window as one part of ≤ 16 rows) | — |
+| Recurrent State | per-Model: Qwen's | none | works: `GdnState` (§ 6.5), read and written in place by the GDN stage's 32-row shape (`OP-GDN-STEP`) and chunk shape (`chunk_gated_delta_rule`), within bound against HF at 30 layers (`qwen4_gdn_full`) | `docs/architecture.md` § 11 |
+| Score Window | shared (generalized) | works | works: `OP-GDN-STEP` runs a window as one part of ≤ 16 rows (`QWEN-STACK/GDN`) | — |
 | Routed, Hot, Cold, Offline Expert; Expert Cache; Host Cache; Promotion; Eviction | shared | works | works through `MoeShape` (`MoeStep` on the MXFP4 Coded Pack: `qwen4_moe_direct`, `qwen4_moe_all_hot`) | `docs/EXPERT-PLACEMENT.md` |
 | Shared Expert | per-Model stage | clamped SwiGLU | works: SwiGLU × sigmoid gate | `docs/architecture.md` § 11 |
 | Calibration Set | per-Model data | works | `007-QWEN4-35B/CALIB` | — |

@@ -19,9 +19,12 @@ namespace ttiom::models::qwen4 {
 enum class GdnVariant : std::uint8_t { A, B };
 
 // The chunk shape's two pinned choices for ttnn::transformer::chunk_gated_delta_rule (arch § 11.4: never the op's
-// own pick); the 32-row shape ignores them.
+// own pick); the 32-row shape ignores them. GDN/BREADTH chose them: the fused config, whose o and final state equal
+// the phased config's (the bit-exact reference) bit for bit on every breadth chunk run (s1 at R 512 and 1,024, l1's
+// 30 layers at R 2,048, both conv variants), and forward substitution, which met every bound. Variant A is the
+// default: it met every bound of the breadth (arch § 11.1 rows 10 and 12).
 struct GdnChunkOptions {
-    ttnn::transformer::ChunkGdnProgramConfig config = ttnn::transformer::ChunkGdnPhasedProgramConfig{};
+    ttnn::transformer::ChunkGdnProgramConfig config = ttnn::transformer::ChunkGdnFusedProgramConfig{};
     ttnn::transformer::ChunkGdnWyInverse wy_inverse = ttnn::transformer::ChunkGdnWyInverse::FORWARD_SUBSTITUTION;
 };
 
