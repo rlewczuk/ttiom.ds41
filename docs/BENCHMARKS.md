@@ -125,11 +125,11 @@ cmake --build build --target ttiom
 uv run --project python ttiom-eval speed --timeout 1350 --runs 3     # prefill and decode
 uv run --project python ttiom-eval quality --timeout 3600            # KL, top-1 and perplexity against the Teacher
 uv run --project python ttiom-eval repro --timeout 1350              # Reproducible Mode gives the same tokens
-uv run --project python ttiom-eval batch-speed --timeout 3600        # 1, 8 and 32 concurrent requests
-uv run --project python ttiom-eval batch-quality --timeout 3600      # quality at sessions=1 and at 32, idle and loaded
+uv run --project python ttiom-eval batch-speed --timeout 3600 --set host.form=iq2_xs  # 1, 8 and 32 concurrent requests
+uv run --project python ttiom-eval batch-quality --timeout 3600 --set host.form=iq2_xs  # quality at sessions=1 and at 32, idle and loaded
 ```
 
-Each engine run is its own `scripts/device-run --device --ram` job, which the tool starts. `quality` and `repro` run two engines each. The ctest entries `batch_bench` and `batch_quality` (label `model`) run the batch commands.
+Each engine run is its own `scripts/device-run --device --ram` job, which the tool starts. `quality` and `repro` run two engines each. The ctest entries `batch_bench` and `batch_quality` (label `model`) run the batch commands, pinned to IQ2_XS like these: the hardware table's MXFP4 makes them run over their 3,600 s limit.
 
 | Option | Effect |
 |:--|:--|

@@ -471,3 +471,20 @@ def test_generators_stop_cancels_every_live_generation(generators, monkeypatch):
     assert not stopper.is_alive(), "stop() did not end the live generations"
     assert gens.generations == gens.count
     assert [f["finish_reason"] for f in gens.finals] == ["cancel"] * gens.count
+
+
+# --- the ctest registrations
+
+
+@pytest.mark.parametrize("name", ["batch_bench", "batch_quality"])
+def test_cmake_entry_pins_iq2_xs(name):
+    import re
+
+    from .conftest import ROOT
+
+    # without a Host Form the hardware table runs the entries in MXFP4, ~3-4.5x slower than the IQ2_XS they are
+    # recorded at: both hit their 3,600 s TIMEOUT (BATCH-BENCH-QUALITY-TIMEOUT's diagnosis)
+    text = (ROOT / "test" / "engine" / "CMakeLists.txt").read_text()
+    call = re.search(rf"ttiom_add_test\(NAME {name}\s[^)]*\)", text)
+    assert call, f"{name} is not registered"
+    assert re.search(r"--set\s+host\.form=iq2_xs\b", call.group(0)), f"{name} does not pin host.form=iq2_xs"

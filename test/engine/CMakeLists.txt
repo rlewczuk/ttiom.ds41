@@ -534,27 +534,31 @@ ttiom_add_test(NAME batch_repro_capped COMMAND test_engine_model --test-case=bat
 # BATCH/TESTS' reports (ttiom-eval batch-speed and batch-quality, python/src/ttiom/eval/batch.py; default check
 # python/tests/eval/test_batch.py): each engine a nested scripts/device-run job, which inherits TTIOM_LOCKS_HELD.
 # Exit 0 means the report was written under $TTIOM_DATA_DIR/eval; there is no threshold.
+# Both pin IQ2_XS, the form the batch benchmarks are recorded at: under the hardware table's MXFP4 default
+# (16c-128, 16c-top) the entries run over their 3,600 s TIMEOUT (python/tests/eval/test_batch.py checks the pin).
 if(UV_EXECUTABLE)
   # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
   #   scripts/device-run --device --ram -- ctest --preset model -R '^batch_bench$'
-  # 1768 s of device time (2026-11-15, report 20261115-025624-batch-speed; three engines, N = 32 the longest; load
-  # 7.9 at start, 15.8 at end, I/O full avg60 0.00), 47.2 MiB written by the case (the report and the engines'
-  # stderr logs under $TTIOM_DATA_DIR/eval), 3.5 MiB of tt-metal's logs, 31.2 MiB of its kernel cache. Over 22.5 min
-  # as a whole (docs/TESTING_MANUAL.md § Recorded exceptions).
+  # 2206 s of device time (2026-12-10, report 20261210-053517-batch-speed, BATCH-BENCH-QUALITY-TIMEOUT; three
+  # engines, N = 32 the longest; memlock 128 GiB, row 16c-128, IQ2_XS; load 5.4 at start, 17.6 at end, I/O full
+  # avg60 3.7 at start, 0.00 at end), 14.6 MiB written by the case (the report and the engines' stderr logs under
+  # $TTIOM_DATA_DIR/eval), 5.8 MiB of tt-metal's logs, 0 MiB of its kernel cache (warm). Before: 1768 s (2026-11-15,
+  # IQ2_XS, before the Host Cache fill wait). Over 22.5 min as a whole (docs/TESTING_MANUAL.md § Recorded exceptions).
   ttiom_add_test(NAME batch_bench
                  COMMAND ${UV_EXECUTABLE} run --project python --frozen ttiom-eval batch-speed
-                         --engine $<TARGET_FILE:ttiom> --timeout 3600
+                         --engine $<TARGET_FILE:ttiom> --timeout 3600 --set host.form=iq2_xs
                  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
                  LABEL model TIMEOUT 3600 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
   # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
   #   scripts/device-run --device --ram -- ctest --preset model -R '^batch_quality$'
-  # 1387 s of device time (2026-11-15, report 20261115-032552-batch-quality; three engines, loaded the longest; load
-  # 15.8 at start, 12.8 at end, I/O full avg60 0.00), 20.0 MiB written by the case (the report, run.tsv files and
-  # stderr logs under $TTIOM_DATA_DIR/eval), 3.6 MiB of tt-metal's logs. Over 22.5 min as a whole (Recorded
-  # exceptions).
+  # 1702 s of device time (2026-12-10, report 20261210-061641-batch-quality, BATCH-BENCH-QUALITY-TIMEOUT; three
+  # engines, loaded the longest; memlock 128 GiB, row 16c-128, IQ2_XS; load 15.1 at start, 13.9 at end, I/O full
+  # avg60 0.5 at start, 0.00 at end), 26.8 MiB written by the case (the report, run.tsv files and stderr logs under
+  # $TTIOM_DATA_DIR/eval), 6.1 MiB of tt-metal's logs. Before: 1387 s (2026-11-15, IQ2_XS). Over 22.5 min as a whole
+  # (Recorded exceptions).
   ttiom_add_test(NAME batch_quality
                  COMMAND ${UV_EXECUTABLE} run --project python --frozen ttiom-eval batch-quality
-                         --engine $<TARGET_FILE:ttiom> --timeout 3600
+                         --engine $<TARGET_FILE:ttiom> --timeout 3600 --set host.form=iq2_xs
                  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
                  LABEL model TIMEOUT 3600 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
 endif()
