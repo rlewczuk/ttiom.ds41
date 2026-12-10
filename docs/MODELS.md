@@ -89,7 +89,7 @@ Every key of `docs/engine.md` § Configuration keys (by key or key group), every
 |---|---|---|---|---|
 | `model_dir` | shared | works | works: the Model comes from its manifest (§ 6.1) | `docs/engine.md` |
 | `context_length` | shared, range from the Model | 1–131,072 | 1–1,048,576; later: `QWEN-RUNS/LONG-CONTEXT` for > 128k | `docs/engine.md` |
-| `sessions` | shared | 1–32 | 1–32, KV per Session § 6.5; later: `QWEN-STACK/ASSEMBLY` | `docs/engine.md` |
+| `sessions` | shared | 1–32 | 1–32 works: state per Session § 6.5 (`qwen4_sessions`, `qwen4_sessions32`) | `docs/engine.md` |
 | `reproducible` | shared | works | works (`qwen4_engine_repro`; `moe.reproducible_tier` as that row says) | `docs/engine.md` |
 | new `moe.reproducible_tier` (`frozen`, `host`) | shared | works (`frozen` default: today's behaviour) | later: `QWEN-RUNS/REPRO`; `host` gives output independent of the Expert Cache's size (§ 6.11 item 6) | `docs/engine.md` |
 | `step_timeout_ms`, `input.max_line_bytes` | shared | works | works | — |

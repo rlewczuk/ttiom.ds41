@@ -20,6 +20,7 @@
 
 #include "dense/trace.hpp"
 #include "models/qwen4/dense/recipe.hpp"
+#include "replay_compare.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 #include "ttiom/engram/engram.hpp"
 #include "ttiom/loader/model_dir.hpp"
@@ -104,6 +105,21 @@ private:
 };
 
 SessionBytes session_bytes(ttiom::dense::LayerStack&, int session);
+
+// Session s reset (FullStack::reset), its rows [0, context_length) and point zeroed, and reset again.
+void zero_session(FullStack&, int session);
+
+// The same device state before each run of a replay = eager check, or before a run that is compared bitwise with
+// another: the bytes a step leaves past its rows (the rest of the last 32-row group, the QSA tail rows past R mod 4)
+// and the 32-row shape's scratch rows that only padding rows read (a decode's rows 1-31 follow what the last step of
+// up to 32 rows left there) would otherwise hold the other run's. Every Session zeroed, a full 32-row Prefill of
+// Session 0 (stream 1) to set the scratch, every Session zeroed again; the hook calls cleared. Blind spot: both runs
+// start from the same zeroed Sessions and scratch, so a valid row that reads bytes left before the run (scratch, or
+// its own Session's rows past R) is not detected by comparing them.
+void clear_sessions(FullStack&);
+
+// Qwen's 32-row role buffers, then "session s rows" and "session s point" (session_bytes) for every s < sessions.
+ttiom::test::dense::ReplayProbe replay_probe(FullStack&, int sessions);
 
 // Token of `stream` at `position`: a hash into [1,000, 101,000), the same at every call.
 std::int32_t token(int stream, std::int64_t position);

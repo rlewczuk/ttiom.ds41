@@ -2,9 +2,10 @@
 
 # What the dense path's test binaries share, Model-free: list_threads (threads.hpp), the device
 # fixture (device_fixture.hpp), TRACE's allocation check (alloc_check.hpp), its replay = eager
-# check over a Model's probe (replay_compare.hpp) and CAPTURE-ALLOC-GUARD's transients check
-# (transients.hpp). DeepSeek's dense test support is ttiom_deepseek_test_support
-# (test/models/deepseek/support/).
+# check over a Model's probe (replay_compare.hpp), CAPTURE-ALLOC-GUARD's transients check
+# (transients.hpp) and ROWS' plans over several Sessions with their runs alone (session_plan.hpp; moved
+# here by QWEN-STACK/RUNTIME/SESSIONS, each Model reads its own Session state). DeepSeek's dense test
+# support is ttiom_deepseek_test_support (test/models/deepseek/support/).
 
 add_library(ttiom_dense_test_support STATIC
         alloc_check.cpp
@@ -13,6 +14,8 @@ add_library(ttiom_dense_test_support STATIC
         device_fixture.hpp
         replay_compare.cpp
         replay_compare.hpp
+        session_plan.cpp
+        session_plan.hpp
         threads.cpp
         threads.hpp
         transients.cpp

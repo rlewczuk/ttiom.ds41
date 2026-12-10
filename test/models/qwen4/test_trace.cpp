@@ -29,23 +29,17 @@
 #include "dense/trace.hpp"
 #include "device_fixture.hpp"
 #include "full_stack.hpp"
-#include "models/qwen4/dense/kv_io.hpp"
-#include "models/qwen4/dense/program.hpp"
-#include "models/qwen4/kv_policy.hpp"
 #include "qwen4/golden.hpp"
 #include "replay_compare.hpp"
 
 namespace {
 
 namespace t = ttiom::test::qwen4;
-namespace q = ttiom::models::qwen4;
 using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::SegmentId;
 using ttiom::dense::Step;
 using ttiom::test::dense::device;
-using ttiom::test::dense::read_entry;
-using ttiom::test::dense::ReplayEntries;
 using ttiom::test::qwen4::HookCall;
 
 constexpr int kLayers = 40;
@@ -142,71 +136,14 @@ struct Sequence {
     }
 };
 
-// Qwen's 32-row role buffers and Session 0's rows and point.
-ttiom::test::dense::ReplayProbe probe(t::FullStack& full) {
-    return {.after_rows32 = [&full] {
-        q::Buffers& b = dynamic_cast<q::Program&>(ttiom::dense::detail::program(full.stack(), kDecodeRows)).buffers();
-        ReplayEntries out;
-        for (const auto& [name, tensor] : {
-                 std::pair<const char*, const ttnn::Tensor*>{"e0", &b.e0},
-                 {"streams", &b.streams},
-                 {"attn_x", &b.attn_x},
-                 {"attn_x32", &b.attn_x32},
-                 {"attn_post", &b.attn_post},
-                 {"ffn_post", &b.ffn_post},
-                 {"attn_y", &b.attn_y},
-                 {"mid", &b.mid},
-                 {"ffn_x", &b.ffn_x},
-                 {"ffn_x32", &b.ffn_x32},
-                 {"routed", &b.routed},
-                 {"ffn_y", &b.ffn_y},
-                 {"shared_y", &b.shared_y},
-                 {"staging", &b.staging},
-             }) {
-            out.push_back(read_entry(name, *tensor));
-        }
-        t::SessionBytes s = t::session_bytes(full.stack(), 0);
-        out.push_back({.name = "session 0 rows", .bytes = std::move(s.rows), .element_bytes = 0});
-        out.push_back({.name = "session 0 point", .bytes = std::move(s.point), .element_bytes = 0});
-        return out;
-    }};
-}
-
-// Session 0 reset, its rows [0, context_length) and point zeroed.
-void zero_session(t::FullStack& full) {
-    const q::Qwen4KvPolicy policy(full.recipe().session_state().kv_io().format());
-    const std::int64_t end = full.config().context_length;
-    full.reset(0);
-    full.stack().write_rows(0, 0, end, std::vector<std::byte>(policy.rows_bytes(0, end)));
-    // At R 32: a restore at 0 is a reset, which writes no part.
-    full.stack().restore(0, 32, std::vector<std::byte>(policy.point_bytes(32)));
-    full.reset(0);
-}
-
-// The same device state before each run: the bytes a step leaves past its rows (the rest of the last 32-row group,
-// the QSA tail rows past R mod 4) and the 32-row shape's scratch rows that only padding rows read (a decode's rows
-// 1-31 follow what the last step of up to 32 rows left there) would otherwise hold the other run's. Session 0 zeroed,
-// a full 32-row step to set the scratch, zeroed again; the hook calls cleared.
-void clear_session(t::FullStack& full) {
-    zero_session(full);
-    std::vector<std::int32_t> tokens;
-    for (int r = 0; r < kDecodeRows; ++r) {
-        tokens.push_back(t::token(1, r));
-    }
-    full.stack().run(Step{.mode = Mode::Prefill, .tokens = tokens, .start_pos = 0, .logits = Logits::Last});
-    zero_session(full);
-    full.calls().clear();
-}
-
-// Replay = eager over `steps` from position 0 (Session 0 cleared and its Engram history reset before each run's first
-// step). With `calls`, each step's device-phase calls by (replay, step), and every hook call after open is CHECKed not
-// capturing.
+// Replay = eager over `steps` from position 0 (t::clear_sessions before each run's first step). With `calls`, each
+// step's device-phase calls by (replay, step), and every hook call after open is CHECKed not capturing.
 void check_replay(
     Shared& s, std::span<const Step> steps, std::map<std::pair<bool, std::size_t>, std::vector<std::string>>* calls) {
     s.full->calls().clear();
     const auto before = [&s](bool, std::size_t i) {
         if (i == 0) {
-            clear_session(*s.full);
+            t::clear_sessions(*s.full);
         }
     };
     const auto after = [&s, calls](bool replay, std::size_t i) {
@@ -219,8 +156,8 @@ void check_replay(
         }
         s.full->calls().clear();
     };
-    for (const auto& m :
-         ttiom::test::dense::compare_replay(s.full->stack(), steps, probe(*s.full), nullptr, after, before)) {
+    for (const auto& m : ttiom::test::dense::compare_replay(
+             s.full->stack(), steps, t::replay_probe(*s.full, 1), nullptr, after, before)) {
         INFO("step " << m.step << ", " << m.name);
         FAIL_CHECK("replayed differs from eager at " << m.where);
     }

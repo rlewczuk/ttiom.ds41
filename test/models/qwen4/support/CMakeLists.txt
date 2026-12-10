@@ -4,12 +4,12 @@
 # Qwen stage leaf adds its cases to: fixture, schedule runs on a Program, golden writes, point capture, per-bucket
 # bounds, stand-ins and test hooks. Device; included as "driver.hpp". QSA/STATE adds the q/k RoPE permutation
 # (rope_permutation.hpp, host only) and QSA's state I/O and tie-order harness (qsa_state_io.hpp); QSA/STAGE the
-# golden-picks conversion (qsa_picks.hpp) and the driver's index_overrides; KV-POLICY the stages' per-step calls
-# shared by the stage tests and the KV I/O golden restore (stage_calls.hpp). RUNTIME/LAYERS the 40-layer LayerStack
-# open shared with RUNTIME/TRACE (full_stack.hpp, with ZeroMoe; TRACE its hook-call log and Session bytes), golden
-# state into a Session (golden_state.hpp) and the per-layer and free drivers over the stack (layer_drivers.hpp; its
-# MoeStep from the MoE kit). MOE-TEST-TIDY the golden MoE call of the MoE kit's direct calls (golden_call.hpp;
-# qwen4_moe_direct, qwen4_moe_all_hot).
+# golden-picks conversion (qsa_picks.hpp) and the driver's index_overrides; KV-POLICY the stages' per-step calls shared
+# by the stage tests and the KV I/O golden restore (stage_calls.hpp). RUNTIME/LAYERS the 40-layer LayerStack open shared
+# with RUNTIME/TRACE (full_stack.hpp, with ZeroMoe; TRACE its hook-call log and Session bytes; SESSIONS its Session
+# zeroing and replay probe at any Session count), golden state into a Session (golden_state.hpp) and the per-layer and
+# free drivers over the stack (layer_drivers.hpp; its MoeStep from the MoE kit). MOE-TEST-TIDY the golden MoE call of
+# the MoE kit's direct calls (golden_call.hpp; qwen4_moe_direct, qwen4_moe_all_hot).
 add_library(ttiom_qwen4_test_support STATIC
         conv_history.cpp
         conv_history.hpp

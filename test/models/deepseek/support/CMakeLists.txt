@@ -4,8 +4,8 @@
 # over its buffers and KV state (replay_check.hpp, over the dense support's replay_compare.hpp), the indexer candidate
 # chain's composite reference (candidates_reference.hpp), HARNESS's golden hooks and drivers (ref_hooks.hpp,
 # drivers.hpp) over TESTKIT's readers (ttiom_deepseek_testkit), BLOCKS-ENTRY's padding hooks (padding_hooks.hpp), the
-# model benchmarks' 40-layer stack (model_stack.hpp), ROWS' plans over several Sessions and their runs alone
-# (sessions.hpp), and the Prefill Sweep's fake hooks (sweep_hooks.hpp).
+# model benchmarks' 40-layer stack (model_stack.hpp), a Session's state rows for the plans over several Sessions
+# (sessions.hpp, over the dense support's session_plan.hpp), and the Prefill Sweep's fake hooks (sweep_hooks.hpp).
 
 add_library(ttiom_deepseek_test_support STATIC
         candidates_reference.cpp

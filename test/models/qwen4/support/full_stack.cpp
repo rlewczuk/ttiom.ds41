@@ -19,6 +19,7 @@
 #include "dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "models/qwen4/dense/kv_io.hpp"
+#include "models/qwen4/dense/program.hpp"
 #include "models/qwen4/kv_policy.hpp"
 #include "models/qwen4/model.hpp"
 #include "qwen4/golden.hpp"
@@ -28,6 +29,8 @@ namespace ttiom::test::qwen4 {
 
 namespace q = ttiom::models::qwen4;
 using ttiom::test::dense::device;
+
+constexpr int kDecodeRows = 32;
 
 void ZeroMoe::prepare(const ttiom::dense::Context& ctx) {
     for (const int R : {ctx.decode_rows, ctx.chunk_tokens}) {
@@ -202,6 +205,66 @@ SessionBytes session_bytes(ttiom::dense::LayerStack& stack, int session) {
     b.point.resize(policy.point_bytes(b.R));
     stack.read_point(session, b.R, b.point, 0);
     return b;
+}
+
+void zero_session(FullStack& full, int session) {
+    const q::Qwen4KvPolicy policy(full.recipe().session_state().kv_io().format());
+    const std::int64_t end = full.config().context_length;
+    full.reset(session);
+    full.stack().write_rows(session, 0, end, std::vector<std::byte>(policy.rows_bytes(0, end)));
+    // At R 32: a restore at 0 is a reset, which writes no part.
+    full.stack().restore(session, 32, std::vector<std::byte>(policy.point_bytes(32)));
+    full.reset(session);
+}
+
+void clear_sessions(FullStack& full) {
+    const int sessions = full.config().sessions;
+    for (int s = 0; s < sessions; ++s) {
+        zero_session(full, s);
+    }
+    std::vector<std::int32_t> tokens;
+    for (int r = 0; r < kDecodeRows; ++r) {
+        tokens.push_back(token(1, r));
+    }
+    full.stack().run(ttiom::dense::Step{
+        .mode = ttiom::dense::Mode::Prefill, .tokens = tokens, .start_pos = 0, .logits = ttiom::dense::Logits::Last});
+    for (int s = 0; s < sessions; ++s) {
+        zero_session(full, s);
+    }
+    full.calls().clear();
+}
+
+ttiom::test::dense::ReplayProbe replay_probe(FullStack& full, int sessions) {
+    return {.after_rows32 = [&full, sessions] {
+        q::Buffers& b = dynamic_cast<q::Program&>(ttiom::dense::detail::program(full.stack(), kDecodeRows)).buffers();
+        ttiom::test::dense::ReplayEntries out;
+        for (const auto& [name, tensor] : {
+                 std::pair<const char*, const ttnn::Tensor*>{"e0", &b.e0},
+                 {"streams", &b.streams},
+                 {"attn_x", &b.attn_x},
+                 {"attn_x32", &b.attn_x32},
+                 {"attn_post", &b.attn_post},
+                 {"ffn_post", &b.ffn_post},
+                 {"attn_y", &b.attn_y},
+                 {"mid", &b.mid},
+                 {"ffn_x", &b.ffn_x},
+                 {"ffn_x32", &b.ffn_x32},
+                 {"routed", &b.routed},
+                 {"ffn_y", &b.ffn_y},
+                 {"shared_y", &b.shared_y},
+                 {"staging", &b.staging},
+             }) {
+            out.push_back(ttiom::test::dense::read_entry(name, *tensor));
+        }
+        for (int s = 0; s < sessions; ++s) {
+            SessionBytes bytes = session_bytes(full.stack(), s);
+            out.push_back(
+                {.name = std::format("session {} rows", s), .bytes = std::move(bytes.rows), .element_bytes = 0});
+            out.push_back(
+                {.name = std::format("session {} point", s), .bytes = std::move(bytes.point), .element_bytes = 0});
+        }
+        return out;
+    }};
 }
 
 std::int32_t token(int stream, std::int64_t position) {
