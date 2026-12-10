@@ -193,12 +193,17 @@ ttiom_add_test(NAME moe_repro_full COMMAND test_moe_repro --test-case=full
 #   with Hot and Cold picks (3660 per run), the median layer_ms with overlap saves ≥ 0.7 × the median min(device_ms,
 #   cpu_ms). Runs on KitHost::full (MOE-OVERLAP-LAYER-BOUND): on the 8 GiB Host Cache with no fill the qualifying
 #   steps are bound by demand reads (cpu_ms ≈ 13 ms) and overlap saves nothing (median layer_ms 15.6 vs 15.5 ms,
-#   2026-12-10, quiet); its 2026-11-21 pass there came from a loaded overlap = false run. 331.8 s (load 1.35 -> 2.33,
-#   io full avg60 1.4 -> 55.6 from its own fills, 2026-12-10; each open 142-146 s with the ≈ 149 GB fill, 128 decodes
-#   16.8 s and 12.6 s); margin 0.273 ms (layer_ms 3.116 -> 2.283, min(device_ms, cpu_ms) 0.799; bound 2.557). Peak
-#   RSS 148 GB: each stack holds the ≈ 150 GB anonymous region of the full Host Cache, one at a time (unlocked; the
-#   entry holds the ram lock). Two routing traces under TMPDIR, removed on a pass (2.8 MiB of its own; its tt-metal
-#   logs ~8 MiB).
+#   2026-12-10, quiet); its 2026-11-21 pass there came from a loaded overlap = false run. Each stack times 3 reps of
+#   reset, s2's prefill and 128 decodes; the bound comes from the fastest overlap = false rep among those whose
+#   decodes ran beside < 1.5 busy CPUs of other processes (/proc/stat minus the test's own utime+stime) and is
+#   compared with the fastest overlap rep; no baseline rep under 1.5 fails the test as loaded ("rerun quiet"), since
+#   load during the baseline loosens the bound (MOE-OVERLAP-BASELINE-LOAD: 2.3-2.7 other CPUs loosened it 0.07 ms).
+#   401-420 s (5 runs 2026-12-10, load 4.7-5.6 -> 4.7-5.9, io full avg60 5-33 -> 33-35, mostly its own fills; each
+#   open 142-160 s with the ≈ 149 GB fill, reps' 128 decodes 16.6-16.7 s and 12.6 s); margins 0.248-0.260 ms
+#   (layer_ms 3.093-3.100 -> 2.281-2.291, min(device_ms, cpu_ms) 0.796-0.797; bound 2.536-2.542); 537 s with all
+#   baseline reps under 32 CPU spinners (gate failure). Peak RSS 148 GB: each stack holds the ≈ 150 GB anonymous
+#   region of the full Host Cache, one at a time (unlocked; the entry holds the ram lock). Two routing traces under
+#   TMPDIR, removed on a pass (6.2 MiB of its own; its tt-metal logs ~8 MiB).
 # - moe_initial_load: requests during load_initial_experts(wait = false), pool 24 (clamped to the affinity's CPUs
 #   besides 0 and 1) and a slower Promotion pipeline (162 decode steps during the 27 s load of 926 Coded Form
 #   experts): residency changing only in begin, no failed load, no step over 30 s.

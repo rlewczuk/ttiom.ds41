@@ -6,6 +6,9 @@
 //   steps whose picks are both Hot and Cold (from the routing trace), the median layer_ms with overlap must save at
 //   least 0.7 × the median of min(device_ms, cpu_ms) of the run without. Both stacks run on the full Host Cache
 //   (KitHost::full): every Cold pick resident, so the Cold job is compute-bound, as when the bound was measured.
+//   Each stack times kOverlapReps reps of the request; the bound comes from the fastest overlap = false rep that ran
+//   beside < kLoadedCpus busy CPUs of other processes and is compared with the fastest overlap rep, so load during a
+//   baseline rep cannot loosen it; when no baseline rep is under the gate, the test fails as loaded.
 // - initial_load: requests (s2's prompt + 256 greedy decodes) while load_initial_experts(wait = false) is filling the
 //   Expert Cache: ≥ 32 decode steps start before its done, every step completes, the load fails nothing, and the
 //   residency map changes only inside begin.
@@ -23,6 +26,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -54,6 +58,12 @@ constexpr int kContext = 1'024;
 constexpr int kChunk = 256;  // s2's 200-token prompt is one chunk
 // Decode steps per overlap run: ≥ 500 qualifying layer steps each (~10 % Hot picks: most decode layer steps mix).
 constexpr int kOverlapDecodes = 128;
+// Timed repetitions of reset, prefill and kOverlapDecodes decodes per overlap stack; the fastest counts.
+constexpr int kOverlapReps = 3;
+// Other processes' busy CPUs during an overlap = false rep's decodes from which the rep cannot set the bound: quiet
+// reps measured ≤ 0.43; 1.39 slowed the median ≈ 0.035 ms, 2.29 ≈ 0.08 ms (16 cores / 32 threads;
+// MOE-OVERLAP-BASELINE-LOAD runs-001.md).
+constexpr double kLoadedCpus = 1.5;
 constexpr int kLoadDecodes = 256;    // per initial_load request
 constexpr double kHangMs = 30'000;   // a hang guard, not a speed bound
 constexpr int kMinLoadDecodes = 32;  // decode steps that must start during the initial load
@@ -120,11 +130,18 @@ struct LayerSample {
     double cpu_ms, device_ms, layer_ms;
 };
 
-struct OverlapRun {
+struct OverlapRep {
     std::vector<std::int32_t> tokens;
     std::map<std::pair<std::uint64_t, int>, LayerSample> qualifying;  // (pos, layer) → timings
     std::size_t decode_records = 0;
-    double open_s = 0, decode_s = 0;
+    double decode_s = 0;
+    double other_cpus = 0;  // other processes' busy CPUs during the rep's decodes
+    std::string state_end;  // machine_state() after the rep's decodes
+};
+
+struct OverlapRun {
+    double open_s = 0;
+    std::vector<OverlapRep> reps;
 };
 
 bool mixes(const std::vector<std::uint8_t>& on_device) {
@@ -133,10 +150,70 @@ bool mixes(const std::vector<std::uint8_t>& on_device) {
     return hot && cold;
 }
 
+// Busy jiffies of the whole machine (/proc/stat: user + nice + system + irq + softirq + steal; guest is inside user)
+// and of this process (/proc/self/stat utime + stime, all its threads).
+struct CpuSample {
+    std::uint64_t busy = 0, own = 0;
+    Clock::time_point t;
+};
+
+CpuSample cpu_sample() {
+    CpuSample c;
+    {
+        std::ifstream stat("/proc/stat");
+        std::string cpu;
+        std::uint64_t user = 0, nice = 0, system = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, steal = 0;
+        stat >> cpu >> user >> nice >> system >> idle >> iowait >> irq >> softirq >> steal;
+        c.busy = user + nice + system + irq + softirq + steal;
+    }
+    {
+        std::ifstream self("/proc/self/stat");
+        std::string line;
+        std::getline(self, line);
+        std::istringstream rest(line.substr(line.rfind(')') + 1));
+        std::string field;
+        std::uint64_t utime = 0, stime = 0;
+        for (int i = 3; i <= 13; ++i) {  // fields 3 (state) .. 13 (cmajflt)
+            rest >> field;
+        }
+        rest >> utime >> stime;  // fields 14, 15
+        c.own = utime + stime;
+    }
+    c.t = Clock::now();
+    return c;
+}
+
+double other_cpus(const CpuSample& a, const CpuSample& b) {
+    const double s = std::chrono::duration<double>(b.t - a.t).count();
+    const double others = static_cast<double>(b.busy - a.busy) - static_cast<double>(b.own - a.own);
+    return std::max(0.0, others) / (s * static_cast<double>(::sysconf(_SC_CLK_TCK)));
+}
+
+struct Medians {
+    double cpu, device, layer, min_device_cpu;
+};
+
+Medians medians(const OverlapRep& rep, std::optional<int> layer = std::nullopt) {
+    std::vector<double> cpu, dev, lay, mn;
+    for (const auto& [key, s] : rep.qualifying) {
+        if (layer && key.second != *layer) {
+            continue;
+        }
+        cpu.push_back(s.cpu_ms);
+        dev.push_back(s.device_ms);
+        lay.push_back(s.layer_ms);
+        mn.push_back(std::min(s.cpu_ms, s.device_ms));
+    }
+    return {median(cpu), median(dev), median(lay), median(mn)};
+}
+
+// One stack: kOverlapReps repetitions ("reps") of reset, s2's prefill and kOverlapDecodes decodes, each timed on its
+// own, so one quiet rep is enough for a clean median (load only slows a rep).
 OverlapRun run_overlap(bool overlap, const std::filesystem::path& trace_path) {
     const char* name = overlap ? "overlap" : "overlap = false";
     std::cout << "moe_overlap: " << name << " start: " << machine_state() << "\n";
     OverlapRun run;
+    run.reps.resize(kOverlapReps);
     {
         placement::Config cfg;
         cfg.trace = trace_path;
@@ -153,52 +230,86 @@ OverlapRun run_overlap(bool overlap, const std::filesystem::path& trace_path) {
                      .host = moe::KitHost::full}),
                 {.config = {.context_length = kContext, .chunk_tokens = kChunk}});
             run.open_s = std::chrono::duration<double>(Clock::now() - t0).count();
-            std::int32_t t = stack.prefill(s2_prompt());
-            run.tokens.push_back(t);
-            const auto t1 = Clock::now();
-            for (int i = 0; i < kOverlapDecodes; ++i) {
-                t = stack.decode(t);
-                run.tokens.push_back(t);
+            std::cout << "moe_overlap: " << name << ": open + initial load " << std::fixed << std::setprecision(1)
+                      << run.open_s << " s" << std::defaultfloat << std::endl;
+            for (int r = 0; r < kOverlapReps; ++r) {
+                OverlapRep& rep = run.reps[r];
+                if (r > 0) {
+                    stack.reset();
+                }
+                std::int32_t t = stack.prefill(s2_prompt());
+                rep.tokens.push_back(t);
+                // flushed: a watcher can time a load against it (MOE-OVERLAP-BASELINE-LOAD)
+                std::cout << "moe_overlap: " << name << " rep " << r + 1 << "/" << kOverlapReps << " decodes start"
+                          << std::endl;
+                const CpuSample c0 = cpu_sample();
+                for (int i = 0; i < kOverlapDecodes; ++i) {
+                    t = stack.decode(t);
+                    rep.tokens.push_back(t);
+                }
+                const CpuSample c1 = cpu_sample();
+                rep.decode_s = std::chrono::duration<double>(c1.t - c0.t).count();
+                rep.other_cpus = other_cpus(c0, c1);
+                rep.state_end = machine_state();
             }
-            run.decode_s = std::chrono::duration<double>(Clock::now() - t1).count();
         }
         rec->flush();
     }
+    // One trace per stack: a prefill record after decode records starts the next rep.
     placement::TraceReader reader(trace_path);
+    int cur = -1;
+    bool in_decode = false;
     while (const std::optional<placement::TraceRecord> r = reader.next()) {
         const auto* s = std::get_if<placement::StepRecord>(&*r);
-        if (s == nullptr || s->phase != placement::Phase::decode) {
+        if (s == nullptr) {
             continue;
         }
-        ++run.decode_records;
+        if (s->phase == placement::Phase::prefill) {
+            if (cur < 0 || in_decode) {
+                ++cur;
+                in_decode = false;
+            }
+            continue;
+        }
+        if (s->phase != placement::Phase::decode || cur < 0 || cur >= kOverlapReps) {
+            continue;
+        }
+        in_decode = true;
+        OverlapRep& rep = run.reps[cur];
+        ++rep.decode_records;
         if ((s->flags & 3U) == 3U && mixes(s->on_device)) {
-            run.qualifying[{s->pos, s->layer}] = {s->timing.cpu_ms, s->timing.device_ms, s->timing.layer_ms};
+            rep.qualifying[{s->pos, s->layer}] = {s->timing.cpu_ms, s->timing.device_ms, s->timing.layer_ms};
         }
     }
     CHECK_FALSE(reader.truncated());
-    std::cout << "moe_overlap: " << name << ": open + initial load " << std::fixed << std::setprecision(1) << run.open_s
-              << " s, " << kOverlapDecodes << " decodes " << run.decode_s << " s, " << run.decode_records
-              << " decode layer steps, " << run.qualifying.size() << " qualifying" << std::defaultfloat << "\n";
+    REQUIRE_MESSAGE(cur + 1 == kOverlapReps, name << ": " << cur + 1 << " reps in the trace");
+    for (int r = 0; r < kOverlapReps; ++r) {
+        const OverlapRep& rep = run.reps[r];
+        CHECK_MESSAGE(
+            rep.decode_records == std::size_t{kOverlapDecodes} * kLayers,
+            name << " rep " << r + 1 << ": " << rep.decode_records << " decode layer steps");
+        const Medians m = medians(rep);
+        std::cout << "moe_overlap: " << name << " rep " << r + 1 << "/" << kOverlapReps << ": median layer_ms "
+                  << std::fixed << std::setprecision(3) << m.layer << ", min(device_ms, cpu_ms) " << m.min_device_cpu
+                  << "; " << kOverlapDecodes << " decodes " << std::setprecision(1) << rep.decode_s << " s, "
+                  << rep.decode_records << " decode layer steps, " << rep.qualifying.size()
+                  << " qualifying; other processes' busy CPUs " << std::setprecision(2) << rep.other_cpus << "; "
+                  << rep.state_end << std::defaultfloat << "\n";
+    }
     std::cout << "moe_overlap: " << name << " end: " << machine_state() << "\n";
     return run;
 }
 
-struct Medians {
-    double cpu, device, layer, min_device_cpu;
-};
-
-Medians medians(const OverlapRun& run, std::optional<int> layer = std::nullopt) {
-    std::vector<double> cpu, dev, lay, mn;
-    for (const auto& [key, s] : run.qualifying) {
-        if (layer && key.second != *layer) {
-            continue;
+// The rep with the lowest median layer_ms, of those with other_cpus < max_other; -1 when there is none.
+int fastest(const OverlapRun& run, double max_other = std::numeric_limits<double>::infinity()) {
+    int best = -1;
+    for (int r = 0; r < static_cast<int>(run.reps.size()); ++r) {
+        if (run.reps[r].other_cpus < max_other &&
+            (best < 0 || medians(run.reps[r]).layer < medians(run.reps[best]).layer)) {
+            best = r;
         }
-        cpu.push_back(s.cpu_ms);
-        dev.push_back(s.device_ms);
-        lay.push_back(s.layer_ms);
-        mn.push_back(std::min(s.cpu_ms, s.device_ms));
     }
-    return {median(cpu), median(dev), median(lay), median(mn)};
+    return best;
 }
 
 // ---- initial_load
@@ -281,16 +392,27 @@ private:
 
 }  // namespace
 
-// Two 40-layer stacks, one at a time, each with the full Host Cache's ≈ 2-min fill, the "auto" initial load, s2's
-// prefill and kOverlapDecodes decodes: minutes, the opt-in `model` entry moe_overlap. On the 8 GiB Host Cache with no
-// fill the qualifying steps are bound by demand reads and overlap saves nothing (MOE-OVERLAP-LAYER-BOUND).
+// Two 40-layer stacks, one at a time, each with the full Host Cache's ≈ 2-min fill, the "auto" initial load, then
+// kOverlapReps × (s2's prefill and kOverlapDecodes decodes): minutes, the opt-in `model` entry moe_overlap. On the
+// 8 GiB Host Cache with no fill the qualifying steps are bound by demand reads and overlap saves nothing
+// (MOE-OVERLAP-LAYER-BOUND). The bound uses the fastest overlap = false rep under the other-process CPU gate, since
+// load only slows a rep; a baseline loaded in all its reps fails as loaded (MOE-OVERLAP-BASELINE-LOAD).
 TEST_CASE("overlap") {
     (void)moe::model_dir();  // the exit 77 before the device opens
     const std::filesystem::path dir = std::filesystem::temp_directory_path();
     const std::filesystem::path off_path = dir / std::format("moe_overlap_{}_off.trace", ::getpid());
     const std::filesystem::path on_path = dir / std::format("moe_overlap_{}_on.trace", ::getpid());
-    const OverlapRun off = run_overlap(false, off_path);
-    const OverlapRun on = run_overlap(true, on_path);
+    const OverlapRun off_run = run_overlap(false, off_path);
+    const OverlapRun on_run = run_overlap(true, on_path);
+    const int gated = fastest(off_run, kLoadedCpus);
+    const int i = gated >= 0 ? gated : fastest(off_run);  // none under the gate: the loosened bound, for the log
+    const int j = fastest(on_run);
+    const OverlapRep& off = off_run.reps[i];
+    const OverlapRep& on = on_run.reps[j];
+    std::cout << "moe_overlap: bound from overlap = false rep " << i + 1
+              << (gated >= 0 ? std::format(" (fastest of those under {} other busy CPUs)", kLoadedCpus)
+                             : std::string(" (fastest; none under the gate)"))
+              << ", compared with overlap rep " << j + 1 << " (fastest)\n";
 
     std::cout << "moe_overlap: per layer: qualifying, median cpu/device/layer ms (overlap = false) | cpu/layer ms "
                  "(overlap)\n"
@@ -305,44 +427,59 @@ TEST_CASE("overlap") {
     }
     std::cout << std::defaultfloat;
 
-    // Preconditions: Reproducible Mode gives both runs the same tokens and the same qualifying layer steps.
+    // Preconditions: Reproducible Mode gives every rep of both runs the same tokens and the same qualifying layer
+    // steps (those of overlap = false rep 1).
     bool ok = true;
     const auto expect = [&](bool c) {
         ok = ok && c;
         return c;
     };
-    if (!expect(on.tokens == off.tokens)) {
-        std::size_t i = 0;
-        while (i < on.tokens.size() && i < off.tokens.size() && on.tokens[i] == off.tokens[i]) {
-            ++i;
+    const OverlapRep& ref = off_run.reps[0];
+    std::vector<std::pair<std::uint64_t, int>> keys_ref;
+    for (const auto& kv : ref.qualifying) {
+        keys_ref.push_back(kv.first);
+    }
+    for (const OverlapRun* run : {&off_run, &on_run}) {
+        const char* name = run == &off_run ? "overlap = false" : "overlap";
+        for (int r = 0; r < kOverlapReps; ++r) {
+            const OverlapRep& rep = run->reps[r];
+            if (!expect(rep.tokens == ref.tokens)) {
+                std::size_t k = 0;
+                while (k < rep.tokens.size() && k < ref.tokens.size() && rep.tokens[k] == ref.tokens[k]) {
+                    ++k;
+                }
+                FAIL_CHECK(
+                    "Reproducible Mode defect: " << name << " rep " << r + 1 << ": greedy tokens differ first at token "
+                                                 << k);
+            }
+            std::vector<std::pair<std::uint64_t, int>> keys;
+            for (const auto& kv : rep.qualifying) {
+                keys.push_back(kv.first);
+            }
+            if (!expect(keys == keys_ref)) {
+                FAIL_CHECK(
+                    "Reproducible Mode defect: " << name << " rep " << r + 1 << ": qualifying layer steps differ ("
+                                                 << keys_ref.size() << " in overlap = false rep 1, " << keys.size()
+                                                 << ")");
+            }
+            CHECK_MESSAGE(
+                expect(rep.qualifying.size() >= kMinQualifying),
+                name << " rep " << r + 1 << ": " << rep.qualifying.size() << " qualifying");
         }
-        FAIL_CHECK("Reproducible Mode defect: greedy tokens differ first at token " << i);
-    }
-    std::vector<std::pair<std::uint64_t, int>> keys_off, keys_on;
-    for (const auto& kv : off.qualifying) {
-        keys_off.push_back(kv.first);
-    }
-    for (const auto& kv : on.qualifying) {
-        keys_on.push_back(kv.first);
-    }
-    if (!expect(keys_on == keys_off)) {
-        FAIL_CHECK(
-            "Reproducible Mode defect: qualifying layer steps differ (" << keys_off.size() << " without overlap, "
-                                                                        << keys_on.size() << " with)");
     }
     int unmeasured = 0;
-    for (const auto& [key, s] : off.qualifying) {
-        if (!(s.device_ms > 0 && s.cpu_ms > 0)) {
-            if (unmeasured++ == 0) {
-                FAIL_CHECK(
-                    "overlap = false: pos " << key.first << " layer " << key.second << ": device_ms " << s.device_ms
-                                            << ", cpu_ms " << s.cpu_ms);
+    for (const OverlapRep& rep : off_run.reps) {
+        for (const auto& [key, s] : rep.qualifying) {
+            if (!(s.device_ms > 0 && s.cpu_ms > 0)) {
+                if (unmeasured++ == 0) {
+                    FAIL_CHECK(
+                        "overlap = false: pos " << key.first << " layer " << key.second << ": device_ms " << s.device_ms
+                                                << ", cpu_ms " << s.cpu_ms);
+                }
             }
         }
     }
     CHECK(expect(unmeasured == 0));
-    CHECK(expect(off.qualifying.size() >= kMinQualifying));
-    CHECK(expect(on.qualifying.size() >= kMinQualifying));
 
     const Medians a = medians(off);
     const Medians b = medians(on);
@@ -351,6 +488,16 @@ TEST_CASE("overlap") {
               << ", overlap = false " << a.layer << ", min(device_ms, cpu_ms) " << a.min_device_cpu << " (cpu " << a.cpu
               << ", device " << a.device << "); bound " << bound << ", margin " << bound - b.layer << std::defaultfloat
               << "\n";
+    if (!expect(gated >= 0)) {
+        std::ostringstream reps;
+        for (int r = 0; r < kOverlapReps; ++r) {
+            reps << (r > 0 ? "; " : "") << "rep " << r + 1 << " " << std::fixed << std::setprecision(2)
+                 << off_run.reps[r].other_cpus << " (" << off_run.reps[r].state_end << ")";
+        }
+        FAIL_CHECK(
+            "overlap = false baseline loaded: no rep under " << kLoadedCpus << " other processes' busy CPUs ("
+                                                             << reps.str() << "); rerun quiet");
+    }
     CHECK_MESSAGE(
         expect(b.layer <= bound),
         "median layer_ms with overlap " << b.layer << " > " << bound << " (" << machine_state() << ")");
