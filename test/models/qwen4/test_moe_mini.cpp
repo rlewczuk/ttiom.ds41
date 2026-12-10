@@ -206,15 +206,6 @@ struct Run {
     double worst_host = 0;
 };
 
-// Rows rows..R-1 of a call's out: exactly 0 (not the sentinel).
-void check_padding(const std::vector<float>& all, const Call& c) {
-    std::size_t nonzero = 0;
-    for (std::size_t i = static_cast<std::size_t>(c.rows) * static_cast<std::size_t>(dim()); i < all.size(); ++i) {
-        nonzero += all[i] != 0.0F ? 1 : 0;
-    }
-    CHECK_MESSAGE(nonzero == 0, c.what, ": ", nonzero, " non-zero values in the padding rows ", c.rows, "..", c.R - 1);
-}
-
 Run run_placement(const char* name, moe::MoeStepOptions options, HotExpertFfn* hot_ffn) {
     Run run;
     run.out.resize(static_cast<std::size_t>(n_layers()));
@@ -232,7 +223,6 @@ Run run_placement(const char* name, moe::MoeStepOptions options, HotExpertFfn* h
             CAPTURE(l);
             CAPTURE(c.what);
             const std::vector<float> all = direct_calls().run_layer(m, l, c, step, kSentinel);
-            check_padding(all, c);
             run.out[static_cast<std::size_t>(l)].push_back(moe::valid_rows(all, c.rows, dim()));
         }
         m.end(step);
@@ -268,15 +258,6 @@ Run run_placement(const char* name, moe::MoeStepOptions options, HotExpertFfn* h
     std::clog << "qwen4_moe_mini " << name << ": Hot picks " << run.hot_picks << " of " << run.picks
               << ", worst rel L2 to the host sum " << run.worst_host << " (bound " << kHostBound << ")\n";
     return run;
-}
-
-// The placement's HotExpertFfn for its slot counts, allocated before the placement's first prepare().
-std::unique_ptr<HotExpertFfn> host_hot_ffn(const std::vector<std::vector<int>>& hot) {
-    std::vector<std::uint16_t> slots;
-    for (const std::vector<int>& h : hot) {
-        slots.push_back(static_cast<std::uint16_t>(h.size()));
-    }
-    return moe::scan_ffn(mini_shape(), kChunk, slots);
 }
 
 // The emulation's routed output per layer and call: every pick, on the Coded Pack's exact FP4 weights.
@@ -399,7 +380,7 @@ TEST_SUITE("device") {
         check_shape();
         (void)direct_calls();
         const std::vector<std::vector<int>> hot = every_layer(all_experts());
-        auto hot_ffn = host_hot_ffn(hot);
+        auto hot_ffn = moe::scan_ffn(mini_shape(), kChunk, hot);  // before the placement's prepare()
         const Run r =
             run_placement("all Hot", {.moe = {.forced = moe::forced_placement(mini_shape(), hot)}}, hot_ffn.get());
         CHECK(r.hot_picks == r.picks);
@@ -441,7 +422,7 @@ TEST_SUITE("device") {
         check_shape();
         (void)direct_calls();
         const std::vector<std::vector<int>> hot = every_layer({0, 2});
-        auto hot_ffn = host_hot_ffn(hot);
+        auto hot_ffn = moe::scan_ffn(mini_shape(), kChunk, hot);  // before the placement's prepare()
         const Run r =
             run_placement("mixed", {.moe = {.forced = moe::forced_placement(mini_shape(), hot)}}, hot_ffn.get());
         const double both = static_cast<double>(r.both_rows) / r.prefill_rows;

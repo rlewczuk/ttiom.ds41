@@ -64,12 +64,11 @@ public:
 
     int dim() const { return dim_; }
     int k() const { return k_; }
-    ttnn::Tensor& x(int R);
 
-    // x_device (or x) into x(c.R), the padding rows 0.
+    // x_device (or x) into the x tensor of c.R, the padding rows 0.
     void write_x(const DirectCall& c);
     // One layer of one step: write_x, route, hot, cold, combine (docs/architecture.md § 1.5); out's R rows. With a
-    // sentinel, out is filled with it first (so the caller can check that the padding rows come back 0).
+    // sentinel, out is filled with it first, and the padding rows c.rows..R-1 must come back exactly 0 (CHECK).
     std::vector<float> run_layer(
         MoeStep& m,
         int layer,
@@ -101,13 +100,13 @@ DirectCalls& direct_calls(int dim, int k, const std::vector<int>& Rs);
 // naming `who`).
 ttiom::dense::Context direct_context(const ModelDir& dir, int decode_rows, int chunk_tokens, const std::string& who);
 
-// make_moe_step, with std::invalid_argument (too few CPUs) turned into ctest's skip: a message and std::exit(77).
-std::unique_ptr<MoeStepKit> kit_or_skip(const ModelDir& dir, const KitForm& form, const MoeStepOptions& o);
-
 // A HotExpertFfn at the shape for max_rows rows with its scan outputs allocated for `slots` per layer (allocate_scan
 // needs each layer's exact count); made before the placement's first prepare().
 std::unique_ptr<HotExpertFfn> scan_ffn(
     const ttiom::moe::MoeShape& shape, int max_rows, std::span<const std::uint16_t> slots);
+// The same for a placement's per-layer Hot experts (MoeOptions::forced's form): slots[l] = hot[l].size().
+std::unique_ptr<HotExpertFfn> scan_ffn(
+    const ttiom::moe::MoeShape& shape, int max_rows, const std::vector<std::vector<int>>& hot);
 
 // Per call: DEVEXP's fp32 emulation of the routed output of all its picks at `layer` (on x_device, else x), on the
 // Coded Pack's exact FP4 weights at the shape's dims, clamp and FP8 rounding; the experts the calls pick decoded

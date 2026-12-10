@@ -297,15 +297,10 @@ std::unique_ptr<moe::MoeStepKit> make_kit(const Config& c) {
     if (c.budget == "0") {
         cache.budget_mib = 0;
     }
-    try {
-        return moe::make_moe_step(
-            moe::model_dir(),
-            moe::deepseek_kit(moe::model_dir()),
-            {.moe = {.reproducible = true}, .cache = cache, .pool_size = c.pool});
-    } catch (const std::invalid_argument& e) {
-        std::cerr << "skipped: " << e.what() << "\n";
-        std::exit(77);
-    }
+    return moe::kit_or_skip(
+        moe::model_dir(),
+        moe::deepseek_kit(moe::model_dir()),
+        {.moe = {.reproducible = true}, .cache = cache, .pool_size = c.pool});
 }
 
 struct Load {

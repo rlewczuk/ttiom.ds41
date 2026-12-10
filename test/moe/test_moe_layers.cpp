@@ -208,15 +208,10 @@ struct PlacementRun {
 std::unique_ptr<moe::MoeStepKit> forced_kit(int layer, const std::vector<int>& experts) {
     std::vector<std::vector<int>> hot(kLayers);
     hot[layer] = experts;
-    try {
-        return moe::make_moe_step(
-            moe::model_dir(),
-            moe::deepseek_kit(moe::model_dir()),
-            {.moe = {.forced = moe::forced_placement(ttiom::test::kDeepSeekShape, hot)}});
-    } catch (const std::invalid_argument& e) {
-        std::cerr << "skipped: " << e.what() << "\n";
-        std::exit(77);
-    }
+    return moe::kit_or_skip(
+        moe::model_dir(),
+        moe::deepseek_kit(moe::model_dir()),
+        {.moe = {.forced = moe::forced_placement(ttiom::test::kDeepSeekShape, hot)}});
 }
 
 // Per step at `layer`, the stack called route, hot, cold and combine once each (eager steps only: PerLayer's).

@@ -6,8 +6,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cstdlib>
-#include <iostream>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -40,6 +38,15 @@ void upload(ttnn::Tensor& t, std::vector<bfloat16> v) {
 void upload(ttnn::Tensor& t, std::vector<float> v) {
     ttnn::copy_to_device(ttnn::Tensor::from_vector(std::move(v), t.tensor_spec()), t);
     tt::tt_metal::distributed::Finish(device().mesh_command_queue(0));
+}
+
+// Rows c.rows..R-1 of a call's out: exactly 0 (not the sentinel run_layer wrote first).
+void check_padding(const std::vector<float>& all, const DirectCall& c, int dim) {
+    std::size_t nonzero = 0;
+    for (std::size_t i = row_size(c.rows, dim); i < all.size(); ++i) {
+        nonzero += all[i] != 0.0F ? 1 : 0;
+    }
+    CHECK_MESSAGE(nonzero == 0, c.what, ": ", nonzero, " non-zero values in the padding rows ", c.rows, "..", c.R - 1);
 }
 
 }  // namespace
@@ -83,8 +90,6 @@ DirectCalls::Tensors& DirectCalls::at(int R) {
     return it->second;
 }
 
-ttnn::Tensor& DirectCalls::x(int R) { return at(R).x; }
-
 void DirectCalls::write_x(const DirectCall& c) {
     const std::vector<float>& from = c.x_device.empty() ? c.x : c.x_device;
     std::vector<bfloat16> v(row_size(c.R, dim_), bfloat16(0.0F));
@@ -110,7 +115,11 @@ std::vector<float> DirectCalls::run_layer(
     m.hot(dev);
     m.cold(in);
     m.combine(dev, t.out);
-    return t.out.to_vector<float>();
+    std::vector<float> all = t.out.to_vector<float>();
+    if (sentinel) {
+        check_padding(all, c, dim_);
+    }
+    return all;
 }
 
 SplitSum DirectCalls::split_sum(
@@ -201,20 +210,21 @@ ttiom::dense::Context direct_context(const ModelDir& dir, int decode_rows, int c
         .upload_sharded = {}};
 }
 
-std::unique_ptr<MoeStepKit> kit_or_skip(const ModelDir& dir, const KitForm& form, const MoeStepOptions& o) {
-    try {
-        return make_moe_step(dir, form, o);
-    } catch (const std::invalid_argument& e) {
-        std::cerr << "skipped: " << e.what() << "\n";
-        std::exit(77);
-    }
-}
-
 std::unique_ptr<HotExpertFfn> scan_ffn(
     const ttiom::moe::MoeShape& shape, int max_rows, std::span<const std::uint16_t> slots) {
     auto f = std::make_unique<HotExpertFfn>(device(), shape, max_rows);
     f->allocate_scan(slots);
     return f;
+}
+
+std::unique_ptr<HotExpertFfn> scan_ffn(
+    const ttiom::moe::MoeShape& shape, int max_rows, const std::vector<std::vector<int>>& hot) {
+    std::vector<std::uint16_t> slots;
+    slots.reserve(hot.size());
+    for (const std::vector<int>& h : hot) {
+        slots.push_back(static_cast<std::uint16_t>(h.size()));
+    }
+    return scan_ffn(shape, max_rows, slots);
 }
 
 std::vector<std::vector<float>> emulate(

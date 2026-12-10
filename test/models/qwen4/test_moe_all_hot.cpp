@@ -12,7 +12,6 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -21,10 +20,8 @@
 #include <memory>
 #include <vector>
 
-#include <tt-metalium/bfloat16.hpp>
-
-#include "act_quant.hpp"
 #include "direct_call.hpp"
+#include "golden_call.hpp"
 #include "models/qwen4/dense/recipe.hpp"
 #include "models/qwen4/model.hpp"
 #include "moe_stack.hpp"
@@ -39,7 +36,6 @@
 namespace {
 
 namespace moe = ttiom::test::moe;
-namespace devexp = ttiom::test::devexp;
 namespace q = ttiom::models::qwen4;
 namespace t = ttiom::test::qwen4;
 using ttiom::MoeStep;
@@ -64,24 +60,6 @@ const ttiom::moe::MoeShape& shape() {
     return s;
 }
 
-Call read_call(const t::Golden& g, int layer, Mode mode, int R, int first, int rows) {
-    Call c{.what = "s1 @" + std::to_string(first), .mode = mode, .R = R, .first = first, .rows = rows};
-    c.tokens.assign(g.tokens().begin() + first, g.tokens().begin() + first + rows);
-    const std::vector<float> x = g.rows(layer, "ffn.x", first, rows).data;
-    c.x.resize(x.size());
-    c.x_bf16.resize(x.size());
-    for (std::size_t i = 0; i < x.size(); ++i) {
-        const std::uint16_t b = devexp::float_to_bf16(x[i]);
-        c.x_bf16[i] = std::bit_cast<bfloat16>(b);
-        c.x[i] = devexp::bf16_to_float(b);
-    }
-    const std::vector<std::int64_t> picks = g.index_rows(layer, "router.picks", first, rows).data;
-    c.picks.assign(picks.begin(), picks.end());
-    c.weights = g.rows(layer, "router.weights", first, rows).data;
-    REQUIRE(c.picks.size() == static_cast<std::size_t>(rows) * static_cast<std::size_t>(shape().k));
-    return c;
-}
-
 }  // namespace
 
 TEST_SUITE("model") {
@@ -103,13 +81,15 @@ TEST_SUITE("model") {
             const t::PlannedStep& p = steps[i];
             const bool chunk = p.shape == t::Shape::Chunk;
             for (int l = 0; l < s.layers; ++l) {
-                calls[i].push_back(read_call(
+                calls[i].push_back(t::golden_call(
                     g,
+                    s,
                     l,
                     chunk ? Mode::Prefill : Mode::Decode,
                     chunk ? kChunkR : kDecodeR,
                     static_cast<int>(p.start),
-                    static_cast<int>(p.rows)));
+                    static_cast<int>(p.rows),
+                    "s1 @" + std::to_string(p.start)));
             }
         }
 

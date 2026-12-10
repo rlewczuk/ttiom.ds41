@@ -333,8 +333,11 @@ ttiom_add_test(NAME qwen4_moe_stages_full COMMAND test_qwen4_moe_stages
 # against the emulated one. 80.8 s (2026-12-09, load 7.8, io full avg60 34 -> 4.7; all Hot 40.6 s, mixed 15.3 s, all
 # Cold and budget 0 24.0 s; the emulation ≈ 3 s a (set, layer)), peak RSS 11.0 GB; reads ≈ 13 GB (the fixture's
 # layers {0, 1, 2, 3, 39}, the picked experts' Coded Pack pages, refdata-qwen4's s1 and l1); writes tt-metal's kernel
-# cache (66 MiB, cold compiles) and logs (4.3 MiB), the few-KiB uniform Usage Profile in test temp, and 1.4 MiB the
-# writes report puts in the cases' own lines (all Hot 1.1, mixed 0.3, all Cold 0). Run alone:
+# cache (66 MiB, cold compiles) and logs (4.3 MiB) and the few-KiB uniform Usage Profile in test temp; the test
+# writes nothing else. The 1.4 MiB the writes report put on the cases' own lines in that cold run (all Hot 1.1,
+# mixed 0.3, all Cold 0) are tt-metal's kernel-cache files rewritten in place beside cold compiles, which the cache
+# estimate leaves on the case's line (docs/TESTING_MANUAL.md § Test disk writes); a warm run puts ≤ 0.2 MiB a case
+# there (MOE/MODEL v-001 § criterion 6). Run alone:
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_moe_direct$'
 add_executable(test_qwen4_moe_direct
         test_moe_direct.cpp
@@ -343,7 +346,6 @@ target_link_libraries(test_qwen4_moe_direct
     PRIVATE
         ttiom_qwen4_test_support
         ttiom_moe_testkit
-        ttiom_devexp_testkit
 )
 ttiom_add_test(NAME qwen4_moe_direct COMMAND test_qwen4_moe_direct
                LABEL model TIMEOUT 900 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)
@@ -352,8 +354,11 @@ ttiom_add_test(NAME qwen4_moe_direct COMMAND test_qwen4_moe_direct
 # dense weights), s1's chunk schedule at all 40 layers all Hot: S_l 256 at every layer, scan outputs 92,274,688 B,
 # 80 L2 writes (41,963,520 B) per decode step. 23.7 s (2026-12-09, load 4.3 -> 8.7, io full avg60 40 -> 27; the
 # initial load of 17.1 GB 15.7 s), peak RSS 8.9 GB; reads the Coded Pack whole (≈ 17.3 GB) and s1's golden; writes
-# tt-metal's kernel cache (39 MiB, cold compiles) and logs (1.2 MiB), the few-KiB uniform Usage Profile in test temp,
-# and 0.8 MiB the writes report puts in the case's own line. Run alone:
+# tt-metal's kernel cache (39 MiB, cold compiles) and logs (1.2 MiB) and the few-KiB uniform Usage Profile in test
+# temp; the test writes nothing else. The 0.8 MiB the writes report put on the case's own line in that cold
+# run are tt-metal's kernel-cache files rewritten in place beside cold compiles, which the cache estimate leaves on the
+# case's line (docs/TESTING_MANUAL.md § Test disk writes); a warm run puts ≤ 0.2 MiB there (MOE/MODEL v-001
+# § criterion 6). Run alone:
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^qwen4_moe_all_hot$'
 add_executable(test_qwen4_moe_all_hot
         test_moe_all_hot.cpp
@@ -364,9 +369,8 @@ target_include_directories(test_qwen4_moe_all_hot
 )
 target_link_libraries(test_qwen4_moe_all_hot
     PRIVATE
-        ttiom_qwen4_testkit
+        ttiom_qwen4_test_support
         ttiom_moe_testkit
-        ttiom_devexp_testkit
 )
 ttiom_add_test(NAME qwen4_moe_all_hot COMMAND test_qwen4_moe_all_hot
                LABEL model TIMEOUT 900 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_QWEN4_MODEL_DIR)

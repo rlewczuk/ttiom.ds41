@@ -108,13 +108,8 @@ std::vector<std::int32_t> s2_prompt() {
     return {t.begin(), t.begin() + s2().n_tokens()};
 }
 
-std::unique_ptr<moe::MoeStepKit> kit_or_skip(const moe::MoeStepOptions& o) {
-    try {
-        return moe::make_moe_step(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), o);
-    } catch (const std::invalid_argument& e) {
-        std::cerr << "skipped: " << e.what() << "\n";
-        std::exit(77);
-    }
+std::unique_ptr<moe::MoeStepKit> make_kit(const moe::MoeStepOptions& o) {
+    return moe::kit_or_skip(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), o);
 }
 
 // initial_load's Promotion pipeline: valid but slower than the defaults (69,632-byte parts, 64 KiB writes), same
@@ -243,7 +238,7 @@ OverlapRun run_overlap(bool overlap, const std::filesystem::path& trace_path, co
             moe::MoeStack stack(
                 device(),
                 moe::model_dir(),
-                kit_or_skip({.moe = {.reproducible = true, .overlap = overlap}, .trace = rec.get(), .host = c.host}),
+                make_kit({.moe = {.reproducible = true, .overlap = overlap}, .trace = rec.get(), .host = c.host}),
                 {.config = {.context_length = kContext, .chunk_tokens = kChunk}});
             run.open_s = std::chrono::duration<double>(Clock::now() - t0).count();
             std::cout << tag << ": " << name << ": open + initial load " << std::fixed << std::setprecision(1)
@@ -359,14 +354,19 @@ void print_layers(const char* tag, const OverlapRep& off, const OverlapRep& on) 
     std::cout << std::defaultfloat;
 }
 
+// A case's checks that keep its traces when one fails: ok is the conjunction of the values given, each returned.
+struct Expect {
+    bool ok = true;
+    bool operator()(bool v) {
+        ok = ok && v;
+        return v;
+    }
+};
+
 // Preconditions: Reproducible Mode gives every rep of both runs the same tokens and the same qualifying layer steps
 // (those of overlap = false rep 1), each with ≥ kMinQualifying, all measured. False when one fails (each is a CHECK).
 bool reproducible(const OverlapRun& off_run, const OverlapRun& on_run) {
-    bool ok = true;
-    const auto expect = [&](bool c) {
-        ok = ok && c;
-        return c;
-    };
+    Expect expect;
     const OverlapRep& ref = off_run.reps[0];
     std::vector<std::pair<std::uint64_t, int>> keys_ref;
     for (const auto& kv : ref.qualifying) {
@@ -413,7 +413,7 @@ bool reproducible(const OverlapRun& off_run, const OverlapRun& on_run) {
         }
     }
     CHECK(expect(unmeasured == 0));
-    return ok;
+    return expect.ok;
 }
 
 // The load gate: fails as loaded when no overlap = false rep ran under kLoadedCpus other busy CPUs (gated < 0).
@@ -430,6 +430,37 @@ bool baseline_quiet(const OverlapRun& off_run, int gated) {
         "overlap = false baseline loaded: no rep under " << kLoadedCpus << " other processes' busy CPUs (" << reps.str()
                                                          << "); rerun quiet");
     return false;
+}
+
+// A timing case's two stacks: overlap = false, then overlap, each tracing to <tag>_<pid>_{off,on}.trace in the temp
+// directory; the reps chosen, their per-layer lines, and the preconditions (reproducible) as expect's first value.
+struct OverlapPair {
+    std::filesystem::path off_path, on_path;
+    OverlapRun off_run, on_run;
+    Chosen c{};
+    Expect expect;
+
+    const OverlapRep& off() const { return off_run.reps[c.off]; }
+    const OverlapRep& on() const { return on_run.reps[c.on]; }
+    void remove_traces_if_ok() const {
+        if (expect.ok) {
+            std::filesystem::remove(off_path);
+            std::filesystem::remove(on_path);
+        }
+    }
+};
+
+OverlapPair run_pair(const OverlapCase& oc) {
+    OverlapPair p;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path();
+    p.off_path = dir / std::format("{}_{}_off.trace", oc.tag, ::getpid());
+    p.on_path = dir / std::format("{}_{}_on.trace", oc.tag, ::getpid());
+    p.off_run = run_overlap(false, p.off_path, oc);
+    p.on_run = run_overlap(true, p.on_path, oc);
+    p.c = choose(p.off_run, p.on_run, oc.tag);
+    print_layers(oc.tag, p.off(), p.on());
+    p.expect(reproducible(p.off_run, p.on_run));
+    return p;
 }
 
 // The median over a rep's qualifying layer steps of layer_ms − cpu_ms: the layer's time beyond its Cold job.
@@ -528,36 +559,21 @@ private:
 // load only slows a rep; a baseline loaded in all its reps fails as loaded (MOE-OVERLAP-BASELINE-LOAD).
 TEST_CASE("overlap") {
     (void)moe::model_dir();  // the exit 77 before the device opens
-    const std::filesystem::path dir = std::filesystem::temp_directory_path();
-    const std::filesystem::path off_path = dir / std::format("moe_overlap_{}_off.trace", ::getpid());
-    const std::filesystem::path on_path = dir / std::format("moe_overlap_{}_on.trace", ::getpid());
-    const OverlapRun off_run = run_overlap(false, off_path);
-    const OverlapRun on_run = run_overlap(true, on_path);
-    const Chosen c = choose(off_run, on_run, "moe_overlap");
-    const OverlapRep& off = off_run.reps[c.off];
-    const OverlapRep& on = on_run.reps[c.on];
-    print_layers("moe_overlap", off, on);
-    bool ok = reproducible(off_run, on_run);
-    const auto expect = [&](bool v) {
-        ok = ok && v;
-        return v;
-    };
+    OverlapPair p = run_pair(OverlapCase{});
+    Expect& expect = p.expect;
 
-    const Medians a = medians(off);
-    const Medians b = medians(on);
+    const Medians a = medians(p.off());
+    const Medians b = medians(p.on());
     const double bound = a.layer - (0.7 * a.min_device_cpu);
     std::cout << std::fixed << std::setprecision(3) << "moe_overlap: median layer_ms overlap " << b.layer
               << ", overlap = false " << a.layer << ", min(device_ms, cpu_ms) " << a.min_device_cpu << " (cpu " << a.cpu
               << ", device " << a.device << "); bound " << bound << ", margin " << bound - b.layer << std::defaultfloat
               << "\n";
-    expect(baseline_quiet(off_run, c.gated));
+    expect(baseline_quiet(p.off_run, p.c.gated));
     CHECK_MESSAGE(
         expect(b.layer <= bound),
         "median layer_ms with overlap " << b.layer << " > " << bound << " (" << machine_state() << ")");
-    if (ok) {
-        std::filesystem::remove(off_path);
-        std::filesystem::remove(on_path);
-    }
+    p.remove_traces_if_ok();
 }
 
 // overlap on the miss path (KitHost::small: 8 GiB Host Cache, no fill, every non-Hot expert Offline until a step reads
@@ -568,21 +584,10 @@ TEST_CASE("overlap") {
 TEST_CASE("overlap_miss") {
     (void)moe::model_dir();  // the exit 77 before the device opens
     constexpr const char* tag = "moe_overlap_miss";
-    const OverlapCase miss{.host = moe::KitHost::small, .reps = 1, .tag = tag};
-    const std::filesystem::path dir = std::filesystem::temp_directory_path();
-    const std::filesystem::path off_path = dir / std::format("moe_overlap_miss_{}_off.trace", ::getpid());
-    const std::filesystem::path on_path = dir / std::format("moe_overlap_miss_{}_on.trace", ::getpid());
-    const OverlapRun off_run = run_overlap(false, off_path, miss);
-    const OverlapRun on_run = run_overlap(true, on_path, miss);
-    const Chosen c = choose(off_run, on_run, tag);
-    const OverlapRep& off = off_run.reps[c.off];
-    const OverlapRep& on = on_run.reps[c.on];
-    print_layers(tag, off, on);
-    bool ok = reproducible(off_run, on_run);
-    const auto expect = [&](bool v) {
-        ok = ok && v;
-        return v;
-    };
+    OverlapPair p = run_pair({.host = moe::KitHost::small, .reps = 1, .tag = tag});
+    Expect& expect = p.expect;
+    const OverlapRep& off = p.off();
+    const OverlapRep& on = p.on();
 
     const Medians a = medians(off);
     const Medians b = medians(on);
@@ -594,7 +599,7 @@ TEST_CASE("overlap_miss") {
               << "); no loss: bound " << loss_bound << ", margin " << loss_bound - b.layer << "; layer − cpu overlap "
               << gap_on << ", overlap = false " << gap_off << ", hidden: bound " << hide_bound << ", margin "
               << hide_bound - gap_on << std::defaultfloat << "\n";
-    expect(baseline_quiet(off_run, c.gated));
+    expect(baseline_quiet(p.off_run, p.c.gated));
     // One overlap rep, so no fastest-of-reps protects it: load during it slows the Cold job's demand reads (2.55 other
     // busy CPUs gave +0.76 ms, MOE-OVERLAP-MISS-PATH) and would read as a loss.
     CHECK_MESSAGE(
@@ -609,10 +614,7 @@ TEST_CASE("overlap_miss") {
         "median layer_ms − cpu_ms with overlap "
             << gap_on << " > " << hide_bound << " (overlap = false " << gap_off << " − " << kMissHide << " × device "
             << a.device << "): overlap no longer hides the device time (" << machine_state() << ")");
-    if (ok) {
-        std::filesystem::remove(off_path);
-        std::filesystem::remove(on_path);
-    }
+    p.remove_traces_if_ok();
 }
 
 // One 40-layer stack and requests until the "auto" initial load has ended, then one more: minutes, the opt-in
@@ -637,7 +639,7 @@ TEST_CASE("initial_load") {
 
     // KitHost::full: on the small Host Cache every step's demand reads go before the load's Promotion reads on the one
     // drive, so the load never ended within the entry's timeout (OFFLINE-MISS/ENGINE-CAPS).
-    auto kit = kit_or_skip(
+    auto kit = make_kit(
         {.moe = {.reproducible = false, .overlap = true},
          .cache = load_cache(),
          .pool_size = load_pool,

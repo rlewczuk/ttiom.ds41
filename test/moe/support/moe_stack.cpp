@@ -255,6 +255,15 @@ std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir& dir, const KitForm& fo
     return std::unique_ptr<MoeStepKit>(new MoeStepKit(dir, form, options, pool_cpus(options.pool_size)));
 }
 
+std::unique_ptr<MoeStepKit> kit_or_skip(const ModelDir& dir, const KitForm& form, const MoeStepOptions& o) {
+    try {
+        return make_moe_step(dir, form, o);
+    } catch (const std::invalid_argument& e) {
+        std::cerr << "skipped: " << e.what() << "\n";
+        std::exit(77);
+    }
+}
+
 placement::CardPlacement forced_placement(const ttiom::moe::MoeShape& shape, const std::vector<std::vector<int>>& hot) {
     const int layers = shape.layers;
     if (std::cmp_not_equal(hot.size(), layers)) {

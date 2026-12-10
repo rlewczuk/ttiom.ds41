@@ -8,6 +8,7 @@
 # per-step calls shared by the stage tests and the KV I/O golden restore (stage_calls.hpp). RUNTIME/LAYERS the 40-layer
 # LayerStack open shared with RUNTIME/TRACE (full_stack.hpp, with ZeroMoe), golden state into a Session
 # (golden_state.hpp) and the per-layer and free drivers over the stack (layer_drivers.hpp; its MoeStep from the MoE kit).
+# MOE-TEST-TIDY the golden MoE call of the MoE kit's direct calls (golden_call.hpp; qwen4_moe_direct, qwen4_moe_all_hot).
 add_library(ttiom_qwen4_test_support STATIC
         conv_history.cpp
         conv_history.hpp
@@ -15,6 +16,8 @@ add_library(ttiom_qwen4_test_support STATIC
         driver.hpp
         full_stack.cpp
         full_stack.hpp
+        golden_call.cpp
+        golden_call.hpp
         golden_engram_source.cpp
         golden_engram_source.hpp
         golden_state.cpp
@@ -37,10 +40,12 @@ target_include_directories(ttiom_qwen4_test_support
         ${PROJECT_SOURCE_DIR}/src
 )
 
+# ttiom_moe_testkit is public: golden_call.hpp returns its DirectCall. ttiom_devexp_testkit: float_to_bf16.
 target_link_libraries(ttiom_qwen4_test_support
     PUBLIC
         ttiom_qwen4_testkit
         ttiom_dense_test_support
-    PRIVATE
         ttiom_moe_testkit
+    PRIVATE
+        ttiom_devexp_testkit
 )

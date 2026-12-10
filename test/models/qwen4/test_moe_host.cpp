@@ -148,4 +148,19 @@ TEST_SUITE("host") {
             }
         }
     }
+
+    TEST_CASE("pick_rows refuses an expert count outside [0, 256]") {
+        // A row wide enough for 257 experts, so route_rows' own width check would pass: only pick_rows' guard,
+        // with its message, can make the checks pass.
+        const std::vector<float> staging(512, 0.0f);
+        std::vector<std::int32_t> picks(2), alternates(0);
+        std::vector<float> weights(2), alternate_weights(0);
+        for (const int experts : {257, -1}) {
+            CAPTURE(experts);
+            CHECK_THROWS_WITH_AS(
+                ttiom::models::qwen4::pick_rows(experts, 2, staging, 1, picks, weights, alternates, alternate_weights),
+                doctest::Contains("at most 256"),
+                std::invalid_argument);
+        }
+    }
 }

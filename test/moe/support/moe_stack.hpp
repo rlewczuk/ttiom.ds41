@@ -124,6 +124,8 @@ std::vector<int> clamp_pools(const std::vector<int>& wanted, int available, std:
 // message); std::logic_error when form.shape's layers or experts are not the directory's Coded Pack's (a caller's
 // mistake, never a skip).
 std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir&, const KitForm&, const MoeStepOptions&);
+// make_moe_step, with std::invalid_argument (too few CPUs) turned into ctest's skip: a message and std::exit(77).
+std::unique_ptr<MoeStepKit> kit_or_skip(const ModelDir& dir, const KitForm& form, const MoeStepOptions& o);
 
 // For MoeOptions::forced: layer l's slots hold hot[l] in load order (load i → slot i), no spare, Promotion ids from 1.
 // std::invalid_argument unless hot has shape.layers entries, each of distinct experts in 0..shape.experts-1.

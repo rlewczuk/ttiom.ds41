@@ -624,13 +624,16 @@ TEST_SUITE("device") {
         CHECK(scan_taken(ttiom::test::kDeepSeekShape, 7) == HotExpertFfn::scan_bytes(ttiom::test::kDeepSeekShape, 7));
     }
 
-    // MOE/MINI: the mini's buffers are not whole bank rows (6 and 8 bf16 pages, y_one) and y holds more than S × dim.
-    TEST_CASE("scan_bytes bounds what allocate_scan takes at the mini shape, 3 and 4 slots") {
+    // MOE/MINI: the mini's buffers are not whole bank rows (6 and 8 bf16 pages, y_one) and y holds more than S × dim;
+    // the formula rounds each up to whole bank rows, as the allocator does, so it is exact here too, and the header's
+    // "144 KiB at the mini Qwen's" holds at 3 and 4 slots.
+    TEST_CASE("scan_bytes equals what allocate_scan takes at the mini shape, 3 and 4 slots") {
         for (const std::uint32_t S : {3U, 4U}) {
             CAPTURE(S);
             const std::uint64_t taken = scan_taken(kMiniShape, S), bound = HotExpertFfn::scan_bytes(kMiniShape, S);
             MESSAGE("mini, ", S, " slots: allocate_scan takes ", taken, " B, scan_bytes ", bound, " B");
-            CHECK(taken <= bound);
+            CHECK(taken == bound);
+            CHECK(bound == 147456);
         }
     }
 

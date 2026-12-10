@@ -13,12 +13,13 @@
 //   then the Hot Experts on moe_x()), cold, moe_combine and ffn_combine; routed.out bit for bit the direct phase's,
 //   and ffn.y against the emulated routed + sigmoid(golden shared.gate) · golden shared.out within
 //   max(kPointFloor, kPointFactor c). Every number is printed (with c where there is one); no bound is loosened.
+// Budget 0 runs the direct phase only: its ffn.y is covered because its routed output equals all Cold's bit for bit
+// and all Cold's driver phase matches its direct phase bit for bit.
 // TTIOM_QWEN4_MOE_DIRECT_LAYERS (a comma list of qwen4-fast's layers) narrows the layers while developing.
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -39,9 +40,9 @@
 
 #include <tt-metalium/bfloat16.hpp>
 
-#include "act_quant.hpp"
 #include "direct_call.hpp"
 #include "driver.hpp"
+#include "golden_call.hpp"
 #include "metrics.hpp"
 #include "moe_stack.hpp"
 #include "temp_dir.hpp"
@@ -51,7 +52,6 @@
 namespace {
 
 namespace moe = ttiom::test::moe;
-namespace devexp = ttiom::test::devexp;
 namespace q = ttiom::models::qwen4;
 namespace t = ttiom::test::qwen4;
 using ttiom::HotExpertFfn;
@@ -168,41 +168,24 @@ Mode mode_of(t::Shape s) {
 
 // ---- The calls: golden ffn.x (bf16), router.picks and router.weights of each distinct step
 
-Call read_call(const SetRun& s, int layer, const t::PlannedStep& p) {
-    const t::Golden& g = *s.golden;
-    const auto first = static_cast<int>(p.start), rows = static_cast<int>(p.rows);
-    Call c{
-        .what = s.set + " " + shape_name(p.shape) + " @" + std::to_string(first),
-        .mode = mode_of(p.shape),
-        .R = p.shape == t::Shape::Chunk ? t::kChunkR : t::kDecodeR,
-        .first = first,
-        .rows = rows};
-    c.tokens.assign(g.tokens().begin() + first, g.tokens().begin() + first + rows);
-    const std::vector<float> x = g.rows(layer, "ffn.x", first, rows).data;
-    c.x.resize(x.size());
-    c.x_bf16.resize(x.size());
-    for (std::size_t i = 0; i < x.size(); ++i) {
-        const std::uint16_t b = devexp::float_to_bf16(x[i]);  // the bf16 the driver writes into ffn_x
-        c.x_bf16[i] = std::bit_cast<bfloat16>(b);
-        c.x[i] = devexp::bf16_to_float(b);
-    }
-    const std::vector<std::int64_t> picks = g.index_rows(layer, "router.picks", first, rows).data;
-    c.picks.assign(picks.begin(), picks.end());
-    c.weights = g.rows(layer, "router.weights", first, rows).data;
-    REQUIRE(c.x.size() == static_cast<std::size_t>(rows) * static_cast<std::size_t>(dim()));
-    REQUIRE(c.picks.size() == static_cast<std::size_t>(rows) * static_cast<std::size_t>(top_k()));
-    REQUIRE(c.weights.size() == c.picks.size());
-    return c;
-}
-
 const std::vector<Call>& calls(std::size_t si, int layer) {
     static std::map<std::pair<std::size_t, int>, std::vector<Call>> cache;
     const auto key = std::pair{si, layer};
     auto it = cache.find(key);
     if (it == cache.end()) {
+        const SetRun& s = sets()[si];
         std::vector<Call> out;
-        for (const t::PlannedStep& p : sets()[si].steps) {
-            out.push_back(read_call(sets()[si], layer, p));
+        for (const t::PlannedStep& p : s.steps) {
+            const auto first = static_cast<int>(p.start);
+            out.push_back(t::golden_call(
+                *s.golden,
+                shape(),
+                layer,
+                mode_of(p.shape),
+                p.shape == t::Shape::Chunk ? t::kChunkR : t::kDecodeR,
+                first,
+                static_cast<int>(p.rows),
+                s.set + " " + shape_name(p.shape) + " @" + std::to_string(first)));
         }
         it = cache.emplace(key, std::move(out)).first;
     }
@@ -290,15 +273,6 @@ moe::MoeStepOptions forced(std::vector<int> (*placement)(int)) {
     return {.moe = {.forced = moe::forced_placement(shape(), per_layer(placement))}};
 }
 
-// The test's own HotExpertFfn for the placement's slot counts, allocated before the placement's prepare().
-std::unique_ptr<HotExpertFfn> host_hot_ffn(std::vector<int> (*placement)(int)) {
-    std::vector<std::uint16_t> slots;
-    for (const std::vector<int>& h : per_layer(placement)) {
-        slots.push_back(static_cast<std::uint16_t>(h.size()));
-    }
-    return moe::scan_ffn(shape(), t::kChunkR, slots);
-}
-
 // One Driver per (set, layer) with its programs at both R, made before the MoeStep (whose prepare allocates the
 // Expert Cache last); destroyed after it.
 struct Drivers {
@@ -349,14 +323,6 @@ struct Run {
     std::map<int, LayerStats> layers;
 };
 
-void check_padding(const std::vector<float>& all, const Call& c) {
-    std::size_t nonzero = 0;
-    for (std::size_t i = static_cast<std::size_t>(c.rows) * static_cast<std::size_t>(dim()); i < all.size(); ++i) {
-        nonzero += all[i] != 0.0F ? 1 : 0;
-    }
-    CHECK_MESSAGE(nonzero == 0, c.what, ": ", nonzero, " non-zero values in the padding rows ", c.rows, "..", c.R - 1);
-}
-
 // Direct phase: each set's calls in order, one step over the set's layers per call; then the separate sums.
 void direct_phase(const char* name, MoeStep& m, moe::MoeStepKit& k, HotExpertFfn* hot_ffn, Run& run) {
     const std::unique_ptr<ttiom::host::HostKernel> cold = k.form().make_kernel(k.pool(), t::kChunkR);
@@ -372,7 +338,6 @@ void direct_phase(const char* name, MoeStep& m, moe::MoeStepKit& k, HotExpertFfn
                 CAPTURE(l);
                 CAPTURE(c.what);
                 const std::vector<float> all = direct_calls().run_layer(m, l, c, step, kSentinel);
-                check_padding(all, c);
                 run.out[{si, l}].push_back(moe::valid_rows(all, c.rows, dim()));
             }
             m.end(step);
@@ -589,7 +554,7 @@ TEST_SUITE("model") {
     TEST_CASE("all Hot: every picked expert Hot; against the host sum, the emulation and golden; ffn.y") {
         const auto t0 = Clock::now();
         REQUIRE(shape().k == 8);
-        auto hot_ffn = host_hot_ffn(all_hot);
+        auto hot_ffn = moe::scan_ffn(shape(), t::kChunkR, per_layer(all_hot));  // before the placement's prepare()
         const Run r = run_placement("all Hot", forced(all_hot), hot_ffn.get(), true);
         for (const auto& [l, st] : r.layers) {
             CAPTURE(l);
@@ -601,7 +566,7 @@ TEST_SUITE("model") {
 
     TEST_CASE("mixed: every second picked expert by pick count Hot; against the host sum and the emulation; ffn.y") {
         const auto t0 = Clock::now();
-        auto hot_ffn = host_hot_ffn(mixed);
+        auto hot_ffn = moe::scan_ffn(shape(), t::kChunkR, per_layer(mixed));  // before the placement's prepare()
         const Run r = run_placement("mixed", forced(mixed), hot_ffn.get(), true);
         for (const auto& [l, st] : r.layers) {
             CAPTURE(l);
