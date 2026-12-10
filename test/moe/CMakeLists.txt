@@ -205,6 +205,19 @@ ttiom_add_test(NAME moe_repro_full COMMAND test_moe_repro --test-case=full
 #   baseline reps under 32 CPU spinners (gate failure). Peak RSS 148 GB: each stack holds the ≈ 150 GB anonymous
 #   region of the full Host Cache, one at a time (unlocked; the entry holds the ram lock). Two routing traces under
 #   TMPDIR, removed on a pass (6.2 MiB of its own; its tt-metal logs ~8 MiB).
+# - moe_overlap_miss: moe_overlap on the miss path (KitHost::small: 8 GiB Host Cache, no fill), the case moe_overlap no
+#   longer covers (MOE-OVERLAP-LAYER-BOUND review R1-2; MOE-OVERLAP-MISS-PATH). One rep per stack (a second would read
+#   through the Host Cache the first warmed). The qualifying steps are bound by demand reads from the Model Directory
+#   (cpu_ms ≈ 13.5 ms) and the overlapped Cold job is ≈ 0.9 ms slower (cause open, the step-thread pin ruled out:
+#   MOE-OVERLAP-MISS-PATH findings.md), so overlap saves nothing; the bounds: no loss, median layer_ms with overlap
+#   ≤ without + 0.5 × median device_ms (≈ 0.40 ms; measured −0.08..+0.25 ms quiet in 6 runs, worst margin 0.15 ms;
+#   the one-rep baseline median varies ≈ 0.27 ms run to run, 15.51-15.78 ms), and the device hidden, median
+#   layer_ms − cpu_ms with overlap ≤ without − 0.5 × device_ms (2.08 -> 1.21 ms; margins 0.47-0.49 ms). Both
+#   reps are gated on other processes' busy CPUs < 1.5, the overlap rep too, since with one rep load during it reads
+#   as a loss (2.55-3.57 other CPUs from other Workers' Quickchecks grew it +0.76..+1.43 ms). 334 s quiet
+#   (2026-12-10, load 0.9 -> 9.6, io full avg60 1.3 -> 9.6, its own demand reads; opens 29 s, 128 decodes 93 s
+#   each), 342-354 s loaded. Peak RSS 10.6 GB (device lock only). Two routing traces under TMPDIR, removed on a pass
+#   (2.3 MiB of its own; its tt-metal logs ~8 MiB); reads the Model Directory on /v/data1.
 # - moe_initial_load: requests during load_initial_experts(wait = false), pool 24 (clamped to the affinity's CPUs
 #   besides 0 and 1) and a slower Promotion pipeline (162 decode steps during the 27 s load of 926 Coded Form
 #   experts): residency changing only in begin, no failed load, no step over 30 s.
@@ -217,6 +230,7 @@ ttiom_add_test(NAME moe_repro_full COMMAND test_moe_repro --test-case=full
 #   logs ~2.6 MiB). KitHost::full holds a ≈ 150 GB anonymous region (unlocked; the entry holds the ram lock).
 # Run each as its own job:
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^moe_overlap$'
+#   scripts/device-run --device --timeout 1500 -- ctest --preset model -R '^moe_overlap_miss$'
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^moe_initial_load$'
 add_executable(test_moe_timing
         test_moe_timing.cpp
@@ -229,5 +243,7 @@ target_link_libraries(test_moe_timing
 
 ttiom_add_test(NAME moe_overlap COMMAND test_moe_timing --test-case=overlap
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+ttiom_add_test(NAME moe_overlap_miss COMMAND test_moe_timing --test-case=overlap_miss
+               LABEL model TIMEOUT 1350 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
 ttiom_add_test(NAME moe_initial_load COMMAND test_moe_timing --test-case=initial_load
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
