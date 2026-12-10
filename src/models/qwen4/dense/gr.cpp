@@ -31,12 +31,6 @@ namespace {
 constexpr int kInjectWidth = kStreams * dense::kColumnPitch;  // the inject columns of input_mix_weight_down: 128
 constexpr float kInvStreams = 1.0f / kStreams;
 
-const dense::PointMap* post_map() {
-    static const dense::PointMap map{
-        .golden_width = kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = dense::kColumnPitch};
-    return &map;
-}
-
 ttnn::Tensor zeros(StageEnv& env, int width, ttnn::DataType dtype) {
     return ttnn::zeros(
         ttnn::Shape({1, 1, static_cast<std::uint32_t>(env.R), static_cast<std::uint32_t>(width)}),
@@ -230,6 +224,12 @@ private:
 };
 
 }  // namespace
+
+const dense::PointMap* post_map() {
+    static const dense::PointMap map{
+        .golden_width = kStreams, .to_golden = {}, .from_golden = {}, .column_pitch = dense::kColumnPitch};
+    return &map;
+}
 
 std::unique_ptr<Stage> make_gr_read(StageEnv& env, GrReadSpec spec) {
     return std::make_unique<GrRead>(env, std::move(spec));

@@ -305,8 +305,8 @@ ttiom_add_test(NAME host_qwen4_moe COMMAND test_qwen4_moe_host --test-suite=host
 # MOE/STAGES (test_moe_stages.cpp): Qwen's router, Shared Expert and ffn_combine on the stage-test driver, fed
 # refdata-qwen4's golden ffn.x and routed.out at the ceiling precision. qwen4_moe_stages (suite device): s1 at layer 0
 # in both schedules, ffn_combine bit for bit, allocation and chunk sets, and the driver's moe_hook reached by
-# hooks(R) (layer 0's weights); 1.3 s. The Quickcheck's
-# device phase is at its 240 s budget, so the rest is opt-in: qwen4_moe_stages_full (long, every suite) adds s1 at
+# hooks(R) (layer 0's weights); 1.3 s. When it was split (2026-12-09) the Quickcheck's device phase was at its then
+# 240 s budget (now 300 s), so the rest stayed opt-in: qwen4_moe_stages_full (long, every suite) adds s1 at
 # layers 1, 2, 3, 39, l1 at 3 and 39 from 2,048, Precision{} and padding (qwen4-fast's layers, ≈ 1.5 GB read and
 # uploaded once); 2.0 s, peak RSS 0.5 GB (2026-12-09, warm page cache). qwen4_moe_stages wrote 0.24 MiB besides
 # tt-metal's logs in the 2026-12-09 Quickcheck.

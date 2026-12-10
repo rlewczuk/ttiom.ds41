@@ -106,6 +106,14 @@ std::span<const float> EagerMode::probed(std::string_view name, int layer) const
     return std::get<std::vector<float>>(it->second);
 }
 
+std::size_t EagerMode::probed_width(std::string_view name, int layer) const {
+    const auto it = widths_.find(Key{std::string(name), layer});
+    if (it == widths_.end()) {
+        throw std::out_of_range("EagerMode::probed_width: " + label(name, layer) + " was not read");
+    }
+    return it->second;
+}
+
 std::span<const std::int32_t> EagerMode::probed_indices(std::string_view name, int layer) const {
     const auto it = results_.find(Key{std::string(name), layer});
     if (it == results_.end() || !std::holds_alternative<std::vector<std::int32_t>>(it->second)) {
@@ -119,11 +127,13 @@ void EagerMode::clear() {
     pending_.clear();
     active_.clear();
     results_.clear();
+    widths_.clear();
     only_layer_.reset();
 }
 
 void EagerMode::step_begin(const Step& step) {
     results_.clear();
+    widths_.clear();
     chunk_reads_.clear();
     sweep_ = false;
     first_row_ = 0;
@@ -194,6 +204,7 @@ void EagerMode::at_point(std::string_view name, int layer, ttnn::Tensor& t, int 
             }
             got = std::move(golden);
         }
+        widths_.insert_or_assign(key, map != nullptr ? static_cast<std::size_t>(map->golden_width) : width);
         const auto it = results_.find(key);
         if (it == results_.end()) {
             results_.emplace(key, std::move(got));

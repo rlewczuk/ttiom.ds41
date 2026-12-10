@@ -103,7 +103,7 @@ public:
     void cold(const ttiom::dense::MoeInput&) override {}
     void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override {
         const StepContext& c = d_.current();
-        c.write(out, c.golden_at(in.layer, "routed.out"));
+        c.write(out, c.golden_padded(in.layer, "routed.out"));
     }
 
 private:
@@ -133,7 +133,7 @@ public:
         d_(d), point_(std::move(point)), out_(out), map_(map) {}
     void run(int layer) override {
         const StepContext& c = d_.current();
-        c.write(out_, c.golden_at(layer, point_), map_);
+        c.write(out_, c.golden_padded(layer, point_), map_);
     }
 
 private:
@@ -179,12 +179,6 @@ q::Precision ceiling_precision(std::string_view spec) {
 }
 
 q::Precision ceiling_precision(const CeilingReport& report) { return ceiling_precision(report.spec()); }
-
-const ttiom::dense::PointMap* post_map() {
-    static const ttiom::dense::PointMap map{
-        .golden_width = kHc, .to_golden = {}, .from_golden = {}, .column_pitch = ttiom::dense::kColumnPitch};
-    return &map;
-}
 
 // ---- Fixture
 
@@ -259,13 +253,15 @@ HostTensor<float> StepContext::golden_at(int at, std::string_view point) const {
     return driver.golden().rows(at, point, first, rows);
 }
 
-HostTensor<float> StepContext::golden_padded(std::string_view point) const {
-    HostTensor<float> out = golden(point);
+HostTensor<float> StepContext::golden_padded(std::string_view point) const { return golden_padded(layer, point); }
+
+HostTensor<float> StepContext::golden_padded(int at, std::string_view point) const {
+    HostTensor<float> out = golden_at(at, point);
     const int R = program.env().R;
     const auto width = static_cast<std::size_t>(out.row_size());
     if (padding == Padding::golden_rows && R > rows) {
         const std::int64_t after = step.positions.empty() ? first + rows : step.positions.back() + 1;
-        const HostTensor<float> more = driver.golden().rows(layer, point, after, R - rows);
+        const HostTensor<float> more = driver.golden().rows(at, point, after, R - rows);
         out.data.insert(out.data.end(), more.data.begin(), more.data.end());
     } else {
         out.data.resize(static_cast<std::size_t>(R) * width, 0.0f);
@@ -514,8 +510,7 @@ std::map<std::string, Captured> Driver::step_run(
                 std::to_string(ctx.first));
         }
         const std::optional<std::int64_t> width = golden_width(layer_, p);
-        const auto w =
-            static_cast<std::size_t>(width.value_or(rows > 0 ? static_cast<std::int64_t>(v.size()) / rows : 0));
+        const std::size_t w = width ? static_cast<std::size_t>(*width) : eager_.probed_width(p, layer_);
         const std::size_t n = w > 0 && v.size() % w == 0 ? v.size() / w : 0;
         if (rows == 0 || (n != static_cast<std::size_t>(rows) && n != 1)) {
             throw std::logic_error(
@@ -649,9 +644,6 @@ std::unique_ptr<q::Stage> golden_stage(
     Driver& d, std::string point, ttnn::Tensor& out, const ttiom::dense::PointMap* map) {
     return std::make_unique<GoldenStage>(d, std::move(point), out, map);
 }
-std::unique_ptr<q::Stage> noop_stage() { return std::make_unique<NoopStage>(); }
-std::unique_ptr<ttiom::dense::RouterStage> noop_router() { return std::make_unique<NoopRouter>(); }
-std::unique_ptr<q::EngramStage> noop_engram() { return std::make_unique<NoopEngram>(); }
 
 void stand_ins(Driver& d, int R) {
     q::Program& p = d.program(R);
@@ -659,9 +651,9 @@ void stand_ins(Driver& d, int R) {
     q::testing::set_slot(p, "gdn", golden_stage(d, "attn.y", b.attn_y));
     q::testing::set_slot(p, "qsa", golden_stage(d, "attn.y", b.attn_y));
     q::testing::set_slot(p, "ffn_combine", golden_stage(d, "ffn.y", b.ffn_y));
-    q::testing::set_slot(p, "shared_expert", noop_stage());
-    q::testing::set_slot(p, "router", noop_router());
-    q::testing::set_slot(p, "engram", noop_engram());
+    q::testing::set_slot(p, "shared_expert", std::make_unique<NoopStage>());
+    q::testing::set_slot(p, "router", std::make_unique<NoopRouter>());
+    q::testing::set_slot(p, "engram", std::make_unique<NoopEngram>());
 }
 
 std::vector<float> read_floats(const ttnn::Tensor& t) {

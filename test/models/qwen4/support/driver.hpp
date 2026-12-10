@@ -23,6 +23,7 @@
 
 #include "dense/eager_mode.hpp"
 #include "dense/embedding.hpp"
+#include "models/qwen4/dense/gr.hpp"
 #include "models/qwen4/dense/program.hpp"
 #include "models/qwen4/dense/recipe.hpp"
 #include "qwen4/bounds.hpp"
@@ -101,8 +102,9 @@ struct StepContext {
     // The step's golden rows of a point at the driver's layer (or `layer`): [rows, ...].
     HostTensor<float> golden(std::string_view point) const;
     HostTensor<float> golden_at(int layer, std::string_view point) const;
-    // R rows: the step's, then the padding.
+    // R rows: the step's, then the padding (per `padding`, at the same layer).
     HostTensor<float> golden_padded(std::string_view point) const;
+    HostTensor<float> golden_padded(int layer, std::string_view point) const;
     // values ([rows, W] or [R, W], W the golden width; fewer than R rows are zero-padded) into a [1,1,R,W'] fp32 or
     // bf16 TILE tensor, W' = W or, with a pitch map, 32·W (ttiom::dense::to_columns); on CQ0, finished at return.
     void write(ttnn::Tensor& t, const HostTensor<float>& values, const ttiom::dense::PointMap* map = nullptr) const;
@@ -143,8 +145,7 @@ std::vector<BucketResult> compare_buckets(
     const Captured& device,
     const Captured& golden);
 
-// The pitch-32 map of the posts and injects ([R, 128] ↔ [T, 4]).
-const ttiom::dense::PointMap* post_map();
+using q::post_map;  // the posts' pitch-32 map (gr.hpp)
 
 class Driver {
 public:
@@ -195,7 +196,8 @@ public:
     // the count of unheld rows skipped; a miss fails the case); `capture`'s are only captured. A compare point the
     // set holds at no position of the schedule at the layer is std::invalid_argument before any step. A point's
     // captured rows are the step's, or 1, the step's last (a head's row in a chunk); its width is the golden row's,
-    // or values / the step's rows for a point no position holds. Returns every captured point.
+    // or for a point no position holds the width EagerMode read (EagerMode::probed_width). Returns every captured
+    // point.
     std::map<std::string, Captured> run(
         const Schedule&,
         const std::vector<std::string>& compare,
@@ -211,7 +213,7 @@ public:
 
     // A ttiom::dense::SegmentHooks of shape R over moe_hook (else test_hooks()) and no Engram hook.
     ttiom::dense::SegmentHooks& hooks(int R);
-    ttiom::dense::MoeHook& test_hooks();  // combine writes golden routed.out of its layer; the rest do nothing
+    ttiom::dense::MoeHook& test_hooks();  // combine writes golden routed.out of its layer, padded; the rest do nothing
 
 private:
     struct ShapeRun;
@@ -239,13 +241,10 @@ private:
 void expect_compared(
     const Driver&, const std::map<std::string, Captured>& got, const Schedule&, const std::vector<std::string>& points);
 
-// Stand-ins (eager runs only): a stage writing the current step's golden rows of `point` at the layer it runs at into
-// `out`; stages that do nothing.
+// A stand-in (eager runs only): a stage writing the current step's golden rows of `point` at the layer it runs at into
+// `out`, padded as the step's Padding says (golden_padded).
 std::unique_ptr<q::Stage> golden_stage(
     Driver&, std::string point, ttnn::Tensor& out, const ttiom::dense::PointMap* map = nullptr);
-std::unique_ptr<q::Stage> noop_stage();
-std::unique_ptr<ttiom::dense::RouterStage> noop_router();
-std::unique_ptr<q::EngramStage> noop_engram();
 // The program of shape R with every sibling slot a stand-in: gdn, qsa = golden attn.y; ffn_combine = golden ffn.y;
 // shared_expert, router, engram do nothing. GR's own slots are left as built.
 void stand_ins(Driver&, int R);

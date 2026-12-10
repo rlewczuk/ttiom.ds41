@@ -13,6 +13,7 @@
 
 #include <ttnn/tensor/tensor.hpp>
 
+#include "dense/points.hpp"
 #include "models/qwen4/dense/stage.hpp"
 
 namespace ttiom::models::qwen4 {
@@ -46,5 +47,8 @@ std::unique_ptr<Stage> make_gr_read(StageEnv&, Sublayer, const Stage* share = nu
 // streams, attn_y, attn_post into mid; ffn: mid, ffn_y, ffn_post into streams. No point (mid and out are the
 // program's).
 std::unique_ptr<Stage> make_gr_write(StageEnv&, Sublayer);
+
+// The PointMap of the posts and injects at dense::kColumnPitch: [R, 128] on the device ↔ [T, 4] golden.
+const dense::PointMap* post_map();
 
 }  // namespace ttiom::models::qwen4

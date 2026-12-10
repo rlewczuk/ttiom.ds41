@@ -2,28 +2,38 @@
 
 // GR's reads and writes (GR/STAGES; src/models/qwen4/dense/gr.cpp) on the stage-test driver (support/driver.hpp),
 // fed refdata-qwen4's golden inputs at qwen4-fast's layers and schedules, against bounds.hpp's bounds with c printed;
-// the embedding through segment A_0 with stand-ins; padding, allocation and chunk sets. Only the driver's public
-// interface and Qwen's testing.hpp: what a sibling's cases use.
+// the embedding through segment A_0 with stand-ins; padding, allocation and chunk sets; the driver's own hazards
+// (stand-ins' padding, widths, bucket misses). It uses what a sibling's cases use: the driver's public interface,
+// Qwen's program.hpp (Buffers, Slots), and the dense test support's device() and expect_no_allocation.
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
-#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
-#include <map>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+#include <ttnn/operations/creation/creation.hpp>
+#include <ttnn/tensor/tensor.hpp>
+
 #include "alloc_check.hpp"
-#include "dense/sampling.hpp"
+#include "dense/sampling.hpp"  // SampleReads, for head.sample
 #include "device_fixture.hpp"
 #include "driver.hpp"
 #include "gr_cases.hpp"
-#include "models/qwen4/dense/gr.hpp"
 #include "models/qwen4/dense/program.hpp"
-#include "models/qwen4/dense/testing.hpp"
+#include "qwen4/bounds.hpp"
+#include "qwen4/ceiling_report.hpp"
+#include "qwen4/golden.hpp"
+#include "temp_dir.hpp"
 
 namespace {
 
@@ -97,6 +107,43 @@ void gr_full(bool hc) {
     }
 }
 
+// 104 positions of 8 values each: the golden of the host bucket cases.
+t::Captured decode_rows_golden() {
+    t::Captured golden{.positions = {}, .values = {}, .width = 8};
+    for (std::int64_t p = 0; p < 104; ++p) {
+        golden.positions.push_back(p);
+        for (int i = 0; i < 8; ++i) {
+            golden.values.push_back(static_cast<float>(((p * 8 + i) % 13) - 6) + 0.5f);
+        }
+    }
+    return golden;
+}
+
+// The Decode rows scaled by 1 + 2·b (b layer 0's Decode bound of attn.x, so the rel L2 is 2·b whatever c is), the
+// Prefill rows exact: attn.x misses its bound in the Decode bucket only.
+void decode_miss_only(const t::CeilingReport& report, const t::Schedule& schedule) {
+    const std::optional<double> b = t::point_bound(report, t::Phase::Decode, 0, "attn.x");
+    REQUIRE(b.has_value());
+    const auto scale = static_cast<float>(1.0 + (2.0 * *b));
+    const t::Captured golden = decode_rows_golden();
+    t::Captured device = golden;
+    for (std::size_t i = 0; i < device.positions.size(); ++i) {
+        if (schedule.shape_at(device.positions[i]) == t::Shape::Decode) {
+            for (std::size_t k = 0; k < 8; ++k) {
+                device.values[(i * 8) + k] *= scale;
+            }
+        }
+    }
+    const std::vector<t::BucketResult> r = t::compare_buckets(report, schedule, 0, "attn.x", device, golden);
+    REQUIRE(r.size() == 3);
+    for (const t::BucketResult& b : r) {
+        CAPTURE(b.line);
+        REQUIRE(b.bound.has_value());
+        CHECK(b.miss == (b.shape == t::Shape::Decode));
+        CHECK(b.line.find("ceiling rel_l2") != std::string::npos);
+    }
+}
+
 }  // namespace
 
 TEST_CASE("driver: golden stand-ins round-trip through writes, pitch maps, probes and buckets") {
@@ -126,34 +173,31 @@ TEST_CASE("driver: golden stand-ins round-trip through writes, pitch maps, probe
     }
 }
 
-TEST_CASE("driver: a value 10 % off golden in one bucket misses its bound there only (host)") {
+TEST_CASE("driver: a value off golden in one bucket misses its bound there only (host)") {
     const t::CeilingReport report = t::CeilingReport::open("s1");
     const t::Schedule& schedule = fast_run("s1").schedules.at(1);
-    t::Captured golden{.positions = {}, .values = {}, .width = 8};
-    for (std::int64_t p = 0; p < 104; ++p) {
-        golden.positions.push_back(p);
-        for (int i = 0; i < 8; ++i) {
-            golden.values.push_back(static_cast<float>(((p * 8 + i) % 13) - 6) + 0.5f);
+    SUBCASE("s1's report") { decode_miss_only(report, schedule); }
+    SUBCASE("a report of c >= 0.025") {
+        // STAGES review R1-7: a trimmed copy of s1's report, layer 0's attn.x only, one decode step's c at 0.03.
+        const ttiom::test::TempDir tmp;
+        const std::filesystem::path dir = tmp.path("reports/ceiling");
+        std::filesystem::create_directories(dir);
+        const std::filesystem::path real = t::refdata_qwen4_dir() / "reports" / "ceiling";
+        std::filesystem::copy_file(real / "manifest.json", dir / "manifest.json");
+        const nlohmann::json full = nlohmann::json::parse(std::ifstream(real / "s1.json"));
+        nlohmann::json points = nlohmann::json::object();
+        for (const auto& [phase, layers] : full.at("modes").at("per-layer").at("points").items()) {
+            points[phase]["0"]["attn.x"] = layers.at("0").at("attn.x");
         }
-    }
-    t::Captured device = golden;
-    for (std::size_t i = 0; i < device.positions.size(); ++i) {
-        if (schedule.shape_at(device.positions[i]) == t::Shape::Decode) {
-            for (int k = 0; k < 8; ++k) {
-                device.values[(i * 8) + k] *= 1.1f;
-            }
-        }
-    }
-    const std::vector<t::BucketResult> r = t::compare_buckets(report, schedule, 0, "attn.x", device, golden);
-    REQUIRE(r.size() == 3);
-    for (const t::BucketResult& b : r) {
-        CAPTURE(b.line);
-        REQUIRE(b.bound.has_value());
-        CHECK(b.miss == (b.shape == t::Shape::Decode));
-        CHECK(b.line.find("ceiling rel_l2") != std::string::npos);
+        points.at("decode/03").at("0").at("attn.x").at("rel_l2") = 0.03;
+        const nlohmann::json trimmed{
+            {"set", "s1"}, {"modes", {{"per-layer", {{"points", points}}}, {"free", nlohmann::json::object()}}}};
+        std::ofstream(dir / "s1.json") << trimmed.dump();
+        decode_miss_only(t::CeilingReport::open("s1", tmp.path("")), schedule);
     }
     // A reported-only point is printed, never a miss.
-    const auto routed = t::compare_buckets(report, schedule, 0, "routed.out", device, golden);
+    t::Captured golden = decode_rows_golden();
+    const auto routed = t::compare_buckets(report, schedule, 0, "routed.out", golden, golden);
     CHECK_FALSE(routed.back().bound.has_value());
     CHECK_FALSE(routed.back().miss);
     CHECK(t::ceiling_precision("bf16") == q::Precision{});
@@ -248,6 +292,76 @@ TEST_CASE("GR: a valid row's points do not depend on the padded rows") {
             CHECK(bitwise_equal(zeros.at(p).values, others.at(p).values));
         }
     }
+}
+
+// GR/STAGES review R1-8: the stand-ins pad as the step's Padding says, with the rows of their own layer.
+TEST_CASE("driver: stand-ins pad with golden rows under Padding::golden_rows, zeros under Padding::zeros") {
+    t::Driver d(fast(), "s1", 0);
+    const std::span<const std::int32_t> ids(d.golden().tokens());
+    constexpr int kRows = 5;
+    constexpr std::int64_t kFirst = 40;
+    constexpr int kPad = t::kDecodeR - kRows;
+    const ttiom::dense::Step step{
+        .mode = ttiom::dense::Mode::Prefill,
+        .tokens = ids.subspan(static_cast<std::size_t>(kFirst), kRows),
+        .start_pos = kFirst,
+        .logits = ttiom::dense::Logits::Last};
+    q::Buffers& b = d.program(t::kDecodeR).buffers();
+    auto ffn_y = t::golden_stage(d, "ffn.y", b.ffn_y);
+    const auto stand_ins = [&](t::StepContext& c) {
+        ffn_y->run(c.layer);
+        d.test_hooks().combine({.layer = c.layer, .x = b.ffn_x}, b.routed);
+    };
+    for (const std::string point : {"ffn.y", "routed.out"}) {
+        REQUIRE(d.golden().holds(0, point, kFirst + kRows, kPad));
+    }
+    // fp32 buffers: the rows come back exactly.
+    const auto padded = [&](const ttnn::Tensor& t) {
+        const std::vector<float> v = t::read_floats(t);
+        const std::size_t w = v.size() / t::kDecodeR;
+        return std::vector<float>(v.begin() + static_cast<std::ptrdiff_t>(kRows * w), v.end());
+    };
+    d.run_step(step, t::kDecodeR, {}, stand_ins, t::Padding::golden_rows);
+    CHECK(bitwise_equal(padded(b.ffn_y), d.golden().rows(0, "ffn.y", kFirst + kRows, kPad).data));
+    CHECK(bitwise_equal(padded(b.routed), d.golden().rows(0, "routed.out", kFirst + kRows, kPad).data));
+    d.run_step(step, t::kDecodeR, {}, stand_ins, t::Padding::zeros);
+    for (const ttnn::Tensor* t : {&b.ffn_y, &b.routed}) {
+        const std::vector<float> v = padded(*t);
+        CHECK(std::all_of(v.begin(), v.end(), [](float x) { return x == 0.0f; }));
+    }
+}
+
+// GR/HEAD review R1-6: a one-row point no position holds keeps the width EagerMode read (no guess from the step's
+// rows).
+TEST_CASE("driver: a one-row point no position holds comes back as one row of its width") {
+    t::Driver d(fast(), "s1", 0);
+    constexpr int kRows = 32;
+    constexpr int kWidth = 64;
+    const std::span<const std::int32_t> ids(d.golden().tokens());
+    const ttiom::dense::Step step{
+        .mode = ttiom::dense::Mode::Prefill,
+        .tokens = ids.first(kRows),
+        .start_pos = 0,
+        .logits = ttiom::dense::Logits::Last};
+    REQUIRE_FALSE(d.golden().holds(0, "driver.one_row", 0, 1));
+    ttnn::Tensor one = ttnn::zeros(
+        ttnn::Shape({1, 1, kRows, kWidth}),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Layout::TILE,
+        std::ref(device()),
+        tt::tt_metal::MemoryConfig{});
+    std::vector<float> values;
+    for (int i = 0; i < kRows * kWidth; ++i) {
+        values.push_back(static_cast<float>((i % 37) - 18) * 0.5f);  // bf16-exact
+    }
+    const auto got = d.run_step(step, t::kDecodeR, {"driver.one_row"}, [&](t::StepContext& c) {
+        c.write(one, t::HostTensor<float>{{kRows, kWidth}, values});
+        c.driver.env(t::kDecodeR).points->at_point("driver.one_row", c.layer, one, 1, nullptr);
+    });
+    const t::Captured& row = got.at("driver.one_row");
+    CHECK(row.positions == std::vector<std::int64_t>{kRows - 1});
+    CHECK(row.width == kWidth);
+    CHECK(bitwise_equal(row.values, std::span<const float>(values).first(kWidth)));
 }
 
 TEST_CASE("GR: a second run of each stage allocates nothing (R 32 and 512)") {

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -44,6 +45,8 @@ public:
     void only_layer(std::optional<int> layer);                              // runs_layer(L) = !layer || L == *layer
     std::span<const float> probed(std::string_view name, int layer) const;  // std::out_of_range if not read
     std::span<const std::int32_t> probed_indices(std::string_view name, int layer) const;
+    // A probed result's row width: the tensor's last dim, or a PointMap's golden_width; std::out_of_range if not read.
+    std::size_t probed_width(std::string_view name, int layer) const;
     void clear();  // probes, overrides, results, only_layer
 
     // Takes the overrides set since the last step_begin, dropping the previous run's (a run that threw);
@@ -69,6 +72,7 @@ private:
     std::map<Key, Override> pending_;  // set for the next run
     std::map<Key, Override> active_;   // the current run's
     std::map<Key, Values> results_;    // the step's first reads
+    std::map<Key, std::size_t> widths_;
     std::optional<int> only_layer_;
     // The step's rows, and in a Prefill Sweep the bound chunk's first row and the (point, chunk) pairs read.
     std::size_t step_rows_ = 0;
