@@ -59,7 +59,8 @@ def model(checkpoint, tmp_path_factory):
     root = tmp_path_factory.mktemp("qwen4")
     stats = testing.write_expert_stats(root / "expert-stats")
     with testing.pinned(checkpoint):
-        build.build(checkpoint, root / "model", 2, False, dirs={"expert-stats": stats})
+        profile = testing.write_mini_profile(root / "usage-profile.shipped")
+        build.build(checkpoint, root / "model", 2, False, dirs={"expert-stats": stats}, profile=profile)
     return root / "model"
 
 
@@ -109,6 +110,7 @@ def test_the_keys_are_version_2s_in_the_specs_order(model):
     assert [(f["name"], f["version"]) for f in manifest["files"]] == [
         ("device-pack.gguf", [3, 0]),
         (ENGRAM_FILE, [2, 0]),
+        ("usage-profile.shipped", [1, 0]),
         ("coded-pack.gguf", [2, 0]),
     ]
 

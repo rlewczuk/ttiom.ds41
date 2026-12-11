@@ -112,6 +112,7 @@ def checkpoint(tmp_path_factory):
     d = tmp_path_factory.mktemp("qwen4") / "checkpoint"
     testing.write_mini_checkpoint(d)
     testing.write_expert_stats(d.parent / "expert-stats")
+    testing.write_mini_profile(d.parent / "usage-profile.shipped")
     return d
 
 
@@ -120,7 +121,14 @@ def checkpoint(tmp_path_factory):
 def base(checkpoint):
     model = checkpoint.parent / "model"
     with testing.pinned(checkpoint):
-        build.build(checkpoint, model, 2, False, dirs={"expert-stats": checkpoint.parent / "expert-stats"})
+        build.build(
+            checkpoint,
+            model,
+            2,
+            False,
+            dirs={"expert-stats": checkpoint.parent / "expert-stats"},
+            profile=checkpoint.parent / "usage-profile.shipped",
+        )
     return model
 
 
@@ -225,7 +233,7 @@ def test_other_files_are_unchanged_and_the_manifest_gains_exactly_the_entry(resu
         "header_bytes": D,
         "sources": mx["sources"],
     }
-    assert verify.full_check(result, shape=SHAPE, threads=2).files == 4
+    assert verify.full_check(result, shape=SHAPE, threads=2).files == 5
     assert verify.full_check(result, shape=SHAPE, threads=2, files={FILE}).tensors == N  # its tensors are items
 
 
@@ -383,7 +391,14 @@ def test_build_restart_deletes_the_bfp8_b_pack_and_its_journal(result, checkpoin
     model = _link_model(tmp_path / "model", result, copy=(MANIFEST, JOURNAL))
     monkeypatch.setattr(plan, "check_room", _stop)  # right after build's removals
     with pytest.raises(RuntimeError, match="stopped"), testing.pinned(checkpoint):
-        build.build(checkpoint, model, 2, True, dirs={"expert-stats": checkpoint.parent / "expert-stats"})
+        build.build(
+            checkpoint,
+            model,
+            2,
+            True,
+            dirs={"expert-stats": checkpoint.parent / "expert-stats"},
+            profile=checkpoint.parent / "usage-profile.shipped",
+        )
     assert not (model / FILE).exists() and not (model / JOURNAL).exists()
 
 

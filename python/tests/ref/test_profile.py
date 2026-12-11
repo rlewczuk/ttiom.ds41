@@ -23,9 +23,11 @@ import torch
 
 from ttiom.ref import calibration, cli, usage_profile
 from ttiom.ref import traces as traces_mod
-from ttiom.ref.profile import build, compare, golden, plan, tracing
+from ttiom.ref.profile import build, compare, golden, models, plan, tracing
 
 from . import fake_golden
+
+DEEPSEEK_TRACE = {"writer": "ttiom.ref calibration", "experts": 384, "model": "DeepSeek-V4.1-Flash-1017"}
 
 
 def write_set(root, lengths, *, decode=None, categories=None, name="test-calibration"):
@@ -684,7 +686,7 @@ def test_trace_ref_writes_the_hooks_picks_and_stops_after_the_last_layer(tmp_pat
     assert out == traces and len(models) == 1 and models[0].prefills == [5, 7, 4]
     assert max(models[0].ran) == 2, "layer 3's experts ran"
     want = tmp_path / "want.trace"
-    with traces_mod.TraceWriter(want, 4) as w:
+    with traces_mod.TraceWriter(want, 4, **DEEPSEEK_TRACE) as w:
         for session, n, spans in ((0, 5, []), (1, 7, [(2, 5)])):
             e, g = zip(*(fake_golden.picks(np.arange(n) + session * 1000, layer) for layer in range(4)), strict=True)
             w.document(session, e, g, spans)
@@ -753,7 +755,7 @@ def _traced(tmp_path, lengths=(3, 2, 4), layers=2, batch_tokens=5, picks=_const_
     plan.write_plan(traces, _plan(tmp_path / "cal", layers=layers, batch_tokens=batch_tokens, source="ref"))
     for batch_file in sorted((traces / "batches").glob("*.json")):
         batch = json.loads(batch_file.read_text())
-        with traces_mod.TraceWriter(traces / f"{batch_file.stem}.trace", layers) as w:
+        with traces_mod.TraceWriter(traces / f"{batch_file.stem}.trace", layers, **DEEPSEEK_TRACE) as w:
             for d in batch["documents"]:
                 e, g = (
                     list(x) for x in zip(*(picks(d["session"], len(d["ids"]), x) for x in range(layers)), strict=True)
@@ -769,7 +771,7 @@ def test_build_counts_picks_per_layer_and_expert(tmp_path):
     traces = _traced(tmp_path)
     out = tmp_path / "out"
     build.build(traces, out, tmp_path / "cal")
-    profile = usage_profile.check(out / "usage-profile.shipped", layers=2)
+    profile = usage_profile.check(out / "usage-profile.shipped", layers=2, experts=384)
     want = np.zeros((2, 384), np.uint64)
     # session 0 (3 tokens): 0..5; session 1 (2 tokens): 3..8; session 2 (4 tokens): 12..17; layer 1 adds 100
     for layer in range(2):
@@ -841,10 +843,10 @@ def test_build_fails_naming_session_layer_and_pos(tmp_path, edit, lengths, where
 
 def test_build_refuses_the_default_out_for_a_fast_profile(tmp_path, monkeypatch):
     traces = _traced(tmp_path)
-    monkeypatch.setattr(build, "DEFAULT_OUT", tmp_path / "shipped")
+    monkeypatch.setattr(build, "CHECKOUT", tmp_path / "checkout")
     with pytest.raises(ValueError, match="40 layers"):
         build.build(traces, None, tmp_path / "cal")
-    assert not (tmp_path / "shipped").exists()
+    assert not (tmp_path / "checkout").exists()
 
 
 # compare
@@ -976,7 +978,7 @@ def test_all_runs_check_trace_build_and_compare_and_a_rerun_resumes(tmp_path, fa
     assert _all(tmp_path) == 0
     assert cli_set == [tmp_path / "cal"], "fetch is skipped: calibration.json exists"
     assert [c["batch"] for c in fake.calls()] == [0, 1]
-    usage_profile.check(tmp_path / "out/usage-profile.shipped", layers=4)
+    usage_profile.check(tmp_path / "out/usage-profile.shipped", layers=4, experts=384)
     cal = json.loads((tmp_path / "out/calibration.json").read_text())
     assert cal["profile"]["tokens"] == 1400 and len(cal["compare"]["spearman"]["layers"]) == 4
     assert (tmp_path / "cal/compare.json").is_file()
@@ -1294,7 +1296,9 @@ def test_resume_on_the_gpu(tmp_path):
         assert _records(a / name) == _records(b / name), name
     for traces in (a, b):
         build.build(traces, tmp_path / f"out-{traces.name}")
-    counts = [usage_profile.check(tmp_path / f"out-{x}/usage-profile.shipped", layers=4).counts for x in "ab"]
+    counts = [
+        usage_profile.check(tmp_path / f"out-{x}/usage-profile.shipped", layers=4, experts=384).counts for x in "ab"
+    ]
     assert (counts[0] == counts[1]).all()
 
 
@@ -1400,5 +1404,18 @@ def test_the_profile_entries_timeouts_follow_from_their_deadlines():
 def test_fast_cpu_run(tmp_path):
     traces = tracing.trace(source="ref", layers=4, limit_tokens=20_000, traces=tmp_path / "traces")
     build.build(traces, tmp_path / "out")
-    profile = usage_profile.check(tmp_path / "out/usage-profile.shipped", layers=4)
+    profile = usage_profile.check(tmp_path / "out/usage-profile.shipped", layers=4, experts=384)
     assert profile.tokens == 20_000
+
+
+@pytest.mark.model
+@pytest.mark.needs("TTIOM_DATA_DIR")
+def test_the_committed_profile_is_rebuilt_byte_for_byte_from_the_golden_traces(tmp_path):
+    """DeepSeek's data/usage-profile/usage-profile.shipped from refdata's traces (2.5 GB read, ~1-2 min)."""
+    data = Path(os.environ["TTIOM_DATA_DIR"])
+    traces, cal = data / "refdata/traces/calibration", data / "calibration"
+    if not (traces / "manifest.json").is_file():
+        pytest.skip(f"no {traces / 'manifest.json'}")
+    build.build(traces, tmp_path, cal)
+    committed = build.default_out(models.DEEPSEEK) / "usage-profile.shipped"
+    assert (tmp_path / "usage-profile.shipped").read_bytes() == committed.read_bytes()

@@ -8,6 +8,8 @@
   golden verify             check refdata-qwen4/ against its SHA256SUMS, and every set's ceiling report
   expert-stats              per-expert Hessians of every MoE layer over the Calibration Set (model: memory slice,
                             then the ram and gpu locks)
+  trace --batch FILE --out OUT.trace  the routing trace of a profile batch (model: the ram, then the gpu lock;
+                            ttiom-ref profile trace runs it)
 
 Exit codes: 0 success, 1 failure, 2 usage error (also a missing checkpoint).
 """
@@ -147,6 +149,17 @@ def _parser() -> argparse.ArgumentParser:
     stats.add_argument("--calibration", type=Path, metavar="DIR", help="default: $TTIOM_DATA_DIR/calibration-qwen4")
     stats.add_argument("--tokens", type=_count, default=240_000, metavar="N", help="tokens selected (default 240000)")
     _checkpoint_option(stats)
+    trace = sub.add_parser(
+        "trace",
+        help="the routing trace of a profile batch",
+        description="the fp32 Teacher's router picks of a ttiom-ref profile batch file as a routing trace OUT and its "
+        "sidecar (docs/REFDATA.md § Routing traces)",
+    )
+    trace.add_argument("--batch", type=Path, required=True, metavar="FILE", help="a ttiom-ref profile batch file")
+    trace.add_argument("--out", type=Path, required=True, metavar="OUT.trace", help="never overwritten")
+    trace.add_argument("--layers", type=_count, metavar="L", help="record layers 0..L-1 (default all)")
+    trace.add_argument("--chunk", type=_count, default=2048, metavar="N", help="positions per call (default 2048)")
+    _checkpoint_option(trace)
     return parser
 
 
@@ -345,7 +358,41 @@ def _expert_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def _trace(args: argparse.Namespace) -> int:
+    from ttiom_qwen4_teacher import trace
+
+    from ttiom.ref.traces import BatchError, read_batch  # isort: skip
+
+    try:
+        trace.sidecar_path(args.out)
+        checkpoint = load.checkpoint_dir(args.checkpoint)
+    except (ValueError, LookupError) as e:
+        raise Usage(str(e)) from e
+    if args.out.exists():
+        raise Usage(f"{args.out} exists; a trace is never overwritten")
+    text = json.loads((checkpoint / "config.json").read_text())["text_config"]
+    layers = text["num_hidden_layers"] if args.layers is None else args.layers
+    try:
+        batch = read_batch(args.batch, vocab_size=text["vocab_size"])
+        if batch.layers is not None and batch.layers != layers:
+            raise BatchError(f"{args.batch}: layers {batch.layers}, but --layers {layers}")
+    except BatchError as e:
+        raise Usage(str(e)) from e
+    teacher = _load(checkpoint)
+    side = trace.run(
+        teacher, args.out, batch.documents, layers=layers, batch=batch.batch, chunk=args.chunk, argv=sys.argv
+    )
+    print(
+        f"wrote {args.out}: {side['tokens']} tokens, {side['wall_s']} s ({side['forward_tokens_per_s']} tok/s forward),"
+        f" tie rows {side['ties_order_rows']} in order, {side['ties_set_rows']} as sets",
+        flush=True,
+    )
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.command == "trace":
+        return _trace(args)
     if args.command == "golden":
         return _golden(args)
     if args.command == "expert-stats":

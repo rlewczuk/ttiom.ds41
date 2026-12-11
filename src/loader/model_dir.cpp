@@ -895,7 +895,6 @@ const CodedPack& ModelDir::coded_pack_bfp8() const {
     return *state_->coded_pack_bfp8;
 }
 bool ModelDir::has_host_pack() const { return state_->host_pack != nullptr; }
-bool ModelDir::has_usage_profile() const { return state_->holds(FileRole::usage_profile); }
 const HostPack& ModelDir::host_pack() const {
     if (!state_->host_pack) {
         throw LoadError(state_->dir / host_name, "not in manifest.json; run ttiom-convert host-pack");

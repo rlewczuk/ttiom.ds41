@@ -106,9 +106,10 @@ def read(path) -> UsageProfile:
     )
 
 
-def check(path, layers: int = 40, experts: int = 384) -> UsageProfile:
-    """`read`, plus this model's check: at least `layers` rows of `experts` experts, row 0 summing to k * tokens
-    and rows 1..layers-1 to multiples of k of at most that. Extra rows (the Drafter's) pass and are returned."""
+def check(path, layers: int, experts: int) -> UsageProfile:
+    """`read`, plus the Model's check (its layers and experts): at least `layers` rows of `experts` experts, row 0
+    summing to k * tokens and rows 1..layers-1 to multiples of k of at most that. Extra rows (the Drafter's) pass and
+    are returned."""
     profile = read(path)
     got_layers, got_experts = profile.counts.shape
     if got_layers < layers:

@@ -13,19 +13,8 @@ from pathlib import Path
 import numpy as np
 
 from ttiom.ref.calibration import Document
+from ttiom.ref.profile import models
 
-LAYERS = 40
-MAX_DOCUMENT_TOKENS = 24_576  # about the longest prompt the RTX 5090 runs with managed memory (PROFILE spec)
-# The default --batch-tokens keeps a batch's lock time near 300 s, model build included (GOLDEN-TRACE v-002's
-# sidecars: a fixed cost of 82-97 s and about 120 tok/s, rounded to 100 s and 100 tok/s for long documents).
-FIXED_S, TOKENS_PER_S = 100, 100
-DEFAULT_BATCH_TOKENS = (300 - FIXED_S) * TOKENS_PER_S
-BATCH_RULE = {
-    "batch_rule": "(300 s - fixed_s) * tokens_per_s",
-    "fixed_s": FIXED_S,
-    "tokens_per_s": TOKENS_PER_S,
-    "batch_rule_inputs": "002-ENGINE/PROFILE/GOLDEN-TRACE v-002.md: c1 and a 4-document batch's sidecars",
-}
 LIMIT_RULE = (
     "the first documents in index order up to limit_tokens; the last is cut to fill exactly limit_tokens, "
     "its decode spans clipped to [s, min(e, cut)), empty spans dropped"
@@ -65,21 +54,23 @@ def name(batch: int) -> str:
 def options(
     calibration_json: dict,
     *,
-    source: str = "golden",
+    source: str | None = None,
     layers: int | None = None,
     limit_tokens: int | None = None,
     batch_tokens: int | None = None,
 ) -> dict:
-    """The options of a plan, as index.json records and a rerun compares them."""
+    """The options of a plan, as index.json records and a rerun compares them; the defaults and the batch rule are
+    the set's Model's (models.of)."""
+    model = models.of(calibration_json)
     return {
-        "source": source,
-        "layers": LAYERS if layers is None else int(layers),
+        "source": model.sources[0] if source is None else source,
+        "layers": model.layers if layers is None else int(layers),
         "limit_tokens": limit_tokens,
         "limit_rule": LIMIT_RULE,
-        "batch_tokens": DEFAULT_BATCH_TOKENS if batch_tokens is None else int(batch_tokens),
+        "batch_tokens": model.default_batch_tokens if batch_tokens is None else int(batch_tokens),
         "batch_tokens_from": "default" if batch_tokens is None else "option",
-        **BATCH_RULE,
-        "max_document_tokens": MAX_DOCUMENT_TOKENS,
+        **model.batch_rule,
+        "max_document_tokens": model.max_document_tokens,
         "calibration": calibration_json["name"],
         "ids_sha256": calibration_json["ids_sha256"],
     }
@@ -103,9 +94,10 @@ def make_plan(docs: Sequence[Document], options: dict) -> Plan:
     """Whole documents in index order, at most batch_tokens per batch; a larger document is alone in its batch."""
     batches: list[list[Planned]] = []
     current, tokens = [], 0
+    longest = options["max_document_tokens"]
     for d in _selected(docs, options["limit_tokens"]):
-        if d.tokens > MAX_DOCUMENT_TOKENS:
-            raise PlanError(f"document {d.session} has {d.tokens} tokens, over {MAX_DOCUMENT_TOKENS}")
+        if d.tokens > longest:
+            raise PlanError(f"document {d.session} has {d.tokens} tokens, over {longest}")
         if current and tokens + d.tokens > options["batch_tokens"]:
             batches.append(current)
             current, tokens = [], 0

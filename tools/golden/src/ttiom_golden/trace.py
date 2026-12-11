@@ -17,77 +17,15 @@ import torch
 from ttiom_golden import REPO, sets, store, stream
 
 from ttiom.ref.traces import TraceWriter  # isort: skip  (python/src: ttiom_golden puts it on sys.path)
+from ttiom.ref.traces import Batch, BatchError, Document, read_batch  # noqa: F401  isort: skip  (the batch file's)
 
 WRITER = "ttiom-golden trace"
-LAYERS = 40
+LAYERS, EXPERTS, MODEL = 40, 384, "DeepSeek-V4.1-Flash-1017"
 MANAGED_ABOVE = 12_288  # tokens: the caching allocator runs out near 14K (cs2's 15,217 peaked at 33.7 GB)
-
-
-class BatchError(ValueError):
-    """A batch file, or a --prompt, the driver refuses."""
 
 
 class FinishError(ValueError):
     """A staged run --finish refuses to adopt; nothing was moved."""
-
-
-@dataclasses.dataclass(frozen=True)
-class Document:
-    session: int
-    ids: list[int]
-    decode: list[tuple[int, int]]
-
-
-@dataclasses.dataclass(frozen=True)
-class Batch:
-    batch: int | None
-    layers: int | None
-    documents: list[Document]
-
-
-def _is_int(x) -> bool:
-    return isinstance(x, int) and not isinstance(x, bool)
-
-
-def _document(i: int, d, vocab_size: int) -> Document:
-    if not isinstance(d, dict):
-        raise BatchError(f"document {i}: not an object")
-    session, ids, decode = d.get("session"), d.get("ids"), d.get("decode", [])
-    if not _is_int(session) or not 0 <= session < 1 << 32:
-        raise BatchError(f"document {i}: session {session!r} is not an int in u32")
-    if not isinstance(ids, list) or not ids:
-        raise BatchError(f"document {i}: empty, or ids not a list")
-    if not all(_is_int(x) and 0 <= x < vocab_size for x in ids):
-        raise BatchError(f"document {i}: ids outside the vocabulary [0, {vocab_size})")
-    spans, prev = [], 0
-    for span in decode if isinstance(decode, list) else [None]:
-        ok = isinstance(span, list) and len(span) == 2 and all(map(_is_int, span))
-        if not ok or not prev <= span[0] < span[1] <= len(ids):
-            raise BatchError(
-                f"document {i}: decode spans {decode!r} are not sorted, disjoint, non-empty spans in [0, {len(ids)}]"
-            )
-        spans.append((span[0], span[1]))
-        prev = span[1]
-    return Document(session, ids, spans)
-
-
-def read_batch(path: Path | str, *, vocab_size: int) -> Batch:
-    """PIPELINE's batch file {"batch", "layers" (optional), "documents": [{"session", "ids", "decode"}]}; BatchError
-    names what is wrong. Decode spans are [start, end) pairs, sorted, non-empty, adjacent allowed."""
-    try:
-        obj = json.loads(Path(path).read_text())
-    except (OSError, ValueError) as e:
-        raise BatchError(f"{path}: not a readable JSON file ({e})") from e
-    if not isinstance(obj, dict):
-        raise BatchError(f"{path}: not a JSON object")
-    batch, layers, documents = obj.get("batch"), obj.get("layers"), obj.get("documents")
-    if not _is_int(batch):
-        raise BatchError(f"{path}: batch {batch!r} is not an int")
-    if layers is not None and not _is_int(layers):
-        raise BatchError(f"{path}: layers {layers!r} is not an int")
-    if not isinstance(documents, list) or not documents:
-        raise BatchError(f"{path}: no documents")
-    return Batch(batch, layers, [_document(i, d, vocab_size) for i, d in enumerate(documents)])
 
 
 def use_managed(longest: int, forced: bool) -> bool:
@@ -264,7 +202,7 @@ def run(
     model._load = timed
     routes = route(model, [d.ids for d in docs], layers)
     peak = sets.peak()
-    with TraceWriter(trace_tmp, layers, writer=WRITER) as writer:
+    with TraceWriter(trace_tmp, layers, writer=WRITER, experts=EXPERTS, model=MODEL) as writer:
         for d, (picks, weights) in zip(docs, routes, strict=True):
             writer.document(d.session, picks, weights, d.decode)
     digest = store.sha256(trace_tmp)

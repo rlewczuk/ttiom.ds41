@@ -14,6 +14,7 @@ import numpy as np
 import torch
 
 from ttiom.ref.calibration.sample import git_commit
+from ttiom.ref.profile import models
 from ttiom.ref.traces import TraceWriter
 
 POINTS = ("router.picks", "router.weights")
@@ -68,7 +69,8 @@ def run_batch(batch_file: Path, out: Path, layers: int, model) -> dict:
     out = Path(out)
     side = out.with_suffix(".json")
     trace_tmp, side_tmp = out.with_name(out.name + ".tmp"), side.with_name(side.name + ".tmp")
-    with TraceWriter(trace_tmp, layers) as writer:
+    m = models.DEEPSEEK  # REF is DeepSeek's
+    with TraceWriter(trace_tmp, layers, writer="ttiom.ref calibration", experts=m.experts, model=m.name) as writer:
         for d in batch["documents"]:
             picks, weights = route(model, d["ids"], layers)
             writer.document(d["session"], picks, weights, d["decode"])

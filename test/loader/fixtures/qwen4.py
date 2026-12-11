@@ -40,6 +40,7 @@ def write(args: argparse.Namespace, record: dict) -> None:
     checkpoint, model = out / "qwen4-checkpoint", out / "qwen4-model"
     testing.write_mini_checkpoint(checkpoint)
     stats = testing.write_expert_stats(out / "qwen4-expert-stats")
+    profile = testing.write_mini_profile(out / "qwen4-profile" / "usage-profile.shipped")
     s = testing.DEFAULT_SHAPE
     layers = load_file(checkpoint / "model-00002-of-00002.safetensors")
     stem = f"{testing.PREFIX}layers.{s.engram_layer}.ple.ple_embedding.ngram_embedding.shard_"
@@ -51,7 +52,9 @@ def write(args: argparse.Namespace, record: dict) -> None:
     try:
         for d, dense_bf16 in ((model, False), (out / "qwen4-model-bf16", True)):
             with testing.pinned(checkpoint):
-                build.build(checkpoint, d, 1, False, dirs={"expert-stats": stats}, dense_bf16=dense_bf16)
+                build.build(
+                    checkpoint, d, 1, False, dirs={"expert-stats": stats}, dense_bf16=dense_bf16, profile=profile
+                )
             (d / ".ttiom-convert.journal").unlink()
             manifest = json.loads((d / "manifest.json").read_text())
             manifest["created"] = CREATED

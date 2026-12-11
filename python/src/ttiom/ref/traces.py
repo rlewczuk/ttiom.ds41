@@ -4,6 +4,8 @@
 Imports numpy and the standard library only: tools/golden uses it without the rest of ttiom.
 """
 
+import dataclasses
+import json
 import os
 import struct
 from collections.abc import Iterator, Sequence
@@ -75,6 +77,70 @@ def _segments(decode_spans, tokens: int) -> list[tuple[int, int, int]]:
     return [tuple(c) for c in cuts]
 
 
+class BatchError(ValueError):
+    """A batch file, or a --prompt, the driver refuses."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Document:
+    session: int
+    ids: list[int]
+    decode: list[tuple[int, int]]
+
+
+@dataclasses.dataclass(frozen=True)
+class Batch:
+    batch: int | None
+    layers: int | None
+    documents: list[Document]
+
+
+def _is_int(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _document(i: int, d, vocab_size: int) -> Document:
+    if not isinstance(d, dict):
+        raise BatchError(f"document {i}: not an object")
+    session, ids, decode = d.get("session"), d.get("ids"), d.get("decode", [])
+    if not _is_int(session) or not 0 <= session < 1 << 32:
+        raise BatchError(f"document {i}: session {session!r} is not an int in u32")
+    if not isinstance(ids, list) or not ids:
+        raise BatchError(f"document {i}: empty, or ids not a list")
+    if not all(_is_int(x) and 0 <= x < vocab_size for x in ids):
+        raise BatchError(f"document {i}: ids outside the vocabulary [0, {vocab_size})")
+    spans, prev = [], 0
+    for span in decode if isinstance(decode, list) else [None]:
+        ok = isinstance(span, list) and len(span) == 2 and all(map(_is_int, span))
+        if not ok or not prev <= span[0] < span[1] <= len(ids):
+            raise BatchError(
+                f"document {i}: decode spans {decode!r} are not sorted, disjoint, non-empty spans in [0, {len(ids)}]"
+            )
+        spans.append((span[0], span[1]))
+        prev = span[1]
+    return Document(session, ids, spans)
+
+
+def read_batch(path: Path | str, *, vocab_size: int) -> Batch:
+    """A trace run's batch file {"batch", "layers" (optional), "documents": [{"session", "ids", "decode"}]}
+    (ttiom.ref.profile.plan writes it); BatchError names what is wrong. Decode spans are [start, end) pairs, sorted,
+    non-empty, adjacent allowed."""
+    try:
+        obj = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise BatchError(f"{path}: not a readable JSON file ({e})") from e
+    if not isinstance(obj, dict):
+        raise BatchError(f"{path}: not a JSON object")
+    batch, layers, documents = obj.get("batch"), obj.get("layers"), obj.get("documents")
+    if not _is_int(batch):
+        raise BatchError(f"{path}: batch {batch!r} is not an int")
+    if layers is not None and not _is_int(layers):
+        raise BatchError(f"{path}: layers {layers!r} is not an int")
+    if not isinstance(documents, list) or not documents:
+        raise BatchError(f"{path}: no documents")
+    return Batch(batch, layers, [_document(i, d, vocab_size) for i, d in enumerate(documents)])
+
+
 class TraceWriter:
     """A REF routing trace: step records with flags 0 (no on_device, no timings) and start_unix_ns 0, so the
     file is a function of the calls alone. The caller owns writing through a .tmp and renaming."""
@@ -84,9 +150,9 @@ class TraceWriter:
         path,
         layers: int,
         *,
-        writer: str = "ttiom.ref calibration",
-        experts: int = 384,
-        model: str = "DeepSeek-V4.1-Flash-1017",
+        writer: str,
+        experts: int,
+        model: str,
     ):
         self.layers = int(layers)
         header = _FILE_HEADER.pack(

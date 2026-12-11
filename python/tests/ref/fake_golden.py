@@ -5,7 +5,9 @@
 It writes a valid trace (picks and weights derived from the ids) and a golden-like sidecar as golden does: the trace
 into OUT.trace.tmp, the sidecar through OUT.json.tmp and renamed, then the trace renamed. $FAKE_GOLDEN is a JSON
 control file: "log" (a JSONL file: argv, pid, session, batch, whether ram.lock and gpu.lock were held; the child's
-pid), "lock_dir", "sleep" {batch: s} (after the .tmp is written, with a child `sleep` as long), "exit" {batch: code}."""
+pid), "lock_dir", "sleep" {batch: s} (after the .tmp is written, with a child `sleep` as long), "exit" {batch: code},
+"shape" {"k", "experts", "model", "writer"} (default DeepSeek's: k 6 of 384, weights 0.25, golden's writer; any other
+shape's weights are 1/k)."""
 
 import fcntl
 import importlib.util
@@ -31,11 +33,15 @@ def _traces():
 TraceWriter = _traces().TraceWriter
 
 
-def picks(ids, layer: int) -> tuple[np.ndarray, np.ndarray]:
-    """[T, 6] distinct experts in 0..383 (61 * j apart) and weights 0.25 each, from the ids and the layer."""
+DEEPSEEK = {"k": 6, "experts": 384, "model": "DeepSeek-V4.1-Flash-1017", "writer": "ttiom-golden trace"}
+
+
+def picks(ids, layer: int, k: int = 6, experts: int = 384) -> tuple[np.ndarray, np.ndarray]:
+    """[T, k] distinct experts in 0..experts-1 (61 * j apart) and weights summing to 1.5 for DeepSeek's k 6 (0.25
+    each), else to 1, from the ids and the layer."""
     ids = np.asarray(ids, np.int64)
-    experts = (ids[:, None] * 7 + layer * 13 + np.arange(6) * 61) % 384
-    return experts.astype(np.int16), np.full(experts.shape, 0.25, np.float32)
+    picked = (ids[:, None] * 7 + layer * 13 + np.arange(k) * 61) % experts
+    return picked.astype(np.int16), np.full(picked.shape, 0.25 if k == 6 else 1 / k, np.float32)
 
 
 def _held(lock: Path) -> bool:
@@ -68,9 +74,10 @@ def main(argv: list[str]) -> int:
     start = time.monotonic()
     layers = int(args.get("--layers", 40))
     trace_tmp, side_tmp = out.with_name(out.name + ".tmp"), out.with_suffix(".json.tmp")
-    with TraceWriter(trace_tmp, layers, writer="ttiom-golden trace") as w:
+    shape = DEEPSEEK | control.get("shape", {})
+    with TraceWriter(trace_tmp, layers, writer=shape["writer"], experts=shape["experts"], model=shape["model"]) as w:
         for d in batch["documents"]:
-            e, g = zip(*(picks(d["ids"], layer) for layer in range(layers)), strict=True)
+            e, g = zip(*(picks(d["ids"], layer, shape["k"], shape["experts"]) for layer in range(layers)), strict=True)
             w.document(d["session"], e, g, d["decode"])
     if n in control.get("sleep", {}):
         child = subprocess.Popen(["sleep", str(control["sleep"][n])])

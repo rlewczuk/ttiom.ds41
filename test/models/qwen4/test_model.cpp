@@ -64,8 +64,10 @@ TEST_CASE("Qwen: names, limits and constants") {
 TEST_CASE("Qwen: the Model Directory's roles and shape") {
     using ttiom::FileRole;
     const ttiom::ModelFiles f = qwen4::model().files();
-    CHECK(f.required == std::vector<FileRole>{FileRole::device_pack, FileRole::coded_pack, FileRole::engram});
-    CHECK(f.optional == std::vector<FileRole>{FileRole::usage_profile, FileRole::coded_pack_bfp8});
+    CHECK(
+        f.required ==
+        std::vector<FileRole>{FileRole::device_pack, FileRole::coded_pack, FileRole::engram, FileRole::usage_profile});
+    CHECK(f.optional == std::vector<FileRole>{FileRole::coded_pack_bfp8});
     CHECK(f.shape.layers == 40);
     CHECK(f.shape.experts == 256);
     CHECK(f.shape.hidden == 2048);

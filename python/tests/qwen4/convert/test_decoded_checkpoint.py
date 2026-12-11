@@ -43,7 +43,8 @@ def model(tmp_path_factory):
     testing.write_mini_checkpoint(checkpoint)
     stats = testing.write_expert_stats(root / "expert-stats")
     with testing.pinned(checkpoint):
-        build.build(checkpoint, model, 2, False, dirs={"expert-stats": stats})
+        profile = testing.write_mini_profile(root / "usage-profile.shipped")
+        build.build(checkpoint, model, 2, False, dirs={"expert-stats": stats}, profile=profile)
         coded_bfp8.coded_pack_bfp8(model, checkpoint, 2)
     return checkpoint, model
 

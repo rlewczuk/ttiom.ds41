@@ -40,8 +40,8 @@ ttiom_add_test(NAME host_qwen4_kv_policy COMMAND test_models --test-suite=qwen4-
 # Suite qwen4-config: qwen4.fp32, its reader, Qwen's and DeepSeek's owner errors, --print-config (< 1 s, writes only
 # temp manifests).
 ttiom_add_test(NAME host_qwen4_config COMMAND test_models --test-suite=qwen4-config LABEL host)
-# Suite qwen4-startup: build/ttiom to step memory without a shipped Usage Profile, and an explicit missing one (no
-# device: memory.cap_mib=1024 stops it at step memory; ≈ 1 s a case).
+# Suite qwen4-startup: build/ttiom with an explicit missing shipped Usage Profile, or one whose k is not the Model's,
+# fails at step usage profile, both Models (no device; ≈ 2 s).
 ttiom_add_test(NAME host_qwen4_startup COMMAND test_models --test-suite=qwen4-startup LABEL host
                NEEDS TTIOM_MODEL_DIR TTIOM_QWEN4_MODEL_DIR)
 # Suite pack: the real Device Pack's headers and build/ttiom --print-config on it (no device, ≈ 1 s).

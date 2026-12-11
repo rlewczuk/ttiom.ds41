@@ -11,6 +11,7 @@ import numpy as np
 
 from ttiom.ref import usage_profile
 from ttiom.ref.calibration import reader
+from ttiom.ref.profile import models
 from ttiom.ref.profile.build import CALIBRATION, PROFILE, TOP, _atomic_write, _sha256, layer_stats
 
 # the editable install keeps the package inside the checkout: python/src/ttiom/ref/profile/compare.py; the file is
@@ -62,11 +63,22 @@ def read_strata(path: Path) -> np.ndarray:
     return np.frombuffer(data, "<u4").reshape(STRATA_ROWS, EXPERTS)
 
 
+def refuse_without_reference(cal_dir: Path) -> None:
+    """ValueError naming the set's Model when it has no reference profile to compare with."""
+    model = models.of_dir(cal_dir)
+    if not model.compare:
+        raise ValueError(
+            f"profile compare: {cal_dir} is {model.name}'s Calibration Set, which has no reference profile"
+        )
+
+
 def compare(out: Path, strata: Path | str = STRATA_PROFILE, calibration_dir: Path | None = None) -> dict:
     """Compare OUT/usage-profile.shipped with strata's rows 0..L-1; writes CALIBRATION_DIR/compare.json and adds
-    `compare` to OUT/calibration.json. Returns the summary."""
+    `compare` to OUT/calibration.json. Returns the summary. ValueError naming the Model for a set whose Model has no
+    reference profile."""
     out = Path(out)
     cal_dir = Path(calibration_dir) if calibration_dir is not None else reader.default_dir()
+    refuse_without_reference(cal_dir)
     theirs = read_strata(strata)
     profile_path = out / PROFILE
     mine = usage_profile.read(profile_path).counts

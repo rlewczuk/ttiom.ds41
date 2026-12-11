@@ -92,6 +92,7 @@ class ModelRules(Protocol):
     source_dirs: dict[str, str]  # extra source directory -> its environment variable; build's --<name>-dir
     commands: tuple[ModuleType, ...]  # the Model's own ttiom-convert subcommands
     shape: "ModelShape"  # the real model's dimensions, verify's default
+    profile_k: int  # Routed Experts per token: the shipped Usage Profile's k (ttiom-convert usage-profile checks it)
     metadata: tuple[str, ...]  # the checkpoint's files besides the shards the plan hash covers, the index first
     pack_tail: tuple[str, ...]  # the Device Pack's tensors after the layers, in file order
     restart_files: tuple[str, ...]  # what build --restart deletes beyond build's own outputs

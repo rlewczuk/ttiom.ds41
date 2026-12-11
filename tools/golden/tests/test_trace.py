@@ -393,7 +393,7 @@ def _staged_trace(path: Path, sessions, seed: int):
     from ttiom.ref.traces import TraceWriter  # isort: skip
 
     rng = np.random.default_rng(seed)
-    with TraceWriter(path, 40, writer=trace.WRITER) as writer:
+    with TraceWriter(path, 40, writer=trace.WRITER, experts=trace.EXPERTS, model=trace.MODEL) as writer:
         for s in sessions:
             t = int(rng.integers(1, 9))
             experts = rng.integers(0, 384, (40, t, 6)).astype(np.int16)

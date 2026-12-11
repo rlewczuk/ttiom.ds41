@@ -13,6 +13,7 @@ from .formats_doc import reading_example
 
 doc_read_trace = reading_example()
 QUIET_NAN = 0x7FC00000
+DEEPSEEK = {"writer": "ttiom.ref calibration", "experts": 384, "model": "DeepSeek-V4.1-Flash-1017"}
 
 
 def _routing(layers, tokens, k=6, seed=0):
@@ -24,7 +25,7 @@ def _routing(layers, tokens, k=6, seed=0):
 
 
 def _write(path, documents, layers=2, **kw):
-    with TraceWriter(path, layers, **kw) as w:
+    with TraceWriter(path, layers, **(DEEPSEEK | kw)) as w:
         for doc in documents:
             w.document(*doc)
 
@@ -100,9 +101,9 @@ def test_writer_strings_fill_their_field_and_no_more(tmp_path):
     assert traces.read_header(tmp_path / "t.rt")["model"] == "m" * 32
     assert traces.read_header(tmp_path / "t.rt")["writer"] == "w" * 64
     with pytest.raises(ValueError, match="model"):
-        TraceWriter(tmp_path / "m.rt", 2, model="m" * 31 + "é")
+        TraceWriter(tmp_path / "m.rt", 2, **(DEEPSEEK | {"model": "m" * 31 + "é"}))
     with pytest.raises(ValueError, match="writer"):
-        TraceWriter(tmp_path / "w.rt", 2, writer="w" * 65)
+        TraceWriter(tmp_path / "w.rt", 2, **(DEEPSEEK | {"writer": "w" * 65}))
 
 
 def _bad_documents():
@@ -121,7 +122,7 @@ def _bad_documents():
 
 @pytest.mark.parametrize(("case", "doc"), list(_bad_documents()), ids=[c for c, _ in _bad_documents()])
 def test_document_refuses(tmp_path, case, doc):
-    with TraceWriter(tmp_path / "t.rt", 2) as w, pytest.raises(ValueError):
+    with TraceWriter(tmp_path / "t.rt", 2, **DEEPSEEK) as w, pytest.raises(ValueError):
         w.document(*doc)
 
 

@@ -7,8 +7,10 @@
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -330,28 +332,6 @@ TEST_SUITE("qwen4-config") {
 }
 
 TEST_SUITE("qwen4-startup") {
-    TEST_CASE("build/ttiom on Qwen's directory, no shipped profile: the uniform profile's diag, then step memory") {
-        Subprocess p(start_argv(env_dir("TTIOM_QWEN4_MODEL_DIR"), {}));
-        p.close_stdin();
-        const Startup r = collect(p);
-        CHECK(r.exit_code == 3);
-        REQUIRE(r.err.size() == 5);
-        CHECK(r.err[0]["type"] == "config");
-        CHECK(r.err[1]["type"] == "diag");
-        CHECK(r.err[1].contains("reader"));
-        CHECK(r.err[2]["type"] == "diag");
-        const json& u = r.err[2]["usage_profile"];
-        CAPTURE(r.err[2].dump());
-        CHECK(u["shipped"] == "uniform");
-        CHECK(u["layers"] == 40);
-        CHECK(u["experts"] == 256);
-        CHECK(u["k"] == 8);
-        CHECK(r.err[3]["type"] == "memory_ledger");
-        CHECK(r.err[4]["type"] == "fatal");
-        CHECK(r.err[4]["code"] == "startup_failed");
-        CHECK(r.err[4].value("message", "").rfind("memory: ", 0) == 0);
-    }
-
     TEST_CASE("build/ttiom: an explicit missing shipped profile is startup_failed at step usage profile, both Models") {
         const TempDir tmp;
         const std::string missing = tmp.path("missing.shipped");
@@ -378,6 +358,50 @@ TEST_SUITE("qwen4-startup") {
             CAPTURE(message);
             CHECK(message.rfind("usage profile: ", 0) == 0);
             CHECK(message.find(missing) != std::string::npos);
+        }
+    }
+
+    TEST_CASE("build/ttiom: a shipped profile whose k is not the Model's is startup_failed naming both, both Models") {
+        // The Model Directory's own profile with its k (header offset 28, docs/formats.md § Usage Profile) one more.
+        const TempDir tmp;
+        const std::vector<const char*> envs{"TTIOM_QWEN4_MODEL_DIR", "TTIOM_MODEL_DIR"};
+        std::vector<std::string> paths;
+        std::vector<std::uint32_t> ks;
+        std::vector<std::unique_ptr<Subprocess>> runs;
+        for (const char* env : envs) {
+            const std::string path = tmp.path(std::string(env) + ".shipped");
+            std::filesystem::copy_file(std::filesystem::path(env_dir(env)) / "usage-profile.shipped", path);
+            std::filesystem::permissions(  // the Model Directory's file may be read-only
+                path,
+                std::filesystem::perms::owner_write,
+                std::filesystem::perm_options::add);
+            std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+            std::uint32_t k = 0;
+            f.seekg(28);
+            f.read(reinterpret_cast<char*>(&k), sizeof k);  // little-endian, as the host
+            const std::uint32_t wrong = k + 1;
+            f.seekp(28);
+            f.write(reinterpret_cast<const char*>(&wrong), sizeof wrong);
+            REQUIRE(f.good());
+            f.close();
+            paths.push_back(path);
+            ks.push_back(k);
+            runs.push_back(
+                std::make_unique<Subprocess>(start_argv(env_dir(env), {"placement.profile.shipped=" + path})));
+            runs.back()->close_stdin();
+        }
+        for (std::size_t i = 0; i < envs.size(); ++i) {
+            CAPTURE(envs[i]);
+            const Startup r = collect(*runs[i]);
+            CHECK(r.exit_code == 3);
+            REQUIRE_FALSE(r.err.empty());
+            const json& fatal = r.err.back();
+            CHECK(fatal["code"] == "startup_failed");
+            const std::string message = fatal.value("message", "");
+            CAPTURE(message);
+            CHECK(
+                message == "usage profile: " + paths[i] + ": k " + std::to_string(ks[i] + 1) +
+                               ", but the Model routes " + std::to_string(ks[i]) + " experts per token");
         }
     }
 }

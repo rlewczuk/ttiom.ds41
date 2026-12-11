@@ -130,6 +130,7 @@ def test_the_cli_lists_each_models_commands_and_source_flags(capsys):
         "ttiom.convert.coded_bfp8",
         "ttiom.deepseek.convert.host",
         "ttiom.convert.strata",
+        "ttiom.convert.usage_profile",
         "ttiom.convert.verify",
     ]
     assert cli.main(["build", "--help"]) == 0

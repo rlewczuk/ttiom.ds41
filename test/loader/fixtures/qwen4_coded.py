@@ -2,12 +2,13 @@
 """The mini Qwen Model Directory with both version 2 Coded Packs (docs/formats.md § Coded Pack), for CodedPack and
 ModelDir with Qwen's roles, and the 8-bit run's host and device tests.
 
-Runs after the QWEN4 part: hard-links its converter-written device-pack.gguf and engram.gguf, and builds beside them,
+Runs after the QWEN4 part: hard-links its converter-written device-pack.gguf, engram.gguf and usage-profile.shipped,
+and builds beside them,
 at its mini shape, coded-pack.gguf (form mxfp4) and coded-pack-bfp8.gguf (form bfp8_b) as fixtures/coded.py does,
 from numpy draws, never through the converter. The packs take the Qwen Pack's keys (it has no config.inference).
 
-- OUT/qwen4-coded/: manifest.json [1, 3] (the Pack's and the Engram File's entries copied from qwen4-model's, the
-  packs' entries [2, 0] with the Pack's sources) and the four files.
+- OUT/qwen4-coded/: manifest.json [1, 3] (the Pack's, the Engram File's and the Usage Profile's entries copied from
+  qwen4-model's, the packs' entries [2, 0] with the Pack's sources) and the five files.
 - OUT/qwen4-coded-no-bfp8/: the same without the BFP8_b pack, manifest [1, 2].
 - OUT/qwen4-coded-swapped/: each pack under the other's name; each entry keeps its name's role, format, version and
   coverage, with the other pack's size, checksum and sources, so ModelDir reaches the role-to-form check.
@@ -65,12 +66,13 @@ def write(args: argparse.Namespace, record: dict) -> None:
     keys = coded.pack_keys(model / "device-pack.gguf")
     base = json.loads((model / "manifest.json").read_text())
     by_name = {e["name"]: e for e in base["files"]}
-    fixed = [copy.deepcopy(by_name[name]) for name in ("device-pack.gguf", "engram.gguf")]
+    linked = ("device-pack.gguf", "engram.gguf", "usage-profile.shipped")
+    fixed = [copy.deepcopy(by_name[name]) for name in linked]
     sources = copy.deepcopy(by_name["device-pack.gguf"]["sources"])
 
     d = out / "qwen4-coded"
     d.mkdir()
-    for name in ("device-pack.gguf", "engram.gguf"):
+    for name in linked:
         (d / name).hardlink_to(model / name)
     packs, entries, builds = {}, {}, {}
     for name, role, form, seed in (
@@ -96,7 +98,7 @@ def write(args: argparse.Namespace, record: dict) -> None:
     decode = out / "qwen4-coded-bfp8.f32"
     decode.write_bytes(b"".join(t.values.astype("<f4").tobytes() for t in builds[BFP8_NAME].tensors))
 
-    files = {name: d / name for name in ("device-pack.gguf", "engram.gguf", coded.NAME)}
+    files = {name: d / name for name in (*linked, coded.NAME)}
     no_bfp8 = out / "qwen4-coded-no-bfp8"
     _write_dir(no_bfp8, base, [*fixed, entries[coded.NAME]], files, [1, 2])
 

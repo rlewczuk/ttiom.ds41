@@ -47,8 +47,8 @@ inline ModelFiles deepseek_files() {
 // Qwen's file roles (src/models/qwen4/model.cpp's files()) with the given shape, written out as deepseek_files.
 inline ModelFiles qwen4_files(const ModelShape& shape) {
     return {
-        .required = {FileRole::device_pack, FileRole::coded_pack, FileRole::engram},
-        .optional = {FileRole::usage_profile, FileRole::coded_pack_bfp8},
+        .required = {FileRole::device_pack, FileRole::coded_pack, FileRole::engram, FileRole::usage_profile},
+        .optional = {FileRole::coded_pack_bfp8},
         .shape = shape};
 }
 

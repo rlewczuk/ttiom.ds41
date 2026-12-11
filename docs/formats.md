@@ -118,7 +118,7 @@ One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` 
 - **Hyperparameters** come from the Device Pack: checkpoint files stored verbatim as string keys, which ones per Model (`ModelRules.config_keys`). DeepSeek: `config.json` and `inference/config.json` as `ttiom-pack.config.hf` and `ttiom-pack.config.inference`; the engine parses the second with nlohmann json, its field names those of `inference/model.py`'s `ModelArgs`. A Model reads only its own keys.
 - **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9). Qwen4's tokenizer (pre-tokenizer `qwen4`, written by `ttiom.convert.qwen4_tokenizer` from the checkpoint's `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`; carried in the Device Pack's header, § Device Pack § Qwen4-35B-A3B) has the keys `tokenizer.ggml.model` = `gpt2`, `pre` = `qwen4`, `tokens` (248,320: base ids 0–248,043 as GPT-2's byte-to-unicode form of their tiktoken bytes, the 276 specials as their raw text, unnamed slots `<|reserved_token_<id>|>`), `token_type` (1 base, 3 for `special: true` and reserved slots, 4 for `special: false`: the FIM, repo and file tokens), `bos_token_id` 248,044 (`<|endoftext|>`; nothing prepends it) and `eos_token_id` 248,046 (`<|im_end|>`), and no `merges`: a pair's rank is the id of its concatenation (tiktoken's rule).
 - **The CPU-side embedding** is the Pack tensor `embed.weight`: bf16, row-major, `[129280, 5120]`, the last tensor of the Pack.
-- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json`, `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), `engram.gguf` (§ Engram File § Version 2), optionally a `usage-profile.shipped`, then `coded-pack.gguf` (§ Coded Pack § Version 2: MXFP4 pages by M2 from the expert statistics) and, optionally, `coded-pack-bfp8.gguf` (the same matrices as § BFP8_b page layout pages, `rtn bfp8`; added by `ttiom-convert coded-pack-bfp8`, § Manifest). Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
+- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json`, `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), `engram.gguf` (§ Engram File § Version 2), `usage-profile.shipped` (§ Usage Profile: 40 × 256, k 8), then `coded-pack.gguf` (§ Coded Pack § Version 2: MXFP4 pages by M2 from the expert statistics) and, optionally, `coded-pack-bfp8.gguf` (the same matrices as § BFP8_b page layout pages, `rtn bfp8`; added by `ttiom-convert coded-pack-bfp8`, § Manifest). Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
 
 **Decision:** keep the embedding inside the Device Pack. *Why:* LOADER already returns it as a `PackTensor` (`ModelDir::embedding()`), it gets the Pack's per-tensor checksum and journal entry for free, and the engine opens the Pack at startup anyway. *Rejected:* a separate `embed.gguf`, one more GGUF to write, list and check, for nothing gained.
 
@@ -970,17 +970,18 @@ The shipped profile (`usage-profile.shipped`) and the engine's `usage-profile.le
 | 10 | u16 | version minor | 0 |
 | 12 | u32 | header_bytes: where the counts start | 128 |
 | 16 | u32 | layers | 40 |
-| 20 | u32 | experts per layer | 384 |
+| 20 | u32 | experts per layer | DeepSeek 384, Qwen 256 |
 | 24 | u32 | count type | 1 = u64 (the only value in v1) |
-| 28 | u32 | picks per token, k | 6 |
+| 28 | u32 | picks per token, k | DeepSeek 6, Qwen 8 |
 | 32 | u64 | tokens counted | |
 | 40 | char[56] | source, UTF-8, NUL-padded | e.g. the Calibration Set's name, `strata:data/dsv41/profile-2.25.bin`, or `learned` |
-| 96 | char[32] | model name, UTF-8, NUL-padded | `DeepSeek-V4.1-Flash-1017` |
+| 96 | char[32] | model name, UTF-8, NUL-padded | `DeepSeek-V4.1-Flash-1017`, `Qwen4-35B-A3B` |
 | 128 | u64[layers × experts] | counts, layer-major | |
 
 - The count of expert e in layer l is the u64 at `header_bytes + 8 · (l · experts + e)`.
-- The file size is exactly `header_bytes + 8 · layers · experts`: 123,008 B in v1.
-- Rows 0–39 are the Backbone layers. The layer count leaves room for the Drafter: rows 40 and up would be its layers. v1 files have 40 rows. A reader for this model uses rows 0–39 and rejects files with fewer rows or other than 384 experts.
+- The file size is exactly `header_bytes + 8 · layers · experts`: 123,008 B for DeepSeek's v1, 82,048 B for Qwen's.
+- Rows 0–39 are the Backbone layers. The layer count leaves room for the Drafter: rows 40 and up would be its layers. v1 files have 40 rows. A reader takes the layers and experts from the Model's `MoeShape` (`ModelFiles::shape`; Python's `usage_profile.check(path, layers, experts)`), uses rows 0 … layers − 1 and rejects files with fewer rows or other experts.
+- Sources: DeepSeek's from the golden routing traces of its Calibration Set (`data/usage-profile/`); Qwen's from the fp32 Teacher's router over Qwen's Calibration Set (`data/usage-profile-qwen4/`, source `ttiom-calibration-qwen4-1`; `docs/REFDATA.md` § Routing traces).
 - Layer 0 sums to k · tokens: every counted token adds k picks there. Every later layer sums to a multiple of k of at most k · tokens: a prompt under `prefill.layer_skip` counts no picks from the skip source's FFN on (layers S .. n_layers − 1) for the rows that skipped them (`docs/engine.md`), else each layer sums to k · tokens. PROFILE and CONVERT's `strata-profile` check this when they write; readers do not rely on it.
 - A newer minor version may enlarge the header; readers find the counts through `header_bytes`.
 - The engine replaces `usage-profile.learned` atomically: it writes `usage-profile.learned.tmp`, syncs it and renames it (POLICY § UsageProfile).
@@ -1143,6 +1144,8 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 
 A listed file that passes the quick check is up to date; `--restart` removes the entry (atomically), then the file and its journal. `build` does not run it, and `build --restart` deletes the file and its journal. A failure at any step leaves the old `manifest.json` in place.
 
+**Adding or replacing the shipped Usage Profile.** `ttiom-convert usage-profile [--model-dir DIR] --profile FILE` puts FILE into a finished Model Directory as `usage-profile.shipped` without rebuilding anything (`build` cannot: its plan hash covers the copies). A shared step, Model-free: the Model comes from the manifest's `model`, and it runs for any Model whose files list the `usage-profile` role. It checks FILE as a Usage Profile of exactly the Model's layers and experts, with the Model's k (its rules' `profile_k`), before anything changes. It keeps the old profile aside as `usage-profile.shipped.old`, copies FILE in (through `usage-profile.shipped.tmp`), replaces the entry in place or appends it (as `build` writes a copy's: `covers` `file`, the whole-file checksum, `sources` FILE's name), writes `.ttiom-manifest.json.tmp`, runs the full check of the profile and the quick check of the directory against it, then renames it to `manifest.json` and deletes the old profile. A failure restores the old profile and leaves the old `manifest.json`, so the directory is as it was.
+
 ### Quick check
 
 At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has (`docs/MODELS.md` § 6.4), and the numbers below are DeepSeek's shape, which the Model's `ModelFiles` gives. For DeepSeek it reads about 56 MB of headers (16 MiB each of them the Pack's, the Coded Pack's and the Host Pack's, 5.3 MB ISTA shard 1's), and no payload:
@@ -1172,7 +1175,7 @@ At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has
    - Every shard: `split.count` (UINT16) = 4, `split.no` (UINT16) matching its name (0 for `-00001-of-00004` … 3 for `-00004-of-00004`), `split.tensors.count` (INT32) = 1,008.
    - Shard 1 only: `general.architecture` = `deepseek41`. Shards 2–4 have no `general.architecture` and no `deepseek41.*` key.
    - The tensor counts of the 4 shards sum to 1,008. The 120 stacked expert tensors exist, each with the `ne` of § Host Variants and one of the four types of its slice-formula table.
-5. The shipped Usage Profile's header is valid: magic, major version, 40 layers, 384 experts, count type 1, and the size matches.
+5. The shipped Usage Profile's header is valid: magic, major version, the Model's layers and experts (DeepSeek's 40 × 384, Qwen's 40 × 256), count type 1, and the size matches.
 
 ### Full check
 
@@ -1271,10 +1274,10 @@ A routing trace records, per step and layer, what the Placement Policy observed,
 | 12 | u32 | header_bytes: where the records start | 128 |
 | 16 | u64 | start_unix_ns: wall-clock time at open, nanoseconds since the Unix epoch, UTC; 0 = not recorded | engine: the time; REF: 0 |
 | 24 | u16 | layers | 40 |
-| 26 | u16 | experts per layer | 384 |
+| 26 | u16 | experts per layer | DeepSeek 384, Qwen 256 |
 | 28 | u32 | reserved | 0 |
-| 32 | char[32] | model, UTF-8, NUL-padded | `DeepSeek-V4.1-Flash-1017` |
-| 64 | char[64] | writer, UTF-8, NUL-padded | e.g. `ttiom 0.1.0 placement.policy=strata`, `ttiom.ref calibration` |
+| 32 | char[32] | model, UTF-8, NUL-padded | `DeepSeek-V4.1-Flash-1017`, `Qwen4-35B-A3B` |
+| 64 | char[64] | writer, UTF-8, NUL-padded | e.g. `ttiom 0.1.0 placement.policy=strata`, `ttiom.ref calibration`, `ttiom-golden trace`, `ttiom.ref teacher` (Qwen's Teacher) |
 
 **Decision:** REF traces write `start_unix_ns` = 0. *Why:* a REF trace then depends only on its inputs, so a rerun, or a run restarted after a kill, gives a byte-identical file, as PROFILE's proposed restart criterion asks (`PROFILE/spec.md` open question 2). `t_ns` counts from the open, so it never needs the wall-clock time. *Rejected:* the wall-clock time in every header, which makes two runs over the same input differ in 8 bytes; and no time at all, which loses when an engine trace was taken.
 

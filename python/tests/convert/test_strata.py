@@ -39,7 +39,7 @@ def rows():
 def test_convert_widens_rows_0_to_39_and_sets_the_fixed_fields(tmp_path, rows):
     src, dst = _write(tmp_path / "in.bin", rows), tmp_path / "out.up"
     returned = strata.convert(src, dst)
-    written = usage_profile.check(dst)
+    written = usage_profile.check(dst, 40, 384)
     for profile in (returned, written):
         assert profile.counts.dtype == np.uint64
         assert (profile.counts == rows[:40]).all()
@@ -94,7 +94,7 @@ def test_convert_refuses_sums_not_divisible_by_6(tmp_path, rows):
 def test_cli_writes_out_and_exits_0(tmp_path, rows, capsys):
     src, dst = _write(tmp_path / "in.bin", rows), tmp_path / "out.up"
     assert cli.main(["strata-profile", str(src), str(dst)]) == 0
-    assert (usage_profile.check(dst).counts == rows[:40]).all()
+    assert (usage_profile.check(dst, 40, 384).counts == rows[:40]).all()
     assert capsys.readouterr().err == ""
 
 
@@ -133,7 +133,7 @@ def test_cli_without_out_exits_2(tmp_path, capsys):
 
 
 def test_the_shipped_profile_passes_check():
-    usage_profile.check(SHIPPED)
+    usage_profile.check(SHIPPED, 40, 384)
 
 
 def test_the_strata_profile_is_the_pinned_upstream_file():
@@ -144,7 +144,7 @@ def test_the_strata_profile_is_the_pinned_upstream_file():
 def test_converting_strata_s_profile_keeps_rows_0_to_39_and_has_formats_md_s_numbers(tmp_path):
     dst = tmp_path / "usage-profile.shipped"
     strata.convert(STRATA_PROFILE, dst)
-    profile = usage_profile.check(dst)
+    profile = usage_profile.check(dst, 40, 384)
     source = np.frombuffer(STRATA_PROFILE.read_bytes(), "<u4").reshape(43, 384)
     assert (profile.counts == source[:40]).all()
     assert dst.stat().st_size == 123_008

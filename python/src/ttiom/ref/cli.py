@@ -22,7 +22,7 @@ from ttiom.ref.model import Model, Rounding
 from ttiom.ref.profile import build as profile_build
 from ttiom.ref.profile import compare as profile_compare
 from ttiom.ref.profile import golden as profile_golden
-from ttiom.ref.profile import plan as profile_plan
+from ttiom.ref.profile import models as profile_models
 from ttiom.ref.profile import tracing
 from ttiom.ref.weights import CheckpointSource
 
@@ -285,34 +285,54 @@ def _profile_check(args: argparse.Namespace) -> int:
 
 
 def _trace_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--source", choices=("golden", "ref"), default="golden", help="the RTX 5090 or CPU REF")
-    parser.add_argument("--layers", metavar="N", type=_count(1), help="trace layers 0..N-1 (default 40)")
+    parser.add_argument(
+        "--source",
+        choices=("golden", "ref", "teacher"),
+        help="DeepSeek's: golden (RTX 5090, default) or ref (CPU REF); Qwen's: teacher (the fp32 Teacher, default)",
+    )
+    parser.add_argument("--layers", metavar="N", type=_count(1), help="trace layers 0..N-1 (default all 40)")
     parser.add_argument("--limit-tokens", metavar="N", type=_count(1), help="the first N tokens of the set only")
     parser.add_argument(
         "--batch-tokens",
         metavar="N",
         type=_count(1),
-        help=f"tokens per batch at most (default {profile_plan.DEFAULT_BATCH_TOKENS})",
+        help="tokens per batch at most (default: the Model's batch rule, e.g. 20000 for DeepSeek's golden)",
     )
     parser.add_argument("--traces", metavar="DIR", type=Path, help="the traces of a run other than a full golden one")
     parser.add_argument("--threads", metavar="N", type=_count(1), help="--source ref: torch threads")
 
 
-def _deepseek_only(command: str, cal_dir: Path | None, sources_path: Path | None = None) -> None:
-    """ValueError unless the Calibration Set (and the sources file) is DeepSeek's: Qwen's is traced elsewhere."""
+class _UsageError(ValueError):
+    pass
+
+
+def _model(cal_dir: Path | None, source: str | None = None) -> profile_models.Model:
+    """The Model of the set in cal_dir (default DeepSeek's set); a _UsageError for a --source it does not offer."""
     cal_dir = cal_dir if cal_dir is not None else calibration.reader.default_dir()
-    cal = cal_dir / "calibration.json"
-    model = json.loads(cal.read_text()).get("model") if cal.is_file() else None
-    what = f"{cal_dir} is"
-    if model is None and sources_path is not None:
-        model, what = sources.load(sources_path).model, f"{sources_path} pins"
-    if model is not None:
-        only = "trace, build, compare and all work on DeepSeek's only"
-        raise ValueError(f"profile {command}: {what} {model}'s Calibration Set; {only}")
+    model = profile_models.of_dir(cal_dir)
+    if source is not None and source not in model.sources:
+        offered = " or ".join(model.sources)
+        raise _UsageError(f"--source {source}: {cal_dir} is {model.name}'s Calibration Set, traced by {offered}")
+    return model
+
+
+def _usage_errors(run: Callable[[argparse.Namespace], int]) -> Callable[[argparse.Namespace], int]:
+    """Exit 2 for a _UsageError."""
+
+    def wrapped(args: argparse.Namespace) -> int:
+        try:
+            return run(args)
+        except _UsageError as e:
+            print(f"ttiom-ref: usage error: {e}", file=sys.stderr)
+            return 2
+
+    return wrapped
 
 
 def _calibration_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--calibration", metavar="DIR", type=Path, help="default $TTIOM_DATA_DIR/calibration")
+    parser.add_argument(
+        "--calibration", metavar="DIR", type=Path, help="default $TTIOM_DATA_DIR/calibration (DeepSeek's set)"
+    )
 
 
 def _profile_trace_arguments(parser: argparse.ArgumentParser) -> None:
@@ -346,30 +366,39 @@ def _stopped(run: Callable[[argparse.Namespace], int]) -> Callable[[argparse.Nam
 
 
 def _profile_trace(args: argparse.Namespace) -> int:
-    _deepseek_only("trace", args.calibration)
+    _model(args.calibration, args.source)
     print(f"traces in {_run_trace(args)}")
     return 0
 
 
 def _out_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--out", metavar="DIR", type=Path, help="the profile's directory (default data/usage-profile)")
+    parser.add_argument(
+        "--out",
+        metavar="DIR",
+        type=Path,
+        help="the profile's directory (default the Model's committed one: data/usage-profile, usage-profile-qwen4)",
+    )
 
 
 def _profile_build_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--traces", metavar="DIR", type=Path, help="default $TTIOM_DATA_DIR/refdata/traces/calibration")
+    parser.add_argument(
+        "--traces",
+        metavar="DIR",
+        type=Path,
+        help="default the Model's full run: $TTIOM_DATA_DIR/refdata/traces/calibration, traces/calibration-qwen4",
+    )
     _out_argument(parser)
     _calibration_argument(parser)
 
 
 def _run_build(traces: Path | None, args: argparse.Namespace) -> int:
-    traces = traces if traces is not None else paths.data_dir() / tracing.FINAL
+    traces = traces if traces is not None else paths.data_dir() / _model(args.calibration).traces
     p = profile_build.build(traces, args.out, args.calibration)
     print(f"profile: {p['layers']} layers, {p['tokens']} tokens, sha256 {p['sha256']}")
     return 0
 
 
 def _profile_build(args: argparse.Namespace) -> int:
-    _deepseek_only("build", args.calibration)
     return _run_build(args.traces, args)
 
 
@@ -384,8 +413,9 @@ def _profile_compare_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _profile_compare(args: argparse.Namespace) -> int:
-    _deepseek_only("compare", args.calibration)
-    out = args.out if args.out is not None else profile_build.DEFAULT_OUT
+    cal_dir = args.calibration if args.calibration is not None else calibration.reader.default_dir()
+    profile_compare.refuse_without_reference(cal_dir)
+    out = args.out if args.out is not None else profile_build.default_out(_model(cal_dir))
     s = profile_compare.compare(out, args.strata_profile, args.calibration)
     sp, ov = s["spearman"], s["top32_overlap"]
     constant = f"; constant layers {s['constant_layers']}" if s["constant_layers"] else ""
@@ -404,9 +434,14 @@ def _profile_all_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _profile_all(args: argparse.Namespace) -> int:
-    """fetch (unless the set's calibration.json exists: fetch writes it last), check, trace, build, compare."""
+    """fetch (unless the set's calibration.json exists: fetch writes it last), check, trace, build, and compare when
+    the set's Model has a reference profile."""
     cal_dir = args.calibration if args.calibration is not None else calibration.reader.default_dir()
-    _deepseek_only("all", cal_dir, args.sources)
+    pinned = sources.load(args.sources).model
+    if not (cal_dir / "calibration.json").is_file() and pinned is not None:
+        raise ValueError(f"profile all: {args.sources} pins {pinned}'s set; fetch it with --dir, then run all on it")
+    if (cal_dir / "calibration.json").is_file():
+        _model(cal_dir, args.source)
     args.dir = cal_dir
     if not (cal_dir / "calibration.json").is_file():
         _profile_fetch(args)
@@ -414,6 +449,9 @@ def _profile_all(args: argparse.Namespace) -> int:
         return 1
     traces = _run_trace(args)
     _run_build(traces, args)
+    if not _model(cal_dir).compare:
+        print(f"no compare: {_model(cal_dir).name} has no reference profile")
+        return 0
     return _profile_compare(args)
 
 
@@ -429,7 +467,7 @@ PROFILE_COMMANDS: dict[str, Command] = {
     "trace": Command(
         "routing traces of the set, batch by batch, on the RTX 5090 or CPU REF; resumable",
         _profile_trace_arguments,
-        _stopped(_profile_trace),
+        _usage_errors(_stopped(_profile_trace)),
     ),
     "build": Command(
         "check the traces and count them into the Usage Profile", _profile_build_arguments, _profile_build
@@ -437,7 +475,11 @@ PROFILE_COMMANDS: dict[str, Command] = {
     "compare": Command(
         "compare the Usage Profile with Strata's, per layer", _profile_compare_arguments, _profile_compare
     ),
-    "all": Command("fetch, check, trace, build and compare; resumable", _profile_all_arguments, _stopped(_profile_all)),
+    "all": Command(
+        "fetch, check, trace, build and compare; resumable",
+        _profile_all_arguments,
+        _usage_errors(_stopped(_profile_all)),
+    ),
 }
 
 

@@ -449,7 +449,6 @@ TEST_SUITE("host") {
             CHECK(model.manifest()["format"] == "ttiom-manifest");
             CHECK(model.manifest()["files"].size() == 9);
             CHECK(model.shipped_profile() == fixture("model") / profile_name);
-            CHECK(model.has_usage_profile());
             CHECK(model.learned_profile() == fixture("model") / "usage-profile.learned");
 
             const ttiom::PackTensor& embedding = model.embedding();
@@ -1082,7 +1081,6 @@ TEST_SUITE("host") {
         drop_entries(copy, dropped);
         {
             const ModelDir model = ModelDir::open(copy.dir, without_shards());
-            CHECK_FALSE(model.has_usage_profile());  // the file is there, the manifest does not list it
             check_progress(verify(model, 4), listed_names_but(dropped));  // host-pack.gguf a plain entry
             CHECK_THROWS_WITH_AS(
                 (void)model.ista(), ((copy / shard_name(0)).string() + ": not in manifest.json").c_str(), LoadError);
@@ -1258,7 +1256,7 @@ TEST_SUITE("host") {
         for (const json& f : model.manifest()["files"]) {
             listed.push_back(f["name"].get<std::string>());
         }
-        CHECK(listed.size() == 4);
+        CHECK(listed.size() == 5);
         check_progress(calls, listed);
     }
 
@@ -1271,7 +1269,7 @@ TEST_SUITE("host") {
             (void)model.coded_pack_bfp8(),
             ((dir / coded_bfp8_name).string() + ": not in manifest.json; run ttiom-convert coded-pack-bfp8").c_str(),
             LoadError);
-        check_progress(verify(model, 4), {pack_name, engram_name, coded_name});
+        check_progress(verify(model, 4), {pack_name, engram_name, coded_name, profile_name});
     }
 
     TEST_CASE("modeldir: qwen4 coded packs under each other's names throw naming coded-pack.gguf and the form") {
@@ -1305,6 +1303,67 @@ TEST_SUITE("host") {
         require_throws_naming(
             [&] { (void)ModelDir::open(dir, qwen4_files(qwen4_coded_shape())); },
             {"manifest.json", coded_bfp8_name, "version major 1, this reader knows 2 for ttiom-coded"});
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_CASE("modeldir: qwen4 Qwen's files require the Usage Profile: none, or one of another shape, is refused") {
+        // Qwen's own roles (models::qwen4's files()) at the mini shape; symlinks to the fixture's files.
+        ModelFiles files = ttiom::engine::model_by_id("qwen4").files();
+        files.shape = qwen4_coded_shape();
+        const auto from = fixture(record()["qwen4_coded"]["dir"].get<std::string>());
+        const auto dir = scratch_dir() / "qwen4-profile";
+        const auto linked = [&](bool with_profile) {
+            std::filesystem::remove_all(dir);
+            std::filesystem::create_directories(dir);
+            json manifest;
+            for (const auto& file : std::filesystem::directory_iterator(from)) {
+                if (file.path().filename() == "manifest.json") {
+                    std::ifstream f(file.path());
+                    manifest = json::parse(f);
+                } else if (file.path().filename() != profile_name) {
+                    std::filesystem::create_symlink(file.path(), dir / file.path().filename());
+                }
+            }
+            json kept = json::array();
+            for (const json& e : manifest["files"]) {
+                if (e["name"] != profile_name || with_profile) {
+                    kept.push_back(e);
+                }
+            }
+            manifest["files"] = kept;
+            std::ofstream(dir / "manifest.json") << manifest.dump(2) << "\n";
+        };
+        CHECK_NOTHROW((void)ModelDir::open(from, files));
+
+        linked(false);
+        require_throws_naming(
+            [&] { (void)ModelDir::open(dir, files); }, {"manifest.json", "no entry for " + profile_name});
+
+        // A profile of 8 experts a layer where the shape has 4: its entry's size matches, the shape does not.
+        linked(true);
+        const ModelShape shape = qwen4_coded_shape();
+        std::vector<char> bytes(128 + 8 * static_cast<std::size_t>(shape.layers) * 8, 0);
+        std::memcpy(bytes.data(), "TTIOM-UP", 8);
+        const auto put32 = [&](std::size_t at, std::uint32_t v) { std::memcpy(bytes.data() + at, &v, 4); };
+        put32(8, 1);  // major 1, minor 0
+        put32(12, 128);
+        put32(16, static_cast<std::uint32_t>(shape.layers));
+        put32(20, 8);
+        put32(24, 1);  // u64 counts
+        std::ofstream(dir / profile_name, std::ios::binary)
+            .write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        json manifest;
+        {
+            std::ifstream f(dir / "manifest.json");
+            manifest = json::parse(f);
+        }
+        for (json& e : manifest["files"]) {
+            if (e["name"] == profile_name) {
+                e["size"] = bytes.size();
+            }
+        }
+        std::ofstream(dir / "manifest.json") << manifest.dump(2) << "\n";
+        require_throws_naming([&] { (void)ModelDir::open(dir, files); }, {profile_name, "experts 8, expected 4"});
         std::filesystem::remove_all(dir);
     }
 

@@ -105,6 +105,7 @@ class DeepSeekRules:
     source_dirs = {"ista": "TTIOM_ISTA_DIR"}
     commands = (host,)
     shape = ModelShape(layers=40, experts=384, hidden=5120, intermediate=2304, ista_tensors=1008)
+    profile_k = 6
     metadata = METADATA
     pack_tail = _TAIL
     # The Host Pack too: the new shards' mtimes would refuse its journal.

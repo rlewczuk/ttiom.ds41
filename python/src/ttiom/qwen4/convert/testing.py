@@ -237,6 +237,30 @@ def pinned(checkpoint_dir: Path | str):
         module.PINS, module.VOCAB_SIZE = saved
 
 
+MINI_PROFILE_TOKENS = 1000
+MINI_PROFILE_SOURCE = "ttiom.qwen4.convert.testing"
+
+
+def write_mini_profile(path: Path | str, shape: MiniShape = DEFAULT_SHAPE, seed: int = 0) -> Path:
+    """A Usage Profile of the mini layers × experts at `path` (its directory made): per layer, k · tokens picks drawn
+    uniformly over the experts (k = the mini num_experts_per_tok). Returns `path`."""
+    import numpy as np
+
+    from ttiom.qwen4.convert.rules import MODEL_NAME
+    from ttiom.ref import usage_profile
+
+    k = text_config(shape, 1)["num_experts_per_tok"]
+    rng = np.random.default_rng(seed)
+    counts = np.stack(
+        [rng.multinomial(k * MINI_PROFILE_TOKENS, [1 / shape.experts] * shape.experts) for _ in range(shape.layers)]
+    )
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    usage_profile.write(
+        path, usage_profile.UsageProfile(counts, k, MINI_PROFILE_TOKENS, MINI_PROFILE_SOURCE, MODEL_NAME)
+    )
+    return Path(path)
+
+
 def write_expert_stats(dir: Path | str, shape: MiniShape = DEFAULT_SHAPE, seed: int = 0) -> Path:
     """Synthetic expert statistics for the mini checkpoint in the format of QWEN-EXPERT-PACKS plan.md § Expert
     statistics format: every layer file, each H = XᵀX/n of seeded normal X with n = 4·K rows (SPD), rows 256 each,

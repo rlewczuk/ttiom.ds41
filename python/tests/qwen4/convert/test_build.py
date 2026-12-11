@@ -23,8 +23,8 @@ from ttiom.convert.plan import ENGRAM_FILE, PACK_D, PACK_FILE, Format, PlanError
 from ttiom.convert.sources import Checkpoint, SourceError
 from ttiom.convert.step import BuildError
 from ttiom.convert.testing import write_hollow_header
+from ttiom.qwen4.convert import rules, testing
 from ttiom.qwen4.convert import stored as tf
-from ttiom.qwen4.convert import testing
 from ttiom.qwen4.convert.rules import FORMATS, RULES, read, transform_of, weight_class
 from ttiom.qwen4.convert.unpack import unpack
 
@@ -53,6 +53,7 @@ def checkpoint(tmp_path_factory):
     d = tmp_path_factory.mktemp("qwen4") / "checkpoint"
     testing.write_mini_checkpoint(d)
     testing.write_expert_stats(_stats(d))
+    testing.write_mini_profile(d.parent / "usage-profile.shipped")
     return d
 
 
@@ -62,6 +63,7 @@ def _stats(checkpoint: Path) -> Path:
 
 def _build(checkpoint: Path, model: Path, jobs: int = 2, **kwargs) -> build.Summary:
     kwargs.setdefault("dirs", {"expert-stats": _stats(checkpoint)})
+    kwargs.setdefault("profile", checkpoint.parent / "usage-profile.shipped")
     with testing.pinned(checkpoint):
         return build.build(checkpoint, model, jobs, False, **kwargs)
 
@@ -92,6 +94,7 @@ def test_the_build_is_qwens_version_3_and_passes_the_full_check(reference):
     assert [(f["name"], f["role"], f["version"]) for f in manifest["files"]] == [
         (PACK_FILE, "device-pack", [3, 0]),
         (ENGRAM_FILE, "engram", [2, 0]),
+        ("usage-profile.shipped", "usage-profile", [1, 0]),
         (CODED, "coded-pack", [2, 0]),
     ]
     assert _version(reference) == (3, 0)
@@ -286,7 +289,9 @@ def test_every_coded_page_is_m2_of_the_checkpoint_and_the_statistics_bitwise(ref
         torch.set_num_threads(n)
 
 
-def test_the_cli_at_one_job_writes_the_same_coded_pack(reference, checkpoint, tmp_path):
+def test_the_cli_at_one_job_writes_the_same_coded_pack(reference, checkpoint, tmp_path, monkeypatch):
+    # the CLI copies the committed 40-layer profile; the mini Model takes the fixture's
+    monkeypatch.setattr(rules, "_default_profile", lambda: checkpoint.parent / "usage-profile.shipped")
     model = tmp_path / "model"
     argv = ["build", "--checkpoint-dir", str(checkpoint), "--expert-stats-dir", str(_stats(checkpoint))]
     with testing.pinned(checkpoint):

@@ -168,7 +168,7 @@ def test_files_list_both_coded_packs_after_the_profile_and_the_statistics_source
     assert [(f.name, f.role, f.major, f.optional) for f in RULES.files] == [
         ("device-pack.gguf", "device-pack", 3, False),
         ("engram.gguf", "engram", 2, False),
-        ("usage-profile.shipped", "usage-profile", RULES.files[2].major, True),
+        ("usage-profile.shipped", "usage-profile", RULES.files[2].major, False),
         ("coded-pack.gguf", "coded-pack", 2, False),
         ("coded-pack-bfp8.gguf", "coded-pack-bfp8", 2, True),
     ]

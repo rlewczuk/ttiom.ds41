@@ -200,7 +200,6 @@ def _profile_role() -> FileRole:
         usage_profile.VERSION_MAJOR,
         0,
         minor=usage_profile.VERSION_MINOR,
-        optional=True,
     )
 
 
@@ -219,6 +218,7 @@ class QwenRules:
     source_dirs = {"expert-stats": "TTIOM_QWEN4_EXPERT_STATS_DIR"}
     commands = ()
     shape = ModelShape(layers=40, experts=256, hidden=2048, intermediate=512, ista_tensors=0)
+    profile_k = 8
     # the index, config.json and the tokenizer files qwen4_tokenizer.metadata reads
     metadata = (Checkpoint.INDEX, "config.json", "tiktoken.model", "tokenizer_config.json", "tokenization_qwen4.py")
     pack_tail = TAIL
@@ -447,16 +447,20 @@ class QwenRules:
         return b"".join(src.checkpoint.read(_buffer(layer, buffer)).tobytes() for layer in _engram_layers(src))
 
     def copies(self, src: Sources, profile: Path | str | None) -> tuple[Copy, ...]:
-        """The Usage Profile when one is given (the shipped one is QWEN-RUNS/USAGE-PROFILE's)."""
-        if profile is None:
-            return ()
-        path = Path(profile)
+        """The Usage Profile (None: the committed data/usage-profile-qwen4/usage-profile.shipped)."""
+        path = Path(profile) if profile is not None else _default_profile()
         if not path.is_file():
             raise PlanError(f"{path}: no Usage Profile file to copy as {PROFILE_FILE}")
         return (Copy(PROFILE_FILE, path, path.stat().st_size),)
 
     def finish(self, model_dir: Path, jobs: int) -> None:
         return None
+
+
+def _default_profile() -> Path:
+    from ttiom.ref.profile import build, models
+
+    return build.default_out(models.QWEN4) / PROFILE_FILE
 
 
 def _stats(src: Sources, what: str) -> expert_stats.ExpertStats:

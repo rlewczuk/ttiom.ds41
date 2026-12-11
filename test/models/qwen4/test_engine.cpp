@@ -82,10 +82,7 @@ TEST_CASE("engine") {
     const auto configs = r.of("config");
     REQUIRE(configs.size() == 1);
     CHECK(configs[0].at("hardware").at("model") == "qwen4");
-    const auto profile = diags(r, "usage_profile");
-    REQUIRE(profile.size() == 1);
-    MESSAGE("usage_profile: ", profile[0].dump());
-    CHECK(profile[0].at("shipped") == "uniform");
+    CHECK(diags(r, "usage_profile").empty());  // the directory's shipped profile loaded: no fallback, no diag
 
     const auto ledger = r.of("memory_ledger");
     REQUIRE(ledger.size() == 1);
@@ -140,7 +137,10 @@ TEST_CASE("engine") {
     CHECK(total("e0") == static_cast<long long>(steps) + 1);
     CHECK(total("e") == static_cast<long long>(steps) + 1);
     CHECK(w.at("l2").get<double>() <= 80);
-    CHECK(w.at("l3").get<double>() <= 40);
+    // L3: one region a layer, and on the first decode step one more in its first layer with Cold picks: the zero
+    // region over the prefill's rows of the same shape (moe_step's write_cold_rows). With the shipped profile every
+    // layer has Cold picks at nearly every step, so the extra region shows.
+    CHECK(total("l3") <= (40 * static_cast<long long>(steps)) + 1);
 
     eng::check_unchanged_since(model, t0);
 }

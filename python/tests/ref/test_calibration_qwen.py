@@ -600,21 +600,6 @@ def test_a_deepseek_fetch_keeps_its_keys_rule_and_drops(tmp_path, qwen):
     assert not (tmp_path / "d/sources/org/swe").exists()  # no stoplist file
 
 
-def test_cli_trace_build_compare_and_all_refuse_a_qwen_set(tmp_path, capsys):
-    root = tmp_path / "set"
-    root.mkdir()
-    (root / "calibration.json").write_text(json.dumps({"model": "qwen4"}))
-    for argv in (
-        ["profile", "trace", "--calibration", str(root)],
-        ["profile", "build", "--calibration", str(root)],
-        ["profile", "compare", "--calibration", str(root)],
-        ["profile", "all", "--calibration", str(root)],
-    ):
-        assert cli.main(argv) == 1, argv
-        err = capsys.readouterr().err
-        assert "qwen4" in err and "DeepSeek's only" in err, argv
-
-
 def test_cli_all_refuses_a_qwen_sources_file(tmp_path, capsys):
     sources_file = _write(tmp_path, _qwen_doc(tmp_path))
     argv = ["profile", "all", "--calibration", str(tmp_path / "none"), "--sources", str(sources_file)]

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """ttiom-ref profile build: check the routing traces of a trace run and count them into the Usage Profile.
 
-Checks (any violation fails, naming file, session, layer and pos): every token of every document in index.json is
-covered exactly once at each of the L layers; every row has 6 distinct experts in 0..383; every row's gate weights
-sum to 1.5 +- 1e-3. Deterministic in its inputs, with no timestamps: a rerun gives the same bytes."""
+Checks (any violation fails, naming file, session, layer and pos), with the set's Model's numbers (models.py): every
+token of every document in index.json is covered exactly once at each of the L layers; every row has k distinct
+experts in 0..experts-1; every row's gate weights sum to the Model's weight sum +- 1e-3; every trace's header names
+the Model and its experts. Deterministic in its inputs, with no timestamps: a rerun gives the same bytes."""
 
 import hashlib
 import json
@@ -15,14 +16,17 @@ import numpy as np
 from ttiom.ref import traces as trace_codec
 from ttiom.ref import usage_profile
 from ttiom.ref.calibration import reader
-from ttiom.ref.profile import plan
+from ttiom.ref.profile import models, plan
 from ttiom.ref.profile.golden import CHECKOUT
 
-DEFAULT_OUT = CHECKOUT / "data" / "usage-profile"
 PROFILE, CALIBRATION, MANIFEST = "usage-profile.shipped", "calibration.json", "manifest.json"
-K, EXPERTS, WEIGHT_SUM, WEIGHT_TOL = 6, 384, 1.5, 1e-3
-MODEL = "DeepSeek-V4.1-Flash-1017"
+WEIGHT_TOL = models.WEIGHT_TOL
 TOP = 32
+
+
+def default_out(model: models.Model) -> Path:
+    """The Model's committed profile directory (CHECKOUT read at the call, so tests can patch it)."""
+    return CHECKOUT / model.profile_out
 
 
 class BuildError(ValueError):
@@ -48,38 +52,47 @@ def _atomic_write(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def _check_rows(where: str, pos: int, experts: np.ndarray, weights: np.ndarray) -> None:
-    bad = np.flatnonzero(((experts < 0) | (experts >= EXPERTS)).any(axis=1))
+def _check_rows(model: models.Model, where: str, pos: int, experts: np.ndarray, weights: np.ndarray) -> None:
+    bad = np.flatnonzero(((experts < 0) | (experts >= model.experts)).any(axis=1))
     if bad.size:
         r = bad[0]
-        raise BuildError(f"{where} pos {pos + r}: experts {experts[r].tolist()} outside 0..{EXPERTS - 1}")
+        raise BuildError(f"{where} pos {pos + r}: experts {experts[r].tolist()} outside 0..{model.experts - 1}")
     s = np.sort(experts, axis=1)
     bad = np.flatnonzero((s[:, 1:] == s[:, :-1]).any(axis=1))
     if bad.size:
         r = bad[0]
-        raise BuildError(f"{where} pos {pos + r}: experts {experts[r].tolist()}: {len(set(s[r]))} distinct, not {K}")
+        raise BuildError(
+            f"{where} pos {pos + r}: experts {experts[r].tolist()}: {len(set(s[r]))} distinct, not {model.k}"
+        )
     sums = weights.astype(np.float64).sum(axis=1)
-    bad = np.flatnonzero(np.abs(sums - WEIGHT_SUM) > WEIGHT_TOL)
+    bad = np.flatnonzero(np.abs(sums - model.weight_sum) > WEIGHT_TOL)
     if bad.size:
         r = bad[0]
-        raise BuildError(f"{where} pos {pos + r}: gate weights sum to {sums[r]:.4f}, not {WEIGHT_SUM} +- {WEIGHT_TOL}")
+        raise BuildError(
+            f"{where} pos {pos + r}: gate weights sum to {sums[r]:.4f}, not {model.weight_sum} +- {WEIGHT_TOL}"
+        )
 
 
-def check_and_count(traces: Path) -> tuple[np.ndarray, dict]:
-    """The [L, 384] pick counts of the traces after every check, and index.json."""
+def check_and_count(traces: Path, model: models.Model) -> tuple[np.ndarray, dict]:
+    """The [L, experts] pick counts of the traces after every check against the Model, and index.json."""
     traces = Path(traces)
     index = plan.read_index(traces)
     if index is None:
         raise BuildError(f"{traces}: no {plan.INDEX}")
     L = index["options"]["layers"]
-    counts = np.zeros((L, EXPERTS), np.uint64)
+    counts = np.zeros((L, model.experts), np.uint64)
     for name, entries in sorted(index["files"].items()):
         path = traces / name
         if not path.is_file():
             raise BuildError(f"{path}: missing")
-        layers = trace_codec.read_header(path)["layers"]
-        if layers != L:
-            raise BuildError(f"{path}: header layers {layers}, but the plan's {L}")
+        header = trace_codec.read_header(path)
+        if header["layers"] != L:
+            raise BuildError(f"{path}: header layers {header['layers']}, but the plan's {L}")
+        if (header["model"], header["experts"]) != (model.name, model.experts):
+            raise BuildError(
+                f"{path}: header model {header['model']!r} with {header['experts']} experts, but the set's Model is"
+                f" {model.name!r} with {model.experts}"
+            )
         mine = {}
         for e in entries:
             mine[e["session"]] = np.zeros((L, e["tokens"]), np.uint16)
@@ -90,11 +103,11 @@ def check_and_count(traces: Path) -> tuple[np.ndarray, dict]:
             where = f"{name}: session {session} layer {layer}"
             if session not in mine:
                 raise BuildError(f"{where} pos {pos}: session not planned in {name}")
-            if h["k"] != K or layer >= L or pos + tokens > mine[session].shape[1]:
+            if h["k"] != model.k or layer >= L or pos + tokens > mine[session].shape[1]:
                 raise BuildError(f"{where} pos {pos}: k {h['k']}, {tokens} tokens: outside the plan")
-            _check_rows(where, pos, experts, weights)
+            _check_rows(model, where, pos, experts, weights)
             mine[session][layer, pos : pos + tokens] += 1
-            counts[layer] += np.bincount(experts.ravel(), minlength=EXPERTS).astype(np.uint64)
+            counts[layer] += np.bincount(experts.ravel(), minlength=model.experts).astype(np.uint64)
         for session, c in mine.items():
             bad = np.argwhere(c != 1)
             if bad.size:
@@ -106,28 +119,31 @@ def check_and_count(traces: Path) -> tuple[np.ndarray, dict]:
 
 def build(traces: Path, out: Path | None = None, calibration_dir: Path | None = None) -> dict:
     """Check the traces, write OUT/usage-profile.shipped and OUT/calibration.json (the set's calibration.json with
-    `profile`); returns `profile`. The default OUT (the committed profile) takes only a finished 40-layer run."""
+    `profile`); returns `profile`. The default OUT (the Model's committed profile) takes only a finished full run of
+    all the Model's layers from its first source."""
     traces = Path(traces)
-    out = Path(out) if out is not None else DEFAULT_OUT
     cal_dir = Path(calibration_dir) if calibration_dir is not None else reader.default_dir()
     cal = json.loads((cal_dir / CALIBRATION).read_text())
+    model = models.of(cal)
+    out = Path(out) if out is not None else default_out(model)
     index = plan.read_index(traces)
     if index is None:
         raise BuildError(f"{traces}: no {plan.INDEX}")
     options = index["options"]
     if options["ids_sha256"] != cal["ids_sha256"]:
         raise BuildError(f"{traces} traced ids_sha256 {options['ids_sha256']}, but {cal_dir} has {cal['ids_sha256']}")
-    if out.resolve() == DEFAULT_OUT.resolve():
-        full = options["source"] == "golden" and options["limit_tokens"] is None
-        if options["layers"] != plan.LAYERS or not full or not (traces / MANIFEST).is_file():
+    if out.resolve() == default_out(model).resolve():
+        source = model.sources[0]
+        full = options["source"] == source and options["limit_tokens"] is None
+        if options["layers"] != model.layers or not full or not (traces / MANIFEST).is_file():
             raise BuildError(
-                f"--out {out} is the committed profile: it takes only {plan.LAYERS} layers of a finished full golden"
+                f"--out {out} is the committed profile: it takes only {model.layers} layers of a finished full {source}"
                 f" run ({traces} has {options['layers']} layers, source {options['source']}, limit_tokens"
                 f" {options['limit_tokens']}); give another --out"
             )
-    counts, index = check_and_count(traces)
+    counts, index = check_and_count(traces, model)
     tokens = sum(e["tokens"] for es in index["files"].values() for e in es)
-    profile = usage_profile.UsageProfile(counts, K, tokens, cal["name"], MODEL)
+    profile = usage_profile.UsageProfile(counts, model.k, tokens, cal["name"], model.name)
     out.mkdir(parents=True, exist_ok=True)
     tmp = out / f"{PROFILE}.tmp"
     usage_profile.write(tmp, profile)
@@ -136,7 +152,7 @@ def build(traces: Path, out: Path | None = None, calibration_dir: Path | None = 
     summary = {
         "sha256": _sha256(out / PROFILE),
         "layers": len(counts),
-        "k": K,
+        "k": model.k,
         "tokens": tokens,
         "source": cal["name"],
         "traces": str(traces.resolve()),

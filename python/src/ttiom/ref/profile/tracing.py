@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ttiom-ref profile trace: the routing traces of the Calibration Set, batch by batch, resumable.
+"""ttiom-ref profile trace: the routing traces of a Calibration Set, batch by batch, resumable.
 
-A full run (--source golden, all layers, no limit) stages in $TTIOM_DATA_DIR/staging/traces/calibration/ and is
-finished into refdata/traces/calibration/; every other run writes to the --traces directory given and is never
-finished. A batch is complete when its trace and sidecar are both present; anything else of it is removed and rerun.
-Nothing is removed or written before the options are compared and the lock refusals have passed."""
+A full run (the set's Model's first source, all layers, no limit) goes where the Model says (models.py): DeepSeek's
+stages in $TTIOM_DATA_DIR/staging/traces/calibration/ and is finished into refdata/traces/calibration/; Qwen's is
+written in place into $TTIOM_DATA_DIR/traces/calibration-qwen4/, its manifest.json last. Every other run writes to
+the --traces directory given and is never finished. A batch is complete when its trace and sidecar are both
+present; anything else of it is removed and rerun. Nothing is removed or written before the options are compared
+and the lock refusals have passed."""
 
 import json
 import os
@@ -15,7 +17,7 @@ from pathlib import Path
 from ttiom import paths
 from ttiom.ref import calibration
 from ttiom.ref.calibration import reader
-from ttiom.ref.profile import golden, plan
+from ttiom.ref.profile import golden, models, plan
 
 FINAL = Path("refdata") / "traces" / "calibration"
 STAGING = Path("staging") / "traces" / "calibration"
@@ -38,22 +40,29 @@ def finished(final: Path) -> bool:
     return final.is_dir() and not final.stat().st_mode & 0o222
 
 
-def is_full(source: str, layers: int | None, limit_tokens: int | None) -> bool:
-    return source == "golden" and layers is None and limit_tokens is None
+def is_full(model: models.Model, source: str, layers: int | None, limit_tokens: int | None) -> bool:
+    return source == model.sources[0] and layers is None and limit_tokens is None
 
 
-def where(source: str, layers: int | None, limit_tokens: int | None, traces: Path | None) -> tuple[Path, bool]:
-    """(the traces directory, whether it is the full run's staging); ValueError for a run in the wrong place."""
-    full = is_full(source, layers, limit_tokens)
+def where(
+    model: models.Model, source: str, layers: int | None, limit_tokens: int | None, traces: Path | None
+) -> tuple[Path, bool]:
+    """(the traces directory, whether it is the full run's); ValueError for a run in the wrong place."""
+    full = is_full(model, source, layers, limit_tokens)
+    home = STAGING if model.staged else Path(model.traces)
     if full:
         if traces is not None:
-            raise ValueError(f"a full golden run stages in $TTIOM_DATA_DIR/{STAGING} and takes no --traces")
-        return paths.data_dir() / STAGING, True
+            raise ValueError(f"a full {source} run goes into $TTIOM_DATA_DIR/{home} and takes no --traces")
+        return paths.data_dir() / home, True
     if traces is None:
-        raise ValueError("--source ref, --layers and --limit-tokens runs need --traces DIR")
+        others = ", ".join(f"--source {s}" for s in model.sources[1:])
+        raise ValueError(f"{others + ', ' if others else ''}--layers and --limit-tokens runs need --traces DIR")
     data = paths.get("TTIOM_DATA_DIR")
-    if data is not None and Path(traces).resolve().is_relative_to((data / "refdata").resolve()):
-        raise ValueError(f"--traces {traces} is inside $TTIOM_DATA_DIR/refdata/: only a full golden run goes there")
+    if data is not None:
+        own = Path(traces).resolve()
+        for kept in ("refdata", home):
+            if own.is_relative_to((data / kept).resolve()):
+                raise ValueError(f"--traces {traces} is inside $TTIOM_DATA_DIR/{kept}/: only a full run goes there")
     return Path(traces), False
 
 
@@ -62,9 +71,28 @@ def _clear(traces: Path, name: str) -> None:
         (traces / f"{name}{suffix}").unlink(missing_ok=True)
 
 
+def _write_manifest(traces: Path, model: models.Model, batches: list[tuple[int, int]]) -> None:
+    """manifest.json of an in-place full run, written last: the options, every batch's sidecar sha256 and the
+    totals (tokens, wall, tie rows)."""
+    index = plan.read_index(traces)
+    rows, totals = [], {"tokens": 0, "wall_s": 0.0, "ties_order_rows": 0, "ties_set_rows": 0}
+    for n, _ in batches:
+        side = traces / f"{plan.name(n)}.json"
+        sidecar = json.loads(side.read_text())
+        rows.append({"file": f"{plan.name(n)}.trace", "sidecar_sha256": reader.sha256_file(side)})
+        for key in totals:
+            totals[key] += sidecar.get(key, 0)
+    totals["wall_s"] = round(totals["wall_s"], 3)
+    doc = {"set": model.traces, "model": model.name, "options": index["options"], "batches": rows, **totals}
+    doc["index"] = plan.INDEX
+    tmp = traces / f"{MANIFEST}.tmp"
+    tmp.write_text(json.dumps(doc, indent=2) + "\n")
+    os.replace(tmp, traces / MANIFEST)
+
+
 def trace(
     *,
-    source: str = "golden",
+    source: str | None = None,
     layers: int | None = None,
     limit_tokens: int | None = None,
     batch_tokens: int | None = None,
@@ -73,20 +101,30 @@ def trace(
     threads: int | None = None,
     golden_cmd: Sequence[str] | None = None,
     lock_wait_s: float = golden.LOCK_WAIT_S,
-    timeout_s: float = golden.TIMEOUT_S,
+    timeout_s: float | None = None,
     kill_after_s: float = golden.KILL_AFTER_S,
     log: Callable[[str], None] = _stderr,
     model_factory: Callable | None = None,
 ) -> Path:
-    """Run every planned batch that is not complete; returns the traces directory (refdata's set after a full run).
-    ValueError (PlanError, RunError) names what refused or failed; golden.Signalled after a signal."""
-    golden_cmd = golden.GOLDEN if golden_cmd is None else golden_cmd  # read here, so the CLI tests can patch it
-    if source not in ("golden", "ref"):
-        raise ValueError(f"--source {source!r} is not golden or ref")
+    """Run every planned batch that is not complete; returns the traces directory (refdata's set after a full
+    DeepSeek run). The source (default the Model's first), the batch timeout (default the Model's) and the batch
+    command (golden_cmd, default the source's) follow the set's Model. ValueError (PlanError, RunError) names what
+    refused or failed; golden.Signalled after a signal."""
+    cal_dir = Path(calibration_dir) if calibration_dir is not None else reader.default_dir()
+    model = models.of_dir(cal_dir)
+    source = model.sources[0] if source is None else source
+    if source not in model.sources:
+        raise ValueError(f"--source {source!r}: {model.name}'s set is traced by {', '.join(model.sources)}")
+    batched = source != "ref"  # one locked process per batch
+    golden_cmd = golden.command(source) if golden_cmd is None and batched else golden_cmd  # read here: tests patch
+    timeout_s = model.timeout_s if timeout_s is None else timeout_s
     if threads is not None and source != "ref":
         raise ValueError("--threads is for --source ref only")
-    traces, full = where(source, layers, limit_tokens, traces)
-    if full:
+    traces, full = where(model, source, layers, limit_tokens, traces)
+    if full and not model.staged and (traces / MANIFEST).is_file():
+        log(f"{traces} is finished; nothing to do")
+        return traces
+    if full and model.staged:
         final = paths.data_dir() / FINAL
         if finished(final):
             log(f"{final} is finished; nothing to do")
@@ -95,15 +133,14 @@ def trace(
             log(f"{final}: completing an interrupted --finish")
             golden.finish(golden_cmd, traces, SET)
             return final
-    cal_dir = Path(calibration_dir) if calibration_dir is not None else reader.default_dir()
     cal_json = json.loads((cal_dir / "calibration.json").read_text())
     opts = plan.options(cal_json, source=source, layers=layers, limit_tokens=limit_tokens, batch_tokens=batch_tokens)
     new = plan.make_plan(calibration.load(cal_dir), opts)
     plan.check_options(traces, opts)
     held = locks_held()
-    if source == "golden" and held & {"ram", "gpu"}:
+    if batched and held & {"ram", "gpu"}:
         raise ValueError(
-            f"TTIOM_LOCKS_HELD={','.join(sorted(held))}: --source golden takes the ram and gpu locks per batch,"
+            f"TTIOM_LOCKS_HELD={','.join(sorted(held))}: --source {source} takes the ram and gpu locks per batch,"
             " so it never runs under an outer one"
         )
     if source == "ref" and "ram" not in held:
@@ -112,7 +149,7 @@ def trace(
     L = opts["layers"]
     batches = plan.planned(traces)
 
-    if source == "golden":
+    if batched:
 
         def run(name: str, batch_file: Path, out: Path) -> float:
             argv = golden.batch_command(
@@ -125,7 +162,7 @@ def trace(
                 timeout_s=timeout_s,
                 kill_after_s=kill_after_s,
             )
-            return golden.run_batch(argv, name, log=log, kill_after_s=kill_after_s)
+            return golden.run_batch(argv, name, log=log, kill_after_s=kill_after_s, what=golden.command_name(source))
     else:
         from ttiom.ref.profile import ref
 
@@ -162,6 +199,9 @@ def trace(
                 " for this run"
             )
     if not full:
+        return traces
+    if not model.staged:
+        _write_manifest(traces, model, batches)
         return traces
     golden.finish(golden_cmd, traces, SET)
     return paths.data_dir() / FINAL

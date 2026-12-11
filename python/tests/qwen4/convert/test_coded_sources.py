@@ -46,6 +46,7 @@ def checkpoint(tmp_path_factory):
     d = tmp_path_factory.mktemp("qwen4-expert-shard") / "checkpoint"
     testing.write_mini_checkpoint(d, expert_shard=True)
     testing.write_expert_stats(d.parent / "expert-stats")
+    testing.write_mini_profile(d.parent / "usage-profile.shipped")
     return d
 
 
@@ -54,7 +55,14 @@ def checkpoint(tmp_path_factory):
 def base(checkpoint):
     model = checkpoint.parent / "model"
     with testing.pinned(checkpoint):
-        build.build(checkpoint, model, 2, False, dirs={"expert-stats": checkpoint.parent / "expert-stats"})
+        build.build(
+            checkpoint,
+            model,
+            2,
+            False,
+            dirs={"expert-stats": checkpoint.parent / "expert-stats"},
+            profile=checkpoint.parent / "usage-profile.shipped",
+        )
     return model
 
 
@@ -103,7 +111,7 @@ def test_the_build_passes_the_full_check(base):
 def test_coded_pack_bfp8_takes_it_and_passes_the_full_check(result):
     m = json.loads((result / MANIFEST).read_text())
     assert _sources(m, BFP8) == _sources(m, CODED)
-    assert verify.full_check(result, shape=SHAPE, threads=2).files == 4
+    assert verify.full_check(result, shape=SHAPE, threads=2).files == 5
 
 
 def test_a_shared_source_of_another_size_fails_the_quick_check_naming_both_sizes(base):

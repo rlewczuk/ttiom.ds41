@@ -17,6 +17,9 @@ for the Teacher), one at a time, never beside a full-model job or the Quickcheck
   # 3. coded-pack-bfp8.gguf: 6:17 at 8 jobs (checkpoint warm), RSS 2.9 GB, writes 34.2 GB
   $S -p MemoryMax=64G -- $L timeout 4200 uv run --project python ttiom-convert coded-pack-bfp8 --jobs 8 \\
       --checkpoint-dir $TTIOM_QWEN4_CHECKPOINT_DIR --model-dir $TTIOM_QWEN4_MODEL_DIR
+  #    (step 2 copies data/usage-profile-qwen4/usage-profile.shipped; a directory built before it took the profile:)
+  $S -p MemoryMax=16G -- $L uv run --project python ttiom-convert usage-profile --model-dir $TTIOM_QWEN4_MODEL_DIR \\
+      --profile data/usage-profile-qwen4/usage-profile.shipped
   # 4. the full check: 1:07, 77.9 GB read, 1.4 GB RSS (also this module's test_the_full_check_passes)
   $S -p MemoryMax=16G -- $L timeout 1200 uv run --project python ttiom-convert verify --model-dir $TTIOM_QWEN4_MODEL_DIR
   # 5. these tests and test_expert_packs_model.py's fixture check (31 s),
@@ -37,7 +40,7 @@ for the Teacher), one at a time, never beside a full-model job or the Quickcheck
   $S -p MemoryMax=16G -- uv run --project python pytest -m model -s \\
       python/tests/qwen4/convert/test_expert_packs_model.py -k teacher
 
-Each test skips while the directory has no manifest.json; the full check reads the four files (77.9 GB)."""
+Each test skips while the directory has no manifest.json; the full check reads the five files (77.9 GB)."""
 
 import json
 from pathlib import Path
@@ -46,7 +49,9 @@ import pytest
 
 from ttiom import paths
 from ttiom.convert import qwen4_tokenizer, verify
-from ttiom.convert.plan import ENGRAM_FILE, PACK_FILE
+from ttiom.convert.plan import ENGRAM_FILE, PACK_FILE, PROFILE_FILE
+from ttiom.ref.profile import build as profile_build
+from ttiom.ref.profile import models
 
 from ...convert import checks
 
@@ -71,7 +76,7 @@ def test_the_full_check_passes(model_dir):
     verify.full_check(model_dir)
 
 
-def test_the_manifest_lists_the_four_files_at_their_versions_and_the_sizes_formats_md_states(model_dir):
+def test_the_manifest_lists_the_five_files_at_their_versions_and_the_sizes_formats_md_states(model_dir):
     manifest = json.loads((model_dir / "manifest.json").read_text())
     assert manifest["model"] == "Qwen4-35B-A3B"
     assert manifest["version"] == [1, 3]
@@ -80,11 +85,15 @@ def test_the_manifest_lists_the_four_files_at_their_versions_and_the_sizes_forma
         (ENGRAM_FILE, [2, 0]),
         (CODED_FILE, [2, 0]),
         (CODED_BFP8_FILE, [2, 0]),
+        (PROFILE_FILE, [1, 0]),
     ]
     assert (model_dir / PACK_FILE).stat().st_size == PACK_BYTES
     assert (model_dir / ENGRAM_FILE).stat().st_size == ENGRAM_BYTES
     assert (model_dir / CODED_FILE).stat().st_size == CODED_BYTES
     assert (model_dir / CODED_BFP8_FILE).stat().st_size == CODED_BFP8_BYTES
+    assert (model_dir / PROFILE_FILE).read_bytes() == (
+        profile_build.default_out(models.QWEN4) / PROFILE_FILE
+    ).read_bytes()  # the committed one
 
 
 def test_the_tokenizer_keys_are_the_checkpoints(model_dir):

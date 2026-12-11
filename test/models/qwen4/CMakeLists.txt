@@ -579,12 +579,13 @@ target_compile_definitions(test_qwen4_engine
 )
 add_dependencies(test_qwen4_engine ttiom)
 # qwen4_engine (case engine): build/ttiom at Qwen's defaults (context_length 131,072, sessions 1, sweep_tokens auto,
-# no shipped Usage Profile) but memory.cap_mib 131,072 and moe.host_fill false; one 32-token greedy "The capital of
-# France is": the startup lines, "Paris", the decode counts (81 and 41 + 1 per step exactly, writes <= 138 per step,
-# per-class perf_writes means; E0 and E one zero region more after the short prompt). 15.3 s warm (2026-12-11,
-# QWEN-STACK/ASSEMBLY, run alone, load 1.5 -> 3.0, io full avg60 0.6 -> 3.2); peak RSS 18.6 GB (build/ttiom's VmHWM);
-# writes 0.3 MiB besides tt-metal's logs (3.0 MiB). Decode perf_writes means: p 11.9, e0 1.03, e 1.03, l2 4.2, l3 39.4
-# (1,785 writes in 31 steps). TIMEOUT 130 (the in-test deadline 120 s): with a cold kernel cache Qwen's whole program
+# the directory's shipped Usage Profile) but memory.cap_mib 131,072 and moe.host_fill false; one 32-token greedy "The
+# capital of France is": the startup lines (no usage_profile diag), "Paris", the decode counts (81 and 41 + 1 per step
+# exactly, writes <= 138 per step, per-class perf_writes means; E0, E and L3 one zero region more after the short
+# prompt). 17.0 s warm (2026-12-11, QWEN-RUNS/USAGE-PROFILE v-002, the shipped profile, run alone); peak RSS 18.6 GB
+# (build/ttiom's VmHWM, QWEN-STACK/ASSEMBLY); writes 0.3 MiB besides tt-metal's logs (3.0 MiB). Decode perf_writes means
+# on the shipped profile: p 11.9, e0 1.03, e 1.03, l2 48.2, l3 40.03 (3,168 writes in 31 steps; the uniform profile
+# gave l2 4.2, l3 39.4). TIMEOUT 130 (the in-test deadline 120 s): with a cold kernel cache Qwen's whole program
 # compiles, 75.6 s (2026-12-11, QWEN-STACK/RUNTIME, a fresh TT_METAL_CACHE, load 5.4 -> 5.1, io full avg60 2.8 -> 1.8;
 # 1.0 GB of tt-metal's cache). Run alone, >= 16 GB RAM free:
 #   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --preset model -R '^qwen4_engine$'

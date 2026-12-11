@@ -1,0 +1,1093 @@
+{
+  "name": "ttiom-calibration-qwen4-1",
+  "seed": "ttiom-calibration-1",
+  "sources_sha256": "27a8201c6778b7d246edd5c9eb56dac7a47cdadaf80a18020a3e9d0f1805bb91",
+  "ids_sha256": "761f4a97f15bcb40507c4e072e76c0fdb2db6b89c24cd498fd5fba67c930eac8",
+  "model": "qwen4",
+  "tokenizer_sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+  "tiktoken_version": "0.14.0",
+  "encoder_sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7",
+  "commit": "a6a0d77cf41d0e31d51043772f463bcd84a5093b",
+  "dirty": true,
+  "tokens": 2145274,
+  "limits": {
+    "max_tokens": 8192,
+    "long_tokens": [
+      8193,
+      24576
+    ],
+    "total_tokens": [
+      2110000,
+      2210000
+    ],
+    "share_tolerance": 0.03,
+    "language_share": [
+      0.09,
+      0.11
+    ],
+    "min_languages": 8,
+    "required_languages": [
+      "zh"
+    ]
+  },
+  "categories": {
+    "code": {
+      "target_share": 0.20833333333333334,
+      "target": 450000,
+      "tokens": 445782,
+      "share": 0.20779723242811873
+    },
+    "chat": {
+      "target_share": 0.20833333333333334,
+      "target": 450000,
+      "tokens": 447727,
+      "share": 0.20870387652113437
+    },
+    "agent": {
+      "target_share": 0.125,
+      "target": 270000,
+      "tokens": 269551,
+      "share": 0.12564875162799716
+    },
+    "multilingual": {
+      "target_share": 0.125,
+      "target": 270000,
+      "tokens": 268193,
+      "share": 0.12501573225611273
+    },
+    "math": {
+      "target_share": 0.08333333333333333,
+      "target": 180000,
+      "tokens": 179320,
+      "share": 0.08358839010774381
+    },
+    "long": {
+      "target_share": 0.08333333333333333,
+      "target": 180000,
+      "tokens": 178817,
+      "share": 0.08335392122404876
+    },
+    "coding-session": {
+      "target_share": 0.16666666666666666,
+      "target": 360000,
+      "tokens": 355884,
+      "share": 0.1658920958348444
+    }
+  },
+  "languages": {
+    "zh": 26804,
+    "es": 26829,
+    "fr": 26797,
+    "de": 26905,
+    "ru": 26732,
+    "ja": 26823,
+    "ar": 26833,
+    "hi": 26887,
+    "ko": 26767,
+    "pt": 26816
+  },
+  "datasets": {
+    "github-code-clean": {
+      "category": "code",
+      "repo": "codeparrot/github-code-clean",
+      "revision": "c48d40f9e70f0196f8236901ee35807f7d6c44c0",
+      "license": [
+        "MIT",
+        "Apache-2.0"
+      ],
+      "url": "https://huggingface.co/datasets/codeparrot/github-code-clean",
+      "provenance": "Human-written GitHub source files (2022), filtered by codeparrot; each row keeps its repository's licence.",
+      "filters": {
+        "licenses": [
+          "mit",
+          "apache-2.0"
+        ],
+        "rules": [
+          "text: the code column, raw"
+        ]
+      },
+      "thinking_mode": null,
+      "files": [
+        {
+          "path": "data/train-00000-of-00880.parquet",
+          "size": 355122552,
+          "sha256": "c05e4cad93aac3f978a2385f8c055a10d247b107afd8bf9cb8c762f8403bdc0f"
+        }
+      ],
+      "documents": 381,
+      "tokens": 445782,
+      "drops": {
+        "filter": 326,
+        "special token": 0,
+        "no line boundary": 0,
+        "duplicate": 0,
+        "overlap": 0,
+        "reference": 0
+      }
+    },
+    "oasst2": {
+      "category": "chat",
+      "repo": "OpenAssistant/oasst2",
+      "revision": "179dd21fc55192153d94adb0e0ce8f69e222bf75",
+      "license": [
+        "Apache-2.0"
+      ],
+      "url": "https://huggingface.co/datasets/OpenAssistant/oasst2",
+      "provenance": "Human-written prompts and replies (OpenAssistant volunteers); every message of the file has synthetic false and no model_name.",
+      "filters": {
+        "rules": [
+          "from the root prompt, the reply with the lowest rank at each level, down to a leaf",
+          "ties at the lowest rank go to the lowest message_id; unranked replies come after ranked ones",
+          "prompter -> user; the conversation ends at its last assistant message",
+          "all languages"
+        ]
+      },
+      "thinking_mode": "chat",
+      "files": [
+        {
+          "path": "2023-11-05_oasst2_ready.trees.jsonl.gz",
+          "size": 54370156,
+          "sha256": "7a886a16ccfc1173c4f00a6897523e3c95b2785a86ee44a18a98f4f2807ee29b"
+        }
+      ],
+      "documents": 1122,
+      "tokens": 447727,
+      "drops": {
+        "filter": 0,
+        "special token": 0,
+        "no line boundary": 0,
+        "duplicate": 0,
+        "overlap": 0,
+        "reference": 0
+      }
+    },
+    "toucan": {
+      "category": "agent",
+      "repo": "Agent-Ark/Toucan-1.5M",
+      "revision": "0df3cf37f2abefb380370cfb02eabea2a35ae782",
+      "license": [
+        "Apache-2.0"
+      ],
+      "url": "https://huggingface.co/datasets/Agent-Ark/Toucan-1.5M",
+      "provenance": "Config OSS. Trajectories, follow-up user turns and question diversification by openai/gpt-oss-120b (Apache-2.0); first questions by gpt-oss-120b, Qwen3-32B, Mistral-Small-3.2-24B-2506 or Devstral-Small-2507 (Apache-2.0) or Kimi-K2 (modified MIT, filtered out), per row in metadata.synthetic_data_gen_configs; Kimi-K2 also judges every question (step 3.2), a score that is not in the documents. Tool results are real MCP server responses.",
+      "filters": {
+        "error_pattern": "(?i)^\\s*(\\{\\s*\"error\"\\s*:|(error|failed|failure|exception|traceback)\\b)",
+        "generator_models": [
+          "oss120b",
+          "q332b",
+          "ms322506",
+          "devss2507"
+        ],
+        "judge_steps": [
+          "3.2",
+          "5.2"
+        ],
+        "rules": [
+          "the Hermes system prompt is replaced by a system message with empty content and tools = available_tools",
+          "consecutive assistant messages are one turn: reasoning_content parts, function_call -> tool_calls (call_id -> id) and content parts, each joined with \\n\\n",
+          "function messages -> tool messages; the k-th after a turn answers its k-th call",
+          "the conversation ends at its last assistant message",
+          "kept with >= 1 tool result, unless every tool result is an error: error_pattern matches its text, MCP text blocks unwrapped",
+          "kept only when every step of synthetic_data_gen_configs outside judge_steps used a model of generator_models"
+        ]
+      },
+      "thinking_mode": "thinking",
+      "files": [
+        {
+          "path": "OSS/train-00029-of-00047.parquet",
+          "size": 230520474,
+          "sha256": "20bd575e36e7d53c650d3e99e9bad0dd8a9c0b9142d4b043a9ebe73846b90993"
+        }
+      ],
+      "documents": 58,
+      "tokens": 269551,
+      "drops": {
+        "filter": 30,
+        "special token": 0,
+        "no line boundary": 0,
+        "duplicate": 0,
+        "overlap": 3,
+        "reference": 0
+      }
+    },
+    "wikipedia": {
+      "category": "multilingual",
+      "repo": "wikimedia/wikipedia",
+      "revision": "b04c8d1ceb2f5cd4588862100d08de323dccfbaa",
+      "license": [
+        "CC-BY-SA"
+      ],
+      "url": "https://huggingface.co/datasets/wikimedia/wikipedia",
+      "provenance": "Human-written Wikipedia articles, dump 20231101, CC-BY-SA-3.0 and GFDL (the CC-BY-SA half is used).",
+      "filters": {
+        "languages": [
+          "zh",
+          "es",
+          "fr",
+          "de",
+          "ru",
+          "ja",
+          "ar",
+          "hi",
+          "ko",
+          "pt"
+        ],
+        "rules": [
+          "text: title + \\n\\n + text"
+        ]
+      },
+      "thinking_mode": null,
+      "files": [
+        {
+          "path": "20231101.zh/train-00002-of-00006.parquet",
+          "size": 126796358,
+          "sha256": "ec8f6c0dd1418b8fcd454278fb4f2bc7cd0ce8312f29c80b672533942601338f",
+          "language": "zh"
+        },
+        {
+          "path": "20231101.es/train-00010-of-00013.parquet",
+          "size": 166744631,
+          "sha256": "48f8b81fdbab9008c0634b52abb0818f6732bfdbd1b289f526075bd935aa8c38",
+          "language": "es"
+        },
+        {
+          "path": "20231101.fr/train-00011-of-00017.parquet",
+          "size": 168714731,
+          "sha256": "9f22117719b41a8b4fbf08ba02112fb5395335822904850619a7bbbeedf16512",
+          "language": "fr"
+        },
+        {
+          "path": "20231101.de/train-00014-of-00020.parquet",
+          "size": 220167348,
+          "sha256": "5bc699c4870a406c678350a3969981764e75b9fc37b550ef82e84dcc6345c58a",
+          "language": "de"
+        },
+        {
+          "path": "20231101.ru/train-00007-of-00021.parquet",
+          "size": 170922988,
+          "sha256": "39b59952cd92a148b301f4d2b3ae1fb71e4caab987c6abe278f0dbdf0b01bb88",
+          "language": "ru"
+        },
+        {
+          "path": "20231101.ja/train-00014-of-00015.parquet",
+          "size": 176347554,
+          "sha256": "f4b59ae7c4519ec8b1c2aae6ba892f6b406e70e23685123acdc2b34bcf4c84ed",
+          "language": "ja"
+        },
+        {
+          "path": "20231101.ar/train-00004-of-00007.parquet",
+          "size": 65094867,
+          "sha256": "f035e9118745d465529d48b0b1893824a4f266af2474694dcd35823e767aad17",
+          "language": "ar"
+        },
+        {
+          "path": "20231101.hi/train-00001-of-00002.parquet",
+          "size": 102950659,
+          "sha256": "6ea66949ce2be6be06059370816f778d97f31b263f8b235d805a445dc0584d20",
+          "language": "hi"
+        },
+        {
+          "path": "20231101.ko/train-00002-of-00003.parquet",
+          "size": 177388905,
+          "sha256": "5e16f59e25871042fcd2bb1ca8540085e02a4a88177df95447aefe9420e2be64",
+          "language": "ko"
+        },
+        {
+          "path": "20231101.pt/train-00002-of-00006.parquet",
+          "size": 202884385,
+          "sha256": "d136dc9359e96408ed739bedc3c7da0bb4ee4481597299eb5d4170b36d1fca9c",
+          "language": "pt"
+        }
+      ],
+      "documents": 623,
+      "tokens": 268193,
+      "drops": {
+        "filter": 0,
+        "special token": 0,
+        "no line boundary": 0,
+        "duplicate": 0,
+        "overlap": 0,
+        "reference": 0
+      }
+    },
+    "openr1-math": {
+      "category": "math",
+      "repo": "open-r1/OpenR1-Math-220k",
+      "revision": "e4e141ec9dea9f8326f4d347be56105859b2bd68",
+      "license": [
+        "Apache-2.0"
+      ],
+      "url": "https://huggingface.co/datasets/open-r1/OpenR1-Math-220k",
+      "provenance": "Config default. Problems from NuminaMath-1.5's competition sources in this file (olympiads, cn_contest, aops_forum, amc_aime, inequalities, olympiads_ref, number_theory: exam papers and forums, no synthetic sources); generations by DeepSeek-R1 (MIT).",
+      "filters": {
+        "rules": [
+          "user: problem; assistant: the first generation with correctness_math_verify and is_reasoning_complete true",
+          "reasoning_content: the text between <think> and </think>, stripped; content: the rest, stripped"
+        ]
+      },
+      "thinking_mode": "thinking",
+      "files": [
+        {
+          "path": "data/train-00000-of-00010.parquet",
+          "size": 213636225,
+          "sha256": "ccc3a95e4875dc4cff9bec2f0fb1c93e4c9cbb24fb24853fd0b96c416e1a263c"
+        }
+      ],
+      "documents": 32,
+      "tokens": 179320,
+      "drops": {
+        "filter": 18,
+        "special token": 0,
+        "no line boundary": 0,
+        "duplicate": 0,
+        "overlap": 0,
+        "reference": 0
+      }
+    },
+    "arxiv": {
+      "category": "long",
+      "repo": "common-pile/arxiv_papers_filtered",
+      "revision": "033cf7f53f9b348deec868c1a5a48484f3ee9e52",
+      "license": [
+        "CC-BY",
+        "CC-BY-SA",
+        "CC0"
+      ],
+      "url": "https://huggingface.co/datasets/common-pile/arxiv_papers_filtered",
+      "provenance": "Human-written arXiv papers (Common Pile v0.1), each with its own licence in metadata.license.",
+      "filters": {
+        "licenses": [
+          "Creative Commons - Attribution - https://creativecommons.org/licenses/by/4.0/",
+          "Creative Commons - Attribution - https://creativecommons.org/licenses/by/3.0/",
+          "Creative Commons - Attribution Share-Alike - https://creativecommons.org/licenses/by-sa/4.0/",
+          "Creative Commons Zero - Public Domain - https://creativecommons.org/publicdomain/zero/1.0/"
+        ],
+        "rules": [
+          "text: the text column, raw; whole documents of long_tokens only"
+        ]
+      },
+      "thinking_mode": null,
+      "files": [
+        {
+          "path": "arxiv-papers-0007.json.gz",
+          "size": 210893770,
+          "sha256": "3c930859c88959b37519b77f597da9ccbb5bb2825bba1458d216f9ec5c94a90c"
+        }
+      ],
+      "documents": 13,
+      "tokens": 178817,
+      "drops": {
+        "filter": 13,
+        "special token": 0,
+        "no line boundary": 0,
+        "duplicate": 0,
+        "overlap": 0,
+        "reference": 0
+      }
+    },
+    "open-swe-traces": {
+      "category": "coding-session",
+      "repo": "nvidia/Open-SWE-Traces",
+      "revision": "4fa4c2ae9afc6b397bc50391d43450c79993c138",
+      "license": [
+        "CC-BY"
+      ],
+      "url": "https://huggingface.co/datasets/nvidia/Open-SWE-Traces",
+      "provenance": "Config v2.0, claudecode harness: Qwen3.8-Flash-Next rollouts at xhigh effort on SWE-rebench-V2 tasks run in Docker (tool results are real repository files and command outputs); a per-row Claude Code system prompt and Anthropic-form tools. CC-BY-4.0.",
+      "filters": {
+        "resolved": 1,
+        "licenses": [
+          "MIT",
+          "Apache-2.0",
+          "BSD-2-Clause",
+          "BSD-3-Clause"
+        ],
+        "rules": [
+          "ttiom.quality.sessions.trajectory: kept when resolved is 1 and the repository's licence is listed; reasoning_content copied; tool messages get the ids of the preceding assistant's calls in order; Anthropic tools -> OpenAI form; ends at the last assistant message",
+          "rendered by the shipped encoder at reasoning effort xhigh, thinking preserved, no generation prompt; cut at a line boundary within max_tokens",
+          "the 200 rows of the template stoplist's reference sessions are reserved (drops: reference)"
+        ]
+      },
+      "thinking_mode": "thinking",
+      "files": [
+        {
+          "path": "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet",
+          "size": 388601580,
+          "sha256": "4ed33fa8fda30871d1482b9cb0b779cf3d2a49be11e7092f4452978cfdb2d978"
+        }
+      ],
+      "documents": 11,
+      "tokens": 355884,
+      "drops": {
+        "filter": 1524,
+        "special token": 0,
+        "no line boundary": 0,
+        "duplicate": 0,
+        "overlap": 480,
+        "reference": 200
+      },
+      "max_tokens": 32768
+    }
+  },
+  "overlap": {
+    "method": "token 13-grams vs the 5 Teacher texts (tokenized as qwen4.ids.json) and the long sample's ids, minus the template stoplist (13-grams in >= min_docs of the reference sessions)",
+    "teacher": [
+      {
+        "file": "agent.txt",
+        "sha256": "6fca56b41ecf5ef3b2ddec29b3d19633e2b9df18f1a21795911a00b8c7fa0206"
+      },
+      {
+        "file": "code.txt",
+        "sha256": "771c273db1143780056f5fe02083114d305380578407095acf9ee08cacf3a10c"
+      },
+      {
+        "file": "docs.txt",
+        "sha256": "ccc3b5154a1e42d5f7b0722cf115cc517ff00d5694c093795f9f63e9119a47e1"
+      },
+      {
+        "file": "english.txt",
+        "sha256": "4672c132cf32da85dcfccf366517b56e8b1383884650e35da3a336a2a10419ef"
+      },
+      {
+        "file": "multilingual.txt",
+        "sha256": "36d84363d86cebed04412309d94b696d6cffb1c56af1b25411e7fb6d7dbb0e69"
+      },
+      {
+        "file": "long.ids.json",
+        "sha256": "09cde4f69507fff720a4df250e5232e6358be2d500cc78455dc07ecea731df44"
+      }
+    ],
+    "stoplist": {
+      "repo": "nvidia/Open-SWE-Traces",
+      "revision": "4fa4c2ae9afc6b397bc50391d43450c79993c138",
+      "path": "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet",
+      "size": 193890071,
+      "sha256": "c8415d9b041ae1f712dadea4ad02b2be20eda1aa85a68a0c0ada7fa71cb510b9",
+      "rows": 200,
+      "min_docs": 3,
+      "max_tokens": 32768,
+      "max_exempt_share": 0.05,
+      "reference": [
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2085",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1075",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:722",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:917",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:89",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2242",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:159",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:370",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:995",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1170",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:879",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1409",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:585",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:389",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1938",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2192",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2040",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:824",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1181",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:382",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1404",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2414",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1828",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1466",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:580",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1266",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:440",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1416",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1685",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:421",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1878",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:454",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:987",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2263",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:345",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2060",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1116",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1672",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1465",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:657",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2232",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:390",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:114",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1340",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1902",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2355",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1770",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1505",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:949",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:216",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:190",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:804",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:111",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:106",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2241",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:99",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2084",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1008",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1918",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:570",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1303",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:149",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1911",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:100",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1411",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:940",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:652",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1663",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1924",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:209",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1439",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1740",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:193",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1831",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1016",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:493",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2103",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1873",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2457",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1985",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1090",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:491",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1727",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:581",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:680",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:321",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2075",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1949",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2218",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:612",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:420",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1255",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:110",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:4",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:625",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1588",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1124",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1102",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1551",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1244",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2161",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1598",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2043",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2328",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1627",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:740",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2404",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2320",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1460",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:354",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1066",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1326",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2200",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1875",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:251",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:963",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:874",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1743",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:553",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1525",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1196",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2290",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1161",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1042",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:102",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1644",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:531",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1356",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:823",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:705",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2468",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1723",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:801",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1419",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1889",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1440",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1771",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1304",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:573",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:930",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:951",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:666",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2396",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:831",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2188",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1048",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:351",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2008",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1369",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2113",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2356",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1702",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:259",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:847",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:834",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2319",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1495",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:781",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2313",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:136",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2460",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1060",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2430",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:758",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2306",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1162",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:333",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2395",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2057",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:255",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1054",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1863",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:105",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1426",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:199",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2280",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2213",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:815",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:487",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:950",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2327",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:247",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1249",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:457",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1219",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:674",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:711",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2323",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:79",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2442",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:685",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:587",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:433",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:323",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1971",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:453",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:957",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2105",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:1339",
+        "data/opencode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00009.parquet:2124",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1073",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:46",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2226",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1942",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1508",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1386",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:540",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1598",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:591",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1716",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1763",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:166",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:516",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1705",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:250",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1068",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:656",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:69",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:273",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1956",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1003",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1832",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:160",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1871",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:482",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:49",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1261",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1121",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1539",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:247",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2028",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1141",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1862",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1096",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:180",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1676",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2093",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1166",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:827",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2241",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1718",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:385",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:114",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2145",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:277",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1568",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:966",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1490",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1638",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:802",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:442",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1182",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:176",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:974",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:446",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1040",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2019",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1012",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:281",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1810",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:565",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:815",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2386",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1576",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1878",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1184",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1275",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1266",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1081",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:817",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:351",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1007",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:186",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1155",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1737",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1933",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2472",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1688",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1629",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:503",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2139",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:400",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1093",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:819",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2268",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:420",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1063",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2116",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:547",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1134",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:402",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:567",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:365",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:646",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:949",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:690",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1280",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1186",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:698",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:447",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2121",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2414",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1814",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1218",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1013",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1514",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2187",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2371",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1908",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:432",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:130",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:790",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:366",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:805",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:6",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2479",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1861",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2198",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2452",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1278",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2315",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:162",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1250",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:179",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2188",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2033",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:153",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:674",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:484",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1244",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:787",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1818",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2008",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2103",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1416",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2294",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1923",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2457",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:480",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1574",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1606",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:70",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1053",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:776",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1854",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:389",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:725",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2177",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2401",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1831",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2186",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2470",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:209",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1520",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:304",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:205",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1644",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:0",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:333",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2367",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1739",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1459",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:15",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2272",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2339",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2456",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:324",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1720",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1100",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:957",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:713",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1894",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1132",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1257",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:392",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1563",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:242",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1755",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:969",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:396",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:310",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:467",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1401",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:214",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:323",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1418",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1285",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:309",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2131",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1731",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1496",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2393",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:2021",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1929",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1461",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1696",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:363",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1088",
+        "data/claudecode/qwen38_flash_next/swe-rebench-v2/train-00000-of-00008.parquet:1117"
+      ],
+      "grams": 49446,
+      "grams_sha256": "07e8c1be8d13d19b574624161e6cef641617cf1b229c40738b1ba8946dba2eb0"
+    },
+    "exempt": {
+      "grams": 555,
+      "tokens": 28206,
+      "share": 0.013147970841953056
+    },
+    "dropped": 483
+  },
+  "profile": {
+    "sha256": "e116df99f3dab5ea28b269274343057a878c68553bc25afc093ce8c2cf0a2f7a",
+    "layers": 40,
+    "k": 8,
+    "tokens": 2145274,
+    "source": "ttiom-calibration-qwen4-1",
+    "traces": "/v/data1/ttiom/traces/calibration-qwen4",
+    "manifest_sha256": "ac7010b6347e73c11e4cfd5068d8592289c29b8e1a9fe3429f7ad430804c0944",
+    "per_layer": [
+      {
+        "layer": 0,
+        "cv": 0.5037002861311547,
+        "top32_share": 0.23438783344225492
+      },
+      {
+        "layer": 1,
+        "cv": 0.47156833975060286,
+        "top32_share": 0.22861724190010227
+      },
+      {
+        "layer": 2,
+        "cv": 0.4942193069352708,
+        "top32_share": 0.23134259306736576
+      },
+      {
+        "layer": 3,
+        "cv": 0.5670798270299797,
+        "top32_share": 0.24977642716035342
+      },
+      {
+        "layer": 4,
+        "cv": 0.4676446946120613,
+        "top32_share": 0.22814387579395454
+      },
+      {
+        "layer": 5,
+        "cv": 0.4699538863232059,
+        "top32_share": 0.22499113166896165
+      },
+      {
+        "layer": 6,
+        "cv": 0.4910437093230824,
+        "top32_share": 0.24165980662609998
+      },
+      {
+        "layer": 7,
+        "cv": 0.46151125718138103,
+        "top32_share": 0.22938917126670066
+      },
+      {
+        "layer": 8,
+        "cv": 0.4514989285717385,
+        "top32_share": 0.22796779106072232
+      },
+      {
+        "layer": 9,
+        "cv": 0.4587845824308326,
+        "top32_share": 0.21938065953346753
+      },
+      {
+        "layer": 10,
+        "cv": 0.5092320786540908,
+        "top32_share": 0.24049620234990962
+      },
+      {
+        "layer": 11,
+        "cv": 0.4724041407621749,
+        "top32_share": 0.23313939151828625
+      },
+      {
+        "layer": 12,
+        "cv": 0.4377664213588811,
+        "top32_share": 0.21415341350335668
+      },
+      {
+        "layer": 13,
+        "cv": 0.5254109951784326,
+        "top32_share": 0.23265122543786948
+      },
+      {
+        "layer": 14,
+        "cv": 0.46607045133000097,
+        "top32_share": 0.23992366476263638
+      },
+      {
+        "layer": 15,
+        "cv": 0.45121725487736714,
+        "top32_share": 0.23212984681677026
+      },
+      {
+        "layer": 16,
+        "cv": 0.4913999986285956,
+        "top32_share": 0.24366281416732782
+      },
+      {
+        "layer": 17,
+        "cv": 0.6268125791160456,
+        "top32_share": 0.26435504275910676
+      },
+      {
+        "layer": 18,
+        "cv": 0.5918005993966446,
+        "top32_share": 0.2741081092671612
+      },
+      {
+        "layer": 19,
+        "cv": 0.5125415167476924,
+        "top32_share": 0.24185407085528468
+      },
+      {
+        "layer": 20,
+        "cv": 0.5357998803681495,
+        "top32_share": 0.24885853741759795
+      },
+      {
+        "layer": 21,
+        "cv": 0.4321263975364325,
+        "top32_share": 0.2286878622497639
+      },
+      {
+        "layer": 22,
+        "cv": 0.5402541831871371,
+        "top32_share": 0.2597235248271316
+      },
+      {
+        "layer": 23,
+        "cv": 0.6611316816016214,
+        "top32_share": 0.28069205845034245
+      },
+      {
+        "layer": 24,
+        "cv": 0.49854692263234435,
+        "top32_share": 0.24097201569589713
+      },
+      {
+        "layer": 25,
+        "cv": 0.5415584201953233,
+        "top32_share": 0.2531306024312046
+      },
+      {
+        "layer": 26,
+        "cv": 0.6219055774973075,
+        "top32_share": 0.27791304280945
+      },
+      {
+        "layer": 27,
+        "cv": 0.5246483969562292,
+        "top32_share": 0.24706016574106618
+      },
+      {
+        "layer": 28,
+        "cv": 0.5716491436998429,
+        "top32_share": 0.25978278299182295
+      },
+      {
+        "layer": 29,
+        "cv": 0.6289874056723141,
+        "top32_share": 0.27359925818333697
+      },
+      {
+        "layer": 30,
+        "cv": 0.6209572999467183,
+        "top32_share": 0.2762521827048666
+      },
+      {
+        "layer": 31,
+        "cv": 0.5406941872713049,
+        "top32_share": 0.24808754033284328
+      },
+      {
+        "layer": 32,
+        "cv": 0.626937926282466,
+        "top32_share": 0.26483499310577574
+      },
+      {
+        "layer": 33,
+        "cv": 0.5656059059424245,
+        "top32_share": 0.25403712998898975
+      },
+      {
+        "layer": 34,
+        "cv": 0.6403733991485162,
+        "top32_share": 0.2761077955543208
+      },
+      {
+        "layer": 35,
+        "cv": 0.6171899771424846,
+        "top32_share": 0.2688265578196538
+      },
+      {
+        "layer": 36,
+        "cv": 0.65104005482495,
+        "top32_share": 0.2787228461259494
+      },
+      {
+        "layer": 37,
+        "cv": 0.771577584354044,
+        "top32_share": 0.31682910900891914
+      },
+      {
+        "layer": 38,
+        "cv": 0.68450157342871,
+        "top32_share": 0.29219752348651035
+      },
+      {
+        "layer": 39,
+        "cv": 0.6396429081352536,
+        "top32_share": 0.2787714413170532
+      }
+    ]
+  }
+}

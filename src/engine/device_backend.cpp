@@ -651,22 +651,18 @@ private:
         form_ = open_host_form(*dir_, p_.host_form, moe_shape_);
         at_step("reader", [&] { open_reader(); });
         at_step("usage profile", [&] {
-            // placement.profile.shipped empty: the Model Directory's shipped profile when the manifest lists one,
-            // else the uniform profile (docs/engine.md § Startup).
-            if (p_.profile.shipped.empty() && dir_->has_usage_profile()) {
+            // placement.profile.shipped empty: the Model Directory's, which every Model's files require.
+            if (p_.profile.shipped.empty()) {
                 p_.profile.shipped = dir_->shipped_profile();
             }
             p_.profile.layers = static_cast<std::uint16_t>(dir_->coded_pack().layers());
             p_.profile.experts = static_cast<std::uint16_t>(dir_->coded_pack().experts());
-            p_.profile.k = static_cast<std::uint32_t>(moe_shape_.k);
             profile_ = std::make_unique<placement::UsageProfile>(placement::UsageProfile::load(p_.profile));
-            if (p_.profile.shipped.empty()) {
-                notices_.diag(
-                    {{"usage_profile",
-                      {{"shipped", "uniform"},
-                       {"layers", profile_->layers()},
-                       {"experts", profile_->experts()},
-                       {"k", profile_->k()}}}});
+            // The file's k counts its picks; Placement weighs them as the Model's k per token, so they must agree.
+            if (profile_->k() != static_cast<std::uint32_t>(moe_shape_.k)) {
+                throw std::runtime_error(
+                    p_.profile.shipped.string() + ": k " + std::to_string(profile_->k()) + ", but the Model routes " +
+                    std::to_string(moe_shape_.k) + " experts per token");
             }
         });
         open_memory();

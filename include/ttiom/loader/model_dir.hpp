@@ -68,7 +68,6 @@ public:
 
     const nlohmann::json& manifest() const;
     std::filesystem::path shipped_profile() const;  // <dir>/usage-profile.shipped
-    bool has_usage_profile() const;                 // the manifest lists the shipped Usage Profile
     std::filesystem::path learned_profile() const;  // <dir>/usage-profile.learned, whether or not it exists
     const DevicePack& device_pack() const;
     // The Coded Pack, form mxfp4, opened and checked at open like the Device Pack. This, ista() and engram()

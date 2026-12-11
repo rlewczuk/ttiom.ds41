@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One golden batch as its own process: flock on ram.lock, then gpu.lock, then timeout, then scripts/golden trace.
+"""One trace batch as its own process: flock on ram.lock, then gpu.lock, then timeout, then the source's command:
+scripts/golden trace (golden) or scripts/qwen4-teacher trace (teacher).
 
 The batch runs in its own session. GNU timeout puts itself into a process group of its own, so stopping a batch
 signals every process of the session (found in /proc), not one group."""
@@ -14,6 +15,7 @@ from pathlib import Path
 
 CHECKOUT = Path(__file__).resolve().parents[5]
 GOLDEN = [str(CHECKOUT / "scripts" / "golden")]
+TEACHER = [str(CHECKOUT / "scripts" / "qwen4-teacher")]
 LOCK_WAIT_S, TIMEOUT_S, KILL_AFTER_S = 600, 900, 30
 BUSY = 75  # flock -E: a lock stayed busy for lock_wait_s
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -49,6 +51,15 @@ def signals() -> Iterator[None]:
     finally:
         for s, handler in old.items():
             signal.signal(s, handler)
+
+
+def command(source: str) -> list[str]:
+    """The batch command of a trace source (read at the call, so tests can patch GOLDEN and TEACHER)."""
+    return {"golden": GOLDEN, "teacher": TEACHER}[source]
+
+
+def command_name(source: str) -> str:
+    return {"golden": "scripts/golden trace", "teacher": "scripts/qwen4-teacher trace"}[source]
 
 
 def batch_command(
@@ -100,7 +111,12 @@ def kill_session(sid: int, kill_after_s: float) -> None:
 
 
 def run_batch(
-    argv: Sequence[str], batch: str, *, log: Callable[[str], None], kill_after_s: float = KILL_AFTER_S
+    argv: Sequence[str],
+    batch: str,
+    *,
+    log: Callable[[str], None],
+    kill_after_s: float = KILL_AFTER_S,
+    what: str = "scripts/golden trace",
 ) -> float:
     """Run one batch, retrying while a lock is busy; the seconds it took, lock waits included. RunError on a failure;
     on any exception (Signalled) the batch's session is killed and waited for first."""
@@ -117,7 +133,7 @@ def run_batch(
             return time.monotonic() - start
         if code != BUSY:
             hint = f" ({_HINTS[code]})" if code in _HINTS else ""
-            raise RunError(f"batch {batch}: scripts/golden trace exited {code}{hint}; a rerun resumes from this batch")
+            raise RunError(f"batch {batch}: {what} exited {code}{hint}; a rerun resumes from this batch")
         log(f"batch {batch}: a lock stayed busy (exit 75); retrying")
 
 

@@ -84,7 +84,7 @@ def test_a_40x384_profile_round_trips_through_write_read_and_check(tmp_path):
     usage_profile.write(path, profile)
     assert path.stat().st_size == 123_008
     _assert_profile(usage_profile.read(path), profile)
-    _assert_profile(usage_profile.check(path), profile)
+    _assert_profile(usage_profile.check(path, 40, 384), profile)
 
 
 @pytest.mark.parametrize(
@@ -123,22 +123,22 @@ def test_read_accepts_a_minor_1_file_with_a_longer_header(tmp_path):
 def test_check_takes_the_layer_count_of_the_run(tmp_path):
     path, profile = tmp_path / "p.bin", _random_profile(4)
     usage_profile.write(path, profile)
-    _assert_profile(usage_profile.check(path, layers=4), profile)
+    _assert_profile(usage_profile.check(path, layers=4, experts=384), profile)
     with pytest.raises(ValueError, match="layers"):
-        usage_profile.check(path)
+        usage_profile.check(path, 40, 384)
 
 
 def test_check_accepts_extra_rows_and_returns_them(tmp_path):
     path, profile = tmp_path / "p.bin", _random_profile(43)
     usage_profile.write(path, profile)
-    _assert_profile(usage_profile.check(path), profile)
+    _assert_profile(usage_profile.check(path, 40, 384), profile)
 
 
 def test_check_refuses_383_experts(tmp_path):
     path = tmp_path / "p.bin"
     usage_profile.write(path, _random_profile(40, experts=383))
     with pytest.raises(ValueError, match="experts"):
-        usage_profile.check(path)
+        usage_profile.check(path, 40, 384)
 
 
 def test_check_refuses_a_layer_off_k_times_tokens_that_read_accepts(tmp_path):
@@ -150,4 +150,4 @@ def test_check_refuses_a_layer_off_k_times_tokens_that_read_accepts(tmp_path):
     path.write_bytes(data)
     assert usage_profile.read(path).counts[2].sum() == 6 * 1000 + 1
     with pytest.raises(ValueError, match="layer 2"):
-        usage_profile.check(path)
+        usage_profile.check(path, 40, 384)
