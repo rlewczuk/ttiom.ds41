@@ -178,10 +178,11 @@ ttiom_add_test(NAME moe_repro_pools COMMAND test_moe_repro --test-case=pools LAB
 # Offline Experts through stream slots and admits none to the Host Cache, so they are read again where they used to
 # hit (0:8 run 20.5 -> 29.1 s, 57-61 -> 84-89 GB read per job). The mapped Host Pack's 342.9 s (load 7.9 -> 3.8,
 # 2026-11-21; 6-27 s runs) predates that change.
-# moe_repro_full: 736.4 s (load 9.0 -> 15.4, io full avg60 12.6 -> 6.3, 2026-11-21; per configuration 13-15 s open,
-# 14.3 s "auto" load of 966 experts, 67-74 s run with its demand reads), 2.5x the mapped Host Pack's 287.6-304.8 s (load
-# 6.4-8.8, 2026-11-21; 5-17 s runs), peak RSS 77.8 GB (then); full's 8 fills (≈ 2 min each) would take longer still. Each writes two
-# digests under TMPDIR (< 1 MiB, removed on a pass) and tt-metal's kernel cache and logs. Run each as its own job:
+# moe_repro_full: 783.0 s (load 2.1 -> 14.3, up to 16 during the runs, io full avg60 2.6 -> 5.9, 2026-12-11); per
+# configuration 13.5-15.1 s open, 14.7 s "auto" initial load of 966 experts, runs auto:8/16 72-73 s and 0:8/16 79 s with
+# their demand reads, the same in both processes; peak RSS 10.8 GB per process (VmHWM). full's 8 fills (≈ 2 min each)
+# would take longer still. Each writes two digests under TMPDIR (< 1 MiB, removed on a pass) and tt-metal's kernel cache
+# and logs. Run each as its own job:
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^moe_repro_fast$'
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^moe_repro_full$'
 # TTIOM_MOE_REPRO_CONFIGS (a comma list of auto, 0, auto:<pool> or 0:<pool>) narrows the configurations.
