@@ -90,7 +90,7 @@ Every key of `docs/engine.md` § Configuration keys (by key or key group), every
 | `model_dir` | shared | works | works: the Model comes from its manifest (§ 6.1) | `docs/engine.md` |
 | `context_length` | shared, range from the Model | 1–131,072 | 1–1,048,576; later: `QWEN-RUNS/LONG-CONTEXT` for > 128k | `docs/engine.md` |
 | `sessions` | shared | 1–32 | 1–32, KV per Session § 6.5; later: `QWEN-STACK/ASSEMBLY` | `docs/engine.md` |
-| `reproducible` | shared | works | later: `QWEN-STACK/ASSEMBLY` (R6) | `docs/engine.md` |
+| `reproducible` | shared | works | works (`qwen4_engine_repro`; `moe.reproducible_tier` as that row says) | `docs/engine.md` |
 | new `moe.reproducible_tier` (`frozen`, `host`) | shared | works (`frozen` default: today's behaviour) | later: `QWEN-RUNS/REPRO`; `host` gives output independent of the Expert Cache's size (§ 6.11 item 6) | `docs/engine.md` |
 | `step_timeout_ms`, `input.max_line_bytes` | shared | works | works | — |
 | `device.id`, `device.trace_region_mib` | shared | works | works (`qwen4_trace`): 160 MiB covers Qwen's 81 captures at 1 Session, 86.4 MiB with the all-Hot MoeStep (`QWEN-STACK/RUNTIME/MOE-TRACE-SIZE`), 24.8 MiB with Routed Experts zeroed | `docs/engine.md` |
@@ -785,7 +785,7 @@ Docs later: `docs/architecture.md` § 3.5 (DeepSeek's) and § 11 (Qwen's).
 Settled:
 
 1. The per-layer timings are vectors sized at construction from the description's layers (`perf::Breakdown::Options::layers`); the Traced Segments are the Runtime's 2 · layers + 1 (`dense::segment_order(layers)`), from its parsed hyperparameters. Segment names stay A_L, B_L, H, the shared skeleton of § 6.3; what a segment holds is the recipe's (Qwen's GDN and QSA time sits in `device_a_ms` as DeepSeek's attention does). `FakeBackend` sizes its arrays from the fake Model.
-2. A decode step of either 40-layer Model makes 81 replays and 41 readbacks; the write counts differ per recipe (Qwen has one Engram layer).
+2. A decode step of either 40-layer Model makes 81 replays and 41 readbacks; the write counts differ per recipe (Qwen has one Engram layer): at most 139 for DeepSeek, 138 for Qwen (`qwen4_engine`; `docs/PERF.md` § Breakdown).
 
 ### 6.14 Eval and golden data
 

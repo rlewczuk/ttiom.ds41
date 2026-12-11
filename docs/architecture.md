@@ -1890,7 +1890,7 @@ The Backbone: embedding [248,320, 2,048] (untied from the head); 40 layers, each
 
 ### 11.1 Per-layer data flow
 
-The segment skeleton is § 1.5's: segment A_L holds layer L − 1's MoE combine and FFN GR write, at L = 1 the Engram block, then layer L's attention GR read, mixer (GDN or QSA), attention GR write, FFN GR read and router, up to the staging copy; readback L1 and `route_rows` on the host; segment B_L the Shared Expert and the Hot Experts; H the last combine, GR write, the final GR read and the head. So a decode step makes 81 replays and 41 readbacks, as DeepSeek's.
+The segment skeleton is § 1.5's: segment A_L holds layer L − 1's MoE combine and FFN GR write, at L = 1 the Engram block, then layer L's attention GR read, mixer (GDN or QSA), attention GR write, FFN GR read and router, up to the staging copy; readback L1 and `route_rows` on the host; segment B_L the Shared Expert and the Hot Experts; H the last combine, GR write, the final GR read and the head. So a decode step makes 81 replays and 41 readbacks, as DeepSeek's, and at most 138 writes (one E; `qwen4_engine`).
 
 **Verdict:** *reuse* (the op as is), *parameters* (an existing op or stage with other dims, constants or a new parameter), *new*. New work is a **composite** (TTNN and ttiom ops in a stage, no kernel of its own) or a **custom op** (`OP-<NAME>`, a device operation of § 1.4). R is the shape's rows (32 or the chunk).
 
@@ -1993,7 +1993,7 @@ Each tensor class's precision is a parameter, so CEILING's fp32 parts (`007-QWEN
 
 R6 of `docs/MODELS.md`: a Reproducible run repeats exactly. What that takes for Qwen, beyond the shared rules (static placement, greedy sampling, the fixed combine order of § 3.4, Cold sums in ascending id):
 
-- **Placement:** with `moe.reproducible_tier` `frozen` two runs of one configuration repeat; with `host` every pick runs on the Cold Expert pool, so runs with different Expert Cache sizes give identical output too (`docs/MODELS.md` § 6.11 item 6; tested by `QWEN-RUNS/REPRO`). No bit-exactness between the device's and the CPU's expert kernels is assumed.
+- **Placement:** with `moe.reproducible_tier` `frozen` (as built) two runs of one configuration repeat, ids and score logits bitwise, across requests and engines (`qwen4_engine_repro`); with `host` every pick runs on the Cold Expert pool, so runs with different Expert Cache sizes give identical output too (`docs/MODELS.md` § 6.11 item 6; tested by `QWEN-RUNS/REPRO`). No bit-exactness between the device's and the CPU's expert kernels is assumed.
 
 - **GDN:** `OP-GDN-STEP` runs each part's rows in order with fixed reductions; the prefill's `chunk_gated_delta_rule` runs a program config whose reductions have a fixed order: `ChunkGdnFusedProgramConfig{}` with `wy_inverse` `FORWARD_SUBSTITUTION`, both pinned (`GdnChunkOptions`; never `AUTO`), the `phased` config being the bit-exact reference: the fused config's o and final state equal the phased config's bit for bit on every breadth chunk run of `qwen4_gdn_full` (`QWEN-STACK/GDN/BREADTH`).
 - **Calls:** with the Prompt Cache off (Reproducible Mode's default) a request's chunk boundaries depend only on the request and the configuration; with `prompt_cache.reproducible`, `docs/MODELS.md` § 6.6.

@@ -32,9 +32,9 @@
 
 namespace ttiom::test::engine {
 
-// $TTIOM_MODEL_DIR; std::exit(77) (ctest's skip) without its manifest.json.
-inline std::filesystem::path model_dir_or_skip() {
-    const std::filesystem::path dir = ttiom::test::require_path("TTIOM_MODEL_DIR");
+// $<var> (TTIOM_MODEL_DIR, or Qwen's TTIOM_QWEN4_MODEL_DIR); std::exit(77) (ctest's skip) without its manifest.json.
+inline std::filesystem::path model_dir_or_skip(const char* var = "TTIOM_MODEL_DIR") {
+    const std::filesystem::path dir = ttiom::test::require_path(var);
     if (!std::filesystem::exists(dir / "manifest.json")) {
         std::cerr << "skipped: no " << (dir / "manifest.json").string() << '\n';
         std::exit(77);  // NOLINT(concurrency-mt-unsafe): before any thread
@@ -133,18 +133,16 @@ inline const std::vector<std::string> kPreTableDefaults{
 // registration.
 inline const std::vector<std::string> kDefaultCapAndFill{"--set", "memory.cap_mib=auto", "--set", "moe.host_fill=true"};
 
-// Spawns TTIOM_BIN with placement.profile.learned in `dir`, kPreTableDefaults, kSmallCapNoFill, then args; runs
-// hooks.before_requests, writes every request at once, waits for each request's final, then closes stdin and waits for
-// the exit; kills the child at `timeout`. Checks every line is a JSON object with a type and every warning is allowed.
-inline EngineRun run_engine(
+// Spawns TTIOM_BIN with placement.profile.learned in `dir`, then args; runs hooks.before_requests, writes every
+// request at once, waits for each request's final, then closes stdin and waits for the exit; kills the child at
+// `timeout`. Checks every line is a JSON object with a type and every warning is allowed.
+inline EngineRun spawn_engine(
     const std::vector<std::string>& args,
     const std::vector<nlohmann::json>& requests,
     const RunDir& dir,
     std::chrono::seconds timeout,
     const RunHooks& hooks = {}) {
     std::vector<std::string> argv{TTIOM_BIN, "--set", "placement.profile.learned=" + (dir.path / "learned").string()};
-    argv.insert(argv.end(), kPreTableDefaults.begin(), kPreTableDefaults.end());
-    argv.insert(argv.end(), kSmallCapNoFill.begin(), kSmallCapNoFill.end());
     argv.insert(argv.end(), args.begin(), args.end());
     const auto deadline = Subprocess::Clock::now() + timeout;
     Subprocess p(argv);
@@ -206,6 +204,19 @@ inline EngineRun run_engine(
     }
     CHECK_FALSE(run.killed);
     return run;
+}
+
+// DeepSeek's model runs: spawn_engine with kPreTableDefaults and kSmallCapNoFill before args.
+inline EngineRun run_engine(
+    const std::vector<std::string>& args,
+    const std::vector<nlohmann::json>& requests,
+    const RunDir& dir,
+    std::chrono::seconds timeout,
+    const RunHooks& hooks = {}) {
+    std::vector<std::string> all(kPreTableDefaults);
+    all.insert(all.end(), kSmallCapNoFill.begin(), kSmallCapNoFill.end());
+    all.insert(all.end(), args.begin(), args.end());
+    return spawn_engine(all, requests, dir, timeout, hooks);
 }
 
 // No file under dir has an mtime after t0.

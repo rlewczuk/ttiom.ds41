@@ -502,3 +502,42 @@ ttiom_add_test(NAME qwen4_layers_fast_fp32_none COMMAND test_qwen4_layers --test
 ttiom_add_test(NAME qwen4_layers_full COMMAND test_qwen4_layers --test-suite=full
                LABEL model TIMEOUT 1800 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)
 set_property(TEST qwen4_layers_full APPEND PROPERTY ENVIRONMENT_MODIFICATION TT_METAL_TRACE_ALLOC_TRACKING=set:1)
+
+# RUNTIME/ENGINE (test_engine.cpp): the engine on $TTIOM_QWEN4_MODEL_DIR. Their fast default coverage: fake.model
+# qwen4's engine cases (test/engine) and qwen4_trace's fast part.
+add_executable(test_qwen4_engine
+        test_engine.cpp
+)
+target_include_directories(test_qwen4_engine
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/test/engine
+)
+target_link_libraries(test_qwen4_engine
+    PRIVATE
+        ttiom_qwen4_engine_support
+)
+target_compile_definitions(test_qwen4_engine
+    PRIVATE
+        TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+        TTIOM_BIN="$<TARGET_FILE:ttiom>"
+)
+add_dependencies(test_qwen4_engine ttiom)
+# qwen4_engine (case engine): build/ttiom at Qwen's defaults (context_length 131,072, sessions 1, sweep_tokens auto,
+# no shipped Usage Profile) but memory.cap_mib 131,072 and moe.host_fill false; one 32-token greedy "The capital of
+# France is": the startup lines, "Paris", the decode counts (81 and 41 + 1 per step exactly, writes <= 138 per step,
+# per-class perf_writes means; E0 and E one zero region more after the short prompt). 17.9 s (2026-12-11, warm kernel
+# cache, load 14.5 -> 13.1, io full avg60 7.8 -> 7.7; startup 7.9 s, decode 7.0 tok/s); peak RSS 18.6 GB (/usr/bin/time
+# -v); writes 0.3 MiB besides tt-metal's logs (3.0 MiB). Decode perf_writes means: p 11.9, e0 1.03, e 1.03, l2 4.2,
+# l3 39.4 (1,785 writes in 31 steps). Run alone, >= 16 GB RAM free:
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --preset model -R '^qwen4_engine$'
+ttiom_add_test(NAME qwen4_engine COMMAND test_qwen4_engine --test-case=engine
+               LABEL model TIMEOUT 50 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
+# qwen4_engine_repro (case engine_repro): ttiom-eval repro's method in process (support/engine_run.hpp), kReproSets
+# (Reproducible Mode, context 8,192, memory.cap_mib 32,768, no fill): two 256-token greedy generates of passage.txt
+# on engine A, one on a fresh engine B; the three id lists, Session 0's position (1,335) and the 16 fixed ids' 16 x
+# 248,320 fp32 score logits bitwise equal. 173.9 s (2026-12-11, warm kernel cache, load 13.1 -> 9.2, io full avg60
+# 7.7 -> 13.5; opens 7.2 and 6.8 s, the generates 57.7, 42.5 and 55.8 s); peak RSS 18.7 GB; writes 4.4 MiB besides
+# tt-metal's logs (4.2 MiB). Run alone, >= 16 GB RAM free:
+#   scripts/device-run --device --ram --wait 1800 --timeout 1500 -- ctest --preset model -R '^qwen4_engine_repro$'
+ttiom_add_test(NAME qwen4_engine_repro COMMAND test_qwen4_engine --test-case=engine_repro
+               LABEL model TIMEOUT 450 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)

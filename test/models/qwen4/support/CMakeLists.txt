@@ -50,3 +50,25 @@ target_link_libraries(ttiom_qwen4_test_support
     PRIVATE
         ttiom_devexp_testkit
 )
+
+# ttiom_qwen4_engine_support: RUNTIME/ENGINE's in-process engine harness on Qwen (engine_run.hpp; reused by
+# QWEN-STACK/ASSEMBLY): Engine over make_device_backend, a driver thread, score logits after run(). Reuses
+# test/engine/support's PipeBuf and LineSink.
+add_library(ttiom_qwen4_engine_support STATIC
+        engine_run.cpp
+        engine_run.hpp
+)
+target_include_directories(ttiom_qwen4_engine_support
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/test/engine
+)
+target_link_libraries(ttiom_qwen4_engine_support
+    PUBLIC
+        libttiom
+        ttiom_test_main
+)
+# fixed_ids reads test/data/engine/passage.txt.
+target_compile_definitions(ttiom_qwen4_engine_support PRIVATE TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
