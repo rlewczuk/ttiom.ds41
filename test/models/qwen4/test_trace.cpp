@@ -175,8 +175,11 @@ std::function<void()> run_step(Shared& s, const Step& step) {
 }  // namespace
 
 TEST_SUITE("fast") {
-    // Carries the 40-layer open (≈ 5 s quiet: the dense weights' upload, the Engram File, 3 × 81 segment runs and
-    // the 81 captures), which every later case reuses.
+    // ~4.9 s quiet (load 8.2 -> 6.0, io full avg60 5.1 -> 1.8, 2026-12-12), up to 19.6 s in a Quickcheck at load
+    // 10-14 (io full avg60 23 -> 8); no faster version keeps its coverage: the 40-layer open (the Device Pack's 4.7 GB
+    // read by O_DIRECT from /v/data1, the dense weights' upload, the Engram File, the 2,048-row warm-up 0.6 s,
+    // 3 × 81 segment runs and the 81 captures), which the case checks and every later case reuses; the device opens
+    // outside the case (007-QWEN4-35B/QWEN-RUNS/QWEN4-TRACE-CAPTURE-20S-AT-LOAD-14).
     TEST_CASE("Capture: open captures 81 segments, each > 0 bytes, within the trace region, and prints one line") {
         Shared& s = shared();
         const ttiom::dense::TraceStats& stats = s.full->traces();
