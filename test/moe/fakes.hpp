@@ -62,6 +62,7 @@ struct ColdRun {
     int spin_us;
     std::vector<std::pair<int, int>> waves;  // the WaveReads' (after, expert)
     bool downs_first = false;                // the WaveReads'
+    std::vector<float> x0{};                 // the job's input x, column 0 of each of the n_rows rows
 };
 struct ColdWrite {
     int R, first_row, rows;

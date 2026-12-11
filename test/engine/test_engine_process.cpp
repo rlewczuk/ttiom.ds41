@@ -377,6 +377,12 @@ std::map<std::string, std::shared_future<Outcome>>& runs() {
             {"wrong_type", plain({"--fake-backend", "--set", "context_length=\"x\""})},
             {"out_of_range", plain({"--fake-backend", "--set", "context_length=131073"})},
             {"skip_inactive", plain({"--fake-backend", "--set", "moe.skip.mass_budget=0.2"}, generate("a", 4))},
+            {"tier_inactive", plain({"--fake-backend", "--set", "moe.reproducible_tier=host"}, generate("a", 4))},
+            {"tier_reproducible",
+             plain(
+                 {"--fake-backend", "--set", "moe.reproducible_tier=host", "--set", "reproducible=true"},
+                 generate("a", 4))},
+            {"tier_frozen", plain({"--fake-backend", "--set", "moe.reproducible_tier=frozen"}, generate("a", 4))},
             {"skip_out_of_range", plain({"--fake-backend", "--set", "moe.skip.threshold=1.5"})},
             {"fake_model_unknown", plain({"--fake-backend", "--set", "fake.model=llama"})},
             {"fake_qwen",
@@ -791,6 +797,34 @@ TEST_SUITE("process") {
         CHECK(warnings[0].value("message", "").find("moe.skip.mass_budget") != std::string::npos);
         CHECK(of_type(o.out, "final").size() == 1);
         CHECK(of_type(run("eof").err, "warning").empty());
+    }
+
+    TEST_CASE("reproducible_tier_inactive: once before ready for host outside Reproducible Mode; none otherwise") {
+        const Outcome& o = run("tier_inactive");
+        CHECK(o.f.exit_code == 0);
+        std::size_t warning_at = o.err.size();
+        std::size_t ready_at = o.err.size();
+        int warnings = 0;
+        for (std::size_t i = 0; i < o.err.size(); ++i) {
+            const std::string type = o.err[i].value("type", "");
+            if (type == "warning" && o.err[i].value("code", "") == "reproducible_tier_inactive") {
+                ++warnings;
+                warning_at = std::min(warning_at, i);
+            } else if (type == "ready") {
+                ready_at = std::min(ready_at, i);
+            }
+        }
+        CHECK(warnings == 1);
+        CHECK(ready_at < o.err.size());
+        CHECK(warning_at < ready_at);
+        CHECK(of_type(o.out, "final").size() == 1);
+        for (const char* name : {"tier_reproducible", "tier_frozen"}) {
+            CAPTURE(name);
+            const Outcome& q = run(name);
+            CHECK(q.f.exit_code == 0);
+            CHECK(of_type(q.err, "warning").empty());
+            CHECK(of_type(q.out, "final").size() == 1);
+        }
     }
 
     TEST_CASE("EOF: both requests finish, then exit 0; the config event is the first stderr line") {

@@ -64,6 +64,10 @@ struct MoeOptions {
     bool host_fill = true;                             // moe.host_fill: false starts the Host Cache fill with no loads
     std::optional<placement::CardPlacement> forced{};  // instead of Policy::initial(); runs as Reproducible Mode
     perf::Breakdown* breakdown = nullptr;              // the host phases time and count into it; outlives the step
+    // moe.reproducible_tier host: every routed pick on the Cold Expert pool (Host or Offline), whatever the Expert
+    // Cache holds, so the routed sum does not depend on its size. Only with reproducible or forced (else the
+    // constructor throws std::invalid_argument).
+    bool all_cold = false;
     // The Host Cache fill's end, once, on the fill thread; never once the step's destruction has begun.
     std::function<void(const HostCacheLoadReport&)> host_cache_loaded{};
     // On the Step Thread, while a layer's Cold wait waits on its demand reads, a chunk step's first stream reads, or

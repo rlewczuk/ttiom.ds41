@@ -158,4 +158,8 @@ void check_skip_bounds(
 // skip_inactive warning's (docs/engine.md). Empty when candidates is on.
 std::vector<std::string> inactive_skip_keys(const Config&);
 
+// moe.reproducible_tier is host while reproducible is false: the reproducible_tier_inactive warning's
+// (docs/engine.md); the run goes on as frozen.
+bool reproducible_tier_inactive(const Config&);
+
 }  // namespace ttiom::engine

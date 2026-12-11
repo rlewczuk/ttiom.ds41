@@ -141,6 +141,7 @@ const std::vector<KeyDef>& engine_keys() {
         {"moe.skip.renormalize", Kind::boolean, false},
         {"moe.skip.substitute", Kind::boolean, false},
         {"moe.skip.substitute_top", Kind::integer, 12, int32_min},
+        {"moe.reproducible_tier", Kind::enumeration, "frozen", 0, 0, {"frozen", "host"}},
         {"cache.budget_mib", Kind::budget, "auto"},
         {"cache.reserve_mib", Kind::integer, 600},
         {"cache.verify_checksums", Kind::boolean, false},
@@ -585,6 +586,10 @@ std::vector<std::string> inactive_skip_keys(const Config& c) {
         }
     }
     return keys;
+}
+
+bool reproducible_tier_inactive(const Config& c) {
+    return c.get_string("moe.reproducible_tier") == "host" && !c.get_bool("reproducible");
 }
 
 CpuTopology read_cpu_topology() {

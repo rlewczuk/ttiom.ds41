@@ -233,3 +233,115 @@ TEST_CASE("engine_repro") {
     std::cout << "engine_repro: opens " << a.open_s << " / " << b.open_s << " s, runs " << a.run_s << " / " << b.run_s
               << " s, position " << pa.position << ", logits " << (same ? "bitwise" : "DIFFERENT") << "\n";
 }
+
+namespace {
+
+// The whole case's wait for finals, below qwen4_engine_repro_tier's ctest TIMEOUT.
+constexpr auto kTierDeadline = std::chrono::seconds(360);
+
+json ready_of(const q::Lines& err) {
+    for (const json& j : err) {
+        if (j.value("type", "") == "ready") {
+            return j;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+// QWEN-RUNS/REPRO: moe.reproducible_tier host runs every routed pick on the Cold Expert pool, so the Expert Cache's
+// size does not change the output: engines at cache.budget_mib "auto" and 4,096 give the same 256 ids and bitwise
+// equal score logits, with 0 Hot picks; a frozen engine at "auto" has Hot picks.
+TEST_CASE("engine_repro_tier") {
+    std::cout << std::unitbuf;
+    std::vector<std::string> host_sets = q::kReproSets;
+    host_sets.emplace_back("moe.reproducible_tier=host");
+    std::vector<std::string> small_sets = host_sets;
+    small_sets.emplace_back("cache.budget_mib=4096");
+    const ttiom::engine::Config host_auto = q::qwen4_engine_config(host_sets);
+    const ttiom::engine::Config host_small = q::qwen4_engine_config(small_sets);
+    const ttiom::engine::Config frozen = q::qwen4_engine_config(q::kReproSets);
+    q::pin_step_thread(host_auto);
+    const auto deadline = std::chrono::steady_clock::now() + kTierDeadline;
+    const auto probe = [](Probe& p) {
+        return [&p](ttiom::engine::Backend& b) {
+            p.position = b.position(0);
+            const q::Ids ids = q::fixed_ids(b.codec());
+            p.logits = q::score_logits(b, 0, ids);
+        };
+    };
+    const auto generate = [&](q::Driver& d, const std::string& name, json request) {
+        const std::string id = request.at("id");
+        const auto t = std::chrono::steady_clock::now();
+        d.send(request);
+        const auto left = std::chrono::duration_cast<std::chrono::seconds>(deadline - std::chrono::steady_clock::now());
+        const bool done = d.wait_final(id, std::max(left, std::chrono::seconds(1)));
+        CHECK_MESSAGE(done, "no final for " << id);
+        std::cout << name << ": " << id << " "
+                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count() << " s\n";
+    };
+
+    Probe p1, p2;
+    const q::EngineRun h1 = q::run_engine(
+        host_auto, "host auto", [&](q::Driver& d) { generate(d, "host auto", passage_request("h1")); }, probe(p1));
+    REQUIRE(h1.code == 0);
+    const q::EngineRun h2 = q::run_engine(
+        host_small, "host 4096", [&](q::Driver& d) { generate(d, "host 4096", passage_request("h2")); }, probe(p2));
+    REQUIRE(h2.code == 0);
+    json short_request = passage_request("f");
+    short_request["max_tokens"] = 16;
+    const q::EngineRun f =
+        q::run_engine(frozen, "frozen auto", [&](q::Driver& d) { generate(d, "frozen auto", short_request); });
+    REQUIRE(f.code == 0);
+
+    // The two host engines really differ in their Expert Cache.
+    const json r1 = ready_of(h1.err), r2 = ready_of(h2.err);
+    REQUIRE(r1.is_object());
+    REQUIRE(r2.is_object());
+    CHECK(r1.at("cache_slots") != r2.at("cache_slots"));
+
+    std::vector<q::Ids> ids;
+    std::vector<json> finals;
+    for (const auto& [out, id] : {std::pair{&h1.out, "h1"}, std::pair{&h2.out, "h2"}}) {
+        CAPTURE(id);
+        const json fin = q::final_of(*out, id);
+        REQUIRE(fin.is_object());
+        CHECK(fin.at("reproducible") == true);
+        CHECK(fin.at("completion_tokens") == kReproTokens);
+        const json& s = fin.at("stats");
+        CHECK(s.at("hot_picks") == 0);
+        CHECK(s.at("routed_picks").get<std::uint64_t>() > 0);
+        CHECK(
+            s.at("host_picks").get<std::uint64_t>() + s.at("offline_picks").get<std::uint64_t>() ==
+            s.at("routed_picks").get<std::uint64_t>());
+        finals.push_back(fin);
+        ids.push_back(q::token_ids(*out, id));
+        CHECK(ids.back().size() == static_cast<std::size_t>(kReproTokens));
+    }
+    const auto diff = std::mismatch(ids[0].begin(), ids[0].end(), ids[1].begin(), ids[1].end());
+    CHECK_MESSAGE(ids[1] == ids[0], "first difference at index " << (diff.first - ids[0].begin()));
+    CHECK(p1.position == p2.position);
+    REQUIRE(p1.logits.size() == p2.logits.size());
+    CHECK(p1.logits.size() == 16 * static_cast<std::size_t>(248320));
+    const bool same = std::memcmp(p1.logits.data(), p2.logits.data(), p1.logits.size() * sizeof(float)) == 0;
+    CHECK(same);
+
+    const json ff = q::final_of(f.out, "f");
+    REQUIRE(ff.is_object());
+    CHECK(ff.at("stats").at("hot_picks").get<std::uint64_t>() > 0);
+
+    std::cout << "engine_repro_tier: cache_slots " << r1.at("cache_slots") << " / " << r2.at("cache_slots")
+              << ", opens " << h1.open_s << " / " << h2.open_s << " / " << f.open_s << " s, runs " << h1.run_s << " / "
+              << h2.run_s << " / " << f.run_s << " s, position " << p1.position << ", logits "
+              << (same ? "bitwise" : "DIFFERENT") << ", frozen hot picks " << ff.at("stats").at("hot_picks") << "\n";
+    for (std::size_t k = 0; k < finals.size(); ++k) {
+        const json& t = finals[k].at("timings");
+        const double tok_s = t.at("decode_tok_s").get<double>();
+        std::cout << "engine_repro_tier: " << (k == 0 ? "h1" : "h2") << " host decode "
+                  << (tok_s > 0 ? 1000.0 / tok_s : 0.0) << " ms/token, prefill " << t.at("prefill_ms")
+                  << " ms, decode breakdown " << t.at("breakdown").at("decode").dump() << "\n";
+    }
+    std::cout << "engine_repro_tier: frozen decode " << 1000.0 / ff.at("timings").at("decode_tok_s").get<double>()
+              << " ms/token\n";
+}

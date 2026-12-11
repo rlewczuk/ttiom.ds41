@@ -106,6 +106,7 @@ DeviceParams device_params(const Config& c) {
         .read_only = p.placement.profile.read_only,
         .shipped_only = p.placement.profile.shipped_only};
     p.moe.reproducible = c.get_bool("reproducible");
+    p.moe.all_cold = p.moe.reproducible && c.get_string("moe.reproducible_tier") == "host";
     p.moe.overlap = true;
     p.moe.decode_spin_us = static_cast<int>(c.get_int("host.decode_spin_us"));
     p.moe.host_fill = c.get_bool("moe.host_fill");

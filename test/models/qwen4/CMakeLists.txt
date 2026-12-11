@@ -600,6 +600,16 @@ ttiom_add_test(NAME qwen4_engine COMMAND test_qwen4_engine --test-case=engine
 #   scripts/device-run --device --ram --wait 1800 --timeout 1500 -- ctest --preset model -R '^qwen4_engine_repro$'
 ttiom_add_test(NAME qwen4_engine_repro COMMAND test_qwen4_engine --test-case=engine_repro
                LABEL model TIMEOUT 450 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
+# qwen4_engine_repro_tier (case engine_repro_tier, QWEN-RUNS/REPRO): kReproSets + moe.reproducible_tier host at
+# cache.budget_mib "auto" and 4,096 (different cache_slots): the 256 greedy ids of passage.txt and the 16 fixed ids'
+# score logits bitwise equal, 0 Hot picks; a frozen engine's 16-token generate has Hot picks; the finals' waits end
+# 360 s after the case starts (TIMEOUT 400). 137.0 s warm (2026-12-11, QWEN-RUNS/REPRO, run alone, load 16.6 -> 7.5,
+# io full avg60 15.6 -> 21.8; cache_slots 10,240 / 2,549, runs 57.6 / 36.7 / 20.9 s); peak RSS 19.6 GB; writes
+# 6.3 MiB besides tt-metal's logs (4.2 MiB). Host decode 129.5 ms a token at "auto", 89.9 at 4,096 (frozen at "auto"
+# 121.2; docs/MODELS.md § 6.11 item 6). Run alone, >= 16 GB RAM free:
+#   scripts/device-run --device --ram --wait 1800 --timeout 1200 -- ctest --preset model -R '^qwen4_engine_repro_tier$'
+ttiom_add_test(NAME qwen4_engine_repro_tier COMMAND test_qwen4_engine --test-case=engine_repro_tier
+               LABEL model TIMEOUT 400 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
 
 # ASSEMBLY (test_engine_cache.cpp): Qwen's Prompt Cache through the engine, in process on RUNTIME's harness with a
 # ForwardBackend (test/engine/support/forward_backend.hpp) watching the engine's saves and restores. Their fast default

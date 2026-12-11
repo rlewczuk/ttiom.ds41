@@ -232,6 +232,29 @@ TEST_SUITE("sweep") {
         CHECK(r.policy->ticks.back().phase == placement::Phase::prefill);
     }
 
+    TEST_CASE("MOE sweep: all_cold converts every chunk's x into the Cold job's input, every pick resident") {
+        // QWEN-RUNS/REPRO R1-1: every pick has an Expert Cache slot, but all_cold makes them all Cold, so the one
+        // Cold job a layer must read each chunk's rows of x, not what x held before.
+        constexpr int kRows = (2 * kChunk) + 40;
+        Rig r(4 * kChunk, {uniform(4)}, {.forced = uniform(4), .all_cold = true});
+        r.world.slot = [](int, int e) { return e % 4; };
+        Driver d = r.driver();
+        d.x = [](int row, std::size_t) { return static_cast<float>(row + 1); };
+        d.sweep(0, kRows);
+        REQUIRE(r.world.cold_runs.size() == kLayers);
+        for (const ColdRun& run : r.world.cold_runs) {
+            CAPTURE(run.layer);
+            CHECK(run.n_rows == kRows);
+            CHECK(run.picks.size() == std::size_t{kRows} * kK);
+            REQUIRE(run.x0.size() == std::size_t{kRows});
+            for (int row = 0; row < kRows; ++row) {
+                CAPTURE(row);
+                CHECK(run.x0[static_cast<std::size_t>(row)] == static_cast<float>(row + 1));
+            }
+        }
+        CHECK(r.step->counters().hot_picks == 0);
+    }
+
     TEST_CASE("MOE sweep: tables, Hot sums, Cold sums, observe and profile as W chunk steps") {
         constexpr int kRows = (2 * kChunk) + 40;
         HostRig a(stream_setup());

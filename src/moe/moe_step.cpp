@@ -261,6 +261,9 @@ struct MoeStep::Impl {
                 std::to_string(pack.experts) + " experts, the MoeShape " + std::to_string(shape.layers) + " / " +
                 std::to_string(shape.experts));
         }
+        if (options.all_cold && !fixed()) {
+            throw std::invalid_argument("MoeStep: all_cold needs reproducible or forced");
+        }
     }
     ~Impl() {
         closing.store(true);
@@ -283,6 +286,9 @@ struct MoeStep::Impl {
         }
         return *cache;
     }
+
+    // The expert's Expert Cache slot as the split sees it: -1 (off the device) for every expert under all_cold.
+    int device_slot(int layer, int e) const { return options.all_cold ? -1 : the_cache().slot(layer, e); }
 
     void prepare(int decode_rows_, int chunk_tokens_, int sweep_tokens_) {
         if (cache) {
@@ -688,7 +694,6 @@ struct MoeStep::Impl {
 
     // Step 5.1: each distinct expert's tier; a lingering slot is taken back at once.
     void split_layer(const dense::MoeInput& in, std::size_t n) {
-        const moe::CacheSeam& c = the_cache();
         for (const int e : distinct) {
             split[static_cast<std::size_t>(e)] = Split{};
         }
@@ -699,7 +704,7 @@ struct MoeStep::Impl {
             if (!x.seen) {
                 x.seen = true;
                 distinct.push_back(e);
-                x.device_slot = c.slot(in.layer, e);
+                x.device_slot = device_slot(in.layer, e);
                 if (x.device_slot >= 0) {
                     x.tier = placement::Tier::device;
                 } else if (const std::optional<HostSlot> h = host->find(in.layer, e)) {
@@ -749,7 +754,7 @@ struct MoeStep::Impl {
         if (x.seen) {
             return {.cls = class_of(x), .device_slot = x.device_slot, .slot = x.slot};
         }
-        if (const int d = the_cache().slot(layer, e); d >= 0) {
+        if (const int d = device_slot(layer, e); d >= 0) {
             return {.cls = moe::PickClass::hot, .device_slot = d};
         }
         if (const std::optional<HostSlot> h = host->find(layer, e);
@@ -1153,11 +1158,10 @@ struct MoeStep::Impl {
         const std::size_t n = static_cast<std::size_t>(in.rows) * k;
         std::copy_n(in.picks.begin(), n, sweep_picks.begin() + at);
         std::copy_n(in.weights.begin(), n, sweep_weights.begin() + at);
-        // The next readback overwrites x_host: rows with a pick off the device go into the job's input now. The
-        // device slots are fixed for the call (only begin commits).
-        const moe::CacheSeam& c = the_cache();
+        // The next readback overwrites x_host: rows with a pick off the device (as split_layer will see it) go into
+        // the job's input now. The device slots are fixed for the call (only begin commits).
         const auto picks = in.picks.first(n);
-        if (std::any_of(picks.begin(), picks.end(), [&](std::int32_t e) { return c.slot(in.layer, e) < 0; })) {
+        if (std::any_of(picks.begin(), picks.end(), [&](std::int32_t e) { return device_slot(in.layer, e) < 0; })) {
             convert_x(in);
         }
         ++sw.next;

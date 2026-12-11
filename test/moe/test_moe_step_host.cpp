@@ -249,6 +249,46 @@ TEST_CASE("MOE: split") {
     CHECK(rig.step->counters().hot_picks == hot);
 }
 
+TEST_CASE("MOE: all_cold: every pick Cold, no Hot pick, whatever the Expert Cache holds") {
+    Rig rig({uniform(4)}, {.forced = uniform(4), .all_cold = true});
+    rig.world.slot = [](int, int e) { return e % 3 == 0 ? e / 3 : -1; };  // MOE: split's Hot experts
+    Driver d = rig.driver();
+    d.run(Mode::Prefill, 0, 40);
+    d.run(Mode::Decode, 40, 1);
+
+    for (std::size_t s = 0; s < 2; ++s) {
+        const int rows = s == 0 ? 40 : 1;
+        const std::int64_t pos0 = s == 0 ? 0 : 40;
+        for (int layer = 0; layer < kLayers; ++layer) {
+            CAPTURE(s);
+            CAPTURE(layer);
+            std::vector<host::ColdPick> want_cold;
+            for (int r = 0; r < rows; ++r) {
+                for (int j = 0; j < kK; ++j) {
+                    want_cold.push_back(
+                        {.row = r, .expert = default_pick(layer, pos0 + r, j), .weight = pick_weight(j)});
+                }
+            }
+            const WritePicks& got_hot = rig.world.write_picks.at((s * kLayers) + layer);
+            CHECK(got_hot.layer == layer);
+            CHECK(got_hot.picks.empty());
+            const ColdRun& got_cold = rig.world.cold_runs.at((s * kLayers) + layer);
+            REQUIRE(got_cold.picks.size() == want_cold.size());
+            for (std::size_t i = 0; i < want_cold.size(); ++i) {
+                CHECK(got_cold.picks[i].row == want_cold[i].row);
+                CHECK(got_cold.picks[i].expert == want_cold[i].expert);
+                CHECK(got_cold.picks[i].weight == want_cold[i].weight);
+            }
+        }
+    }
+    const auto& c = rig.step->counters();
+    CHECK(c.routed_picks == (40 + 1) * kLayers * kK);
+    CHECK(c.hot_picks == 0);
+    CHECK(c.host_picks + c.offline_picks == c.routed_picks);
+
+    CHECK_THROWS_AS(Rig({uniform(4)}, {.all_cold = true}), std::invalid_argument);  // neither reproducible nor forced
+}
+
 TEST_CASE("MOE: cold sum rows") {
     Rig rig;
     // Row position 1 picks experts 0..5 (all Hot), every other row 100.. (all Cold); position 50 and up all Hot.

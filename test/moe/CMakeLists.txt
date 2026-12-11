@@ -164,15 +164,19 @@ ttiom_add_test(NAME moe_repro_compare COMMAND test_moe_repro --test-case=compare
 ttiom_add_test(NAME moe_repro_pools COMMAND test_moe_repro --test-case=pools LABEL host)
 
 # moe_repro_fast: MoeStep's routed.out at dense-fast's layers on s2's three schedules (DENSE's PerLayer, MoeStep at
-# L), budgets "auto" and 0, pools 1, 8 and 16; moe_repro_full: all 40 layers, s2's prompt then 32 greedy tokens'
+# L), budgets "auto" and 0, pools 1, 8 and 16, then moe.reproducible_tier host (MoeOptions::all_cold) at "auto" and 0
+# at the middle pool (8), whose records must equal each other and which have no Hot pick (QWEN-RUNS/REPRO);
+# moe_repro_full: all 40 layers, s2's prompt then 32 greedy tokens'
 # logits and ids, budgets "auto" and 0, pools 8 and 16. Each: two processes, every record bitwise equal per budget
 # across processes and pools, and per configuration "auto" both Hot and Cold picks, budget 0 none Hot. A pool larger
 # than the affinity's CPUs besides 0 and 1 is clamped to them, or skipped if that repeats a pool, each printed. Exit 77
 # while $TTIOM_MODEL_DIR holds no manifest.json or no pool is left.
 # Both on the kit's 8 GiB Host Cache with no fill (OFFLINE-MISS/ENGINE-CAPS): every configuration reads its Cold picks
 # on demand, bitwise the same across processes and pools; KitHost::full would fill ≈ 149 GB per configuration.
-# moe_repro_fast: 609.3 s (load 0.1 -> 11.5, up to 45 in process 0 from other jobs, io full avg60 0.0 -> 11.4,
-# 2026-12-11); per configuration 5.3-7.8 s open, 22.4-25.3 s "auto" initial load of 1521 Coded Form experts, runs
+# moe_repro_fast: 752.7 s with the host configurations (load 5.6 -> 7.9, io full avg60 15.6 -> 16.7, 2026-12-11,
+# QWEN-RUNS/REPRO; host/auto:8 run 29.5 s after its 22.5 s initial load, host/0:8 29.0 s); 609.3 s before them (load
+# 0.1 -> 11.5, up to 45 in process 0 from other jobs, io full avg60 0.0 -> 11.4, 2026-12-11); per configuration
+# 5.3-7.8 s open, 22.4-25.3 s "auto" initial load of 1521 Coded Form experts, runs
 # auto:1 32-33 s, auto:8/16 26 s (33-36 s under process 0's load), 0:1 36 s (45), 0:8/16 29 s (33), peak RSS 19.3 GB
 # (2026-11-21). It was 481.8 s (2026-11-21) before PREFILL-STREAM (1dd5f406): s2's 200-row chunk step streams its
 # Offline Experts through stream slots and admits none to the Host Cache, so they are read again where they used to
@@ -185,7 +189,8 @@ ttiom_add_test(NAME moe_repro_pools COMMAND test_moe_repro --test-case=pools LAB
 # and logs. Run each as its own job:
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^moe_repro_fast$'
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^moe_repro_full$'
-# TTIOM_MOE_REPRO_CONFIGS (a comma list of auto, 0, auto:<pool> or 0:<pool>) narrows the configurations.
+# TTIOM_MOE_REPRO_CONFIGS (a comma list of auto, 0, host/auto, host/0, each optionally :<pool>, or host for both host
+# ones) narrows the configurations.
 ttiom_add_test(NAME moe_repro_fast COMMAND test_moe_repro --test-case=fast
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
 ttiom_add_test(NAME moe_repro_full COMMAND test_moe_repro --test-case=full

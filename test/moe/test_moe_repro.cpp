@@ -2,7 +2,8 @@
 
 // moe_repro (002-ENGINE/MOE/REPRO, the Epic's acceptance item 5): in Reproducible Mode, MoeStep's routed outputs at
 // the dense-fast layers (`fast`) and the full model's logits and 32 greedy tokens after s2 (`full`) are bitwise the
-// same across two processes and across HOSTEXP pool sizes, under the "auto" budget and under budget 0.
+// same across two processes and across HOSTEXP pool sizes, under the "auto" budget and under budget 0; with
+// moe.reproducible_tier host (MoeOptions::all_cold, `fast` only), "auto" and budget 0 give the same outputs.
 //
 // `fast` and `full` without TTIOM_MOE_REPRO_DIGEST are the parent: no device, the binary re-run twice as the child
 // with the variable set, then the two digests compared. The child runs its case's configurations (budget, pool) and
@@ -61,7 +62,7 @@ namespace {
 // ---- Digests
 
 struct Record {
-    std::string budget;  // "auto" or "0"
+    std::string config;  // the configuration: "auto", "0", "host/auto" or "host/0"
     int pool = 0;
     std::string key{};
     std::int64_t rows = 0;
@@ -88,7 +89,7 @@ std::string hex(std::uint64_t h) {
 
 std::string to_line(const Record& r) {
     std::string line =
-        r.budget + " " + std::to_string(r.pool) + " " + r.key + " " + std::to_string(r.rows) + " " + hex(r.hash);
+        r.config + " " + std::to_string(r.pool) + " " + r.key + " " + std::to_string(r.rows) + " " + hex(r.hash);
     if (!r.extra.empty()) {
         line += " " + r.extra;
     }
@@ -114,7 +115,7 @@ Digest parse_digest(std::istream& in) {
         std::istringstream s(line);
         Record r;
         std::string hash;
-        if (!(s >> r.budget >> r.pool >> r.key >> r.rows >> hash)) {
+        if (!(s >> r.config >> r.pool >> r.key >> r.rows >> hash)) {
             throw std::runtime_error("moe_repro: bad digest line: " + line);
         }
         r.hash = std::stoull(hash, nullptr, 16);
@@ -132,17 +133,26 @@ Digest read_digest(const std::string& path) {
     return parse_digest(in);
 }
 
-// One process's records of one budget, by pool in the order they appear.
-using Groups = std::vector<std::pair<int, std::vector<Record>>>;
+// The comparison class of a configuration: "host" for every host one (its budgets must agree), else the budget.
+std::string class_of(const std::string& config) { return config.starts_with("host/") ? "host" : config; }
 
-Groups groups(const Digest& d, const std::string& budget) {
+// A group's name in messages: "pool 8", or "host/0 pool 8" where the class holds several configurations.
+std::string group_name(const std::string& config, int pool) {
+    return (config == class_of(config) ? "" : config + " ") + "pool " + std::to_string(pool);
+}
+
+// One process's records of one class, by (configuration, pool) in the order they appear.
+using Groups = std::vector<std::pair<std::string, std::vector<Record>>>;
+
+Groups groups(const Digest& d, const std::string& cls) {
     Groups g;
     for (const Record& r : d) {
-        if (r.budget != budget) {
+        if (class_of(r.config) != cls) {
             continue;
         }
-        if (g.empty() || g.back().first != r.pool) {
-            g.emplace_back(r.pool, std::vector<Record>{});
+        const std::string name = group_name(r.config, r.pool);
+        if (g.empty() || g.back().first != name) {
+            g.emplace_back(name, std::vector<Record>{});
         }
         g.back().second.push_back(r);
     }
@@ -151,44 +161,45 @@ Groups groups(const Digest& d, const std::string& budget) {
 
 std::string pools(const Groups& g) {
     std::string s = "[";
-    for (const auto& [pool, records] : g) {
-        s += (s.size() > 1 ? " " : "") + std::to_string(pool);
+    for (const auto& [name, records] : g) {
+        s += (s.size() > 1 ? ", " : "") + name;
     }
     return s + "]";
 }
 
-// "" when, per budget, both processes ran the same pools and every (process, pool) record list equals process 0's
-// first pool's, in order; else the first difference: budget, key, the two (process, pool) pairs and both hashes.
+// "" when, per class, both processes ran the same (configuration, pool)s and every (process, configuration, pool)
+// record list equals process 0's first one, in order; else the first difference: class, key, the two groups and
+// both hashes.
 std::string first_difference(const std::array<Digest, 2>& d) {
-    std::vector<std::string> budgets;
+    std::vector<std::string> classes;
     for (const Digest& digest : d) {
         for (const Record& r : digest) {
-            if (std::find(budgets.begin(), budgets.end(), r.budget) == budgets.end()) {
-                budgets.push_back(r.budget);
+            if (std::find(classes.begin(), classes.end(), class_of(r.config)) == classes.end()) {
+                classes.push_back(class_of(r.config));
             }
         }
     }
-    for (const std::string& budget : budgets) {
-        const std::array<Groups, 2> g{groups(d[0], budget), groups(d[1], budget)};
-        std::vector<int> p0, p1;
-        for (const auto& [pool, records] : g[0]) {
-            p0.push_back(pool);
+    for (const std::string& cls : classes) {
+        const std::array<Groups, 2> g{groups(d[0], cls), groups(d[1], cls)};
+        std::vector<std::string> p0, p1;
+        for (const auto& [name, records] : g[0]) {
+            p0.push_back(name);
         }
-        for (const auto& [pool, records] : g[1]) {
-            p1.push_back(pool);
+        for (const auto& [name, records] : g[1]) {
+            p1.push_back(name);
         }
         if (p0.empty() || p0 != p1) {
-            return "budget " + budget + ": process 0 ran pools " + pools(g[0]) + ", process 1 pools " + pools(g[1]);
+            return "budget " + cls + ": process 0 ran " + pools(g[0]) + ", process 1 ran " + pools(g[1]);
         }
         const std::vector<Record>& want = g[0].front().second;
-        const std::string ref = "process 0 pool " + std::to_string(g[0].front().first);
+        const std::string ref = "process 0 " + g[0].front().first;
         for (std::size_t p = 0; p < 2; ++p) {
-            for (const auto& [pool, got] : g[p]) {
-                const std::string at = "process " + std::to_string(p) + " pool " + std::to_string(pool);
+            for (const auto& [name, got] : g[p]) {
+                const std::string at = "process " + std::to_string(p) + " " + name;
                 for (std::size_t i = 0; i < std::max(got.size(), want.size()); ++i) {
                     if (i >= got.size()) {
                         std::string m = "budget ";
-                        m += budget;
+                        m += cls;
                         m += ", ";
                         m += want[i].key;
                         m += ": missing in ";
@@ -202,7 +213,7 @@ std::string first_difference(const std::array<Digest, 2>& d) {
                     }
                     if (i >= want.size()) {
                         std::string m = "budget ";
-                        m += budget;
+                        m += cls;
                         m += ", ";
                         m += got[i].key;
                         m += ": extra in ";
@@ -215,7 +226,7 @@ std::string first_difference(const std::array<Digest, 2>& d) {
                     const Record& b = want[i];
                     if (a.key != b.key || a.rows != b.rows || a.hash != b.hash) {
                         std::string m = "budget ";
-                        m += budget;
+                        m += cls;
                         m += ", ";
                         m += b.key;
                         m += ": ";
@@ -258,14 +269,24 @@ std::string env(const char* name) {
 struct Config {
     std::string budget;  // "auto" or "0"
     int pool;
+    bool host = false;  // moe.reproducible_tier host: MoeOptions::all_cold
 };
 
-// The case's (budget, pool)s, narrowed by TTIOM_MOE_REPRO_CONFIGS: a comma list of <budget> or <budget>:<pool>.
-std::vector<Config> configs(const std::vector<int>& pool_sizes) {
+std::string label(const Config& c) { return c.host ? "host/" + c.budget : c.budget; }
+
+// The case's (budget, pool)s, then with host_pool > 0 host/auto and host/0 at that pool, narrowed by
+// TTIOM_MOE_REPRO_CONFIGS: a comma list of <label> or <label>:<pool> (label "auto", "0", "host/auto", "host/0"),
+// or "host" for both host ones.
+std::vector<Config> configs(const std::vector<int>& pool_sizes, int host_pool) {
     std::vector<Config> all;
     for (const char* budget : {"auto", "0"}) {
         for (const int pool : pool_sizes) {
             all.push_back({budget, pool});
+        }
+    }
+    if (host_pool > 0) {
+        for (const char* budget : {"auto", "0"}) {
+            all.push_back({.budget = budget, .pool = host_pool, .host = true});
         }
     }
     const std::string filter = env("TTIOM_MOE_REPRO_CONFIGS");
@@ -280,7 +301,7 @@ std::vector<Config> configs(const std::vector<int>& pool_sizes) {
     std::vector<Config> out;
     for (const Config& c : all) {
         for (const std::string& item : items) {
-            if (item == c.budget || item == c.budget + ":" + std::to_string(c.pool)) {
+            if (item == label(c) || item == label(c) + ":" + std::to_string(c.pool) || (item == "host" && c.host)) {
                 out.push_back(c);
                 break;
             }
@@ -300,7 +321,7 @@ std::unique_ptr<moe::MoeStepKit> make_kit(const Config& c) {
     return moe::kit_or_skip(
         moe::model_dir(),
         moe::deepseek_kit(moe::model_dir()),
-        {.moe = {.reproducible = true}, .cache = cache, .pool_size = c.pool});
+        {.moe = {.reproducible = true, .all_cold = c.host}, .cache = cache, .pool_size = c.pool});
 }
 
 struct Load {
@@ -325,13 +346,14 @@ std::string load1() {
     return first.empty() ? "?" : first;
 }
 
-// spec § Sanity: "auto" runs both paths, budget 0 none Hot.
+// spec § Sanity: "auto" runs both paths, budget 0 and host none Hot.
 void check_counters(const Config& c, const ttiom::MoeCounters& before, const ttiom::MoeCounters& after) {
     const std::uint64_t routed = after.routed_picks - before.routed_picks;
     const std::uint64_t hot = after.hot_picks - before.hot_picks;
-    CAPTURE(c.budget);
+    CAPTURE(label(c));
     CAPTURE(c.pool);
-    if (c.budget == "auto") {
+    CHECK(routed > 0);
+    if (c.budget == "auto" && !c.host) {
         CHECK(hot > 0);
         CHECK(hot < routed);
     } else {
@@ -347,7 +369,7 @@ void print_config(
     double run_s,
     const ttiom::MoeCounters& before,
     const ttiom::MoeCounters& after) {
-    std::cout << "moe_repro: " << name << " " << c.budget << ":" << c.pool << ": open " << std::fixed
+    std::cout << "moe_repro: " << name << " " << label(c) << ":" << c.pool << ": open " << std::fixed
               << std::setprecision(1) << open_s << " s, initial load " << l.wall_s << " s (report "
               << l.report.ms / 1000 << " s, " << l.report.experts << " experts), run " << run_s << " s, load1 "
               << load1() << ", routed picks " << after.routed_picks - before.routed_picks << ", hot picks "
@@ -436,7 +458,7 @@ void run_fast(const Config& c, Digest& digest) {
                 REQUIRE(!p.positions.empty());
                 const std::span<const float> values(p.values.data);
                 digest.push_back(
-                    {.budget = c.budget,
+                    {.config = label(c),
                      .pool = c.pool,
                      .key = "L" + std::to_string(layer) + "/" + std::to_string(si) + "/" +
                             std::to_string(p.positions.front()),
@@ -477,7 +499,7 @@ void run_full(const Config& c, Digest& digest) {
     const std::size_t vocab = g.logits.size() / kGenerate;
     for (std::size_t i = 0; i < kGenerate; ++i) {
         digest.push_back(
-            {.budget = c.budget,
+            {.config = label(c),
              .pool = c.pool,
              .key = "logits/" + std::to_string(i),
              .rows = 1,
@@ -488,7 +510,7 @@ void run_full(const Config& c, Digest& digest) {
         ids += (ids.empty() ? "" : " ") + std::to_string(t);
     }
     digest.push_back(
-        {.budget = c.budget,
+        {.config = label(c),
          .pool = c.pool,
          .key = "tokens",
          .rows = kGenerate,
@@ -539,14 +561,16 @@ int run_child(const std::string& name, const std::string& digest) {
 }
 
 // The parent (no device): the child twice, then the two digests compared. The child: its case's configurations.
-// The wanted pools are clamped to the affinity's CPUs besides 0 and 1 (the same in parent and child).
-void run_case(const char* name, const std::vector<int>& wanted, void (*run)(const Config&, Digest&)) {
+// The wanted pools are clamped to the affinity's CPUs besides 0 and 1 (the same in parent and child); with host, the
+// host configurations run at the middle one (pool independence is the other configurations').
+void run_case(const char* name, const std::vector<int>& wanted, bool host, void (*run)(const Config&, Digest&)) {
     std::vector<std::string> notes;
     const std::vector<int> pools = moe::clamp_pools(wanted, moe::pool_cpus_available(), &notes);
+    const int host_pool = host && !pools.empty() ? pools[pools.size() / 2] : 0;
     const std::string digest_path = env("TTIOM_MOE_REPRO_DIGEST");
     if (!digest_path.empty()) {
         Digest digest;
-        for (const Config& c : configs(pools)) {
+        for (const Config& c : configs(pools, host_pool)) {
             run(c, digest);
         }
         write_digest(digest_path, digest);
@@ -560,7 +584,7 @@ void run_case(const char* name, const std::vector<int>& wanted, void (*run)(cons
         std::cerr << "skipped: no pool fits the affinity\n";
         std::exit(77);
     }
-    (void)configs(pools);  // a bad filter before the children
+    (void)configs(pools, host_pool);  // a bad filter before the children
     const std::filesystem::path tmp = env("TMPDIR").empty() ? "/tmp" : env("TMPDIR");
     std::array<std::string, 2> paths;
     std::array<Digest, 2> digests;
@@ -589,8 +613,8 @@ void run_case(const char* name, const std::vector<int>& wanted, void (*run)(cons
 }  // namespace
 
 TEST_CASE("compare") {
-    auto rec = [](std::string budget, int pool, std::string key, std::uint64_t hash) {
-        return Record{.budget = std::move(budget), .pool = pool, .key = std::move(key), .rows = 1, .hash = hash};
+    auto rec = [](std::string config, int pool, std::string key, std::uint64_t hash) {
+        return Record{.config = std::move(config), .pool = pool, .key = std::move(key), .rows = 1, .hash = hash};
     };
     // Two budgets, pools 1 and 8, two keys each: within a budget every (process, pool) list is the same.
     Digest one;
@@ -654,10 +678,32 @@ TEST_CASE("compare") {
         CHECK(msg.find("extra in process 1 pool 8") != std::string::npos);
     }
 
+    SUBCASE("host: host/auto and host/0 are one class, compared with each other") {
+        Digest h = one;
+        for (const char* budget : {"host/auto", "host/0"}) {
+            h.push_back(rec(budget, 8, "L0/0/0", 301));
+            h.push_back(rec(budget, 8, "L0/1/0", 302));
+        }
+        CHECK(first_difference({h, h}) == "");
+        Digest two = h;
+        two.back().hash = 0xfed;  // host/0, pool 8, L0/1/0
+        const std::string msg = first_difference({h, two});
+        CAPTURE(msg);
+        CHECK(msg.find("budget host") != std::string::npos);
+        CHECK(msg.find("L0/1/0") != std::string::npos);
+        CHECK(msg.find("process 1 host/0 pool 8") != std::string::npos);
+        CHECK(msg.find("process 0 host/auto pool 8") != std::string::npos);
+        CHECK(msg.find("fed") != std::string::npos);
+        CHECK(msg.find(hex(302)) != std::string::npos);
+        Digest both = h;  // host/0 differs from host/auto alike in both processes
+        both.back().hash = 0xfed;
+        CHECK(first_difference({both, both}).find("process 0 host/0 pool 8") != std::string::npos);
+    }
+
     SUBCASE("a configuration missing from one process") {
         Digest two;
         for (const Record& r : one) {
-            if (r.budget != "0") {
+            if (r.config != "0") {
                 two.push_back(r);
             }
         }
@@ -686,6 +732,6 @@ TEST_CASE("pools") {
     CHECK(moe::clamp_pools({24}, 30, nullptr) == std::vector<int>{24});
 }
 
-TEST_CASE("fast") { run_case("fast", {1, 8, 16}, run_fast); }
+TEST_CASE("fast") { run_case("fast", {1, 8, 16}, true, run_fast); }
 
-TEST_CASE("full") { run_case("full", {8, 16}, run_full); }
+TEST_CASE("full") { run_case("full", {8, 16}, false, run_full); }

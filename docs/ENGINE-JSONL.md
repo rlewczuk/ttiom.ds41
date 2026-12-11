@@ -269,6 +269,7 @@ Warning codes:
 | `prompt_cache_ssd_full` | an SSD directory is at its limit (`max_gib`, or the file system's free space less `prompt_cache.ssd.min_free_pct`, 5% of its size by default) and nothing evictable is left: new objects stay in the host Tier only. At most once per directory per 60 s |
 | `prompt_cache_write_failed` | an SSD Tier file could not be written (the message names it and the errno text); the object stays in the host Tier only. At most once per directory per 60 s |
 | `prompt_cache_entry_corrupt` | at startup, a Cache Entry file on SSD failed its check and was deleted; the message names it |
+| `reproducible_tier_inactive` | at startup, before `ready`: `moe.reproducible_tier` is `host` while `reproducible` is false; the run goes on as `frozen` |
 
 ## Error codes
 

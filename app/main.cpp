@@ -511,6 +511,11 @@ int serve(const Config& cfg, Clock::time_point start) {
         }
         engine->warning("skip_inactive", list + " set while moe.skip.candidates is off: no expert is skipped");
     }
+    if (ttiom::engine::reproducible_tier_inactive(cfg)) {
+        engine->warning(
+            "reproducible_tier_inactive",
+            "moe.reproducible_tier host set while reproducible is false: it runs as frozen");
+    }
     engine->arm_exit_deadline(std::chrono::seconds(5));  // exits 3-5 end within 5 s of the failure
     engine->attach_watchdog(watchdog);                   // a backend's step_progress() restarts its clock
     engine_slot.store(engine.get());

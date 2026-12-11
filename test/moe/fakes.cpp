@@ -93,7 +93,7 @@ public:
     explicit FakeCold(World& w) : w_(w) {}
     void start(
         int layer,
-        std::span<const float>,
+        std::span<const float> x,
         int n_rows,
         std::span<const host::ColdPick> cold,
         std::span<float> y,
@@ -116,6 +116,9 @@ public:
              .downs_first = waves.downs_first});
         for (const host::WaveRead& r : waves.reads) {
             w_.cold_runs.back().waves.emplace_back(r.after, r.expert);
+        }
+        for (int r = 0; r < n_rows && static_cast<std::size_t>(r) * kDim < x.size(); ++r) {
+            w_.cold_runs.back().x0.push_back(x[static_cast<std::size_t>(r) * kDim]);
         }
         picks_.assign(cold.begin(), cold.end());
         waves_ = waves;

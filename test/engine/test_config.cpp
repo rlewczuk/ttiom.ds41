@@ -247,6 +247,7 @@ const std::set<std::string> engine_keys = {
     "moe.skip.renormalize",
     "moe.skip.substitute",
     "moe.skip.substitute_top",
+    "moe.reproducible_tier",
     "cache.budget_mib",
     "cache.reserve_mib",
     "cache.verify_checksums",
@@ -832,6 +833,22 @@ TEST_SUITE("config") {
             std::vector<std::string>{"moe.skip.mass_budget", "moe.skip.substitute"});
         // A value equal to the default is not listed, whatever its source.
         CHECK(ttiom::engine::inactive_skip_keys(with_sets({"moe.skip.threshold=0", "moe.skip.min_keep=2"})).empty());
+    }
+
+    TEST_CASE("moe.reproducible_tier: frozen by default; host accepted; inactive only host outside Reproducible Mode") {
+        const Config d = with_sets({});
+        CHECK(d.get_string("moe.reproducible_tier") == "frozen");
+        const json e = event_of(d);
+        CHECK(e["config"]["moe.reproducible_tier"] == "frozen");
+        CHECK(e["source"]["moe.reproducible_tier"] == "default");
+        CHECK(with_sets({"moe.reproducible_tier=host"}).get_string("moe.reproducible_tier") == "host");
+        check_names(set_error("moe.reproducible_tier=cpu"), "moe.reproducible_tier");
+
+        using ttiom::engine::reproducible_tier_inactive;
+        CHECK(reproducible_tier_inactive(with_sets({"moe.reproducible_tier=host"})));
+        CHECK_FALSE(reproducible_tier_inactive(with_sets({"moe.reproducible_tier=host", "reproducible=true"})));
+        CHECK_FALSE(reproducible_tier_inactive(with_sets({"moe.reproducible_tier=frozen"})));
+        CHECK_FALSE(reproducible_tier_inactive(d));
     }
 
     TEST_CASE("prefill.layer_skip reaches the dense config") {
