@@ -120,7 +120,7 @@ bool Program::qsa_layer(int layer) const {
     return std::find(ids.begin(), ids.end(), layer) != ids.end();
 }
 
-// The ttiom.stage.<slot> Tracy zones name the ops a stage issues (docs/PERF.md § Decode segments); the segments run
+// The ttiom.stage.<slot> Tracy zones name the ops a stage issues (docs/PERF.md § Segment profiles); the segments run
 // only eagerly and at capture, never on a replay.
 void Program::ffn_tail(int layer, dense::SegmentHooks& hooks) {
     hooks.moe_combine(layer, b_.routed);

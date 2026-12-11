@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# segment_profile (docs/PERF.md § Decode segments): the decode Traced Segments under tt-metal's device profiler, opt-in.
+# segment_profile (docs/PERF.md § Segment profiles): the Traced Segments and eager prefill chunks of the Model
+# Directory's stack (--model-dir) under tt-metal's device profiler, opt-in.
 add_executable(test_segment_profile
         segment_profile.cpp
 )
@@ -13,6 +14,7 @@ target_include_directories(test_segment_profile
 target_link_libraries(test_segment_profile
     PRIVATE
         ttiom_deepseek_test_support
+        ttiom_qwen4_test_support
 )
 
 # The run's build type and source, for config.json; a build other than RelWithDebInfo refuses to measure.
@@ -40,6 +42,24 @@ ttiom_add_test(NAME segment_profile COMMAND test_segment_profile --tracy LABEL m
 set_property(TEST segment_profile APPEND PROPERTY ENVIRONMENT_MODIFICATION
              TRACY_PORT=set:8786 TRACY_SYMBOL_OFFLINE_RESOLVE=set:1)
 set_tests_properties(segment_profile PROPERTIES FAIL_REGULAR_EXPRESSION "markers were dropped")
+
+# Qwen (QWEN-PERF/TOOLS): every Routed Expert Hot, the default selection (layers 0, 1, 3 and H), --mode all (decode
+# steps and replays, then one measured prefill chunk at P = 0 after a warm-up chunk).
+# Profiled: 230 s (2026-12-11, load 1.7-3.1, io full avg60 10.5-0.9; runner max RSS 22.8 GB); 458 MB into its run
+# directory (run.tracy 391 MB; the summarizer, 54 s and 8.7 GB RSS, adds 306 MB, 265 MB of it tracy_ops_data.csv),
+# removed by hand. --profiler off: 37 s, 10.2 GB RSS, 110 KB. The deep position: 93 s, 145 MB (+ 246 MB). A first run
+# compiles the profiler's kernels and the chunk shape's programs (+ ~2 min).
+#   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^segment_profile_qwen4$' -V
+#   TTIOM_SEGMENT_PROFILE_ARGS='--profiler off' (the same command)
+#   TTIOM_SEGMENT_PROFILE_ARGS='--mode prefill --position 126976 --position-fill jump' (the deep position)
+# The path option reaches the test in its environment, so a shell names it.
+ttiom_add_test(NAME segment_profile_qwen4
+               COMMAND sh -c "exec \"\$0\" --tracy --model-dir \"\$TTIOM_QWEN4_MODEL_DIR\" --mode all \"\$@\""
+                       $<TARGET_FILE:test_segment_profile>
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
+set_property(TEST segment_profile_qwen4 APPEND PROPERTY ENVIRONMENT_MODIFICATION
+             TRACY_PORT=set:8786 TRACY_SYMBOL_OFFLINE_RESOLVE=set:1)
+set_tests_properties(segment_profile_qwen4 PROPERTIES FAIL_REGULAR_EXPRESSION "markers were dropped")
 
 # opbench (docs/PERF.md § Op microbenchmarks): one op's configurations at the decode shapes, timed as trace replays;
 # a tool run by hand, opt-in. It reads no model files; label model and both locks keep it out of every default run

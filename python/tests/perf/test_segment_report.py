@@ -251,3 +251,186 @@ def test_the_wall_check_takes_the_larger_of_10_percent_and_50_us(run_dir, capsys
     assert [r.segment.name for r in off] == ["B_0"]
     assert sr.main([str(run_dir)]) == 0
     assert "NOT within max(10 %, 50 µs) of the wall: B_0 (51.1 of 52.4 µs)" in capsys.readouterr().out
+
+
+# --- Qwen's run directory with a prefill chunk (data/segment_profile_qwen4) ---
+#
+# Segments A_0, B_0 (gdn), A_1, B_1 (qsa+engram) and H of a 2-layer stack; one decode step (6 traced programs) and
+# one measured prefill chunk of 7 eager programs, ids 10 .. 16 encoded as GLOBAL CALL COUNT id × 1024 (device 0).
+# The chunk's ops ranges: A_0 [10, 12), B_0 [12, 13), A_1 [13, 15), B_1 [15, 16), H [16, 17). Its programs, device ns
+# and OP TO OP LATENCY ns: 10: 1000, (first of the read); 11: 2000, 100; 12: 3000, 4000; 13: 1500, 500; 14: 2500, 200;
+# 15: 3000, 6000; 16: 4000, 300. host_zones.csv (ns since start, length): hook run 1000+100; op zones 10 at 1300+20,
+# 11 at 1500+30; route(0) 2530+50; 12 at 2700+20; cold(0) 2800+40; 13 at 3000+20, 14 at 3100+20; route(1) 5120+60;
+# 15 at 5300+20; cold(1) 5400+40; 16 at 5500+20; end 5600+10. Stage zones: gdn over 10-11, moe_hot over 12 and 15,
+# qsa over 13-14, head over 16. layer_events picks: 0.0004, 0.0005 ms; breakdown dispatch_ms 0.0011, sync_ms 0.005;
+# the chunk's wall 0.035 ms.
+#
+# host_us: 10: 1300 − 1100 (run's end) = 200; 11: 1500 − 1320 = 180; 12: 2700 − 2580 (route(0)'s end) = 120;
+# 13: 3000 − 2840 (cold(0)'s end) = 160; 14: 3100 − 3020 = 80; 15: 5300 − 5180 = 120; 16: 5500 − 5440 (cold(1)) = 60.
+
+
+@pytest.fixture
+def qwen_dir(tmp_path: Path) -> Path:
+    shutil.copytree(DATA / "segment_profile_qwen4", tmp_path / "run")
+    return tmp_path / "run"
+
+
+def prefill_ops(run_dir):
+    run = sr.load_run(run_dir)
+    zones = sr.read_host_zones(run_dir / sr.HOST_ZONES)
+    rows = sr.op_rows(run, {}, sr.read_stages(run_dir / sr.HOST_ZONES), zones)
+    return run, zones, rows, {(r.segment.name, r.idx): r for r in rows if r.mode == "prefill"}
+
+
+def test_prefill_programs_are_attributed_by_their_ids(qwen_dir):
+    run = sr.load_run(qwen_dir)
+    pre = sorted((i for i in run.instances if i.mode == "prefill"), key=lambda i: i.call)
+    assert [(i.segment, i.idx, i.call // 1024, i.rep) for i in pre] == [
+        ("A_0", 0, 10, 0),
+        ("A_0", 1, 11, 0),
+        ("B_0", 0, 12, 0),
+        ("A_1", 0, 13, 0),
+        ("A_1", 1, 14, 0),
+        ("B_1", 0, 15, 0),
+        ("H", 0, 16, 0),
+    ]
+    assert pre[0].gap_ns is None  # the read's first program
+    assert [i.gap_ns for i in pre[1:]] == [100, 4000, 500, 200, 6000, 300]
+    assert len([i for i in run.instances if i.mode == "step"]) == 6  # the decode step still attributes
+
+
+def test_prefill_host_us_from_the_op_and_hook_zones(qwen_dir):
+    _, _, _, ops = prefill_ops(qwen_dir)
+    assert {k: round(r.host_us, 3) for k, r in ops.items()} == {
+        ("A_0", 0): 0.2,
+        ("A_0", 1): 0.18,
+        ("B_0", 0): 0.12,
+        ("A_1", 0): 0.16,
+        ("A_1", 1): 0.08,
+        ("B_1", 0): 0.12,
+        ("H", 0): 0.06,
+    }
+    assert ops[("A_1", 1)].chunk == 0
+    assert ops[("A_1", 1)].stage == "qsa"
+    # Share of the chunk: Σ device 17.0 + Σ gaps 11.1 = 28.1 µs; B_1's 3.0 + 6.0.
+    assert ops[("B_1", 0)].share == pytest.approx(9.0 / 28.1)
+
+
+def test_prefill_sums_per_kind_and_stage(qwen_dir):
+    run, _, ops, _ = prefill_ops(qwen_dir)
+    segs = sr.segment_rows(run, ops, None)
+    pre = {r.segment.name: r for r in segs if r.mode == "prefill"}
+    assert (pre["A_1"].device_us, pre["A_1"].gap_us, pre["A_1"].gap_before_us) == (
+        pytest.approx(4.0),
+        pytest.approx(0.2),
+        pytest.approx(0.5),
+    )
+    assert pre["A_1"].host_us == pytest.approx(0.24)
+    kinds = sr.prefill_sums(ops, 0, lambda r: f"{r.segment.cls} {r.segment.layer_kind}")
+    # (Σ device, Σ gap incl. the gap before each segment, Σ host_us), µs.
+    assert kinds == {
+        "A gdn": (pytest.approx(3.0), pytest.approx(0.1), pytest.approx(0.38)),
+        "B gdn": (pytest.approx(3.0), pytest.approx(4.0), pytest.approx(0.12)),
+        "A qsa+engram": (pytest.approx(4.0), pytest.approx(0.7), pytest.approx(0.24)),
+        "B qsa+engram": (pytest.approx(3.0), pytest.approx(6.0), pytest.approx(0.12)),
+        "H head": (pytest.approx(4.0), pytest.approx(0.3), pytest.approx(0.06)),
+    }
+    stages = sr.prefill_sums(ops, 0, lambda r: r.stage)
+    assert stages == {
+        "gdn": (pytest.approx(3.0), pytest.approx(0.1), pytest.approx(0.38)),
+        "moe_hot": (pytest.approx(6.0), pytest.approx(10.0), pytest.approx(0.24)),
+        "qsa": (pytest.approx(4.0), pytest.approx(0.7), pytest.approx(0.24)),
+        "head": (pytest.approx(4.0), pytest.approx(0.3), pytest.approx(0.06)),
+    }
+
+
+def test_prefill_host_phases_per_layer(qwen_dir):
+    run, zones, ops, _ = prefill_ops(qwen_dir)
+    phase = next(p for p in run.phases if p["mode"] == "prefill")
+    layers = sr.host_phases(run, phase, ops, zones)
+    # Layer 0: A_0's last op zone ends 1530, route(0) starts 2530: 1.0 µs, of it pick_rows 0.4 (layer_events picks).
+    # Layer 1: 3120 → 5120: 2.0 µs, pick_rows 0.5.
+    assert [
+        (h.layer, h.kind, h.readback_pick_us, h.pick_rows_us, h.readback_us, h.route_us, h.cold_us) for h in layers
+    ] == [
+        (
+            0,
+            "gdn",
+            pytest.approx(1.0),
+            pytest.approx(0.4),
+            pytest.approx(0.6),
+            pytest.approx(0.05),
+            pytest.approx(0.04),
+        ),
+        (
+            1,
+            "qsa+engram",
+            pytest.approx(2.0),
+            pytest.approx(0.5),
+            pytest.approx(1.5),
+            pytest.approx(0.06),
+            pytest.approx(0.04),
+        ),
+    ]
+
+
+def test_prefill_breakdown_check(qwen_dir, capsys):
+    run, zones, ops, _ = prefill_ops(qwen_dir)
+    phase = next(p for p in run.phases if p["mode"] == "prefill")
+    checks = sr.breakdown_check(phase, ops, zones)
+    # (a) dispatch_ms 1.1 µs against Σ host_us 0.92 + Σ profiler_us 0.15 (the 7 op zones) = 1.07: within 10 %.
+    # (b) the wall 35 − sync_ms 5 = 30 µs against Σ device 17.0 + Σ gap 11.1 = 28.1: within 10 % (6.8 %).
+    assert [(c.name, c.engine_us, c.profile_us, c.within) for c in checks] == [
+        ("dispatch_ms vs Σ host_us + Σ profiler_us", pytest.approx(1.1), pytest.approx(1.07), True),
+        ("wall - sync_ms vs Σ device + Σ gap", pytest.approx(30.0), pytest.approx(28.1), True),
+    ]
+    assert sr.main([str(qwen_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "prefill chunk 0 at 0: wall 0.035 ms" in out
+    assert "dispatch_ms vs Σ host_us + Σ profiler_us: 1.1 vs 1.1 µs, within 10 %" in out
+    with (qwen_dir / "ops.csv").open() as f:
+        rows = [r for r in csv.DictReader(f) if r["mode"] == "prefill"]
+    assert [(r["segment"], r["chunk"], r["host_us"]) for r in rows][:2] == [
+        ("A_0", "0", "0.200"),
+        ("A_0", "0", "0.180"),
+    ]
+
+
+def test_prefill_breakdown_check_not_within(qwen_dir, capsys):
+    data = json.loads((qwen_dir / "segments.json").read_text())
+    pre = next(p for p in data["phases"] if p["mode"] == "prefill")
+    pre["breakdown"]["dispatch_ms"] = 0.0013  # 1.3 µs against 1.07: 21 % over
+    (qwen_dir / "segments.json").write_text(json.dumps(data))
+    run, zones, ops, _ = prefill_ops(qwen_dir)
+    checks = sr.breakdown_check(next(p for p in run.phases if p["mode"] == "prefill"), ops, zones)
+    assert [c.within for c in checks] == [False, True]
+    assert sr.main([str(qwen_dir)]) == 0
+    assert "dispatch_ms vs Σ host_us + Σ profiler_us: 1.3 vs 1.1 µs, NOT within 10 %" in capsys.readouterr().out
+
+
+def test_a_prefill_program_outside_every_range_fails(qwen_dir):
+    data = json.loads((qwen_dir / "segments.json").read_text())
+    pre = next(p for p in data["phases"] if p["mode"] == "prefill")
+    pre["ops"]["H"] = [16 * 1024, 16 * 1024]  # H's program 16 now matches no range
+    (qwen_dir / "segments.json").write_text(json.dumps(data))
+    with pytest.raises(sr.ReportError, match="1 unmatched programs") as e:
+        sr.load_run(qwen_dir)
+    assert "MatmulDeviceOperation call 16384 outside every segment's ids" in str(e.value)
+
+
+def test_a_traced_program_in_a_prefill_chunk_fails(qwen_dir):
+    report = qwen_dir / sr.REPORT
+    with report.open(newline="") as f:
+        reader = csv.DictReader(f)
+        columns, rows = reader.fieldnames, list(reader)
+    rows[7]["METAL TRACE ID"] = "1"  # report row 7: the prefill chunk's first program, now a traced one
+    with report.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=columns)
+        w.writeheader()
+        w.writerows(rows)
+    with pytest.raises(sr.ReportError, match="1 unmatched programs") as e:
+        sr.load_run(qwen_dir)
+    assert (
+        f"row 7 (prefill chunk 0 (measured)): traced program call {rows[7]['GLOBAL CALL COUNT']} in an eager chunk"
+        in str(e.value)
+    )

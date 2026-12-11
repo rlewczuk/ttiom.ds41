@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// segment_profile (docs/PERF.md § Decode segments): runs the decode Traced Segments of the 40-layer stack (Config{} or
-// the options' sessions and context; zero MoE hook, the real or the zero Engram hook), one Session decoding alone at a
-// chosen slot and position, under tt-metal's device profiler and writes a run directory for
-// python -m ttiom.perf.segment_report. It records what the profiler measures and does no timing analysis of its own.
+// segment_profile (docs/PERF.md § Segment profiles): runs the Traced Segments of the Model Directory's 40-layer stack
+// (Config{} or the options' sessions and context; the Model's target, profile_target.hpp: DeepSeek with a zero MoE
+// hook, Qwen with every Routed Expert Hot), one Session decoding alone at a chosen slot and position, or prefilling
+// eager chunks, under tt-metal's device profiler and writes a run directory for python -m ttiom.perf.segment_report.
+// It records what the profiler measures and does no timing analysis of its own.
 // Its own main: it strips the runner's options, sets the profiler's environment and runs itself again (tt-metal reads
 // TT_METAL_PROFILER_DIR in static initializers), then doctest runs the one case, so dense::device() and its
 // close-at-run-end listener work as in every DENSE binary.
@@ -21,6 +22,7 @@
 #include <cerrno>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -43,51 +45,59 @@
 
 #include <nlohmann/json.hpp>
 #include <tools/profiler/op_profiler_serialize.hpp>
+#include <tracy/Tracy.hpp>
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/experimental/profiler.hpp>
 #include <tt-metalium/host_api.hpp>
 #include <tt-metalium/profiler_optional_metadata.hpp>
+#include <tt-metalium/tt_metal.hpp>
+#include <ttnn/core.hpp>
 #include <ttnn/operations/trace.hpp>
 
-#include "models/deepseek/dense/layer_table.hpp"
-#include "models/deepseek/dense/model_args.hpp"
-#include "models/deepseek/dense/testing.hpp"
+#include "dense/testing.hpp"
 #include "dense/trace.hpp"
-#include "golden.hpp"
 #include "model_stack.hpp"
+#include "profile_target.hpp"
+#include "test_paths.hpp"
 #include "test_times.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/engine/model.hpp"
+#include "ttiom/perf/breakdown.hpp"
 
 extern char** environ;  // NOLINT(readability-redundant-declaration): posix_spawn's envp
 
 namespace {
 
-constexpr int kLayers = 40;                   // DeepSeek's backbone layers
-constexpr int kSegments = (2 * kLayers) + 1;  // A_L and B_L per layer, then H
-
 namespace dense = ttiom::test::dense;
+namespace tp = ttiom::test::perf;
 using ttiom::dense::SegmentId;
 using json = nlohmann::json;
 using clock_type = std::chrono::steady_clock;
 
-enum class RunMode : std::uint8_t { replay, step, both };
+// all: both, then prefill.
+enum class RunMode : std::uint8_t { replay, step, both, prefill, all };
+constexpr std::array<const char*, 5> kModeNames = {"replay", "step", "both", "prefill", "all"};
 
 struct Options {
     RunMode mode = RunMode::both;
-    int replays = 5, steps = 8, warmup = 3;
-    std::string segments = "layers=0,2,20";
+    int replays = 5, steps = 8, warmup = 3, chunks = 1;
+    std::optional<std::string> segments;  // nullopt: the target's default
     bool profiler = true, tracy = false, list = false;
-    std::optional<std::filesystem::path> out;
+    std::optional<std::filesystem::path> out, model_dir;
     int program_support =
         20000;  // TT_METAL_PROFILER_PROGRAM_SUPPORT_COUNT: programs per core between reads (a step: 13,143)
     int sessions = 1, slot = 0, position = 0;  // the measured Session: its slot and its first Decode position
     std::int64_t context = ttiom::dense::Config{}.context_length;
-    bool zero_engram = false;
+    bool zero_engram = false, jump = false;  // jump: --position-fill jump
 };
 
 Options options;
 std::vector<std::string> args_seen;  // the runner's options as given, for config.json
+std::unique_ptr<tp::ProfileTarget> target;
+int n_layers = 0;  // target->layers()
+
+bool decodes() { return options.mode != RunMode::prefill; }
+bool prefills() { return options.mode == RunMode::prefill || options.mode == RunMode::all; }
 
 int to_int(const std::string& option, const std::string& value, int min = 1) {
     std::size_t used = 0;
@@ -118,21 +128,27 @@ std::vector<std::string> parse_options(const std::vector<std::string>& args) {
         };
         if (a == "--mode") {
             const std::string v = value();
-            if (v == "replay") {
-                options.mode = RunMode::replay;
-            } else if (v == "step") {
-                options.mode = RunMode::step;
-            } else if (v == "both") {
-                options.mode = RunMode::both;
-            } else {
-                throw std::invalid_argument("--mode is replay, step or both, not '" + v + "'");
+            const auto* it = std::find(kModeNames.begin(), kModeNames.end(), v);
+            if (it == kModeNames.end()) {
+                throw std::invalid_argument("--mode is replay, step, both, prefill or all, not '" + v + "'");
             }
+            options.mode = static_cast<RunMode>(it - kModeNames.begin());
         } else if (a == "--replays") {
             options.replays = to_int(a, value());
         } else if (a == "--steps") {
             options.steps = to_int(a, value());
         } else if (a == "--warmup") {
             options.warmup = to_int(a, value());
+        } else if (a == "--chunks") {
+            options.chunks = to_int(a, value());
+        } else if (a == "--position-fill") {
+            const std::string v = value();
+            if (v != "prefill" && v != "jump") {
+                throw std::invalid_argument("--position-fill is prefill or jump, not '" + v + "'");
+            }
+            options.jump = v == "jump";
+        } else if (a == "--model-dir") {
+            options.model_dir = value();
         } else if (a == "--segments") {
             options.segments = value();
         } else if (a == "--profiler") {
@@ -173,7 +189,7 @@ std::vector<std::string> parse_options(const std::vector<std::string>& args) {
 }
 
 // --segments: "all"; "layers=0,2,20" (A_L and B_L of those layers, then H); or a list of A_<L>, B_<L>, H, A_*, B_*.
-// In segment_order(kLayers), each once.
+// In segment_order(n_layers), each once.
 std::vector<SegmentId> parse_segments(std::string_view text) {
     const auto layer_of = [&](std::string_view s) {
         int L = -1;
@@ -186,9 +202,9 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
         } catch (const std::exception&) {
             L = -1;
         }
-        if (L < 0 || L >= kLayers) {
+        if (L < 0 || L >= n_layers) {
             throw std::invalid_argument(
-                "--segments: '" + std::string(s) + "' is not a layer in 0.." + std::to_string(kLayers - 1));
+                "--segments: '" + std::string(s) + "' is not a layer in 0.." + std::to_string(n_layers - 1));
         }
         return L;
     };
@@ -203,10 +219,10 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
             s.remove_prefix(comma + 1);
         }
     };
-    std::set<std::pair<int, int>> chosen;  // (layer, kind): segment_order(kLayers)'s order
+    std::set<std::pair<int, int>> chosen;  // (layer, kind): segment_order(n_layers)'s order
     const auto add = [&](SegmentId id) { chosen.emplace(id.layer, static_cast<int>(id.kind)); };
     if (text == "all") {
-        for (const SegmentId id : ttiom::dense::segment_order(kLayers)) {
+        for (const SegmentId id : ttiom::dense::segment_order(n_layers)) {
             add(id);
         }
     } else if (text.starts_with("layers=")) {
@@ -215,15 +231,15 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
             add({.kind = SegmentId::Kind::A, .layer = L});
             add({.kind = SegmentId::Kind::B, .layer = L});
         }
-        add({.kind = SegmentId::Kind::H, .layer = kLayers});
+        add({.kind = SegmentId::Kind::H, .layer = n_layers});
     } else {
         for (const std::string_view s : split(text)) {
             if (s == "H") {
-                add({.kind = SegmentId::Kind::H, .layer = kLayers});
+                add({.kind = SegmentId::Kind::H, .layer = n_layers});
             } else if (s.size() > 2 && (s[0] == 'A' || s[0] == 'B') && s[1] == '_') {
                 const auto kind = s[0] == 'A' ? SegmentId::Kind::A : SegmentId::Kind::B;
                 if (s.substr(2) == "*") {
-                    for (int L = 0; L < kLayers; ++L) {
+                    for (int L = 0; L < n_layers; ++L) {
                         add({.kind = kind, .layer = L});
                     }
                 } else {
@@ -243,33 +259,33 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
     return out;
 }
 
-// ratio1 / ratio2 / window, then +kv_src, +idx_src and +engram; "head" for H.
-std::string layer_kind(const ttiom::models::deepseek::LayerTable& table, SegmentId id) {
-    if (id.kind == SegmentId::Kind::H) {
-        return "head";
-    }
-    const ttiom::models::deepseek::LayerInfo& info = table[id.layer];
-    std::string kind = info.compress_ratio == 0 ? "window" : "ratio" + std::to_string(info.compress_ratio);
-    if (info.owns_kv) {
-        kind += "+kv_src";
-    }
-    if (info.computes_topk) {
-        kind += "+idx_src";
-    }
-    const auto& engram = table.args().engram_layer_ids;
-    if (std::find(engram.begin(), engram.end(), id.layer) != engram.end()) {
-        kind += "+engram";
-    }
-    return kind;
-}
+// The target's kind; "head" for H.
+std::string layer_kind(SegmentId id) { return id.kind == SegmentId::Kind::H ? "head" : target->layer_kind(id.layer); }
 
 ttiom::dense::Config stack_config() { return {.context_length = options.context, .sessions = options.sessions}; }
 
+int n_steps() { return options.mode == RunMode::replay || !decodes() ? 0 : options.steps; }
+int n_replays() { return options.mode == RunMode::step || !decodes() ? 0 : options.replays; }
+
 // The Decode positions a run takes from --position: the warm-ups, the steps and the replays' base step.
 std::int64_t decode_positions() {
-    const int n_steps = options.mode == RunMode::replay ? 0 : options.steps;
-    const int n_replays = options.mode == RunMode::step ? 0 : options.replays;
-    return options.warmup + n_steps + (n_replays > 0 ? 1 : 0);
+    if (!decodes()) {
+        return 0;
+    }
+    return options.warmup + n_steps() + (n_replays() > 0 ? 1 : 0);
+}
+
+// The positions the prefill mode takes from --position: its chunks (a warm-up chunk runs at --position too).
+std::int64_t prefill_positions() {
+    return prefills() ? static_cast<std::int64_t>(options.chunks) * stack_config().chunk_tokens : 0;
+}
+
+tp::TargetOptions target_options() {
+    return {
+        .sessions = options.sessions,
+        .context = options.context,
+        .zero_engram = options.zero_engram,
+        .jump = options.jump};
 }
 
 void check_session_options() {
@@ -280,21 +296,39 @@ void check_session_options() {
         throw std::invalid_argument(
             "--slot " + std::to_string(options.slot) + " is not below --sessions " + std::to_string(options.sessions));
     }
-    if (options.sessions > 1 && !options.zero_engram) {
-        throw std::invalid_argument("--sessions over 1 needs --engram zero (the real Engram takes no per-row steps)");
-    }
     if (options.position + decode_positions() > options.context) {
         throw std::invalid_argument(
             "--position " + std::to_string(options.position) + " + " + std::to_string(decode_positions()) +
             " Decode positions exceed --context " + std::to_string(options.context));
     }
+    if (options.position + prefill_positions() > options.context) {
+        throw std::invalid_argument(
+            "--position " + std::to_string(options.position) + " + " + std::to_string(prefill_positions()) +
+            " prefill positions exceed --context " + std::to_string(options.context));
+    }
+    target->check(target_options());
 }
 
-ttiom::models::deepseek::LayerTable layer_table(const ttiom::ModelDir& dir) {
-    const auto args = ttiom::models::deepseek::ModelArgs::parse(
-        dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
-    const ttiom::dense::Config config = stack_config();
-    return ttiom::models::deepseek::LayerTable::build(args, config.context_length, config.chunk_tokens);
+// The Model Directory's target, by its manifest's Model: the only place the runner names a Model. Exit 77 (ctest's
+// skip) while the directory holds no manifest.json, as dense::model_dir().
+std::unique_ptr<tp::ProfileTarget> make_target(const std::filesystem::path& dir) {
+    if (!std::filesystem::exists(dir / "manifest.json")) {
+        std::cerr << "skipped: no " << (dir / "manifest.json").string() << "\n";
+        std::exit(77);
+    }
+    const std::string name = json::parse(std::ifstream(dir / "manifest.json")).at("model").get<std::string>();
+    const std::string_view id = ttiom::engine::model_for_manifest(name).id();
+    using Factory = std::unique_ptr<tp::ProfileTarget> (*)(const std::filesystem::path&, const tp::TargetOptions&);
+    constexpr std::array<std::pair<std::string_view, Factory>, 2> kTargets = {{
+        {"deepseek", &tp::make_deepseek_target},
+        {"qwen4", &tp::make_qwen4_target},
+    }};
+    for (const auto& [model, make] : kTargets) {
+        if (model == id) {
+            return make(dir, target_options());
+        }
+    }
+    throw std::invalid_argument("segment_profile: no target for the Model " + std::string(id));
 }
 
 std::string command_output(const std::string& command) {
@@ -411,17 +445,56 @@ struct Run {
 
 Run run_setup;
 
-// The zero MoE hook, reading the profiler after every second B_L that runs eagerly (open's warm-ups), so open's
-// thousands of eager programs never fill the profiler's buffers; never inside a capture, and never in a replay, which
-// calls no hook.
-class ReadingMoeHook : public dense::ZeroMoeHook {
+// The runner's MoE hook over the target's (DeepSeek's zero hook, Qwen's MoeStep). It reads the profiler after every
+// second B_L that runs eagerly while `reading` (open's warm-ups, the fill's chunks), so their thousands of eager
+// programs never fill the profiler's buffers; never inside a capture, and never in a replay, which calls no hook. While
+// recording a profiled prefill chunk it notes the next program's runtime id at the run call (run_start, before
+// LayerStack::run: a Session restarted at position 0 is reset inside it) and at each boundary hook call (begin, route,
+// cold, end), which bracket the segments, and opens a Tracy zone ttiom.hook.<name> ("chunk:<c> layer:<L>") around
+// each.
+class ProfileMoe final : public tp::ForwardingMoe {
 public:
+    struct Mark {
+        std::string hook;
+        int layer;
+        std::int64_t id;  // ttnn's next device operation id: the next program's base runtime id
+    };
+
     void prepare(const ttiom::dense::Context& ctx) override {
         device_ = &ctx.device;
-        ZeroMoeHook::prepare(ctx);
+        ForwardingMoe::prepare(ctx);
+    }
+    void run_start() {
+        ZoneNamedN(zone, "ttiom.hook.run", chunk_ >= 0);
+        const std::string text = mark("run", -1);
+        ZoneTextV(zone, text.c_str(), text.size());
+    }
+    void begin(const ttiom::dense::Step& s) override {
+        ZoneNamedN(zone, "ttiom.hook.begin", chunk_ >= 0);
+        const std::string text = mark("begin", -1);
+        ZoneTextV(zone, text.c_str(), text.size());
+        ForwardingMoe::begin(s);
+    }
+    void end(const ttiom::dense::Step& s) override {
+        ZoneNamedN(zone, "ttiom.hook.end", chunk_ >= 0);
+        const std::string text = mark("end", -1);
+        ZoneTextV(zone, text.c_str(), text.size());
+        ForwardingMoe::end(s);
+    }
+    void route(const ttiom::dense::MoeInput& in) override {
+        ZoneNamedN(zone, "ttiom.hook.route", chunk_ >= 0);
+        const std::string text = mark("route", in.layer);
+        ZoneTextV(zone, text.c_str(), text.size());
+        ForwardingMoe::route(in);
+    }
+    void cold(const ttiom::dense::MoeInput& in) override {
+        ZoneNamedN(zone, "ttiom.hook.cold", chunk_ >= 0);
+        const std::string text = mark("cold", in.layer);
+        ZoneTextV(zone, text.c_str(), text.size());
+        ForwardingMoe::cold(in);
     }
     void hot(const ttiom::dense::MoeDeviceInput& in) override {
-        ZeroMoeHook::hot(in);
+        ForwardingMoe::hot(in);
         if (reading && in.layer % 2 == 1 && !device_->mesh_command_queue(0).trace_id().has_value()) {
             tt::tt_metal::ReadMeshDeviceProfilerResults(
                 *device_,
@@ -429,11 +502,87 @@ public:
                 ProfilerOptionalMetadata(tt::tt_metal::op_profiler::runtime_id_to_opname_.export_map()));
         }
     }
+
+    void record(int chunk) {
+        chunk_ = chunk;
+        marks_.clear();
+    }
+    std::vector<Mark> stop() {
+        chunk_ = -1;
+        return std::exchange(marks_, {});
+    }
+
     bool reading = false;
 
 private:
+    // The zone's text while recording; empty, and nothing noted, otherwise.
+    std::string mark(const char* hook, int layer) {
+        if (chunk_ < 0) {
+            return {};
+        }
+        marks_.push_back({hook, layer, ttnn::CoreIDs::instance().get_device_operation_id()});
+        return "chunk:" + std::to_string(chunk_) + " layer:" + std::to_string(layer);
+    }
+
     ttnn::MeshDevice* device_ = nullptr;
+    int chunk_ = -1;
+    std::vector<Mark> marks_;
 };
+
+// The segments of a recorded chunk as [first, end) report ids (GLOBAL CALL COUNT: the runtime id encoded with the
+// device id): A_0 from the run call (the step's head: a restarted Session's reset, the P tables, E0) to route(0), B_L
+// from route(L) to cold(L), A_{L+1} from cold(L) to route(L + 1), H from cold(last) to end. Readbacks and writes are no
+// programs, so every program of the chunk falls in one range.
+json segment_ops(const std::vector<ProfileMoe::Mark>& marks, std::uint32_t device_id) {
+    const auto at = [&](const std::string& hook, int layer) {
+        const auto it = std::find_if(
+            marks.begin(), marks.end(), [&](const ProfileMoe::Mark& m) { return m.hook == hook && m.layer == layer; });
+        if (it == marks.end()) {
+            throw std::runtime_error("segment_profile: no " + hook + " hook call for layer " + std::to_string(layer));
+        }
+        return tt::tt_metal::detail::EncodePerDeviceProgramID(static_cast<std::uint32_t>(it->id), device_id);
+    };
+    const int last = n_layers - 1;
+    json ops = json::object();
+    ops["A_0"] = {at("run", -1), at("route", 0)};
+    for (int L = 0; L < n_layers; ++L) {
+        ops["B_" + std::to_string(L)] = {at("route", L), at("cold", L)};
+        if (L < last) {
+            ops["A_" + std::to_string(L + 1)] = {at("cold", L), at("route", L + 1)};
+        }
+    }
+    ops["H"] = {at("cold", last), at("end", -1)};
+    return ops;
+}
+
+// The Breakdown's totals between two points, by component name.
+json breakdown_delta(const ttiom::perf::Totals& after, const ttiom::perf::Totals& before) {
+    const ttiom::perf::Totals d = after - before;
+    json j = json::object();
+    for (std::size_t i = 0; i < ttiom::perf::kParts; ++i) {
+        j[std::string(ttiom::perf::kPartNames[i])] = d.ms[i];
+    }
+    j["writes"] = d.writes;
+    j["readbacks"] = d.readbacks;
+    return j;
+}
+
+// layer_events of the chunk's one step: per Event, its ms after each layer's L1 readback returned (null: not reached).
+json layer_events(std::vector<ttiom::perf::SegmentTimes> steps) {
+    if (steps.size() != 1) {
+        throw std::runtime_error("segment_profile: a chunk made " + std::to_string(steps.size()) + " Breakdown steps");
+    }
+    json j = json::object();
+    for (std::size_t e = 0; e < ttiom::perf::kEvents; ++e) {
+        json per_layer = json::array();
+        for (const auto& layer : steps.front().events) {
+            const float ms = layer[e];
+            per_layer.push_back(std::isnan(ms) ? json(nullptr) : json(ms));
+        }
+        j[std::string(ttiom::perf::kEventNames[e])] = per_layer;
+    }
+    return j;
+}
 
 std::size_t report_rows(const std::filesystem::path& out) {
     std::ifstream in(out / "profiler" / ".logs" / "cpp_device_perf_report.csv");
@@ -479,9 +628,8 @@ double ms_since(clock_type::time_point start) {
 void write_json(const std::filesystem::path& path, const json& j) { std::ofstream(path) << j.dump(1) << "\n"; }
 
 int list_segments() {
-    const ttiom::models::deepseek::LayerTable table = layer_table(dense::model_dir());
-    for (const SegmentId id : parse_segments(options.segments)) {
-        std::cout << ttiom::dense::name(id) << "\t" << layer_kind(table, id) << "\n";
+    for (const SegmentId id : parse_segments(*options.segments)) {
+        std::cout << ttiom::dense::name(id) << "\t" << layer_kind(id) << "\n";
     }
     return 0;
 }
@@ -492,42 +640,45 @@ int list_segments() {
 // follows the assertion macros into false leaks.
 TEST_CASE("segment_profile") {
     const Run& r = run_setup;
-    const ttiom::ModelDir& dir = dense::model_dir();
-    const std::vector<SegmentId> selected = parse_segments(options.segments);
-    const int n_steps = options.mode == RunMode::replay ? 0 : options.steps;
-    const int n_replays = options.mode == RunMode::step ? 0 : options.replays;
+    const std::vector<SegmentId> selected = parse_segments(*options.segments);
+    const int steps = n_steps(), replays = n_replays();
     const std::int64_t first = options.position, n_positions = decode_positions();
-    // l1-inject's prompt ids, cyclically: no score or replay depends on the token values.
-    std::vector<std::int32_t> tokens(static_cast<std::size_t>(first + n_positions));
-    {
-        const dense::Golden g = dense::Golden::open("l1-inject");
-        for (std::size_t i = 0; i < tokens.size(); ++i) {
-            tokens[i] = g.tokens()[i % static_cast<std::size_t>(g.n_tokens())];
-        }
-    }
+    const int chunk_tokens = stack_config().chunk_tokens;
+    const std::vector<std::int32_t> tokens =
+        target->tokens(static_cast<std::size_t>(first + std::max(n_positions, prefill_positions())));
     json config = r.config;
     config["load_start"] = dense::machine_state();
-    config["decode_positions"] = {first, first + n_positions - 1};
+    if (decodes()) {
+        config["decode_positions"] = {first, first + n_positions - 1};
+    }
     write_json(r.out / "config.json", config);
 
+    // The Breakdown of the prefill chunks: the stack's only around a measured chunk; a target's MoE hook may time
+    // into it throughout (Qwen's MoeStep, as the engine's).
+    ttiom::perf::Breakdown breakdown(ttiom::perf::Breakdown::Options{.layer_events = true, .layers = n_layers});
+    ProfileMoe hook;
+    struct Close {  // the target's stack before the hook and the Breakdown it refers to, before the device closes
+        ~Close() { target.reset(); }
+    } close;
+    tp::TargetOptions target_opts = target_options();
+    target_opts.out = r.out;
+    target_opts.breakdown = &breakdown;
+
     const auto open_start = clock_type::now();
-    auto hook = std::make_unique<ReadingMoeHook>();
-    ReadingMoeHook& reading_hook = *hook;
-    reading_hook.reading = options.profiler;
-    dense::ModelStack model(dir, std::move(hook), stack_config(), options.zero_engram);
-    reading_hook.reading = false;
-    ttiom::dense::LayerStack& stack = *model.stack;
+    hook.reading = options.profiler;
+    ttiom::dense::LayerStack& stack = target->open(target_opts, hook);
+    hook.reading = false;
     ttnn::MeshDevice& device = stack.device();
     auto& queue = device.mesh_command_queue(0);
     const double open_ms = ms_since(open_start);
     const auto& ids = ttiom::dense::testing::trace_ids(stack);
-    if (ids.size() != std::size_t{kSegments}) {
-        throw std::runtime_error("the stack holds " + std::to_string(ids.size()) + " traces, not 81");
+    if (ids.size() != static_cast<std::size_t>((2 * n_layers) + 1)) {
+        throw std::runtime_error(
+            "the stack holds " + std::to_string(ids.size()) + " traces, not " + std::to_string((2 * n_layers) + 1));
     }
-    const ttiom::models::deepseek::LayerTable& table = ttiom::models::deepseek::testing::layer_table(stack);
 
     json segments = json::array();
-    const auto order = ttiom::dense::segment_order(kLayers);
+    const auto order = ttiom::dense::segment_order(n_layers);
     for (std::size_t i = 0; i < order.size(); ++i) {
         const SegmentId id = order[i];
         const bool is_selected = std::any_of(
@@ -539,7 +690,7 @@ TEST_CASE("segment_profile") {
               : id.kind == SegmentId::Kind::B ? "B"
                                               : "H"},
              {"layer", id.layer},
-             {"layer_kind", layer_kind(table, id)},
+             {"layer_kind", layer_kind(id)},
              {"trace_id", *ids[i]},
              {"selected", is_selected}});
     }
@@ -553,6 +704,7 @@ TEST_CASE("segment_profile") {
         p["wall_ms"] = open_ms;
         phases.push_back(p);
     }
+    bool chunk_ran = false;  // a full chunk ran since open: the chunk shape's programs are compiled
     // Rows [p, p + n) of the measured Session in one step: per-row fields at --sessions over 1, else v1's step.
     const auto run_rows = [&](ttiom::dense::Mode mode, std::int64_t p, int n) {
         const std::vector<std::int32_t> row_sessions(static_cast<std::size_t>(n), options.slot);
@@ -569,72 +721,141 @@ TEST_CASE("segment_profile") {
             step.positions = row_positions;
             step.modes = row_modes;
         }
+        hook.run_start();
         stack.run(step);
         tt::tt_metal::distributed::Finish(queue);
+        chunk_ran = chunk_ran || n == chunk_tokens;
     };
-    // The Session's first --position tokens in chunks, as alone (§ 8.2.5 rule 5: a tail of ≤ 32 rows is one
-    // short-prompt part), the profiler read after each chunk and every second eager B_L.
-    std::int64_t pos = 0;
-    reading_hook.reading = options.profiler;
-    for (int k = 0; pos < first; ++k) {
-        const auto start = clock_type::now();
-        const int n = static_cast<int>(std::min<std::int64_t>(stack_config().chunk_tokens, first - pos));
-        run_rows(ttiom::dense::Mode::Prefill, pos, n);
-        json p = read_profiler(device, r.out, rows);
-        p["name"] = "prefill chunk " + std::to_string(k);
-        p["mode"] = "warmup";
-        p["position"] = pos;
-        p["wall_ms"] = ms_since(start);
-        phases.push_back(p);
-        pos += n;
-    }
-    reading_hook.reading = false;
-    const auto decode = [&](std::int64_t p) { run_rows(ttiom::dense::Mode::Decode, p, 1); };
-    for (int k = 0; k < options.warmup; ++k) {
-        decode(pos++);
-        json p = read_profiler(device, r.out, rows);
-        p["name"] = "warmup step " + std::to_string(k);
-        p["mode"] = "warmup";
-        phases.push_back(p);
-    }
-    for (int k = 0; k < n_steps; ++k) {
-        const auto start = clock_type::now();
-        decode(pos++);
-        const double wall = ms_since(start);
-        json p = read_profiler(device, r.out, rows);
-        p["name"] = "step " + std::to_string(k);
-        p["mode"] = "step";
-        p["step"] = k;
-        p["position"] = pos - 1;
-        p["wall_ms"] = wall;
-        phases.push_back(p);
-    }
-    if (n_replays > 0) {
-        decode(pos++);  // the state every replay starts from, as dense_stack_full's bandwidth case
-        json p = read_profiler(device, r.out, rows);
-        p["name"] = "replay base step";
-        p["mode"] = "warmup";
-        phases.push_back(p);
-        for (const SegmentId id : selected) {
-            const std::size_t i =
-                std::distance(order.begin(), std::find_if(order.begin(), order.end(), [&](SegmentId s) {
-                                  return s.kind == id.kind && s.layer == id.layer;
-                              }));
-            std::vector<double> walls;
-            for (int k = 0; k < n_replays; ++k) {
-                const auto start = clock_type::now();
-                ttnn::operations::trace::execute_trace(&device, ids[i], ttnn::QueueId{0}, false);
-                tt::tt_metal::distributed::Finish(queue);
-                walls.push_back(ms_since(start));
+    // The Session at --position: its first P tokens in chunks, as alone (§ 8.2.5 rule 5: a tail of ≤ 32 rows is one
+    // short-prompt part), the profiler read after each chunk and every second eager B_L; or, with --position-fill
+    // jump, the target's jump. `again`: the Session starts over first.
+    const auto fill = [&](bool again) {
+        if (again) {
+            target->reset(options.slot);
+        }
+        if (options.jump) {
+            target->jump(options.slot, first, tokens);
+            return;
+        }
+        std::int64_t pos = 0;
+        hook.reading = options.profiler;
+        for (int k = 0; pos < first; ++k) {
+            const auto start = clock_type::now();
+            const int n = static_cast<int>(std::min<std::int64_t>(chunk_tokens, first - pos));
+            run_rows(ttiom::dense::Mode::Prefill, pos, n);
+            json p = read_profiler(device, r.out, rows);
+            p["name"] = "prefill chunk " + std::to_string(k);
+            p["mode"] = "warmup";
+            p["position"] = pos;
+            p["wall_ms"] = ms_since(start);
+            phases.push_back(p);
+            pos += n;
+        }
+        hook.reading = false;
+    };
+
+    if (decodes()) {
+        fill(false);
+        std::int64_t pos = first;
+        const auto decode = [&](std::int64_t p) { run_rows(ttiom::dense::Mode::Decode, p, 1); };
+        for (int k = 0; k < options.warmup; ++k) {
+            decode(pos++);
+            json p = read_profiler(device, r.out, rows);
+            p["name"] = "warmup step " + std::to_string(k);
+            p["mode"] = "warmup";
+            phases.push_back(p);
+        }
+        for (int k = 0; k < steps; ++k) {
+            const auto start = clock_type::now();
+            decode(pos++);
+            const double wall = ms_since(start);
+            json p = read_profiler(device, r.out, rows);
+            p["name"] = "step " + std::to_string(k);
+            p["mode"] = "step";
+            p["step"] = k;
+            p["position"] = pos - 1;
+            p["wall_ms"] = wall;
+            phases.push_back(p);
+        }
+        if (replays > 0) {
+            decode(pos++);  // the state every replay starts from, as dense_stack_full's bandwidth case
+            json p = read_profiler(device, r.out, rows);
+            p["name"] = "replay base step";
+            p["mode"] = "warmup";
+            phases.push_back(p);
+            for (const SegmentId id : selected) {
+                const std::size_t i =
+                    std::distance(order.begin(), std::find_if(order.begin(), order.end(), [&](SegmentId s) {
+                                      return s.kind == id.kind && s.layer == id.layer;
+                                  }));
+                std::vector<double> walls;
+                for (int k = 0; k < replays; ++k) {
+                    const auto start = clock_type::now();
+                    ttnn::operations::trace::execute_trace(&device, ids[i], ttnn::QueueId{0}, false);
+                    tt::tt_metal::distributed::Finish(queue);
+                    walls.push_back(ms_since(start));
+                }
+                json q = read_profiler(device, r.out, rows);
+                q["name"] = "replay " + ttiom::dense::name(id);
+                q["mode"] = "replay";
+                q["segment"] = ttiom::dense::name(id);
+                q["wall_ms"] = walls;
+                phases.push_back(q);
             }
-            json q = read_profiler(device, r.out, rows);
-            q["name"] = "replay " + ttiom::dense::name(id);
-            q["mode"] = "replay";
-            q["segment"] = ttiom::dense::name(id);
-            q["wall_ms"] = walls;
-            phases.push_back(q);
         }
     }
+
+    if (prefills()) {
+        fill(decodes());
+        if (!chunk_ran) {
+            // One unmeasured chunk at --position first, so the measured ones compile nothing; then back to it.
+            hook.reading = options.profiler;
+            const auto start = clock_type::now();
+            run_rows(ttiom::dense::Mode::Prefill, first, chunk_tokens);
+            json p = read_profiler(device, r.out, rows);
+            p["name"] = "prefill warm-up chunk";
+            p["mode"] = "warmup";
+            p["position"] = first;
+            p["wall_ms"] = ms_since(start);
+            phases.push_back(p);
+            hook.reading = false;
+            fill(true);
+        }
+        {
+            // The reset's state writes (row_write programs) and the fill's are no chunk's: a read of their own.
+            tt::tt_metal::distributed::Finish(queue);
+            json p = read_profiler(device, r.out, rows);
+            p["name"] = "before the measured chunks";
+            p["mode"] = "warmup";
+            phases.push_back(p);
+        }
+        const std::uint32_t device_id = device.get_devices().front()->id();
+        breakdown.take_segments();
+        for (int c = 0; c < options.chunks; ++c) {
+            const std::int64_t at = first + (static_cast<std::int64_t>(c) * chunk_tokens);
+            const ttiom::perf::Totals before = breakdown.totals();
+            ttiom::dense::testing::set_breakdown(stack, &breakdown);
+            hook.record(c);
+            const auto start = clock_type::now();
+            run_rows(ttiom::dense::Mode::Prefill, at, chunk_tokens);  // its Finish: no profiler read inside
+            const double wall = ms_since(start);
+            const std::vector<ProfileMoe::Mark> marks = hook.stop();
+            ttiom::dense::testing::set_breakdown(stack, nullptr);
+            json p = read_profiler(device, r.out, rows);
+            p["name"] = "prefill chunk " + std::to_string(c) + " (measured)";
+            p["mode"] = "prefill";
+            p["chunk"] = c;
+            p["position"] = at;
+            p["tokens"] = chunk_tokens;
+            p["wall_ms"] = wall;
+            p["ops"] = segment_ops(marks, device_id);
+            p["programs"] = marks.back().id - marks.front().id;
+            p["breakdown"] = breakdown_delta(breakdown.totals(), before);
+            p["layer_events"] = layer_events(breakdown.take_segments());
+            phases.push_back(p);
+        }
+    }
+    config["moe"] = target->moe_record();
     config["load_end"] = dense::machine_state();
     write_json(r.out / "config.json", config);
     write_json(r.out / "segments.json", {{"segments", segments}, {"phases", phases}});
@@ -650,7 +871,15 @@ int main(int argc, char** argv) {
     std::vector<std::string> rest;
     try {
         rest = parse_options(args);
-        parse_segments(options.segments);
+        if (!options.model_dir) {
+            options.model_dir = ttiom::test::require_path("TTIOM_MODEL_DIR");
+        }
+        target = make_target(*options.model_dir);
+        n_layers = target->layers();
+        if (!options.segments) {
+            options.segments = target->default_segments();
+        }
+        parse_segments(*options.segments);
         check_session_options();
         if (options.list) {
             return list_segments();
@@ -680,18 +909,19 @@ int main(int argc, char** argv) {
             {"tt_metal_version", command_output("dpkg-query -W -f '${Version}' tt-metalium 2>/dev/null")},
             {"build_type", TTIOM_BUILD_TYPE},
             {"args", args_seen},
-            {"mode",
-             options.mode == RunMode::replay ? "replay"
-             : options.mode == RunMode::step ? "step"
-                                             : "both"},
+            {"model", target->model()},
+            {"model_dir", options.model_dir->string()},
+            {"mode", kModeNames[static_cast<std::size_t>(options.mode)]},
             {"replays", options.replays},
             {"steps", options.steps},
             {"warmup", options.warmup},
-            {"segments", options.segments},
+            {"chunks", options.chunks},
+            {"segments", *options.segments},
             {"sessions", options.sessions},
             {"context_length", options.context},
             {"slot", options.slot},
             {"position", options.position},
+            {"position_fill", options.jump ? "jump" : "prefill"},
             {"engram", options.zero_engram ? "zero" : "real"},
             {"profiler", options.profiler},
             {"tracy", options.tracy},

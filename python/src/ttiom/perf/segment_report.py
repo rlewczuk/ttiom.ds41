@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The tables of a segment_profile run directory (docs/PERF.md § Decode segments).
+"""The tables of a segment_profile run directory (docs/PERF.md § Segment profiles).
 
     uv run --project python python -m ttiom.perf.segment_report <dir> [--baseline <dir>] [--top 30]
 
 Joins tt-metal's per-program report (profiler/.logs/cpp_device_perf_report.csv) with the runner's segments.json:
 each measured read (phase) names its rows of the report and its (trace, replay session) pairs, and each segment its
-trace id, so every program maps to one (segment, idx) or the run is rejected. Writes ops.csv and segments.csv into
+trace id; a prefill chunk's phase names each segment's range of program ids. So every program maps to one
+(segment, idx) or the run is rejected. Writes ops.csv and segments.csv into
 the run directory and prints them, sorted by share.
 """
 
@@ -27,6 +28,7 @@ REPORT = Path("profiler") / ".logs" / "cpp_device_perf_report.csv"
 TRACY_OPS = "tracy_ops_data.csv"
 HOST_ZONES = "host_zones.csv"
 STAGE_PREFIX = "ttiom.stage."
+HOOK_PREFIX = "ttiom.hook."  # the runner's zones around the MoE hook calls of a measured prefill chunk
 PROFILER_ZONES = "/tt_metal/impl/profiler/"  # in the source file of the device profiler's own zones
 # The op attributes describe_op() keeps (substrings of their names): fidelity, memory configs, dtypes.
 ATTR_KEYS = ("fidelity", "compute_kernel_config", "mem_config", "memory_config", "dtype")
@@ -50,9 +52,9 @@ class Segment:
 class Instance:
     """One profiled program of a measured phase."""
 
-    mode: str  # "step" or "replay"
+    mode: str  # "step", "replay" or "prefill"
     segment: str
-    rep: int  # the step, or the replay within its segment's phase
+    rep: int  # the step, the replay within its segment's phase, or the prefill chunk
     idx: int  # position in the segment
     call: int  # GLOBAL CALL COUNT: the program's runtime id from its capture
     op: str
@@ -101,6 +103,9 @@ def attribute(run: Run, rows: list[dict[str, str]]) -> list[Instance]:
     instances: list[Instance] = []
     unmatched: list[str] = []
     for phase in run.phases:
+        if phase["mode"] == "prefill":
+            instances += _attribute_prefill(phase, rows, unmatched)
+            continue
         if phase["mode"] not in ("step", "replay"):
             continue
         first, end = phase["rows"]
@@ -120,9 +125,7 @@ def attribute(run: Run, rows: list[dict[str, str]]) -> list[Instance]:
                 unmatched.append(f"row {i} ({phase['name']}): trace {trace} is {by_trace[key[0]].name}")
                 continue
             groups[key].append((i, row))
-        # The read's first program by start cycle has no previous one: tt-metal writes 0 there.
-        starts = [(_num(rows[i]["DEVICE KERNEL START CYCLE"]) or 0, i) for i in range(first, end)]
-        first_of_read = min(starts)[1] if starts else None
+        first_of_read = _first_of_read(rows, first, end)
         replay_of = {key: n for n, key in enumerate(sorted(groups))}  # replays of one segment, by session
         for key, members in groups.items():
             seg = by_trace[key[0]]
@@ -151,6 +154,52 @@ def attribute(run: Run, rows: list[dict[str, str]]) -> list[Instance]:
         more = f"\n  ... and {len(unmatched) - 20} more" if len(unmatched) > 20 else ""
         raise ReportError(f"{len(unmatched)} unmatched programs:\n  {shown}{more}")
     return instances
+
+
+def _first_of_read(rows: list[dict[str, str]], first: int, end: int) -> int | None:
+    """The read's first program by start cycle: it has no previous one, and tt-metal writes 0 as its gap."""
+    starts = [(_num(rows[i]["DEVICE KERNEL START CYCLE"]) or 0, i) for i in range(first, end)]
+    return min(starts)[1] if starts else None
+
+
+def _attribute_prefill(phase: dict, rows: list[dict[str, str]], unmatched: list[str]) -> list[Instance]:
+    """A prefill chunk's eager programs by their ids: the segment whose [first, end) range of ids (the runner's ops)
+    holds the program's GLOBAL CALL COUNT; idx its order by id within the range."""
+    first, end = phase["rows"]
+    ranges = phase["ops"]
+    groups: dict[str, list[tuple[int, dict[str, str]]]] = defaultdict(list)
+    for i in range(first, end):
+        row = rows[i]
+        call = int(row["GLOBAL CALL COUNT"])
+        seg = next((name for name, (a, b) in ranges.items() if a <= call < b), None)
+        if seg is None or row["METAL TRACE ID"].strip():
+            unmatched.append(
+                f"row {i} ({phase['name']}): {row['OP NAME'] or '?'} call {call} outside every segment's ids"
+                if seg is None
+                else f"row {i} ({phase['name']}): traced program call {call} in an eager chunk"
+            )
+            continue
+        groups[seg].append((i, row))
+    first_of_read = _first_of_read(rows, first, end)
+    out = []
+    for seg, members in groups.items():
+        members.sort(key=lambda m: int(m[1]["GLOBAL CALL COUNT"]))
+        for idx, (i, row) in enumerate(members):
+            gap = _num(row["OP TO OP LATENCY [ns]"])
+            out.append(
+                Instance(
+                    mode="prefill",
+                    segment=seg,
+                    rep=phase["chunk"],
+                    idx=idx,
+                    call=int(row["GLOBAL CALL COUNT"]),
+                    op=row["OP NAME"],
+                    cores=int(row["CORE COUNT"] or 0),
+                    device_ns=_num(row["DEVICE KERNEL DURATION [ns]"]) or 0.0,
+                    gap_ns=None if i == first_of_read else (gap if gap is not None else 0.0),
+                )
+            )
+    return out
 
 
 # --- Tracy: op attributes (TT_DNN_DEVICE_OP messages) and stages (ttiom.stage.* zones around their op zones) ---
@@ -260,6 +309,39 @@ def read_stages(path: Path) -> dict[int, str]:
     return out
 
 
+@dataclass
+class HostZones:
+    """The host zones a prefill chunk's host times come from (ns since start: (start, end))."""
+
+    ops: dict[int, tuple[int, int]]  # op id → its TT_DNN_DEVICE_OP zone
+    hooks: dict[tuple[int, str, int], tuple[int, int]]  # (chunk, hook, layer) → its ttiom.hook.<hook> zone
+
+
+def read_host_zones(path: Path) -> HostZones:
+    zones = HostZones({}, {})
+    with path.open(newline="") as f:
+        for rec in csv.DictReader(f):
+            name, text = rec.get("name") or "", (rec.get("zone_text") or "").strip('"')
+            start = int(rec["ns_since_start"])
+            span = (start, start + int(rec["exec_time_ns"]))
+            if name == "TT_DNN_DEVICE_OP" and text.startswith("id:"):
+                zones.ops[int(text[3:])] = span
+            elif name.startswith(HOOK_PREFIX) and text.startswith("chunk:"):
+                fields = dict(f.split(":", 1) for f in text.split())
+                zones.hooks[(int(fields["chunk"]), name[len(HOOK_PREFIX) :], int(fields["layer"]))] = span
+    return zones
+
+
+def opening_hook(seg: Segment) -> tuple[str, int]:
+    """The runner's zone a prefill segment's programs follow: run (its LayerStack::run call) before A_0, route(L) before
+    B_L, cold(L - 1) before A_L and H."""
+    if seg.cls == "B":
+        return ("route", seg.layer)
+    if seg.cls == "A" and seg.layer == 0:
+        return ("run", -1)
+    return ("cold", seg.layer - 1)
+
+
 # --- Tables ---
 
 
@@ -279,6 +361,9 @@ class OpRow:
     device_us: float
     gap_us: float | None
     share: float = 0.0
+    chunk: int | None = None  # prefill: the chunk
+    call: int | None = None  # prefill: the program's id
+    host_us: float | None = None  # prefill: host time since the previous op's zone (or the opening hook's) ended
 
 
 @dataclass
@@ -294,6 +379,8 @@ class SegRow:
     base_wall_us: float | None = None
     base_wall_best_us: float | None = None
     share: float = 0.0
+    chunk: int | None = None
+    prefill_host_us: float | None = None  # prefill: Σ of its ops' host_us
 
     @property
     def total_us(self) -> float:
@@ -302,7 +389,9 @@ class SegRow:
     @property
     def host_us(self) -> float | None:
         """Replay mode: the median wall less Σ device and Σ gap, i.e. the host's launch of the trace and the Finish
-        round trip around it."""
+        round trip around it. Prefill: Σ of its ops' host dispatch times."""
+        if self.mode == "prefill":
+            return self.prefill_host_us
         if self.mode != "replay" or not self.ops or self.wall_us is None:
             return None
         return self.wall_us - self.device_us - self.gap_us
@@ -315,18 +404,23 @@ WALL_TOLERANCE, WALL_TOLERANCE_US = 0.10, 50.0
 def wall_check(segs: list[SegRow]) -> tuple[list[float], list[SegRow]]:
     """The host overheads of the replayed segments, and those whose Σ device + Σ gap is off their wall by more than
     max(10 %, 50 µs)."""
-    rows = [r for r in segs if r.host_us is not None]
+    rows = [r for r in segs if r.mode == "replay" and r.host_us is not None]
     off = [r for r in rows if abs(r.host_us) > max(WALL_TOLERANCE * r.wall_us, WALL_TOLERANCE_US)]
     return [r.host_us for r in rows], off
 
 
-def op_rows(run: Run, attrs: dict[int, str], stages: dict[int, str]) -> list[OpRow]:
-    """The median over reps of each (mode, segment, idx); share of the step (step mode) or segment (replay mode)."""
-    groups: dict[tuple[str, str, int], list[Instance]] = defaultdict(list)
+def _share_key(r: OpRow) -> tuple:
+    return (r.mode, "step" if r.mode == "step" else r.chunk if r.mode == "prefill" else r.segment.name)
+
+
+def op_rows(run: Run, attrs: dict[int, str], stages: dict[int, str], zones: HostZones | None = None) -> list[OpRow]:
+    """The median over reps of each (mode, segment, idx), each prefill chunk's own; share of the step (step mode),
+    the segment (replay mode) or the chunk (prefill). With zones, a prefill op's host_us."""
+    groups: dict[tuple[str, int | None, str, int], list[Instance]] = defaultdict(list)
     for inst in run.instances:
-        groups[(inst.mode, inst.segment, inst.idx)].append(inst)
+        groups[(inst.mode, inst.rep if inst.mode == "prefill" else None, inst.segment, inst.idx)].append(inst)
     rows = []
-    for (mode, seg, idx), insts in groups.items():
+    for (mode, chunk, seg, idx), insts in groups.items():
         gaps = [i.gap_ns for i in insts if i.gap_ns is not None]
         first = insts[0]
         rows.append(
@@ -340,18 +434,38 @@ def op_rows(run: Run, attrs: dict[int, str], stages: dict[int, str]) -> list[OpR
                 attrs=attrs.get(first.call, ""),
                 device_us=median([i.device_ns for i in insts]) / 1000,
                 gap_us=median(gaps) / 1000 if gaps else None,
+                chunk=chunk,
+                call=first.call if mode == "prefill" else None,
             )
         )
-    totals: dict[tuple[str, str], float] = defaultdict(float)
+    totals: dict[tuple, float] = defaultdict(float)
     for r in rows:
-        key = (r.mode, "step" if r.mode == "step" else r.segment.name)
-        totals[key] += r.device_us + (r.gap_us or 0.0)
+        totals[_share_key(r)] += r.device_us + (r.gap_us or 0.0)
     for r in rows:
-        total = totals[(r.mode, "step" if r.mode == "step" else r.segment.name)]
+        total = totals[_share_key(r)]
         r.share = (r.device_us + (r.gap_us or 0.0)) / total if total else 0.0
     order = list(run.segments)
-    rows.sort(key=lambda r: (r.mode, order.index(r.segment.name), r.idx))
+    rows.sort(key=lambda r: (r.mode, r.chunk or 0, order.index(r.segment.name), r.idx))
+    if zones is not None:
+        _prefill_host(rows, zones)
     return rows
+
+
+def _prefill_host(rows: list[OpRow], zones: HostZones) -> None:
+    """host_us of each prefill op: its TT_DNN_DEVICE_OP zone's start less the end of the previous op's zone in the
+    segment, or for the first op the end of the segment's opening hook zone. The op zone opens after the enqueue
+    returns and holds only the profiler's own message, so the time between holds the op's whole host path."""
+    prev_end: int | None = None
+    for r in rows:  # sorted by chunk, segment, idx
+        if r.mode != "prefill":
+            continue
+        if r.idx == 0:
+            hook, layer = opening_hook(r.segment)
+            span = zones.hooks.get((r.chunk, hook, layer))
+            prev_end = span[1] if span else None
+        op = zones.ops.get(r.call)
+        r.host_us = (op[0] - prev_end) / 1000 if op and prev_end is not None else None
+        prev_end = op[1] if op else None
 
 
 def replay_walls(run: Run) -> dict[str, list[float]]:
@@ -363,23 +477,26 @@ def step_walls(run: Run) -> list[float]:
 
 
 def segment_rows(run: Run, ops: list[OpRow], baseline: Run | None) -> list[SegRow]:
-    by_seg: dict[tuple[str, str], list[OpRow]] = defaultdict(list)
+    by_seg: dict[tuple[str, int | None, str], list[OpRow]] = defaultdict(list)
     for r in ops:
-        by_seg[(r.mode, r.segment.name)].append(r)
+        by_seg[(r.mode, r.chunk, r.segment.name)].append(r)
     walls, base = replay_walls(run), replay_walls(baseline) if baseline else {}
     if not run.instances:  # profiler off: the walls alone
         for name in walls:
-            by_seg[("replay", name)] = []
+            by_seg[("replay", None, name)] = []
     rows = []
-    for (mode, name), members in by_seg.items():
+    for (mode, chunk, name), members in by_seg.items():
         members.sort(key=lambda r: r.idx)
+        hosts = [r.host_us for r in members]
         row = SegRow(
             mode=mode,
             segment=run.segments[name],
             ops=len(members),
             device_us=sum(r.device_us for r in members),
             gap_us=sum(r.gap_us or 0.0 for r in members if r.idx > 0),
-            gap_before_us=members[0].gap_us if mode == "step" and members else None,
+            gap_before_us=members[0].gap_us if mode in ("step", "prefill") and members else None,
+            chunk=chunk,
+            prefill_host_us=sum(hosts) if mode == "prefill" and None not in hosts else None,
         )
         if mode == "replay":
             w = [x * 1000 for x in walls.get(name, [])]
@@ -395,9 +512,108 @@ def segment_rows(run: Run, ops: list[OpRow], baseline: Run | None) -> list[SegRo
     for r in rows:
         if r.mode == "replay":
             r.share = r.total_us / replay_sum if replay_sum else 0.0
+    chunk_sum: dict[int | None, float] = defaultdict(float)
+    for r in rows:
+        if r.mode == "prefill":
+            chunk_sum[r.chunk] += r.total_us
+    for r in rows:
+        if r.mode == "prefill":
+            r.share = r.total_us / chunk_sum[r.chunk] if chunk_sum[r.chunk] else 0.0
     order = list(run.segments)
-    rows.sort(key=lambda r: (r.mode, order.index(r.segment.name)))
+    rows.sort(key=lambda r: (r.mode, r.chunk or 0, order.index(r.segment.name)))
     return rows
+
+
+# --- Prefill chunks: sums, host phases and the Breakdown check ---
+
+
+def prefill_sums(ops: list[OpRow], chunk: int, key) -> dict[str, tuple[float, float, float]]:
+    """Per key(op) of a chunk's ops: (Σ device, Σ gap (the gaps before segments included), Σ host_us), µs."""
+    sums: dict[str, list[float]] = {}
+    for r in ops:
+        if r.mode == "prefill" and r.chunk == chunk:
+            s = sums.setdefault(key(r) or "(none)", [0.0, 0.0, 0.0])
+            s[0] += r.device_us
+            s[1] += r.gap_us or 0.0
+            s[2] += r.host_us or 0.0
+    return {k: (v[0], v[1], v[2]) for k, v in sums.items()}
+
+
+@dataclass
+class HostPhase:
+    """A layer's host phases between its segments in a prefill chunk, µs."""
+
+    layer: int
+    kind: str
+    readback_pick_us: float  # A_L's last op zone end → route(L)'s zone start: the staging readback and pick_rows
+    pick_rows_us: float | None  # layer_events' picks: pick_rows, after the readback returned
+    readback_us: float | None  # the rest: the readback's wait for A_L and its transfer
+    route_us: float  # the route hook (Hot/Cold split, pass tables and their writes)
+    cold_us: float  # the cold hook
+
+
+def host_phases(run: Run, phase: dict, ops: list[OpRow], zones: HostZones) -> list[HostPhase]:
+    chunk = phase["chunk"]
+    last: dict[str, OpRow] = {}
+    for r in ops:
+        if (
+            r.mode == "prefill"
+            and r.chunk == chunk
+            and (r.segment.name not in last or r.idx > last[r.segment.name].idx)
+        ):
+            last[r.segment.name] = r
+    picks = (phase.get("layer_events") or {}).get("picks") or []
+    out = []
+    for name, seg in run.segments.items():
+        if seg.cls != "A" or name not in last or f"B_{seg.layer}" not in phase["ops"]:
+            continue
+        op = zones.ops.get(last[name].call)
+        route = zones.hooks.get((chunk, "route", seg.layer))
+        cold = zones.hooks.get((chunk, "cold", seg.layer))
+        if op is None or route is None or cold is None:
+            continue
+        both = (route[0] - op[1]) / 1000
+        pick = picks[seg.layer] * 1000 if seg.layer < len(picks) and picks[seg.layer] is not None else None
+        out.append(
+            HostPhase(
+                layer=seg.layer,
+                kind=seg.layer_kind,
+                readback_pick_us=both,
+                pick_rows_us=pick,
+                readback_us=both - pick if pick is not None else None,
+                route_us=(route[1] - route[0]) / 1000,
+                cold_us=(cold[1] - cold[0]) / 1000,
+            )
+        )
+    return out
+
+
+BREAKDOWN_TOLERANCE = 0.10
+
+
+@dataclass
+class Check:
+    name: str
+    engine_us: float  # from the Runtime's perf::Breakdown
+    profile_us: float  # from the profile
+    within: bool
+
+
+def breakdown_check(phase: dict, ops: list[OpRow], zones: HostZones | None) -> list[Check]:
+    """The chunk's Breakdown against the profile, each within 10 %: dispatch_ms against Σ host_us + Σ profiler_us
+    (the op zones: the profiler's own serialization, inside the Runtime's dispatch scope), and the wall less sync_ms
+    against the device's span, Σ device + Σ gap."""
+    bd = phase.get("breakdown") or {}
+    mine = [r for r in ops if r.mode == "prefill" and r.chunk == phase["chunk"]]
+    checks = []
+    if zones is not None and mine and "dispatch_ms" in bd:
+        profiler = sum((zones.ops[r.call][1] - zones.ops[r.call][0]) for r in mine if r.call in zones.ops) / 1000
+        host = sum(r.host_us or 0.0 for r in mine)
+        checks.append(("dispatch_ms vs Σ host_us + Σ profiler_us", bd["dispatch_ms"] * 1000, host + profiler))
+    if mine and "sync_ms" in bd:
+        span = sum(r.device_us + (r.gap_us or 0.0) for r in mine)
+        checks.append(("wall - sync_ms vs Σ device + Σ gap", (phase["wall_ms"] - bd["sync_ms"]) * 1000, span))
+    return [Check(n, e, p, abs(e - p) <= BREAKDOWN_TOLERANCE * p) for n, e, p in checks]
 
 
 @dataclass
@@ -463,6 +679,8 @@ OPS_COLUMNS = [
     "device_us",
     "gap_us",
     "share",
+    "chunk",
+    "host_us",
 ]
 SEG_COLUMNS = [
     "mode",
@@ -480,6 +698,7 @@ SEG_COLUMNS = [
     "base_wall_us",
     "base_wall_best_us",
     "share",
+    "chunk",
 ]
 
 
@@ -498,6 +717,8 @@ def op_record(r: OpRow) -> list[str]:
         _f(r.device_us, 3),
         _f(r.gap_us, 3),
         _f(r.share, 4),
+        "" if r.chunk is None else str(r.chunk),
+        _f(r.host_us, 3),
     ]
 
 
@@ -519,6 +740,7 @@ def seg_record(r: SegRow) -> list[str]:
         _f(r.base_wall_us, 1),
         _f(r.base_wall_best_us, 1),
         _f(r.share, 4),
+        "" if r.chunk is None else str(r.chunk),
     ]
 
 
@@ -547,11 +769,13 @@ def report(path: Path, baseline_path: Path | None, top: int, out=None) -> int:
     baseline = load_run(baseline_path) if baseline_path else None
     attrs: dict[int, str] = {}
     stages: dict[int, str] = {}
+    zones: HostZones | None = None
     if run.config.get("tracy") and run.instances:
         export_tracy(path, run.config)
         attrs = read_op_attrs(path / TRACY_OPS)
         stages = read_stages(path / HOST_ZONES)
-    ops = op_rows(run, attrs, stages)
+        zones = read_host_zones(path / HOST_ZONES)
+    ops = op_rows(run, attrs, stages, zones)
     segs = segment_rows(run, ops, baseline)
     t = totals(run, segs)
     write_csv(path / "ops.csv", OPS_COLUMNS, [op_record(r) for r in ops])
@@ -567,14 +791,18 @@ def report(path: Path, baseline_path: Path | None, top: int, out=None) -> int:
     if baseline:
         bc = baseline.config
         print(f"  baseline {baseline_path}: profiler {'on' if bc.get('profiler') else 'off'}", file=out)
-    for mode in ("replay", "step"):
+    for mode in ("replay", "step", "prefill"):
         rows = sorted((r for r in ops if r.mode == mode), key=lambda r: -r.share)[:top]
-        share_of = "its segment" if mode == "replay" else "the step"
+        if mode == "prefill" and not rows:
+            continue
+        share_of = {"replay": "its segment", "step": "the step", "prefill": "its chunk"}[mode]
         print_table(
             f"ops, {mode} mode (share of {share_of}; top {top})", OPS_COLUMNS, [op_record(r) for r in rows], out
         )
-    for mode in ("replay", "step"):
+    for mode in ("replay", "step", "prefill"):
         rows = sorted((r for r in segs if r.mode == mode), key=lambda r: -r.share)[:top]
+        if mode == "prefill" and not rows:
+            continue
         print_table(f"segments, {mode} mode (top {top})", SEG_COLUMNS, [seg_record(r) for r in rows], out)
     overheads, off = wall_check(segs)
     if overheads:
@@ -602,7 +830,66 @@ def report(path: Path, baseline_path: Path | None, top: int, out=None) -> int:
         bw = step_walls(baseline)
         if bw:
             print(f"baseline step wall: median {median(bw):.3f} ms, best {min(bw):.3f} ms", file=out)
+    print_prefill(run, baseline, ops, zones, out)
     return 0
+
+
+def print_prefill(run: Run, baseline: Run | None, ops: list[OpRow], zones: HostZones | None, out) -> None:
+    """Per measured prefill chunk: its wall, Σ device, Σ gap and Σ host_us per layer kind and per stage, the host
+    phases per layer kind and the Breakdown check."""
+    base = [p for p in baseline.phases if p["mode"] == "prefill"] if baseline else []
+    for phase in (p for p in run.phases if p["mode"] == "prefill"):
+        c = phase["chunk"]
+        line = f"\nprefill chunk {c} at {phase['position']}: wall {phase['wall_ms']:.3f} ms"
+        off = next((p for p in base if p["chunk"] == c), None)
+        if off:
+            line += f" (baseline {off['wall_ms']:.3f} ms)"
+        print(line + f", {phase.get('programs', '?')} programs", file=out)
+        for title, key in (
+            ("per layer kind", lambda r: f"{r.segment.cls} {r.segment.layer_kind}"),
+            ("per stage", lambda r: r.stage),
+        ):
+            sums = prefill_sums(ops, c, key)
+            if not sums:
+                continue
+            records = [
+                [k, f"{d:.1f}", f"{g:.1f}", f"{h:.1f}"]
+                for k, (d, g, h) in sorted(sums.items(), key=lambda kv: -kv[1][0] - kv[1][1])
+            ]
+            print_table(f"  {title}", ["key", "device_us", "gap_us", "host_us"], records, out)
+        if zones is not None:
+            by_kind: dict[str, list[HostPhase]] = defaultdict(list)
+            for h in host_phases(run, phase, ops, zones):
+                by_kind[h.kind].append(h)
+            records = []
+            for kind, hs in sorted(by_kind.items()):
+                mean = lambda xs: statistics.mean(xs) if xs and None not in xs else None  # noqa: E731
+                records.append(
+                    [
+                        kind,
+                        str(len(hs)),
+                        _f(mean([h.readback_us for h in hs]), 1),
+                        _f(mean([h.pick_rows_us for h in hs]), 1),
+                        _f(mean([h.route_us for h in hs]), 1),
+                        _f(mean([h.cold_us for h in hs]), 1),
+                    ]
+                )
+            print_table(
+                "  host phases per layer (mean µs)",
+                ["layer_kind", "layers", "readback_us", "pick_rows_us", "route_us", "cold_us"],
+                records,
+                out,
+            )
+        bd = phase.get("breakdown") or {}
+        if bd:
+            print("  breakdown: " + ", ".join(f"{k} {v:.1f}" for k, v in bd.items() if k.endswith("_ms")), file=out)
+        for chk in breakdown_check(phase, ops, zones):
+            verdict = "within" if chk.within else "NOT within"
+            print(
+                f"  {chk.name}: {chk.engine_us:.1f} vs {chk.profile_us:.1f} µs, {verdict} "
+                f"{BREAKDOWN_TOLERANCE * 100:.0f} %",
+                file=out,
+            )
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -22,16 +22,17 @@ const ttiom::ModelDir& model_dir();
 // "1-min load <l>, io full avg60 <p>": /proc/loadavg's first field and /proc/pressure/io's full avg60.
 std::string machine_state();
 
-// Opened on the device fixture's device; the stack goes before its hooks. `moe`: a ZeroMoeHook, or one derived from it.
-// `zero_engram`: ZeroEngramHook instead of the real Engram (which takes no per-row steps yet); `engram` is then empty.
+// Opened on the device fixture's device; the stack goes before its hooks. `moe`: the stack's MoE hook, which outlives
+// it; null: its own zero_moe. `zero_engram`: ZeroEngramHook instead of the real Engram (which takes no per-row steps
+// yet); `engram` is then empty.
 struct ModelStack {
     explicit ModelStack(
         const ttiom::ModelDir& dir,
-        std::unique_ptr<ZeroMoeHook> moe = std::make_unique<ZeroMoeHook>(),
+        ttiom::dense::MoeHook* moe = nullptr,
         const ttiom::dense::Config& config = {},
         bool zero_engram = false);
 
-    std::unique_ptr<ZeroMoeHook> moe;
+    ZeroMoeHook zero_moe;
     std::unique_ptr<ttiom::engram::HashPolicy> engram_policy;  // before engram, which borrows it
     std::optional<ttiom::engram::EngramStage> engram;
     ZeroEngramHook zero_engram;

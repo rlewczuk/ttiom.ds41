@@ -24,6 +24,7 @@
 #include "qwen4/bounds.hpp"
 #include "qwen4/ceiling_report.hpp"
 #include "qwen4/golden.hpp"
+#include "qwen4/layer_kind.hpp"
 #include "qwen4/selection.hpp"
 #include "ref_dump.hpp"
 #include "testkit_checks.hpp"
@@ -684,5 +685,28 @@ TEST_SUITE("checks") {
         CHECK(std::find(l1.begin(), l1.end(), "engram.ids") == l1.end());
         CHECK(std::find(l1.begin(), l1.end(), "engram.out") != l1.end());
         CHECK(l1.size() == tiny().points(1, false).size() - 2);
+    }
+}
+
+TEST_SUITE("layer_kind") {
+    TEST_CASE("segment_profile's kinds: gdn and qsa by layer_types, +engram on the Engram layer") {
+        // Qwen4-35B-A3B's lists (config.json): full_attention at every fourth layer from 3, ple_layer_ids [2].
+        std::vector<int> qsa;
+        for (int L = 3; L < 40; L += 4) {
+            qsa.push_back(L);
+        }
+        const std::vector<int> engram = {1};
+        std::vector<std::string> kinds;
+        for (int L = 0; L < 40; ++L) {
+            kinds.push_back(ttiom::test::qwen4::layer_kind(L, qsa, engram));
+        }
+        CHECK(kinds[0] == "gdn");
+        CHECK(kinds[1] == "gdn+engram");
+        CHECK(kinds[2] == "gdn");
+        CHECK(kinds[3] == "qsa");
+        CHECK(kinds[39] == "qsa");
+        CHECK(std::count(kinds.begin(), kinds.end(), "qsa") == 10);
+        CHECK(std::count(kinds.begin(), kinds.end(), "gdn") == 29);
+        CHECK(std::string(ttiom::test::qwen4::kProfileSegments) == "layers=0,1,3");
     }
 }

@@ -1,0 +1,152 @@
+{
+ "segments": [
+  {
+   "name": "A_0",
+   "class": "A",
+   "layer": 0,
+   "layer_kind": "gdn",
+   "trace_id": 0,
+   "selected": true
+  },
+  {
+   "name": "B_0",
+   "class": "B",
+   "layer": 0,
+   "layer_kind": "gdn",
+   "trace_id": 1,
+   "selected": true
+  },
+  {
+   "name": "A_1",
+   "class": "A",
+   "layer": 1,
+   "layer_kind": "qsa+engram",
+   "trace_id": 2,
+   "selected": false
+  },
+  {
+   "name": "B_1",
+   "class": "B",
+   "layer": 1,
+   "layer_kind": "qsa+engram",
+   "trace_id": 3,
+   "selected": false
+  },
+  {
+   "name": "H",
+   "class": "H",
+   "layer": 2,
+   "layer_kind": "head",
+   "trace_id": 4,
+   "selected": true
+  }
+ ],
+ "phases": [
+  {
+   "name": "open",
+   "mode": "warmup",
+   "rows": [
+    0,
+    1
+   ],
+   "sessions": [],
+   "untraced": 1,
+   "wall_ms": 1000.0
+  },
+  {
+   "name": "step 0",
+   "mode": "step",
+   "rows": [
+    1,
+    7
+   ],
+   "sessions": [
+    [
+     0,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     1
+    ],
+    [
+     3,
+     1
+    ],
+    [
+     4,
+     1
+    ]
+   ],
+   "untraced": 0,
+   "step": 0,
+   "position": 0,
+   "wall_ms": 0.03
+  },
+  {
+   "name": "prefill chunk 0 (measured)",
+   "mode": "prefill",
+   "rows": [
+    7,
+    14
+   ],
+   "sessions": [],
+   "untraced": 7,
+   "chunk": 0,
+   "position": 0,
+   "tokens": 2048,
+   "wall_ms": 0.035,
+   "ops": {
+    "A_0": [
+     10240,
+     12288
+    ],
+    "B_0": [
+     12288,
+     13312
+    ],
+    "A_1": [
+     13312,
+     15360
+    ],
+    "B_1": [
+     15360,
+     16384
+    ],
+    "H": [
+     16384,
+     17408
+    ]
+   },
+   "programs": 7,
+   "breakdown": {
+    "device_a_ms": 0.02,
+    "device_b_ms": 0.0,
+    "device_h_ms": 0.0,
+    "dispatch_ms": 0.0011,
+    "cold_ms": 0.0,
+    "promotion_ms": 0.0,
+    "engram_ms": 0.0,
+    "sync_ms": 0.005,
+    "routing_ms": 0.001,
+    "sampling_ms": 0.0,
+    "writes": 6,
+    "readbacks": 2
+   },
+   "layer_events": {
+    "picks": [
+     0.0004,
+     0.0005
+    ],
+    "split": [
+     null,
+     null
+    ]
+   }
+  }
+ ]
+}

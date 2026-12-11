@@ -1,0 +1,19 @@
+{
+ "ttiom_commit": "fixture",
+ "tt_metal_version": "fixture",
+ "build_type": "RelWithDebInfo",
+ "model": "qwen4",
+ "mode": "all",
+ "replays": 0,
+ "steps": 1,
+ "warmup": 0,
+ "chunks": 1,
+ "segments": "layers=0",
+ "position": 0,
+ "position_fill": "prefill",
+ "load_start": "1-min load 1.00, io full avg60 0.00",
+ "load_end": "1-min load 2.00, io full avg60 0.10",
+ "profiler": true,
+ "tracy": true,
+ "tracy_capture_pid": null
+}

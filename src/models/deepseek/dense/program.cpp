@@ -110,7 +110,7 @@ bool Program::engram_layer(int layer) const {
     return std::find(ids.begin(), ids.end(), layer) != ids.end();
 }
 
-// The ttiom.stage.<name> Tracy zones name the ops a stage issues (docs/PERF.md § Decode segments). The segments run
+// The ttiom.stage.<name> Tracy zones name the ops a stage issues (docs/PERF.md § Segment profiles). The segments run
 // these calls only eagerly and at capture, never on a replay, so no replay and no traced op sequence changes.
 void Program::ffn_post(int layer, dense::SegmentHooks& hooks) {
     hooks.moe_combine(layer, b_.moe_out);

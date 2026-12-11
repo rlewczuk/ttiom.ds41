@@ -56,17 +56,17 @@ ttiom::dense::EngramHook* engram_hook(
 
 // The zero hook's rows are a zero delta: the testing open with EngramChoice::delta.
 ModelStack::ModelStack(
-    const ttiom::ModelDir& dir, std::unique_ptr<ZeroMoeHook> moe_, const ttiom::dense::Config& config, bool zero) :
-    moe(std::move(moe_)),
+    const ttiom::ModelDir& dir, ttiom::dense::MoeHook* moe, const ttiom::dense::Config& config, bool zero) :
     stack(
         zero ? ttiom::models::deepseek::testing::open(
                    device(),
                    dir,
                    config,
-                   *moe,
+                   moe != nullptr ? *moe : zero_moe,
                    &zero_engram,
                    ttiom::models::deepseek::testing::OpenOptions{
                        .engram = ttiom::models::deepseek::testing::EngramChoice::delta})
-             : ttiom::dense::LayerStack::open(device(), dir, config, *moe, engram_hook(dir, engram_policy, engram))) {}
+             : ttiom::dense::LayerStack::open(
+                   device(), dir, config, moe != nullptr ? *moe : zero_moe, engram_hook(dir, engram_policy, engram))) {}
 
 }  // namespace ttiom::test::dense
