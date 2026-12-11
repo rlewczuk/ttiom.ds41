@@ -55,11 +55,19 @@ const std::vector<int> kOpened{2, 3};
 
 double seconds_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
-// The exit 77 before any case opens the device (test/models/deepseek/blocks/fixture.cpp).
+using Table = std::shared_ptr<const ttiom::dense::EmbeddingTable>;
+const std::shared_future<Table>& embedding_read();
+
+// The exit 77 before any case opens the device (test/models/deepseek/blocks/fixture.cpp). Then the embedding read
+// starts and the device opens beside it, so neither is in the first case's time.
 struct CheckModelDirAtRunStart : doctest::IReporter {
     explicit CheckModelDirAtRunStart(const doctest::ContextOptions&) {}
     void report_query(const doctest::QueryData&) override {}
-    void test_run_start() override { (void)moe::model_dir(); }
+    void test_run_start() override {
+        (void)moe::model_dir();
+        (void)embedding_read();
+        (void)device();
+    }
     void test_run_end(const doctest::TestRunStats&) override {}
     void test_case_start(const doctest::TestCaseData&) override {}
     void test_case_reenter(const doctest::TestCaseData&) override {}
@@ -148,6 +156,7 @@ struct Shared {
     placement::CardBudget budgets;  // the "auto" budget MoeStep::prepare saw at the open (REOPEN-DRAM's case)
     std::unique_ptr<moe::MoeStack> stack;
     double open_s = 0, load_s = 0;
+    bool loaded = false;  // the initial load ran (shared(), not shared_open())
     // What the stack has run since its open, so a case warms up, or runs a chunk, only when an earlier case has not:
     // each chunk is ≈ 2 s of Cold Experts (≈ 150 s under TSan). Each case still passes when run alone.
     std::set<Kind> ran;
@@ -161,7 +170,6 @@ struct Shared {
 
 // The embedding table, read once for every stack of the file (1.26 GiB of host RAM, which the device's budget does not
 // see). The first call starts the read; call it before the device opens, which leaves the disk idle.
-using Table = std::shared_ptr<const ttiom::dense::EmbeddingTable>;
 const std::shared_future<Table>& embedding_read() {
     static const std::shared_future<Table> f =
         std::async(std::launch::async, [] {
@@ -174,7 +182,8 @@ Table embedding() { return embedding_read().get(); }
 
 std::unique_ptr<Shared> shared_state;
 
-Shared& shared() {
+// The shared stack, opened without its initial load: REOPEN-DRAM's second open.
+Shared& shared_open() {
     if (!shared_state) {
         (void)embedding_read();
         auto s = std::make_unique<Shared>();
@@ -203,14 +212,23 @@ Shared& shared() {
                 .initial_load = moe::InitialLoad::None,
                 .embedding = embedding()});
         s->open_s = seconds_since(t0);
-        const auto t1 = Clock::now();
-        s->stack->moe().load_initial_experts(true);
-        s->load_s = seconds_since(t1);
-        s->allocations->mark_open_done();
         shared_state = std::move(s);
         before_device_close([] { shared_state.reset(); });  // its traces and slots go before the device
     }
     return *shared_state;
+}
+
+// The shared stack with its 64 Hot Experts loaded; the first call loads them ("Open:" in file order).
+Shared& shared() {
+    Shared& s = shared_open();
+    if (!s.loaded) {
+        const auto t0 = Clock::now();
+        s.stack->moe().load_initial_experts(true);
+        s.load_s = seconds_since(t0);
+        s.allocations->mark_open_done();
+        s.loaded = true;
+    }
+    return s;
 }
 
 std::vector<std::int32_t> tokens(int rows, std::uint32_t seed) {
@@ -242,9 +260,13 @@ void chunk(moe::MoeStack& stack) {
 // process gets the same "auto" budget. First in the file: no other stack may be alive. An "auto" open with the 81
 // captures (none shorter reaches the captures that compile after the budget), closed, then the shared stack's open as
 // the second: its budget is measured the same way before MoeStep::prepare, whatever placement it then forces. The
-// same slot counts follow from the same budget (Policy::initial); comparing them took a third open, ~3.7 s
+// same slot counts follow from the same budget (Policy::initial); comparing them took a third open, ~3.7 s, now gone
 // (007-QWEN4-35B/QUICKCHECK-OPTIMIZE; before, 7.4-8.9 s quiet with two "auto" opens,
-// 005-SSD-STREAMING/MOE-DEVICE-TWO-AUTO-OPENS-10S-AT-LOAD-70).
+// 005-SSD-STREAMING/MOE-DEVICE-TWO-AUTO-OPENS-10S-AT-LOAD-70). The case is the two opens only: the device open and the
+// embedding read run at the run's start, the shared stack's initial load in "Open:". 8.0 s at load 13-14 (io full
+// avg60 5-7.5, 2026-12-11; 10.1 s with the load and the device open inside), 14.3 s at load 10 with io full avg10 27
+// (both opens read layers 2-3's weights); no shorter version keeps its coverage (two opens with equal options
+// before prepare; 007-QWEN4-35B/QWEN-RUNS/MOE-DEVICE-TWO-OPENS-11S-AT-LOAD-14).
 TEST_CASE("Two opens in one process: DRAM back after the first's close, the same \"auto\" cache budget") {
     REQUIRE(shared_state == nullptr);
     (void)embedding_read();
@@ -274,7 +296,7 @@ TEST_CASE("Two opens in one process: DRAM back after the first's close, the same
     }
     const std::size_t dram_after_close = ttiom::test::dense::alloc_totals(device()).dram;
     CHECK(dram_after_close == dram_before);
-    const Shared& s = shared();
+    const Shared& s = shared_open();
     CHECK(s.budgets.cache_bytes == first.cache_bytes);
 }
 
@@ -303,8 +325,10 @@ TEST_CASE("forced_placement: 40 layers of distinct experts in 0..383, load i to 
 }
 
 // The shared open: 2 layers with the 81 captures (≈ 2.8 s) and the blocking load of 64 Coded Form experts, ≈ 1.2 GB
-// (≈ 0.95 s). 4.2 s (load 7.0, io full avg60 1.1, 2026-11-18), 10.2 s at load 16.2 and io full avg60 41-48 (O_DIRECT
-// reads behind a bulk disk job); no faster version keeps its coverage (004-IQUANTS/MOE-DEVICE-OPEN-SLOW-UNDER-LOAD).
+// (≈ 0.95 s). The open runs in the first case when that case runs (REOPEN-DRAM's second open), the load always here:
+// 1.4-1.7 s at load 10-13 (io full avg60 11, 2026-12-11), 5.7 s with the open when run alone. Open and load were 4.2 s
+// (load 7.0, io full avg60 1.1, 2026-11-18), 10.2 s at load 16.2 and io full avg60 41-48 (O_DIRECT reads behind a bulk
+// disk job); no faster version keeps its coverage (004-IQUANTS/MOE-DEVICE-OPEN-SLOW-UNDER-LOAD).
 TEST_CASE("Open: residency equals the forced placement; open and load times") {
     Shared& s = shared();
     std::clog << "moe_device: open " << s.open_s << " s, initial load " << s.load_s << " s\n";
