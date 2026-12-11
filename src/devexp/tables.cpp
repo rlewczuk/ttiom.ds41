@@ -100,7 +100,14 @@ int group_rows_for(int largest) { return pow2_ceil(std::max(largest, kScanRows))
 
 int group_cap(int slots, int R, int group_rows) { return std::min(slots, 2 * R / group_rows); }
 
-PrefillPass make_pass(int slots, int R, const std::vector<const Group*>& groups, int largest) {
+// rank[i]: pick i's index among its row's picks by ascending slot.
+PrefillPass make_pass(
+    int slots,
+    int R,
+    const std::vector<const Group*>& groups,
+    int largest,
+    const HotPick* first,
+    const std::vector<std::uint32_t>& rank) {
     PrefillPass p;
     p.group_rows = group_rows_for(largest);
     const int n = static_cast<int>(groups.size());
@@ -109,7 +116,7 @@ PrefillPass make_pass(int slots, int R, const std::vector<const Group*>& groups,
     p.gather.assign(rows, 0);
     p.weights.assign(rows, 0.0F);
     p.slots.assign(static_cast<std::size_t>(p.groups), groups.front()->slot);
-    std::map<std::int32_t, int> rank;  // the row's picks so far in this pass
+    p.targets.assign(rows, ops::skip_row);
     for (int g = 0; g < n; ++g) {
         p.slots[g] = groups[g]->slot;
         for (std::size_t i = 0; i < groups[g]->picks.size(); ++i) {
@@ -117,11 +124,8 @@ PrefillPass make_pass(int slots, int R, const std::vector<const Group*>& groups,
             const std::size_t at = static_cast<std::size_t>(g) * p.group_rows + i;
             p.gather[at] = static_cast<std::uint32_t>(pick.row);
             p.weights[at] = pick.weight;
-            const int k = rank[pick.row]++;
-            if (k == static_cast<int>(p.targets.size())) {
-                p.targets.emplace_back(rows, ops::skip_row);
-            }
-            p.targets[k][at] = static_cast<std::uint32_t>(pick.row);
+            p.targets[at] = (rank[static_cast<std::size_t>(&pick - first)] * static_cast<std::uint32_t>(R)) +
+                            static_cast<std::uint32_t>(pick.row);
         }
     }
     return p;
@@ -132,14 +136,23 @@ PrefillPass make_pass(int slots, int R, const std::vector<const Group*>& groups,
 std::vector<PrefillPass> prefill_passes(int slots, int R, int k, std::span<const HotPick> picks) {
     check_picks(slots, R, picks);
     std::map<std::int16_t, std::vector<const HotPick*>> by_slot;
-    std::map<std::int32_t, int> per_row;
+    std::map<std::int32_t, std::vector<const HotPick*>> by_row;
     for (const HotPick& p : picks) {
-        if (++per_row[p.row] > k) {
+        std::vector<const HotPick*>& row = by_row[p.row];
+        if (static_cast<int>(row.size()) == k) {
             throw std::invalid_argument(
                 "HotExpertFfn: row " + std::to_string(p.row) + " has more than " + std::to_string(k) +
                 " picks in the prefill shape");
         }
+        row.push_back(&p);
         by_slot[p.slot].push_back(&p);
+    }
+    std::vector<std::uint32_t> rank(picks.size());
+    for (auto& [row, list] : by_row) {
+        std::sort(list.begin(), list.end(), [](const HotPick* a, const HotPick* b) { return a->slot < b->slot; });
+        for (std::size_t q = 0; q < list.size(); ++q) {
+            rank[static_cast<std::size_t>(list[q] - picks.data())] = static_cast<std::uint32_t>(q);
+        }
     }
     std::vector<Group> groups;
     for (auto& [slot, list] : by_slot) {
@@ -157,7 +170,7 @@ std::vector<PrefillPass> prefill_passes(int slots, int R, int k, std::span<const
         const int size = static_cast<int>(g.picks.size());
         const int with = std::max(largest, size);
         if (!current.empty() && static_cast<int>(current.size()) + 1 > group_cap(slots, R, group_rows_for(with))) {
-            passes.push_back(make_pass(slots, R, current, largest));
+            passes.push_back(make_pass(slots, R, current, largest, picks.data(), rank));
             current.clear();
             largest = 0;
         }
@@ -165,7 +178,7 @@ std::vector<PrefillPass> prefill_passes(int slots, int R, int k, std::span<const
         largest = std::max(largest, size);
     }
     if (!current.empty()) {
-        passes.push_back(make_pass(slots, R, current, largest));
+        passes.push_back(make_pass(slots, R, current, largest, picks.data(), rank));
     }
     return passes;
 }

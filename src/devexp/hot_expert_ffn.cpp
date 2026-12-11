@@ -155,7 +155,7 @@ struct PassViews {
     int rows = 0;
     std::uint32_t group_rows = 0;
     ttnn::Tensor gather, indices, weights;  // pieces of the flat tables
-    std::vector<ttnn::Tensor> targets;      // per rank
+    ttnn::Tensor targets;                   // per grouped row, its row of the combine buffer
     ttnn::Tensor x_rows, x, y_rows;
     FfnViews ffn;
 };
@@ -184,9 +184,10 @@ struct HotExpertFfn::State {
     ttnn::CoreRangeSet sum_cores;
 
     // The prefill shape (R = max_rows > 32): buffers for ARCH's 2R grouped rows (x, gate, up and h bf16; y fp32, which
-    // also holds gate's and up's fp32 copies); the row-major fp32 [R, dim] stage of the back-scatter over x's memory,
-    // idle by then.
-    ttnn::Tensor pre_x, pre_gate, pre_up, pre_h, pre_y, stage;
+    // also holds gate's and up's fp32 copies); the combine buffer yall, [1, 1, k·R, dim] fp32 ROW_MAJOR: plane q
+    // (rows q·R ...) holds each row's rank-q pick (devexp::PrefillPass::targets), one per HotExpertFfn, shared by the
+    // table sets (each enqueue_prefill consumes it into out on the in-order CQ0 before the next one writes it).
+    ttnn::Tensor pre_x, pre_gate, pre_up, pre_h, pre_y, yall;
     // The flat prefill tables' geometry (allocate_scan, sized by devexp::max_prefill_rows for the largest layer) and
     // their host copies, shared by every set: a non-blocking write copies its payload at the call.
     struct Geometry {
@@ -223,8 +224,20 @@ struct HotExpertFfn::State {
             pre_up = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, inter}));
             pre_h = zeros(tile_spec(DataType::BFLOAT16, {1, 1, T, inter}));
             pre_y = zeros(y_spec(1, T));
-            stage = alias(pre_x, row_major_spec(DataType::FLOAT32, {1, 1, static_cast<std::uint32_t>(max_rows), dim}));
+            yall = ttnn::create_device_tensor(row_major_spec(DataType::FLOAT32, yall_shape()), &device);
+            zero_yall();
         }
+    }
+
+    std::vector<std::uint32_t> yall_shape() const {
+        return {1, 1, static_cast<std::uint32_t>(shape.k) * static_cast<std::uint32_t>(max_rows), dim};
+    }
+
+    // A ROW_MAJOR zeros_like is ttnn's host path (the zeros built on the host and written over PCIe): zero a TILE
+    // alias of the same pages instead, ttnn's device fill (zero bits are zero in either layout).
+    void zero_yall() {
+        ttnn::Tensor z = alias(yall, tile_spec(DataType::FLOAT32, yall_shape()));
+        ttnn::zeros_like(z, std::nullopt, std::nullopt, std::nullopt, std::nullopt, z);
     }
 
     // A y buffer of rows rows also holds gate's fp32 copy from page 0 and up's from up32_page(rows), the first page a
@@ -274,8 +287,7 @@ struct HotExpertFfn::State {
         const auto taken = [&](std::uint64_t size, std::uint64_t page) {
             return (bank_bytes(size, page, banks) + alignment - 1) / alignment * alignment * banks;
         };
-        const std::uint64_t one_page[] = {
-            g.table_rows * 4, g.table_rows * static_cast<std::size_t>(shape.k) * 4, g.pass_cap * g.index_stride * 2};
+        const std::uint64_t one_page[] = {g.table_rows * 4, g.table_rows * 4, g.pass_cap * g.index_stride * 2};
         std::uint64_t bytes = taken(g.weight_rows / kTile * kTile * kTile * 4, std::uint64_t{kTile} * kTile * 4);
         for (const std::uint64_t b : one_page) {
             bytes += taken(b, b);
@@ -286,7 +298,7 @@ struct HotExpertFfn::State {
     void allocate_prefill_tables(int largest, int count) {
         geo = geometry(largest);
         gather_host.assign(geo.table_rows, 0);
-        target_host.assign(geo.table_rows * static_cast<std::size_t>(shape.k), ops::skip_row);
+        target_host.assign(geo.table_rows, ops::skip_row);
         index_host.assign(geo.pass_cap * geo.index_stride, 0);
         weight_host.assign(geo.weight_rows / kTile * kTile * kTile, 0.0F);
         for (int i = 0; i < count; ++i) {
@@ -314,19 +326,17 @@ struct HotExpertFfn::State {
         const LayerTables& t = tables(layer);
         PrefillSet& tables_of_set = prefill_set(set);
         const std::vector<devexp::PrefillPass> passes = devexp::prefill_passes(t.slots, max_rows, shape.k, picks);
-        std::size_t all_rows = 0, all_targets = 0, all_weights = 0;
+        std::size_t all_rows = 0, all_weights = 0;
         for (const devexp::PrefillPass& p : passes) {
             const auto rows = static_cast<std::size_t>(p.rows());
             all_rows += rows;
-            all_targets += rows * p.targets.size();
             all_weights += (rows + geo.weight_align - 1) / geo.weight_align * geo.weight_align;
         }
-        if (passes.size() > geo.pass_cap || all_rows > geo.table_rows || all_targets > target_host.size() ||
-            all_weights > geo.weight_rows) {
+        if (passes.size() > geo.pass_cap || all_rows > geo.table_rows || all_weights > geo.weight_rows) {
             throw std::logic_error(std::string(kWho) + ": the prefill passes exceed their tables");
         }
         std::vector<PassViews> built;
-        std::size_t gather_at = 0, target_at = 0, weight_at = 0;
+        std::size_t gather_at = 0, weight_at = 0;
         for (std::size_t i = 0; i < passes.size(); ++i) {
             const devexp::PrefillPass& p = passes[i];
             const auto rows = static_cast<std::size_t>(p.rows());
@@ -338,12 +348,8 @@ struct HotExpertFfn::State {
             const auto r = static_cast<std::uint32_t>(rows);
             std::copy(p.gather.begin(), p.gather.end(), gather_host.begin() + static_cast<std::ptrdiff_t>(gather_at));
             v.gather = in_page(tables_of_set.gather_table, row_major_spec(DataType::UINT32, {1, r}), gather_at * 4);
-            for (const auto& targets : p.targets) {
-                std::copy(targets.begin(), targets.end(), target_host.begin() + static_cast<std::ptrdiff_t>(target_at));
-                v.targets.push_back(
-                    in_page(tables_of_set.target_table, row_major_spec(DataType::UINT32, {r}), target_at * 4));
-                target_at += rows;
-            }
+            std::copy(p.targets.begin(), p.targets.end(), target_host.begin() + static_cast<std::ptrdiff_t>(gather_at));
+            v.targets = in_page(tables_of_set.target_table, row_major_spec(DataType::UINT32, {r}), gather_at * 4);
             std::copy(
                 p.slots.begin(), p.slots.end(), index_host.begin() + static_cast<std::ptrdiff_t>(i * geo.index_stride));
             v.indices = in_page(
@@ -428,7 +434,10 @@ struct HotExpertFfn::State {
         hot(mode, v.h, slots.down, select, v.y);
     }
 
-    // ARCH § 5.2's grouped rows, pass by pass; eager, so it follows the passes write_prefill kept.
+    // ARCH § 5.2's grouped rows, pass by pass, each pass's y rows written to their planes of yall; then the planes
+    // added in rank order, out = ((Y_0 + 0) + Y_1) + ... + Y_{k-1} in fp32: per row its picks in ascending slot order
+    // from +0, the 32-row path's adds (a plane without the row's pick adds +0 exactly; out never holds -0). Eager, so
+    // it follows the passes write_prefill kept.
     void enqueue_prefill(
         int layer, const LayerTables& t, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set) {
         const PrefillSet& tables_of_set = prefill_set(set);
@@ -436,11 +445,12 @@ struct HotExpertFfn::State {
             throw std::logic_error(
                 std::string(kWho) + ": the prefill tables hold another layer's picks: write_picks() first");
         }
-        ttnn::zeros_like(out, std::nullopt, std::nullopt, std::nullopt, std::nullopt, out);
         if (tables_of_set.prefill.empty()) {
+            ttnn::zeros_like(out, std::nullopt, std::nullopt, std::nullopt, std::nullopt, out);
             return;
         }
         const ttnn::Tensor x_rm = ttnn::untilize(x);
+        zero_yall();
         for (const PassViews& v : tables_of_set.prefill) {
             (void)ttnn::embedding(
                 v.gather,
@@ -452,13 +462,17 @@ struct HotExpertFfn::State {
                 std::nullopt,
                 v.x_rows);
             ffn(v.ffn, slots, t.mask, v.x, v.weights, v.indices);
-            // Back to the rows, one rank at a time: rank k of every row, or 0, into the stage, then added.
-            const ttnn::Tensor y_rm = ttnn::untilize(v.y_rows);
-            for (const ttnn::Tensor& targets : v.targets) {
-                ttnn::zeros_like(stage, std::nullopt, std::nullopt, std::nullopt, std::nullopt, stage);
-                ops::write_rows(y_rm, targets, stage, 0);
-                ttnn::add(out, ttnn::tilize_with_zero_padding(stage), std::nullopt, std::nullopt, out);
-            }
+            ops::write_rows(ttnn::untilize(v.y_rows), v.targets, yall, 0);
+        }
+        // Plane by plane, each tilized right before its add: the transient stays [R, dim] fp32.
+        const auto R = static_cast<std::uint32_t>(max_rows);
+        const mt::TensorSpec plane = row_major_spec(DataType::FLOAT32, {1, 1, R, dim});
+        const auto plane_at = [&](int q) {
+            return ttnn::tilize_with_zero_padding(view(yall, plane, std::uint64_t{R} * static_cast<std::uint64_t>(q)));
+        };
+        ttnn::add(plane_at(0), 0.0F, std::nullopt, std::nullopt, out);
+        for (int q = 1; q < shape.k; ++q) {
+            ttnn::add(out, plane_at(q), std::nullopt, std::nullopt, out);
         }
     }
 

@@ -66,9 +66,11 @@ struct PrefillPass {
     std::vector<std::uint32_t> gather;
     std::vector<float> weights;
     std::vector<std::uint16_t> slots;  // per group; padding groups repeat group 0's slot
-    // Per rank k: per grouped row, the out row it adds to when its pick is the row's k-th in this pass by ascending
-    // slot, else ops::skip_row. Adding rank 0, 1, ... of pass 0, 1, ... adds each row's picks in ascending slot order.
-    std::vector<std::vector<std::uint32_t>> targets;
+    // Per grouped row, its row of the [k·R, dim] combine buffer: q·R + r for a pick of row r at rank q, its index
+    // among r's picks by ascending slot over the whole call (not this pass), else ops::skip_row. The planes depend on
+    // the picks only, so passes may be regrouped or reordered; adding planes 0, 1, ... adds each row's picks in
+    // ascending slot order, as the 32-row path does.
+    std::vector<std::uint32_t> targets;
 
     int rows() const { return groups * group_rows; }
 };

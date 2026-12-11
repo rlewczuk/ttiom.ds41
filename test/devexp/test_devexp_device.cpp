@@ -993,6 +993,91 @@ TEST_SUITE("device") {
     }
 }
 
+namespace {
+
+// Up to k random distinct slots a row over R rows: row r takes k − (r % 4) picks (rows with fewer than k, every
+// fourth with k − 3), weights in (0, 0.5].
+std::vector<HotPick> uneven_picks(const Layer& layer, int R, int k, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> slot(0, layer.slots.count - 1);
+    std::uniform_real_distribution<float> weight(0.01F, 0.5F);
+    std::vector<HotPick> picks;
+    for (int r = 0; r < R; ++r) {
+        std::vector<int> used;
+        while (static_cast<int>(used.size()) < k - (r % 4)) {
+            const int s = slot(rng);
+            if (std::find(used.begin(), used.end(), s) == used.end()) {
+                used.push_back(s);
+                picks.push_back({r, layer.ids[s], static_cast<std::int16_t>(s), weight(rng)});
+            }
+        }
+    }
+    return picks;
+}
+
+// One 128-row prefill call against the 32-row path on each 32-row block of the same rows and picks: every bit equal.
+void check_blocks(HotExpertFfn& ffn, int layer_index, const Layer& layer, const std::vector<float>& x, int k, int dim) {
+    const std::vector<HotPick> picks = uneven_picks(layer, kMaxRows, k, static_cast<unsigned>(k * 1000 + dim));
+    ttnn::Tensor out = device_out(kMaxRows, dim);
+    ffn.run(layer_index, layer.slots, device_x(x, kMaxRows, dim), picks, out);
+    const std::vector<float> chunk = to_host(out);
+    for (int b = 0; b < kMaxRows / 32; ++b) {
+        CAPTURE(b);
+        std::vector<HotPick> block;
+        for (const HotPick& p : picks) {
+            if (p.row / 32 == b) {
+                block.push_back({p.row - (32 * b), p.expert, p.slot, p.weight});
+            }
+        }
+        const auto first = static_cast<std::ptrdiff_t>(32 * b) * dim;
+        const std::vector<float> xb(x.begin() + first, x.begin() + first + std::ptrdiff_t{32} * dim);
+        ttnn::Tensor out32 = device_out(32, dim);
+        ffn.run(layer_index, layer.slots, device_x(xb, 32, dim), block, out32);
+        const std::vector<float> scan = to_host(out32);
+        std::size_t equal_rows = 0;
+        for (int r = 0; r < 32; ++r) {
+            const auto at = static_cast<std::size_t>(r) * dim;
+            // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison): bit-exact rows wanted
+            equal_rows += std::memcmp(chunk.data() + first + at, scan.data() + at, dim * sizeof(float)) == 0;
+        }
+        CHECK(equal_rows == 32);
+    }
+}
+
+}  // namespace
+
+TEST_SUITE("device") {
+    // The prefill combine's claim (007-QWEN4-35B/QWEN-PERF/FIXES/PREFILL-MOE-COMBINE): each row's picks are added in
+    // ascending slot order from +0, as the 32-row path adds them, however the passes group them. Several passes at
+    // both shapes (DeepSeek's layer 0: 8 slots, ~72 rows a slot, 2 groups of Mg 128 a pass; Qwen-like: 16 slots, ~52
+    // rows a slot, 4 groups of Mg 64 a pass), rows with k down to k − 3 picks, so every rank plane is used.
+    TEST_CASE("prefill: a 128-row call equals the 32-row path block by block, bit for bit") {
+        SUBCASE("mini DeepSeek shape, k 6") {
+            check_blocks(*model().ffn, 0, model().layers[0], golden_x(0, kMaxRows), 6, kDim);
+        }
+        SUBCASE("Qwen-like shape, k 8") {
+            static std::unique_ptr<HotExpertFfn> ffn;
+            static std::unique_ptr<Layer> layer;
+            ffn = std::make_unique<HotExpertFfn>(device(), kQwenLike, &ttiom::ops::mxfp4_matmul, kMaxRows);
+            layer = std::make_unique<Layer>(make_layer(16, 7, {}, qwen_base));
+            test::dense::before_device_close([] {
+                ffn.reset();
+                layer.reset();
+            });
+            ffn->allocate_scan(std::vector<std::uint16_t>{layer->slots.count});
+            std::mt19937 rng(11);
+            std::normal_distribution<float> normal(0.0F, 1.0F);
+            std::vector<float> x(static_cast<std::size_t>(kMaxRows) * kQwenLike.dim);
+            for (float& v : x) {
+                v = round_bf16(normal(rng));
+            }
+            check_blocks(*ffn, 0, *layer, x, kQwenLike.k, kQwenLike.dim);
+            ffn.reset();
+            layer.reset();
+        }
+    }
+}
+
 TEST_SUITE("long") {
     TEST_CASE("prefill chunk of DENSE's prefill rows (2,048) with 6 picks each") {
         Model& m = model();

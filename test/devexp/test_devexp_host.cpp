@@ -11,7 +11,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -355,7 +357,7 @@ TEST_SUITE("host") {
         CHECK_THROWS_AS(pack_coded(w, 32, 32), std::invalid_argument);
     }
 
-    TEST_CASE("prefill passes: groups, padding and ranks") {
+    TEST_CASE("prefill passes: groups, padding and the one target table") {
         using ttiom::HotPick;
         using ttiom::ops::skip_row;
         const std::vector<HotPick> picks{{5, 70, 2, 0.5F}, {1, 70, 2, 0.25F}, {1, 9, 0, 0.75F}};
@@ -372,12 +374,12 @@ TEST_SUITE("host") {
         CHECK(p.weights[32] == 0.25F);
         CHECK(p.weights[33] == 0.5F);
         CHECK(std::count(p.weights.begin(), p.weights.end(), 0.0F) == 64 - 3);
-        REQUIRE(p.targets.size() == 2);  // row 1: slot 0 is its rank 0, slot 2 its rank 1
-        CHECK(p.targets[0][0] == 1);
-        CHECK(p.targets[0][33] == 5);
-        CHECK(p.targets[1][32] == 1);
-        CHECK(std::count(p.targets[0].begin(), p.targets[0].end(), skip_row) == 62);
-        CHECK(std::count(p.targets[1].begin(), p.targets[1].end(), skip_row) == 63);
+        // One target a grouped row, q·R + row: row 1's slot 0 is its rank 0, its slot 2 its rank 1.
+        REQUIRE(p.targets.size() == 64);
+        CHECK(p.targets[0] == 1);
+        CHECK(p.targets[32] == 128 + 1);
+        CHECK(p.targets[33] == 5);
+        CHECK(std::count(p.targets.begin(), p.targets.end(), skip_row) == 64 - 3);
         CHECK(ttiom::devexp::prefill_passes(4, 128, 6, {}).empty());
     }
 
@@ -419,8 +421,8 @@ TEST_SUITE("host") {
         CHECK(passes[1].group_rows == 64);  // Mg per pass: its largest group, 44 rows
         CHECK(passes[1].gather[43] == 299);
         // Row 7 is slot 0's rank 0 and slot 1's rank 1 in pass 0.
-        CHECK(passes[0].targets[0][0] == 7);
-        CHECK(passes[0].targets[1][128 + 7] == 7);
+        CHECK(passes[0].targets[0] == 7);
+        CHECK(passes[0].targets[128 + 7] == R + 7);
         // A pass of 2R = 128 rows at Mg 128 holds one group.
         const auto narrow =
             ttiom::devexp::prefill_passes(8, 64, 6, std::vector<HotPick>{{0, 1, 1, 1.0F}, {0, 2, 2, 1.0F}});
@@ -436,7 +438,7 @@ TEST_SUITE("host") {
         CHECK(split[0].group_rows == 64);
         CHECK(split[0].groups == 2);
         CHECK(split[1].groups == 1);
-        CHECK(split[1].targets.size() == 1);  // the rows' third pick is rank 0 of pass 1
+        CHECK(split[1].targets[0] == 2 * 64 + 0);  // the rows' third pick, in pass 1, is their rank 2
     }
 
     TEST_CASE("prefill passes stay within max_prefill_rows") {
@@ -463,13 +465,125 @@ TEST_SUITE("host") {
                 std::size_t grouped = 0;
                 for (const auto& p : ttiom::devexp::prefill_passes(slots, R, 6, picks)) {
                     rows += p.rows();
-                    for (const auto& t : p.targets) {
-                        grouped += t.size() - std::count(t.begin(), t.end(), ttiom::ops::skip_row);
-                    }
+                    grouped += p.targets.size() - std::count(p.targets.begin(), p.targets.end(), ttiom::ops::skip_row);
                 }
                 CHECK(grouped == picks.size());
                 CHECK(rows <= ttiom::devexp::max_prefill_rows(slots, R, 6));
             }
         }
+    }
+
+    // The combine's planes (007-QWEN4-35B/QWEN-PERF/FIXES/PREFILL-MOE-COMBINE): a pick of row r at rank q (its index
+    // among r's picks by ascending slot, over all passes) targets row q·R + r of the [k·R, dim] combine buffer.
+    TEST_CASE("prefill passes: each pick targets q·R + r, q its rank by ascending slot in its row") {
+        std::mt19937 rng(17);
+        const int slots = 14, R = 256, k = 6;
+        std::vector<ttiom::HotPick> picks;
+        std::map<int, std::vector<int>> row_slots;
+        std::uniform_int_distribution<int> slot(0, slots - 1);
+        for (int r = 0; r < R; ++r) {
+            std::vector<int>& used = row_slots[r];
+            while (static_cast<int>(used.size()) < k - (r % 3)) {
+                const int s = slot(rng);
+                if (std::find(used.begin(), used.end(), s) == used.end()) {
+                    used.push_back(s);
+                    picks.push_back({r, static_cast<std::int16_t>(s), static_cast<std::int16_t>(s), 0.5F});
+                }
+            }
+            std::sort(used.begin(), used.end());
+        }
+        std::shuffle(picks.begin(), picks.end(), rng);
+        const auto passes = ttiom::devexp::prefill_passes(slots, R, k, picks);
+        REQUIRE(passes.size() > 1);
+        std::size_t targeted = 0;
+        for (const auto& p : passes) {
+            REQUIRE(p.targets.size() == static_cast<std::size_t>(p.rows()));
+            for (std::size_t j = 0; j < p.targets.size(); ++j) {
+                if (p.targets[j] == ttiom::ops::skip_row) {
+                    continue;
+                }
+                ++targeted;
+                const int row = static_cast<int>(p.gather[j]);
+                const int s = p.slots[j / static_cast<std::size_t>(p.group_rows)];
+                const std::vector<int>& used = row_slots[row];
+                const auto q = std::find(used.begin(), used.end(), s) - used.begin();
+                REQUIRE(q < static_cast<std::ptrdiff_t>(used.size()));
+                CHECK(p.targets[j] == static_cast<std::uint32_t>((q * R) + row));
+            }
+        }
+        CHECK(targeted == picks.size());
+    }
+
+    TEST_CASE("prefill passes: a row's targets are distinct, padding rows are skip_row") {
+        std::mt19937 rng(23);
+        const int slots = 8, R = 128, k = 6;
+        std::vector<ttiom::HotPick> picks;
+        std::uniform_int_distribution<int> slot(0, slots - 1);
+        for (int r = 0; r < R; ++r) {
+            std::vector<int> used;
+            while (static_cast<int>(used.size()) < 1 + (r % k)) {
+                const int s = slot(rng);
+                if (std::find(used.begin(), used.end(), s) == used.end()) {
+                    used.push_back(s);
+                    picks.push_back({r, static_cast<std::int16_t>(s), static_cast<std::int16_t>(s), 0.25F});
+                }
+            }
+        }
+        std::set<std::uint32_t> seen;
+        for (const auto& p : ttiom::devexp::prefill_passes(slots, R, k, picks)) {
+            for (std::size_t j = 0; j < p.targets.size(); ++j) {
+                if (p.weights[j] == 0.0F) {  // padding: no pick has weight 0 here
+                    CHECK(p.targets[j] == ttiom::ops::skip_row);
+                } else {
+                    CHECK(p.targets[j] < static_cast<std::uint32_t>(k * R));
+                    CHECK(seen.insert(p.targets[j]).second);
+                }
+            }
+        }
+        CHECK(seen.size() == picks.size());
+    }
+
+    TEST_CASE("prefill passes: a row's picks over several passes take ranks 0, 1, ... by ascending slot") {
+        // 64 rows on slots 5, 1, 3, 2 (given in that order): 64-row groups, two a pass (2R = 128): passes {1, 2} and
+        // {3, 5}.
+        const int R = 64;
+        std::vector<ttiom::HotPick> picks;
+        for (const std::int16_t s : {5, 1, 3, 2}) {
+            for (int r = 0; r < R; ++r) {
+                picks.push_back({r, s, s, 1.0F});
+            }
+        }
+        const auto passes = ttiom::devexp::prefill_passes(8, R, 6, picks);
+        REQUIRE(passes.size() == 2);
+        CHECK(passes[0].slots == std::vector<std::uint16_t>{1, 2});
+        CHECK(passes[1].slots == std::vector<std::uint16_t>{3, 5});
+        for (const int r : {0, 10, 63}) {
+            CAPTURE(r);
+            const auto at = static_cast<std::size_t>(r);
+            CHECK(passes[0].targets[at] == static_cast<std::uint32_t>(r));           // slot 1: rank 0
+            CHECK(passes[0].targets[64 + at] == static_cast<std::uint32_t>(R + r));  // slot 2: rank 1
+            CHECK(passes[1].targets[at] == static_cast<std::uint32_t>((2 * R) + r));
+            CHECK(passes[1].targets[64 + at] == static_cast<std::uint32_t>((3 * R) + r));
+        }
+    }
+
+    TEST_CASE("prefill passes: a row with fewer than k picks leaves its higher planes unwritten") {
+        const int R = 128, k = 6;
+        // Row 3: 2 picks; row 4: 6; row 9: none.
+        std::vector<ttiom::HotPick> picks{{3, 6, 6, 1.0F}, {3, 2, 2, 1.0F}};
+        for (std::int16_t s = 0; s < 6; ++s) {
+            picks.push_back({4, s, s, 1.0F});
+        }
+        std::map<int, std::set<std::uint32_t>> planes;  // row -> ranks written
+        for (const auto& p : ttiom::devexp::prefill_passes(8, R, k, picks)) {
+            for (const std::uint32_t t : p.targets) {
+                if (t != ttiom::ops::skip_row) {
+                    planes[static_cast<int>(t % R)].insert(t / R);
+                }
+            }
+        }
+        CHECK(planes[3] == std::set<std::uint32_t>{0, 1});
+        CHECK(planes[4] == std::set<std::uint32_t>{0, 1, 2, 3, 4, 5});
+        CHECK(!planes.contains(9));
     }
 }
