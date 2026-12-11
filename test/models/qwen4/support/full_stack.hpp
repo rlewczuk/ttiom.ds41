@@ -106,6 +106,17 @@ private:
 
 SessionBytes session_bytes(ttiom::dense::LayerStack&, int session);
 
+// The part of a Session's KV that byte `offset` of SessionBytes::rows (point false; rows [0, R)) or ::point (point
+// true; R unused) belongs to, in src/models/qwen4/kv_layout.hpp's order at Prompt Cache format 2 or 3: rows per QSA
+// layer "QSA layer L K head h, positions [a, b)", "… V head h, …", "… pooled key k, positions [a, b)"; the point
+// "GDN layer L recurrent state", "GDN layer L conv rows", "Engram conv history", "QSA layer L index-key tail".
+// std::out_of_range past the end.
+std::string kv_part(std::uint32_t format, std::int64_t R, bool point, std::size_t offset);
+
+// nullopt when a and b are equal; else the first difference: R, a size, or "rows byte i of N: <kv_part>" (the point
+// likewise), the rows first.
+std::optional<std::string> first_difference(const SessionBytes& a, const SessionBytes& b, std::uint32_t format);
+
 // Session s reset (FullStack::reset), its rows [0, context_length) and point zeroed, and reset again.
 void zero_session(FullStack&, int session);
 

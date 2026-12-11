@@ -2,6 +2,7 @@
 
 #include "full_stack.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <format>
 #include <fstream>
@@ -20,6 +21,7 @@
 #include "device_fixture.hpp"
 #include "models/qwen4/dense/kv_io.hpp"
 #include "models/qwen4/dense/program.hpp"
+#include "models/qwen4/kv_layout.hpp"
 #include "models/qwen4/kv_policy.hpp"
 #include "models/qwen4/model.hpp"
 #include "qwen4/golden.hpp"
@@ -205,6 +207,84 @@ SessionBytes session_bytes(ttiom::dense::LayerStack& stack, int session) {
     b.point.resize(policy.point_bytes(b.R));
     stack.read_point(session, b.R, b.point, 0);
     return b;
+}
+
+namespace {
+
+std::string range(std::int64_t a, std::int64_t b) { return "[" + std::to_string(a) + ", " + std::to_string(b) + ")"; }
+
+}  // namespace
+
+std::string kv_part(std::uint32_t format, std::int64_t R, bool point, std::size_t offset) {
+    namespace L = q::kv_layout;
+    if (point) {
+        std::vector<int> gdn;
+        for (int l = 0; l < L::kLayers; ++l) {
+            if (!L::is_qsa(l)) {
+                gdn.push_back(l);
+            }
+        }
+        const std::size_t recurrent = L::kGdnLayers * L::kRecurrentBytes;
+        const std::size_t conv = L::kGdnLayers * L::kConvBytes;
+        if (offset < recurrent) {
+            return "GDN layer " + std::to_string(gdn.at(offset / L::kRecurrentBytes)) + " recurrent state";
+        }
+        offset -= recurrent;
+        if (offset < conv) {
+            return "GDN layer " + std::to_string(gdn.at(offset / L::kConvBytes)) + " conv rows";
+        }
+        offset -= conv;
+        if (offset < L::kEngramBytes) {
+            return "Engram conv history";
+        }
+        offset -= L::kEngramBytes;
+        if (offset < L::kQsaLayers * L::kTailBytes) {
+            return "QSA layer " + std::to_string((4 * (offset / L::kTailBytes)) + 3) + " index-key tail";
+        }
+        throw std::out_of_range("qwen4 kv_part: point byte past " + std::to_string(L::kPointBytes));
+    }
+    // kv_io.cpp's rows payload: per QSA layer, K head 0, K head 1, V head 0, V head 1 (each every group in order),
+    // then the pooled keys in order.
+    const auto n = static_cast<std::size_t>((R + L::kGroup - 1) / L::kGroup);
+    const std::size_t kv = L::kv_group_bytes(format), row = L::pooled_row_bytes(format);
+    const std::size_t kv_bytes = n * 2 * L::kKvHeads * kv;
+    const std::size_t layer_bytes = kv_bytes + (n * L::kPooledPerGroup * row);
+    if (offset >= L::kQsaLayers * layer_bytes) {
+        throw std::out_of_range(
+            "qwen4 kv_part: rows byte " + std::to_string(offset) + " past " +
+            std::to_string(L::kQsaLayers * layer_bytes));
+    }
+    const std::string layer = "QSA layer " + std::to_string((4 * (offset / layer_bytes)) + 3) + " ";
+    const std::size_t rem = offset % layer_bytes;
+    if (rem < kv_bytes) {
+        const std::size_t part = rem / (n * kv);
+        const auto g = static_cast<std::int64_t>((rem % (n * kv)) / kv);
+        return layer + (part < L::kKvHeads ? "K" : "V") + " head " + std::to_string(part % L::kKvHeads) +
+               ", positions " + range(g * L::kGroup, (g + 1) * L::kGroup);
+    }
+    const auto k = static_cast<std::int64_t>((rem - kv_bytes) / row);
+    return layer + "pooled key " + std::to_string(k) + ", positions " + range(k * L::kPool, (k + 1) * L::kPool);
+}
+
+std::optional<std::string> first_difference(const SessionBytes& a, const SessionBytes& b, std::uint32_t format) {
+    if (a.R != b.R) {
+        return "R " + std::to_string(a.R) + " and " + std::to_string(b.R);
+    }
+    for (const bool point : {false, true}) {
+        const std::vector<std::byte>& x = point ? a.point : a.rows;
+        const std::vector<std::byte>& y = point ? b.point : b.rows;
+        const char* what = point ? "point" : "rows";
+        if (x.size() != y.size()) {
+            return std::string(what) + " sizes " + std::to_string(x.size()) + " and " + std::to_string(y.size());
+        }
+        const auto [i, j] = std::ranges::mismatch(x, y);
+        if (i != x.end()) {
+            const auto at = static_cast<std::size_t>(i - x.begin());
+            return std::string(what) + " byte " + std::to_string(at) + " of " + std::to_string(x.size()) + ": " +
+                   kv_part(format, a.R, point, at);
+        }
+    }
+    return std::nullopt;
 }
 
 void zero_session(FullStack& full, int session) {

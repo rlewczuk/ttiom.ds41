@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -297,5 +298,16 @@ private:
     std::string partial_[2];
     std::vector<Line> out_, err_;
 };
+
+// The first field of `sha256sum path`: the repository has no C++ sha256 (the engine batch tests, Qwen's sweep test).
+inline std::string sha256_of(const std::filesystem::path& path) {
+    Subprocess s({"/usr/bin/sha256sum", path.string()});
+    s.close_stdin();
+    const Subprocess::Finished f = s.finish(Subprocess::Clock::now() + std::chrono::seconds(60));
+    if (f.exit_code != 0 || f.out.empty() || f.out[0].text.size() < 64) {
+        throw std::runtime_error("sha256sum " + path.string() + " failed");
+    }
+    return f.out[0].text.substr(0, 64);
+}
 
 }  // namespace ttiom::test

@@ -483,6 +483,30 @@ ttiom_add_test(NAME qwen4_sessions COMMAND test_qwen4_sessions --test-suite=case
 ttiom_add_test(NAME qwen4_sessions32 COMMAND test_qwen4_sessions --test-suite=case2
                LABEL long LOCKS device ram TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR)
 
+# RUNTIME/SWEEP (test_sweep.cpp): Qwen's whole program on LayerStack, the first 8,192 ids of TEXTS' long prompt
+# prefilled as one Prefill Sweep (W = 4 at chunk 2,048) and as four chunk steps, each from a cleared Session 0, on the
+# support's FullStack (context 8,192, sweep_tokens 8,192). host_qwen4_sweep (suite host): the byte locator naming a
+# difference's part (kv_part, first_difference; < 1 s, writes nothing).
+add_executable(test_qwen4_sweep
+        test_sweep.cpp
+)
+target_link_libraries(test_qwen4_sweep
+    PRIVATE
+        ttiom_qwen4_test_support
+)
+ttiom_add_test(NAME host_qwen4_sweep COMMAND test_qwen4_sweep --test-suite=host LABEL host)
+# qwen4_sweep (long, suite sweep; user: RUNTIME adds at most 30 s to the Quickcheck's device phase): logits of the last
+# position (every 4-byte word), QSA K/V and pooled-key rows [0, 8,192) and the point at 8,192 bitwise equal; the ids'
+# sha256 equal to manifest.json's ids_sha256; the hook log shows the sweep layer-major (each layer's 4 chunks), the
+# chunk steps step-major. Prints the sweep store: 330,366,976 B, 53,770 B a row past the first chunk. Fast default
+# coverage: dense_sweep (the Model-free sweep mechanism), qwen4_gdn_stage's chunk handover (the Recurrent State across
+# chunks), qwen4_trace. Over 10 s: the 40-layer open plus 16,384 prefill rows. 12.7 s warm (2026-12-11, load 2.1 -> 2.0,
+# io full avg60 5.5 -> 5.2; open 5.0 s, the chunk steps 3.3 s, the sweep 3.3 s); peak RSS 1.9 GB (/usr/bin/time -v);
+# writes 0.1 MiB besides tt-metal's logs (2.8 MiB). Run alone:
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --test-dir build -R '^qwen4_sweep$'
+ttiom_add_test(NAME qwen4_sweep COMMAND test_qwen4_sweep --test-suite=sweep
+               LABEL long LOCKS device ram TIMEOUT 900 NEEDS TTIOM_QWEN4_MODEL_DIR TTIOM_DATA_DIR)
+
 # RUNTIME/LAYERS (test_layers.cpp): Qwen's per-layer and free drivers over the 40-layer LayerStack
 # (support/layer_drivers.hpp: FullStack with replay off and an EagerMode), QWEN-GOLDEN's qwen4-fast and qwen4-full run
 # through them, every number printed beside its c and bound (bounds.hpp, unchanged). host_qwen4_layers (suite host): the

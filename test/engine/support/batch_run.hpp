@@ -38,17 +38,6 @@ struct PromptSet {
     std::vector<double> start_s;
 };
 
-// The first field of `sha256sum path`: the repository has no C++ sha256 (plan decision 6).
-inline std::string sha256_of(const std::filesystem::path& path) {
-    Subprocess s({"/usr/bin/sha256sum", path.string()});
-    s.close_stdin();
-    const Subprocess::Finished f = s.finish(Clock::now() + std::chrono::seconds(60));
-    if (f.exit_code != 0 || f.out.empty() || f.out[0].text.size() < 64) {
-        throw std::runtime_error("sha256sum " + path.string() + " failed");
-    }
-    return f.out[0].text.substr(0, 64);
-}
-
 // python/src/ttiom/eval/data/batch-prompts.json under source_dir, checked against spec § Prompts' formula and the
 // sha256 of speed-prompt.ids.json beside it; prompt i is BOS, then ids[1 + offset .. offset + tokens - 1].
 inline PromptSet read_prompt_set(const std::filesystem::path& source_dir) {
