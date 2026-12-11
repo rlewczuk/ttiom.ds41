@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,7 @@
 #include <tt-metalium/bfloat16.hpp>
 
 #include "act_quant.hpp"
+#include "device_fixture.hpp"
 #include "direct_call.hpp"
 #include "metrics.hpp"
 #include "models/qwen4/dense/args.hpp"
@@ -351,6 +353,42 @@ void check_budget_zero(const Run& cold, FormKind kind) {
               << " calls bit-identical to all Cold (bound: all)\n";
 }
 
+// The device opens before the first `device` case's timer starts (doctest starts it after every listener's
+// test_case_start; priority 0 comes before TestTimes' write snapshot), so no case's time holds the open. Not at the
+// run's start: suite `host` (ctest host_qwen4_moe_profile) runs without the device lock. -ltc runs no case.
+struct OpenDeviceBeforeFirstDeviceCase : doctest::IReporter {
+    bool tried = false;
+    explicit OpenDeviceBeforeFirstDeviceCase(const doctest::ContextOptions&) {}
+    void report_query(const doctest::QueryData&) override {}
+    void test_run_start() override {}
+    void test_run_end(const doctest::TestRunStats&) override {}
+    void test_case_start(const doctest::TestCaseData& in) override {
+        if (tried || std::strcmp(in.m_test_suite, "device") != 0) {
+            return;
+        }
+        tried = true;
+        const auto t0 = std::chrono::steady_clock::now();
+        try {
+            (void)ttiom::test::dense::device();
+        } catch (const std::exception& e) {  // the case's own device() call fails with it
+            std::clog << "qwen4_moe_mini: device open failed: " << e.what() << "\n";
+            return;
+        }
+        std::clog << "qwen4_moe_mini: device open "
+                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s\n";
+    }
+    void test_case_reenter(const doctest::TestCaseData&) override {}
+    void test_case_end(const doctest::CurrentTestCaseStats&) override {}
+    void test_case_exception(const doctest::TestCaseException&) override {}
+    void subcase_start(const doctest::SubcaseSignature&) override {}
+    void subcase_end() override {}
+    void log_assert(const doctest::AssertData&) override {}
+    void log_message(const doctest::MessageData&) override {}
+    void test_case_skipped(const doctest::TestCaseData&) override {}
+};
+
+DOCTEST_REGISTER_LISTENER("ttiom_qwen4_moe_mini_open", 0, OpenDeviceBeforeFirstDeviceCase);
+
 }  // namespace
 
 TEST_SUITE("host") {
@@ -423,6 +461,10 @@ TEST_SUITE("host") {
 }
 
 TEST_SUITE("device") {
+    // The file's first device case: it pays the first runs of the Hot and Cold kernels and the emulation, not the
+    // device open (OpenDeviceBeforeFirstDeviceCase). 0.33-0.34 s, the open 0.53-0.55 s beside it (load 0.9-1.0, io
+    // full avg60 6-7, 2026-12-12); with the open inside 0.86-1.04 s there, and 10.7 s at load 10-14, io full avg60
+    // 8-23 (007-QWEN4-35B/QWEN-RUNS/QWEN4-MOE-MINI-ALL-HOT-11S-AT-LOAD-14).
     TEST_CASE("all Hot: every expert of every layer Hot; MoeStep against the host sum and the emulation") {
         check_shape();
         (void)direct_calls();
