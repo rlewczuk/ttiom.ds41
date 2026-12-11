@@ -403,19 +403,32 @@ def test_trace_a_failed_batch_stops_the_run_naming_it(tmp_path, fake):
     assert [c["batch"] for c in fake.calls()] == [0, 1]
 
 
-def _alive(pid):
+def _stat_fields(pid):
+    """The fields of /proc/<pid>/stat after the name (state is [0], session id [3]), or None if it is gone."""
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
     except OSError:
-        return False
+        return None
 
 
-def _in_session(sid):
+def _alive(pid):
+    return (f := _stat_fields(pid)) is not None and f[0] != "Z"
+
+
+def _in_session(sid, stats=None):
+    """The live pids in session `sid`; one read per stat file, so a process exiting meanwhile is skipped."""
     return [
         int(p.parent.name)
-        for p in Path("/proc").glob("[0-9]*/stat")
-        if _alive(p.parent.name) and int(p.read_text().rpartition(")")[2].split()[3]) == sid
+        for p in (Path("/proc").glob("[0-9]*/stat") if stats is None else stats)
+        if (f := _stat_fields(p.parent.name)) and f[0] != "Z" and int(f[3]) == sid
     ]
+
+
+def test_a_vanished_proc_entry_is_not_alive_nor_in_a_session():
+    gone = int(Path("/proc/sys/kernel/pid_max").read_text()) + 1
+    assert _stat_fields(gone) is None
+    assert not _alive(gone)
+    assert _in_session(os.getsid(0), stats=[Path(f"/proc/{gone}/stat")]) == []
 
 
 class _Forked:
