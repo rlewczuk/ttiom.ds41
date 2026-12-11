@@ -52,7 +52,14 @@ namespace {
 constexpr std::uint64_t kIq2xsSweepRowScratch = 21'912;
 
 // host.form's value of the form device_params parsed.
-std::string_view form_name(host::FormKind form) { return form == host::FormKind::mxfp4 ? "mxfp4" : "iq2_xs"; }
+std::string_view form_name(host::FormKind form) {
+    switch (form) {
+        case host::FormKind::iq2_xs: return "iq2_xs";
+        case host::FormKind::mxfp4: return "mxfp4";
+        case host::FormKind::bfp8_b: return "bfp8_b";
+    }
+    return "?";
+}
 }  // namespace
 
 DeviceParams device_params(const Config& c) {
@@ -132,10 +139,12 @@ DeviceParams device_params(const Config& c) {
                              : 0;
     if (const std::string form = c.get_string("host.form"); form == "mxfp4") {
         p.host_form = host::FormKind::mxfp4;
+    } else if (form == "bfp8_b") {
+        p.host_form = host::FormKind::bfp8_b;
     } else if (form == "iq2_xs") {
         p.host_form = host::FormKind::iq2_xs;
     } else {
-        throw DeviceError("host_form: " + form + " has no Host Form yet (007-QWEN4-35B/QWEN-RUNS/8BIT)");
+        throw std::logic_error("device_params: host.form " + form + " is not one of Config's choices");
     }
     p.debug = c.get_string("log.level") == "debug";
     p.breakdown = c.get_bool("perf.breakdown");
@@ -649,6 +658,7 @@ private:
         logit_columns_ = shape.vocab;  // the head's width is the Device Pack's
         moe_shape_ = shape.moe;
         form_ = open_host_form(*dir_, p_.host_form, moe_shape_);
+        device_form_ = at_host_form([&] { return moe::make_device_form(p_.host_form, *dir_); });
         at_step("reader", [&] { open_reader(); });
         at_step("usage profile", [&] {
             // placement.profile.shipped empty: the Model Directory's, which every Model's files require.
@@ -698,9 +708,9 @@ private:
         // outlive it; its prepare() in layer_stack builds the Host Cache.
         at_step("moe", [&] {
             moe_ = std::make_unique<MoeStep>(
-                *dir_,
                 moe_shape_,
                 *form_,
+                device_form_,
                 *pool_,
                 p_.placement,
                 *profile_,
@@ -813,7 +823,7 @@ private:
         for (const PromptCacheDir& d : prompt_cache_dirs_) {
             p_.reader.cache_dirs.push_back(d.path);
         }
-        replicas_.emplace(reader::Replicas::open(model_dir(), p_.reader.replica_dirs));
+        replicas_.emplace(reader::Replicas::open(model_dir(), *device_form_.pack, p_.reader.replica_dirs));
         reader_ = std::make_unique<reader::Reader>(replicas_->files(), p_.reader);
         notices_.diag(reader_diag(*reader_, *replicas_, p_.reader.round_robin, p_.reader.cache_dirs));
     }
@@ -1073,6 +1083,7 @@ private:
     std::unique_ptr<dense::LayerRecipe> recipe_;     // from step recipe until step layer_stack takes it
     moe::MoeShape moe_shape_{};                      // the recipe's, at step recipe
     std::unique_ptr<host::HostForm> form_;           // refers into dir_
+    moe::DeviceForm device_form_{};                  // refers into dir_
     MemoryLedger ledger_;                            // MoeStep's Host Cache takes its classes from ledger_.host
     PromptCacheHost prompt_cache_host_;              // bytes 0: the Prompt Cache is off
     std::vector<PromptCacheDir> prompt_cache_dirs_;  // the usable prompt_cache.ssd.dirs, the reader's cache_dirs

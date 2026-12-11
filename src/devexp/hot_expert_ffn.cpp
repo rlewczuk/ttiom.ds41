@@ -25,7 +25,6 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "devexp/tables.hpp"
-#include "ttiom/ops/mxfp4_matmul.hpp"
 #include "ttiom/ops/rounding.hpp"
 #include "ttiom/ops/row_write.hpp"
 
@@ -166,6 +165,7 @@ struct PassViews {
 struct HotExpertFfn::State {
     ttnn::MeshDevice& device;
     moe::MoeShape shape;
+    moe::HotKernel hot;        // the DeviceForm's kernel over the slot tensors' pages
     std::uint32_t dim, inter;  // shape's: K of gate and up, N of down; N of gate and up, K of down
     int max_rows;
     std::uint32_t banks;  // DRAM banks: a view starts at a multiple of them in pages
@@ -207,9 +207,10 @@ struct HotExpertFfn::State {
     };
     std::vector<PrefillSet> sets;
 
-    State(ttnn::MeshDevice& d, const moe::MoeShape& s, int rows) :
+    State(ttnn::MeshDevice& d, const moe::MoeShape& s, moe::HotKernel k, int rows) :
         device(d),
         shape(s),
+        hot(k),
         dim(static_cast<std::uint32_t>(s.dim)),
         inter(static_cast<std::uint32_t>(s.inter)),
         max_rows(rows),
@@ -401,10 +402,10 @@ struct HotExpertFfn::State {
         const ttnn::Tensor& x,
         const ttnn::Tensor& weights,
         const std::optional<ttnn::Tensor>& indices) const {
-        const ops::Mxfp4Mode mode = indices ? ops::Mxfp4Mode::grouped : ops::Mxfp4Mode::scan;
+        const ops::SlotMode mode = indices ? ops::SlotMode::grouped : ops::SlotMode::scan;
         const ttnn::Tensor& select = indices ? *indices : mask;
-        ops::mxfp4_matmul(mode, x, slots.gate, select, v.gate);
-        ops::mxfp4_matmul(mode, x, slots.up, select, v.up);
+        hot(mode, x, slots.gate, select, v.gate);
+        hot(mode, x, slots.up, select, v.up);
         ttnn::typecast(v.gate, DataType::FLOAT32, std::nullopt, v.gate32);
         ttnn::typecast(v.up, DataType::FLOAT32, std::nullopt, v.up32);
         // ttnn::clamped_silu_glu's multiply, here with an output: silu(min(gate, L)) * clamp(up, -L, L), fp32; L 0
@@ -424,7 +425,7 @@ struct HotExpertFfn::State {
         if (shape.round_fp8) {
             ops::round_fp8_e4m3(v.h, v.h);
         }
-        ops::mxfp4_matmul(mode, v.h, slots.down, select, v.y);
+        hot(mode, v.h, slots.down, select, v.y);
     }
 
     // ARCH § 5.2's grouped rows, pass by pass; eager, so it follows the passes write_prefill kept.
@@ -550,17 +551,21 @@ struct HotExpertFfn::State {
     }
 };
 
-HotExpertFfn::HotExpertFfn(ttnn::MeshDevice& device, const moe::MoeShape& shape, int max_rows) {
+HotExpertFfn::HotExpertFfn(ttnn::MeshDevice& device, const moe::MoeShape& shape, moe::HotKernel hot, int max_rows) {
+    if (hot == nullptr) {
+        throw std::invalid_argument(std::string(kWho) + ": no Hot kernel");
+    }
     if (max_rows < static_cast<int>(kTile) || max_rows % kTile != 0) {
         throw std::invalid_argument(std::string(kWho) + ": max_rows must be a positive multiple of 32");
     }
-    // mxfp4_matmul's K % 64 and N % 32 for gate and up (K dim, N inter) and down (K inter, N dim).
+    // The Hot kernels' K and N for gate and up (K dim, N inter) and down (K inter, N dim): the MXFP4 kernel's K % 64
+    // and N % 32 (the BFP8_b kernel's 32 and 32); both Models' dims are multiples of 64.
     if (shape.dim < 64 || shape.dim % 64 != 0 || shape.inter < 64 || shape.inter % 64 != 0 || shape.k < 1) {
         throw std::invalid_argument(
             std::string(kWho) + ": dim " + std::to_string(shape.dim) + " and inter " + std::to_string(shape.inter) +
             " must be multiples of 64, k at least 1");
     }
-    state_ = std::make_unique<State>(device, shape, max_rows);
+    state_ = std::make_unique<State>(device, shape, hot, max_rows);
 }
 
 HotExpertFfn::~HotExpertFfn() = default;

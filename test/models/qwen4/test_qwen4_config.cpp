@@ -299,11 +299,16 @@ TEST_SUITE("qwen4-config") {
         CHECK(event_of(dir_config(qwen, {}))["config"]["qwen4.fp32"] == "hc,qsa,indexer,router");
     }
 
-    TEST_CASE("build/ttiom --print-config --fake-backend: a bad qwen4.fp32 is one fatal bad_config, exit 2") {
+    TEST_CASE(
+        "build/ttiom --print-config --fake-backend: a bad qwen4.fp32 or another Model's host.form is one fatal "
+        "bad_config, exit 2") {
+        // The last set names the key the message names.
         const std::vector<std::vector<std::string>> cases{
             {"fake.model=qwen4", "qwen4.fp32=gdn"},
             {"fake.model=qwen4", "qwen4.fp32=hc,hc"},
             {"qwen4.fp32=hc"},  // under DeepSeek, fake.model's default
+            {"fake.model=qwen4", "host.form=iq2_xs"},
+            {"host.form=bfp8_b"},  // under DeepSeek
         };
         std::vector<std::unique_ptr<Subprocess>> runs;  // started together, then collected
         for (const auto& sets : cases) {
@@ -326,7 +331,8 @@ TEST_SUITE("qwen4-config") {
             const json fatal = json::parse(f.err[0].text);
             CHECK(fatal["type"] == "fatal");
             CHECK(fatal["code"] == "bad_config");
-            CHECK(fatal.value("message", "").find("qwen4.fp32") != std::string::npos);
+            const std::string key = cases[i].back().substr(0, cases[i].back().find('='));
+            CHECK(fatal.value("message", "").find(key) != std::string::npos);
         }
     }
 }

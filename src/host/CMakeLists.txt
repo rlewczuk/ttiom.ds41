@@ -8,6 +8,8 @@ target_sources(libttiom
         bfp8_form.hpp
         bfp8_kernels.cpp
         bfp8_kernels.hpp
+        coded_pack_form.cpp
+        coded_pack_form.hpp
         cold_expert_ffn.cpp
         cpu_features.cpp
         cpu_features.hpp

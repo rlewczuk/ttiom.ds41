@@ -345,6 +345,47 @@ TEST_SUITE("bfp8") {
         CHECK(hd::bfp8_matrix_bytes(512, 2048) == 1114112);
         CHECK(hd::bfp8_record_bytes({40, 256, 8, 2048, 512, 0.0F, false}) == 3342336);
         CHECK(hd::bfp8_matrix_bytes(96, 96) == 9 * kPage);
+        // The pack's 4 KiB tensor alignment: a 64 x 64 matrix's 4,352 B of pages take 8,192 B.
+        CHECK(hd::bfp8_matrix_stride(512, 2048) == 1114112);
+        CHECK(hd::bfp8_matrix_stride(64, 64) == 8192);
+        CHECK(hd::bfp8_record_bytes({1, 2, 2, 64, 64, 0.0F, false}) == 2 * 8192 + 4352);
+    }
+
+    TEST_CASE("FFN rows at 64 x 64: matrices at the 4 KiB stride, padding of 0xFF, against devexp's emulation") {
+        constexpr int d = 64, n_experts = 2;
+        const ttiom::moe::MoeShape mini{1, n_experts, 2, d, d, 0.0F, false};
+        const std::size_t stride = hd::bfp8_matrix_stride(d, d), matrix = hd::bfp8_matrix_bytes(d, d);
+        const std::size_t slot = (hd::bfp8_record_bytes(mini) + 4095) / 4096 * 4096;
+        th::AlignedBytes mem(slot * n_experts);
+        std::memset(mem.data(), 0xFF, mem.size);
+        std::vector<devexp::Expert> experts(n_experts);
+        for (int e = 0; e < n_experts; ++e) {
+            devexp::Expert& x = experts[static_cast<std::size_t>(e)];
+            devexp::Matrix* mats[3] = {&x.gate, &x.up, &x.down};
+            for (int m = 0; m < 3; ++m) {
+                const auto pages = devexp::make_bfp8_pages(d, d, 0xB0F0ULL + static_cast<std::uint64_t>(3 * e + m));
+                std::memcpy(mem.data() + e * slot + m * stride, pages.data(), matrix);
+                *mats[m] = devexp::decode_bfp8_pages(pages, d, d);
+            }
+        }
+        const std::vector<float> x = th::mxfp4_rows(3, d, 0.05, 990);
+        // Row 0 picks both experts, row 1 expert 1, row 2 none.
+        const std::vector<ColdPick> picks = {
+            {0, 0, 0.3F, 0, mem.data(), nullptr},
+            {0, 1, 0.2F, 0, mem.data() + slot, nullptr},
+            {1, 1, 0.4F, 0, mem.data() + slot, nullptr}};
+        std::vector<devexp::Pick> want_picks;
+        for (const auto& p : picks) {
+            want_picks.push_back({p.row, p.expert, p.weight, &experts[static_cast<std::size_t>(p.expert)]});
+        }
+        const auto want = devexp::row_sums(3, want_picks, devexp::pick_outputs(x, want_picks, d, 0.0F, false), d);
+        auto k = hd::make_bfp8_kernel(mini, pool_of(2), 32);
+        std::vector<float> y(3 * d, 123.0F);
+        k->start(0, x, 3, picks, y, -1, {});
+        k->wait();
+        CHECK(rel_l2(y.data(), want.data(), d) <= 2e-3);
+        CHECK(rel_l2(y.data() + d, want.data() + d, d) <= 2e-3);
+        CHECK(std::all_of(y.begin() + 2 * d, y.end(), [](float v) { return v == 0.0F && !std::signbit(v); }));
     }
 
     TEST_CASE("matrix check: every output of gate, up and down at 1, 8 and 32 rows is within the bound") {

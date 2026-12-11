@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The Hot Experts' FFN of one layer on the device (002-ENGINE/DEVEXP): for each row, the gate-weighted sum of its
-// Hot picks' expert outputs, computed from the Expert Cache's Coded Form slot tensors, its GEMMs
-// ttiom::ops::mxfp4_matmul over the Coded Pack's pages (004-IQUANTS/CODED-FFN). A host part writes the pick tables
-// (MoE route) and a device part enqueues the FFN (MoE hot); docs/architecture.md §§ 1.5, 3.4, 4.3, 5.2, 5.4.
+// Hot picks' expert outputs, computed from the Expert Cache's Coded Form slot tensors, its GEMMs the DeviceForm's Hot
+// kernel (ttiom::ops::mxfp4_matmul or bfp8_slot_matmul) over the run's Coded Pack's pages. A host part writes the pick
+// tables (MoE route) and a device part enqueues the FFN (MoE hot); docs/architecture.md §§ 1.5, 3.4, 4.3, 5.2, 5.4.
 
 #pragma once
 
@@ -15,6 +15,7 @@
 #include <ttnn/tensor/tensor.hpp>
 
 #include "ttiom/cache/expert_cache.hpp"
+#include "ttiom/moe/device_form.hpp"
 #include "ttiom/moe/moe_shape.hpp"
 
 namespace ttiom {
@@ -30,8 +31,8 @@ class HotExpertFfn {
 public:
     // Fixed buffers for the 32-row shape and for max_rows rows with shape.k picks each (max_rows:
     // dense::Config::chunk_tokens, DENSE's prefill rows; a multiple of 32), at the shape's dims (multiples of 64),
-    // clamp (swiglu_limit; 0: none) and FP8 rounding of h (round_fp8).
-    HotExpertFfn(ttnn::MeshDevice& device, const moe::MoeShape& shape, int max_rows);
+    // clamp (swiglu_limit; 0: none) and FP8 rounding of h (round_fp8), its GEMMs on hot (the DeviceForm's).
+    HotExpertFfn(ttnn::MeshDevice& device, const moe::MoeShape& shape, moe::HotKernel hot, int max_rows);
     HotExpertFfn(const HotExpertFfn&) = delete;
     HotExpertFfn& operator=(const HotExpertFfn&) = delete;
     ~HotExpertFfn();
@@ -60,9 +61,9 @@ public:
     int write_picks(int layer, int R, std::span<const HotPick> picks, int set = 0);
     // Device part (MoE hot): only enqueues device work, on the calling (step) thread; at R = 32 the same ops on the
     // same buffers whatever the picks, so DENSE captures it in segment B_L.
-    // slots: Coded Form, [1, count, 5760, 272] UINT32 ROW_MAJOR per matrix.
-    // x: bf16 [1, 1, R, dim] TILE, the MoE input as the recipe made it (DeepSeek's FP8-rounded).
-    // out: fp32 [1, 1, R, dim] TILE, preallocated by the caller and overwritten:
+    // slots: Coded Form, [1, count, P, 272] UINT32 ROW_MAJOR per matrix (P: the matrix's pages in the hot kernel's
+    // form). x: bf16 [1, 1, R, dim] TILE, the MoE input as the recipe made it (DeepSeek's FP8-rounded). out: fp32 [1,
+    // 1, R, dim] TILE, preallocated by the caller and overwritten:
     //      row r = sum over r's picks of weight * FFN_slot(x[r]), in ascending slot order; rows without picks
     //      are 0.
     // set: the table set write_picks wrote (max_rows only; std::out_of_range as there).

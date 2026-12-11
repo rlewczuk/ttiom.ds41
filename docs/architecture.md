@@ -585,7 +585,7 @@ The 32-row shape uses the same list at R = 32 without the grouped Hot rows and E
 
 ## 5. Expert Cache slot layout
 
-The slots hold the Coded Pack's Coded Form pages (`docs/formats.md` § Coded Pack), and the Hot path is `HotExpertFfn` on `ttiom::ops::mxfp4_matmul` (§ 5.4). Dense weights, the embedding and the hyperparameters come from the Device Pack; the Cold path computes from the Host Variants in the Host Cache (§ 10).
+The slots hold the run's Coded Pack's Coded Form pages (`docs/formats.md` § Coded Pack), and the Hot path is `HotExpertFfn` on that pack's Hot kernel (§ 5.4): both come from the `moe::DeviceForm` that step `host_form` makes from `host.form` (`include/ttiom/moe/device_form.hpp`; `docs/MODELS.md` § 6.11 item 5): `coded-pack.gguf` on `ttiom::ops::mxfp4_matmul` (`iq2_xs`, `mxfp4`) or `coded-pack-bfp8.gguf` on `ttiom::ops::bfp8_slot_matmul` (`bfp8_b`). `MoeStep`, `moe::make_backend` and `HotExpertFfn` take the form (or its kernel) as they take the `MoeShape`; the reader's `Pack::coded` is its pack (§ 10.4), so the Expert Cache, Promotion and the Host Cache read it with no form logic. Dense weights, the embedding and the hyperparameters come from the Device Pack; the Cold path computes from the Host Variants in the Host Cache (§ 10).
 
 `ModelDir::open` (`src/loader/model_dir.cpp`) requires the Coded Pack: a Model Directory whose manifest lists none, or whose Coded Pack fails the quick check, fails at startup step `model_dir`, before the device opens.
 
@@ -616,7 +616,7 @@ Two passes suffice: 28 subtracted, 26 allocated (28,540,928 B).
 ### 5.2 Slot tensors
 
 - **One device tensor per (layer, matrix)**, gate, up and down: `UINT32`, ROW_MAJOR, DRAM interleaved, `[1, S_l, P, 272]`. CACHE's `SlotTensors` holds the three and the layer's slot count `count`.
-  - P = N·K / 2048 pages per slot. The matrices are gate and up W `[inter, dim]` and down W `[dim, inter]` of the Model's `MoeShape` (`docs/MODELS.md` § 6.11), i.e. W [N, K] as the checkpoint stores it (`nk`): DeepSeek's `[2304, 5120]` and `[5120, 2304]`, 5,760 pages each.
+  - P = N·K / 2048 pages per slot (MXFP4; BFP8_b, one tile a page: N·K / 1024, 1,024 for Qwen's matrices). The matrices are gate and up W `[inter, dim]` and down W `[dim, inter]` of the Model's `MoeShape` (`docs/MODELS.md` § 6.11), i.e. W [N, K] as the checkpoint stores it (`nk`): DeepSeek's `[2304, 5120]` and `[5120, 2304]`, 5,760 pages each.
   - A ROW_MAJOR page is one row of the last dimension: 272 u32 = 1,088 B, one Coded Form page holding two tiles (`docs/formats.md` § Coded Pack, Page layout).
   - Dim 1 is the slot count, and S_l includes the spare. A layer takes S_l × 18,800,640 B.
 - **Pages match the Coded Pack unchanged.** Slot s of a matrix holds pages s·5,760 … s·5,760 + 5,759, i.e. `BufferRegion(s · 6,266,880, 6,266,880)`, in the Coded Pack's page order, so a Promotion copies the matrix's bytes with no conversion (`002-ENGINE/plan.md` decision 10).
@@ -627,7 +627,7 @@ Two passes suffice: 28 subtracted, 26 allocated (28,540,928 B).
   - No TTNN op and no host path can read the pages as numbers by mistake: an accidental read gives integers, not plausible values.
   - It is MXFP4-PROBE's tested form.
   - Each page is one row.
-  - `mxfp4_matmul` takes N and K from x and from its output, and checks N·K / 2048 = P.
+  - `mxfp4_matmul` takes N and K from x and from its output, and checks N·K / 2048 = P (`bfp8_slot_matmul`: N·K / 1024).
 
   *Rejected:*
   - a BFLOAT8_B TILE `[1, S_l, N, K/2]` holding the same pages. Any TTNN op or `to_vector` would decode the pages as bfp8_b garbage, and K/2 misstates the matrix.
@@ -1592,7 +1592,8 @@ class Reader {
 public:
     // Opens each drive's first copy of each pack, groups them in one pool per whole disk, reads the calibration and
     // starts the pools. Throws std::runtime_error.
-    Reader(const ModelDir&, const ReaderConfig&);    // Replicas::open(dir, cfg.replica_dirs).files(), then delegates
+    Reader(const ModelDir&, const ReaderConfig&);    // Replicas::open(dir, dir.coded_pack(), cfg.replica_dirs).files(),
+                                                     // then delegates (tests; the engine passes its DeviceForm's pack)
     Reader(const ReaderFiles&, const ReaderConfig&);
     ~Reader();                        // cancels the unstarted parts, waits for the started ones
 
@@ -1619,7 +1620,8 @@ struct Copy { Pack pack; std::filesystem::path path /* as listed */; std::string
 class Replicas {                      // REPLICAS (include/ttiom/reader/replicas.hpp): the Replica check and the copies
 public:
     // Decision 10's check over each directory in order; throws std::runtime_error("replica <file or dir>: <why>").
-    static Replicas open(const ModelDir&, std::span<const std::filesystem::path> dirs,
+    // Pack::coded is `coded`, the run's Coded Pack (the DeviceForm's), looked up in a Replica by its file name.
+    static Replicas open(const ModelDir&, const CodedPack& coded, std::span<const std::filesystem::path> dirs,
                          const std::filesystem::path& sysfs = "/sys",
                          std::function<std::string(const std::filesystem::path&)> disk_of = {});
     std::span<const Copy> copies(Pack) const;  // the used ones, one per whole disk: the Model Directory's first
@@ -1658,7 +1660,7 @@ int choose(std::span<const Candidate>, bool round_robin, Priority, std::uint64_t
 
 ```cpp
 namespace ttiom::host {
-enum class FormKind : std::uint8_t { iq2_xs, mxfp4 };  // host.form
+enum class FormKind : std::uint8_t { iq2_xs, mxfp4, bfp8_b };  // host.form
 
 struct ColdPick {                         // v1's row, expert, weight, group, plus:
     std::int32_t row;
@@ -1706,7 +1708,7 @@ public:
 // The one choice point: host.form, once at startup, by ENGINE right after ModelDir::open, at the Model's MoeShape
 // (docs/MODELS.md § 6.11; step host_form makes it first). ENGINE hands the form to the ledger (slot_bytes,
 // scratch_bytes), to the Host Cache (locate, in MoeStep::prepare) and to MOE's RealBackend, whose make_cold calls
-// make_kernel. iq2_xs needs the Host Pack.
+// make_kernel. iq2_xs needs the Host Pack, bfp8_b the BFP8_b Coded Pack (coded-pack-bfp8.gguf).
 std::unique_ptr<HostForm> make_host_form(FormKind, const ModelDir&, const moe::MoeShape&);
 }  // namespace ttiom::host
 ```
@@ -1718,7 +1720,8 @@ std::unique_ptr<HostForm> make_host_form(FormKind, const ModelDir&, const moe::M
 - **Dims from `MoeShape`:** both forms and `ColdExpertFfn` take `dim` and `inter` from the shape (the IQ2_XS form and `ColdExpertFfn` keep k and the per-layer clamp from the Host Pack's `deepseek41.*` keys: it is DeepSeek's form); the MXFP4 form also takes k, `swiglu_limit` and `round_fp8`. The figures below are DeepSeek's (5,120, 2,304, k 6, clamp 10, FP8 on).
 - **IQ2_XS form:** `locate` is the Host Pack's off(L, E) and rec(L) (`docs/formats.md` § Host Pack), `slots_hold_coded_form()` false, `scratch_bytes` 0 (`ColdExpertFfn`'s 61.7 MB at R 2,048 is in the prefill-window entry, § 10.8). Its kernel (`src/host/iq2xs_form.cpp`) computes as `ColdExpertFfn` does, through the same units and `matmul_rows` calls, reading the layer's matrix types (`layer.types`) and its metadata from the Host Pack and each pick's slices at their offsets inside the record. HOST-CUTOVER switched `RealBackend::make_cold` to the form and deleted LOADER's mapping and locking of the shards and `ColdExpertFfn`'s ISTA constructor; `ColdExpertFfn` stays, over a `detail::ExpertSource` that carries its own tensor pointers, as the IQ2_XS kernel's test oracle (`test_hostform`, `test_ffn`, `test_determinism`); no engine path uses it.
 - **MXFP4 form** (`src/host/mxfp4_form.cpp`): `locate` is the Coded Pack's expert region, off(L, E) and 18,800,640 B (`docs/formats.md` § Coded Pack), slots its size, `slots_hold_coded_form()` true; it needs no Host Pack. Its kernel is MXFP4-KERNEL-BENCH's K-BF16 (`src/host/mxfp4_kernels.cpp`, with `bfp8_kernels.cpp` the only TUs compiled with `-mavx512bf16`): the pages' E2M1 codes widened to bf16 words with the block scale folded into the exponent, `vdpbf16ps` against act_quant's bf16 values, tile prefetch 8 tiles ahead; per pick x → bf16 → act_quant, gate and up to bf16, h = bf16(weight · silu(min(g, limit)) · clamp(u, ±limit)) → act_quant, down in fp32 (as `devexp::pick_outputs`); `swiglu_limit` 0 drops the min and the clamp, and `round_fp8` false keeps x and h at bf16 (`mxfp4::round_row`, no act_quant), on the sweep's units: quantize per 4 rows, gate + up per (expert, 64 columns), down per (expert, 32 outputs). Each row takes the same instruction sequence in every call, so its bits depend neither on the pool nor on the other rows. **CPU check:** `make_host_form(mxfp4)` and `make_kernel` throw `std::runtime_error` naming the first missing feature of AVX-512 F, BW, DQ, VL and AVX512_BF16 (not VNNI or VPOPCNTDQ, which only the IQ2_XS kernels use). `scratch_bytes(R)` is x and h in the kernel's form, the pick table and 64 KiB, with no per-worker term: 77,846,016 B at R 2,048 for the model's 384 experts and 6 picks per row (the alloc case of `host_hostexp_mxfp4` prints it). The prepare of picks and waves is shared with the IQ2_XS kernel as `detail::PickTable` (`src/host/sweep.hpp`). It is the only MXFP4 kernel, in every phase, with no activation-precision key (K-I8 stays on `research/mxfp4-kernel-bench`); `host.form` mxfp4 chooses it (§ 10.9), and its step `host_form` fails with the CPU check's message, before the device opens.
-- **BFP8_b kernel** (`src/host/bfp8_form.cpp`, `make_bfp8_kernel(MoeShape, pool, max_rows)`; Qwen's 8-bit run, `007-QWEN4-35B/BFP8-HOST-FORM`): the Cold FFN over records of an expert's BFP8_b Coded Form pages (gate, up, down; `docs/formats.md` § Coded Pack, BFP8_b page layout; 3,342,336 B for Qwen), sized by the `MoeShape` alone. The MXFP4 form's arithmetic at `round_fp8` false, with the weights exact in bf16: x → bf16 once per row, gate and up fp32 dots → bf16, h by `mxfp4::h_block`, down in fp32, each row's experts added in ascending id on the ordered sweep; units: x per 4 rows, gate + up per (expert, tile row of 32), down per (expert, 32 outputs). `src/host/bfp8_kernels.cpp` widens a W-group's face-row bytes to words, turns q into bf16 by a 128-entry table (two `vpermt2w`), ORs in the sign and adds (e − 133) << 7 to the exponent of nonzero words, then `vdpbf16ps` as the MXFP4 kernel; a row's bits depend neither on the pool nor on the other rows. `round_fp8` true is refused, not emulated. **CPU check:** the MXFP4 set (`require_mxfp4_cpu_features`, named `HostKernel (bfp8_b)`). `bfp8_scratch_bytes(R)`: x and h in bf16, the pick table and 64 KiB, no per-worker term: 25,459,072 B at R 2,048 for Qwen's 256 experts and 8 picks per row (`host_hostexp_bfp8` prints it). The `HostForm` over its Coded Pack is `QWEN-RUNS/8BIT`'s.
+- **BFP8_b kernel** (`src/host/bfp8_form.cpp`, `make_bfp8_kernel(MoeShape, pool, max_rows)`; Qwen's 8-bit run, `007-QWEN4-35B/BFP8-HOST-FORM`): the Cold FFN over records of an expert's BFP8_b Coded Form pages (gate, up, down; `docs/formats.md` § Coded Pack, BFP8_b page layout; 3,342,336 B for Qwen), sized by the `MoeShape` alone. The MXFP4 form's arithmetic at `round_fp8` false, with the weights exact in bf16: x → bf16 once per row, gate and up fp32 dots → bf16, h by `mxfp4::h_block`, down in fp32, each row's experts added in ascending id on the ordered sweep; units: x per 4 rows, gate + up per (expert, tile row of 32), down per (expert, 32 outputs). `src/host/bfp8_kernels.cpp` widens a W-group's face-row bytes to words, turns q into bf16 by a 128-entry table (two `vpermt2w`), ORs in the sign and adds (e − 133) << 7 to the exponent of nonzero words, then `vdpbf16ps` as the MXFP4 kernel; a row's bits depend neither on the pool nor on the other rows. `round_fp8` true is refused, not emulated. **CPU check:** the MXFP4 set (`require_mxfp4_cpu_features`, named `HostKernel (bfp8_b)`). `bfp8_scratch_bytes(R)`: x and h in bf16, the pick table and 64 KiB, no per-worker term: 25,459,072 B at R 2,048 for Qwen's 256 experts and 8 picks per row (`host_hostexp_bfp8` prints it). A record's gate and up start `bfp8_matrix_stride` apart (the pack's 4 KiB tensor alignment; no padding at Qwen's dims).
+- **BFP8_b form** (`detail::make_bfp8_form`, `src/host/bfp8_form.cpp`): `make_host_form(bfp8_b)` over `ModelDir::coded_pack_bfp8()` (missing: ModelDir's `LoadError` naming `ttiom-convert coded-pack-bfp8`). `locate` is the BFP8_b Coded Pack's expert region (`Pack::coded`, the reader's pack under `bfp8_b`), slots its size rounded to 4 KiB (one class), `slots_hold_coded_form()` true, so its copies feed Promotions; `scratch_bytes` is `bfp8_scratch_bytes`; `make_kernel` checks the pack's form and every expert's shapes and stride against the `MoeShape`, then makes the kernel above.
 - **MOE** reaches a form through `moe::ColdSeam`, which keeps `start` and `wait`; its adapter `moe::make_cold_seam` in `src/moe/adapters.cpp` wraps `HostKernel` (passing the step's `WaveReads` to its `start`), so HOSTEXP never includes MOE and MOE's fakes need no form.
 
 **Decision 11: a small interface with two implementations, chosen once.** *Why:* the record location and size, and the kernel over slot memory, are all that differ between the forms (`spec.md` § Host Forms and CPU kernels); the pool, the job's phases, the slots and the miss path are shared. *Rejected:* a plugin registry (excluded by the Epic); the form inside `moe::ColdSeam` (MOE's test fakes would carry it); a transform on read (identity for both forms, so nothing to build).

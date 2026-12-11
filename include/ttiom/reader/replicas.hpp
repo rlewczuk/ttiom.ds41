@@ -15,8 +15,9 @@
 #include "ttiom/reader/reader.hpp"
 
 namespace ttiom {
+class CodedPack;
 class ModelDir;
-}
+}  // namespace ttiom
 
 namespace ttiom::reader {
 
@@ -28,13 +29,15 @@ struct Copy {
 
 class Replicas {
 public:
-    // Checks each directory in order, the first failure throwing std::runtime_error("replica <file or directory>:
-    // <why>"): it must open and hold at least one pack the manifest lists (coded-pack.gguf, host-pack.gguf when
-    // listed); each such pack must have the manifest's size and header checksum. A copy on a disk that already has
-    // one is checked, then left out. The disk is disk_of(path) (a test seam, ReaderFiles::disk_of) or the disk of
-    // stat(path), which follows a symlink.
+    // Pack::coded is `coded`, the run's Coded Pack (the DeviceForm's: coded-pack.gguf or coded-pack-bfp8.gguf),
+    // one of the Model Directory's. Checks each directory in order, the first failure throwing
+    // std::runtime_error("replica <file or directory>: <why>"): it must open and hold at least one pack the manifest
+    // lists (the file of `coded`'s name, host-pack.gguf when listed); each such pack must have the manifest's size and
+    // header checksum. A copy on a disk that already has one is checked, then left out. The disk is disk_of(path) (a
+    // test seam, ReaderFiles::disk_of) or the disk of stat(path), which follows a symlink.
     static Replicas open(
         const ModelDir&,
+        const CodedPack& coded,
         std::span<const std::filesystem::path> dirs,
         const std::filesystem::path& sysfs = "/sys",
         std::function<std::string(const std::filesystem::path&)> disk_of = {});

@@ -88,7 +88,8 @@ const CodedPack& coded_pack() {
 HotExpertFfn& ffn() {
     static std::unique_ptr<HotExpertFfn> f;
     if (!f) {
-        f = std::make_unique<HotExpertFfn>(device(), ttiom::test::kDeepSeekShape, kChunkRows);
+        f = std::make_unique<HotExpertFfn>(
+            device(), ttiom::test::kDeepSeekShape, &ttiom::ops::mxfp4_matmul, kChunkRows);
         f->allocate_scan(std::vector<std::uint16_t>(kLayers, kSlots));
         test::dense::before_device_close([] { f.reset(); });
     }

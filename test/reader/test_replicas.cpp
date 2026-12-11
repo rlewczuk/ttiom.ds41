@@ -149,7 +149,9 @@ struct Layout {
             return it == m.end() ? std::string("fake0n1") : it->second;
         };
     }
-    Replicas open(const ttiom::ModelDir& dir) const { return Replicas::open(dir, dirs, tmp.path / "sys", disk_of()); }
+    Replicas open(const ttiom::ModelDir& dir) const {
+        return Replicas::open(dir, dir.coded_pack(), dirs, tmp.path / "sys", disk_of());
+    }
 };
 
 std::vector<fs::path> paths(std::span<const Copy> copies) {

@@ -211,20 +211,23 @@ ttiom::dense::Context direct_context(const ModelDir& dir, int decode_rows, int c
 }
 
 std::unique_ptr<HotExpertFfn> scan_ffn(
-    const ttiom::moe::MoeShape& shape, int max_rows, std::span<const std::uint16_t> slots) {
-    auto f = std::make_unique<HotExpertFfn>(device(), shape, max_rows);
+    const ttiom::moe::MoeShape& shape, int max_rows, std::span<const std::uint16_t> slots, ttiom::moe::HotKernel hot) {
+    auto f = std::make_unique<HotExpertFfn>(device(), shape, hot, max_rows);
     f->allocate_scan(slots);
     return f;
 }
 
 std::unique_ptr<HotExpertFfn> scan_ffn(
-    const ttiom::moe::MoeShape& shape, int max_rows, const std::vector<std::vector<int>>& hot) {
+    const ttiom::moe::MoeShape& shape,
+    int max_rows,
+    const std::vector<std::vector<int>>& hot,
+    ttiom::moe::HotKernel kernel) {
     std::vector<std::uint16_t> slots;
     slots.reserve(hot.size());
     for (const std::vector<int>& h : hot) {
         slots.push_back(static_cast<std::uint16_t>(h.size()));
     }
-    return scan_ffn(shape, max_rows, slots);
+    return scan_ffn(shape, max_rows, slots, kernel);
 }
 
 std::vector<std::vector<float>> emulate(

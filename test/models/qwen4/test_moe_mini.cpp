@@ -7,7 +7,8 @@
 // synthetic seeded x and picks: per layer a decode row (R 32), a Score Window of 16 rows (R 32) and a 100-row prefill
 // chunk (R 128), all 4 layers in one MoeStep per placement. Checked: the output against separate HotExpertFfn + MXFP4
 // kernel sums on the same split, against DEVEXP's fp32 emulation on the Coded Pack's pages, padding rows exactly 0;
-// budget 0 bit for bit equal to all Cold. Suite `host`: the uniform profile writer and the kit loading it.
+// budget 0 bit for bit equal to all Cold. The same at host.form bfp8_b (QWEN-RUNS/8BIT): coded-pack-bfp8.gguf on
+// bfp8_slot_matmul and the BFP8_b CPU kernel. Suite `host`: the uniform profile writer and the kit loading it.
 
 #include <doctest/doctest.h>
 
@@ -45,6 +46,7 @@
 #include "ttiom/engine/model.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/model_dir.hpp"
+#include "ttiom/moe/device_form.hpp"
 
 namespace moe = ttiom::test::moe;
 namespace devexp = ttiom::test::devexp;
@@ -104,7 +106,15 @@ int top_k() { return mini_shape().k; }
 int n_layers() { return mini_shape().layers; }
 int n_experts() { return mini_shape().experts; }
 
-moe::KitForm mini_kit() { return {.shape = mini_shape(), .kind = ttiom::host::FormKind::mxfp4}; }
+using ttiom::host::FormKind;
+
+// The run's form: mxfp4 (coded-pack.gguf, QWEN-STACK/MOE/MINI) or bfp8_b (coded-pack-bfp8.gguf, QWEN-RUNS/8BIT), on
+// both the Hot and the Cold side.
+moe::KitForm mini_kit(FormKind kind) { return {.shape = mini_shape(), .kind = kind}; }
+
+const ttiom::CodedPack& mini_pack(FormKind kind) {
+    return kind == FormKind::bfp8_b ? mini_dir().coded_pack_bfp8() : mini_dir().coded_pack();
+}
 
 // The uniform profile of the mini's dims, written once into the run's temp directory.
 const std::filesystem::path& mini_profile() {
@@ -176,10 +186,15 @@ std::size_t n_calls() { return calls().front().size(); }
 
 moe::DirectCalls& direct_calls() { return moe::direct_calls(dim(), top_k(), {kDecodeRows, kChunk}); }
 
-std::unique_ptr<moe::MoeStepKit> kit(moe::MoeStepOptions o) {
+std::unique_ptr<moe::MoeStepKit> kit(moe::MoeStepOptions o, FormKind kind = FormKind::mxfp4) {
     o.placement.profile.shipped = mini_profile();
     o.pool_size = kPool;
-    return moe::kit_or_skip(mini_dir(), mini_kit(), o);
+    return moe::kit_or_skip(mini_dir(), mini_kit(kind), o);
+}
+
+// The HotExpertFfn of the separate sums, on the form's Hot kernel.
+std::unique_ptr<HotExpertFfn> hot_ffn_for(const std::vector<std::vector<int>>& hot, FormKind kind) {
+    return moe::scan_ffn(mini_shape(), kChunk, hot, ttiom::moe::make_device_form(kind, mini_dir()).hot);
 }
 
 // ---- Placements (the same experts Hot at every layer)
@@ -206,10 +221,11 @@ struct Run {
     double worst_host = 0;
 };
 
-Run run_placement(const char* name, moe::MoeStepOptions options, HotExpertFfn* hot_ffn) {
+Run run_placement(
+    const char* name, moe::MoeStepOptions options, HotExpertFfn* hot_ffn, FormKind kind = FormKind::mxfp4) {
     Run run;
     run.out.resize(static_cast<std::size_t>(n_layers()));
-    auto k = kit(std::move(options));
+    auto k = kit(std::move(options), kind);
     MoeStep& m = k->step();
     m.prepare(moe::direct_context(mini_dir(), kDecodeRows, kChunk, "qwen4_moe_mini"));
     m.load_initial_experts(true);
@@ -260,13 +276,12 @@ Run run_placement(const char* name, moe::MoeStepOptions options, HotExpertFfn* h
     return run;
 }
 
-// The emulation's routed output per layer and call: every pick, on the Coded Pack's exact FP4 weights.
-void check_emulation(const char* name, const Run& run, double bound, bool check_pcc) {
+// The emulation's routed output per layer and call: every pick, on the form's Coded Pack's exact weights.
+void check_emulation(const char* name, const Run& run, double bound, bool check_pcc, FormKind kind = FormKind::mxfp4) {
     double worst = 0, least = 1;
     for (int l = 0; l < n_layers(); ++l) {
         const std::vector<Call>& cs = calls()[static_cast<std::size_t>(l)];
-        const std::vector<std::vector<float>> emu =
-            moe::emulate(mini_dir().coded_pack(), mini_shape(), l, cs, n_experts());
+        const std::vector<std::vector<float>> emu = moe::emulate(mini_pack(kind), mini_shape(), l, cs, n_experts());
         for (std::size_t ci = 0; ci < n_calls(); ++ci) {
             const Call& c = cs[ci];
             CAPTURE(l);
@@ -302,11 +317,38 @@ void check_shape() {
     REQUIRE_FALSE(s.round_fp8);
 }
 
-Run run_all_cold() {
+Run run_all_cold(FormKind kind = FormKind::mxfp4) {
     const std::vector<std::vector<int>> none(static_cast<std::size_t>(n_layers()));
-    Run r = run_placement("all Cold", {.moe = {.forced = moe::forced_placement(mini_shape(), none)}}, nullptr);
+    Run r = run_placement("all Cold", {.moe = {.forced = moe::forced_placement(mini_shape(), none)}}, nullptr, kind);
     CHECK(r.hot_picks == 0);
     return r;
+}
+
+// Budget 0 (Reproducible Mode, no slot) against an all-Cold run, bit for bit.
+void check_budget_zero(const Run& cold, FormKind kind) {
+    const Run zero =
+        run_placement("budget 0", {.moe = {.reproducible = true}, .cache = {.budget_mib = 0}}, nullptr, kind);
+    CHECK(zero.hot_picks == 0);
+    std::size_t compared = 0, differing = 0;
+    for (int l = 0; l < n_layers(); ++l) {
+        for (std::size_t ci = 0; ci < n_calls(); ++ci) {
+            const std::vector<float>& a = zero.out[static_cast<std::size_t>(l)][ci];
+            const std::vector<float>& b = cold.out[static_cast<std::size_t>(l)][ci];
+            REQUIRE(a.size() == b.size());
+            ++compared;
+            const bool same = std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+            differing += same ? 0 : 1;
+            CHECK_MESSAGE(
+                same,
+                "layer ",
+                l,
+                " ",
+                calls()[static_cast<std::size_t>(l)][ci].what,
+                ": budget 0 differs from all Cold");
+        }
+    }
+    std::clog << "qwen4_moe_mini budget 0: " << compared - differing << " of " << compared
+              << " calls bit-identical to all Cold (bound: all)\n";
 }
 
 }  // namespace
@@ -357,6 +399,11 @@ TEST_SUITE("host") {
         }
         CHECK(k->form().kind() == ttiom::host::FormKind::mxfp4);
         CHECK(k->form().slots_hold_coded_form());
+        CHECK(k->device_form().pack == &mini_dir().coded_pack());
+        auto b = kit({}, FormKind::bfp8_b);
+        CHECK(b->form().kind() == FormKind::bfp8_b);
+        CHECK(b->form().slots_hold_coded_form());
+        CHECK(b->device_form().pack == &mini_dir().coded_pack_bfp8());
     }
 
     TEST_CASE("the kit refuses a shape other than the Coded Pack's, and forced_placement other dims") {
@@ -390,30 +437,7 @@ TEST_SUITE("device") {
     TEST_CASE("budget 0: no slot; bit for bit equal to all Cold") {
         check_shape();
         (void)direct_calls();
-        const Run cold = run_all_cold();
-        const Run zero =
-            run_placement("budget 0", {.moe = {.reproducible = true}, .cache = {.budget_mib = 0}}, nullptr);
-        CHECK(zero.hot_picks == 0);
-        std::size_t compared = 0, differing = 0;
-        for (int l = 0; l < n_layers(); ++l) {
-            for (std::size_t ci = 0; ci < n_calls(); ++ci) {
-                const std::vector<float>& a = zero.out[static_cast<std::size_t>(l)][ci];
-                const std::vector<float>& b = cold.out[static_cast<std::size_t>(l)][ci];
-                REQUIRE(a.size() == b.size());
-                ++compared;
-                const bool same = std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
-                differing += same ? 0 : 1;
-                CHECK_MESSAGE(
-                    same,
-                    "layer ",
-                    l,
-                    " ",
-                    calls()[static_cast<std::size_t>(l)][ci].what,
-                    ": budget 0 differs from all Cold");
-            }
-        }
-        std::clog << "qwen4_moe_mini budget 0: " << compared - differing << " of " << compared
-                  << " calls bit-identical to all Cold (bound: all)\n";
+        check_budget_zero(run_all_cold(), FormKind::mxfp4);
     }
 }
 
@@ -442,5 +466,43 @@ TEST_SUITE("device") {
         (void)direct_calls();
         const Run r = run_all_cold();
         check_emulation("all Cold", r, kEmuColdBound, false);
+    }
+}
+
+// 007-QWEN4-35B/QWEN-RUNS/8BIT: the same placements at host.form bfp8_b: Hot picks on bfp8_slot_matmul and Cold picks
+// on the BFP8_b CPU kernel, both over coded-pack-bfp8.gguf's bytes, against the emulation on that pack's exact decode.
+TEST_SUITE("device") {
+    TEST_CASE("bfp8_b: all Hot and mixed, against the host sum and the emulation") {
+        check_shape();
+        (void)direct_calls();
+        {
+            const std::vector<std::vector<int>> hot = every_layer(all_experts());
+            auto hot_ffn = hot_ffn_for(hot, FormKind::bfp8_b);  // before the placement's prepare()
+            const Run r = run_placement(
+                "bfp8_b all Hot",
+                {.moe = {.forced = moe::forced_placement(mini_shape(), hot)}},
+                hot_ffn.get(),
+                FormKind::bfp8_b);
+            CHECK(r.hot_picks == r.picks);
+            check_emulation("bfp8_b all Hot", r, kEmuBound, true, FormKind::bfp8_b);
+        }
+        const std::vector<std::vector<int>> hot = every_layer({0, 2});
+        auto hot_ffn = hot_ffn_for(hot, FormKind::bfp8_b);
+        const Run r = run_placement(
+            "bfp8_b mixed",
+            {.moe = {.forced = moe::forced_placement(mini_shape(), hot)}},
+            hot_ffn.get(),
+            FormKind::bfp8_b);
+        CHECK(r.hot_picks > 0);
+        CHECK(r.hot_picks < r.picks);
+        check_emulation("bfp8_b mixed", r, kEmuBound, true, FormKind::bfp8_b);
+    }
+
+    TEST_CASE("bfp8_b: all Cold against the emulation; budget 0 bit for bit equal to all Cold") {
+        check_shape();
+        (void)direct_calls();
+        const Run cold = run_all_cold(FormKind::bfp8_b);
+        check_emulation("bfp8_b all Cold", cold, kEmuColdBound, false, FormKind::bfp8_b);
+        check_budget_zero(cold, FormKind::bfp8_b);
     }
 }

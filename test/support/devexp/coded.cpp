@@ -2,6 +2,8 @@
 
 #include "coded.hpp"
 
+#include "bfp8.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -177,7 +179,10 @@ std::map<int, Expert> decode_coded_experts(const CodedPack& pack, int layer, std
                 for (int m = 0; m < 3; ++m) {
                     const CodedMatrix& t = e.matrices[m];
                     io::AlignedBuffer buf;
-                    Matrix w = decode_coded(pack.read(t.bytes, buf), static_cast<int>(t.n), static_cast<int>(t.k));
+                    const auto pages = pack.read(t.bytes, buf);
+                    const int n = static_cast<int>(t.n), k = static_cast<int>(t.k);
+                    Matrix w =
+                        pack.form() == CodedForm::bfp8_b ? decode_bfp8_pages(pages, n, k) : decode_coded(pages, n, k);
                     (m == 0 ? decoded[i].gate : m == 1 ? decoded[i].up : decoded[i].down) = std::move(w);
                 }
             }

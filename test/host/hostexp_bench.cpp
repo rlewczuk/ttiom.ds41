@@ -739,7 +739,9 @@ int synthetic_mode(
     const int dims[3][2] = {{s.inter, s.dim}, {s.inter, s.dim}, {s.dim, s.inter}};  // N, K
     const std::size_t matrix_bytes =
         bfp8 ? hd::bfp8_matrix_bytes(s.inter, s.dim) : hd::mxfp4_matrix_bytes(s.inter, s.dim);
-    const std::size_t record_bytes = 3 * matrix_bytes;
+    const std::size_t matrix_stride =
+        bfp8 ? hd::bfp8_matrix_stride(s.inter, s.dim) : hd::mxfp4_matrix_stride(s.inter, s.dim);
+    const std::size_t record_bytes = 3 * matrix_stride;
     const std::size_t stride = (record_bytes + 4095) / 4096 * 4096;
     const std::size_t total = stride * static_cast<std::size_t>(s.experts);
     auto* region = static_cast<std::byte*>(std::aligned_alloc(4096, total));
@@ -756,7 +758,8 @@ int synthetic_mode(
         const std::size_t row_bytes = matrix_bytes / static_cast<std::size_t>(rt);
         for (int e = 0; e < s.experts; ++e) {
             const auto by = static_cast<std::size_t>(e % rt);
-            std::byte* dst = region + stride * static_cast<std::size_t>(e) + matrix_bytes * static_cast<std::size_t>(m);
+            std::byte* dst =
+                region + stride * static_cast<std::size_t>(e) + matrix_stride * static_cast<std::size_t>(m);
             const std::size_t head = (static_cast<std::size_t>(rt) - by) * row_bytes;
             std::memcpy(dst, pages.data() + by * row_bytes, head);
             std::memcpy(dst + head, pages.data(), by * row_bytes);

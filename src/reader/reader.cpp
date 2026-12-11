@@ -7,6 +7,7 @@
 
 #include "ttiom/reader/reader.hpp"
 
+#include "ttiom/loader/model_dir.hpp"
 #include "ttiom/reader/replicas.hpp"
 
 #include <format>
@@ -314,7 +315,7 @@ struct Reader::Impl {
 };
 
 Reader::Reader(const ModelDir& dir, const ReaderConfig& cfg) :
-    Reader(Replicas::open(dir, cfg.replica_dirs).files(), cfg) {}
+    Reader(Replicas::open(dir, dir.coded_pack(), cfg.replica_dirs).files(), cfg) {}
 
 Reader::Reader(const ReaderFiles& f, const ReaderConfig& cfg) : impl_(std::make_unique<Impl>()) {
     if (cfg.cards.size() > 32) {

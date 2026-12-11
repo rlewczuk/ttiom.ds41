@@ -54,17 +54,17 @@ void check_copy(const fs::path& file, const CopyEntry& e) {
 
 namespace {
 
-constexpr std::array<const char*, 2> kNames = {"coded-pack.gguf", "host-pack.gguf"};
-
-// The manifest's entry of each pack it lists; an entry's checksum covers the header, or the whole file.
-std::array<std::optional<detail::CopyEntry>, 2> pack_entries(const nlohmann::json& manifest) {
+// The manifest's entry of each pack it lists, by file name (Pack::coded's, Pack::host's); an entry's checksum covers
+// the header, or the whole file.
+std::array<std::optional<detail::CopyEntry>, 2> pack_entries(
+    const nlohmann::json& manifest, const std::array<std::string, 2>& names) {
     std::array<std::optional<detail::CopyEntry>, 2> out;
     for (const auto& f : manifest.at("files")) {
-        for (std::size_t p = 0; p < kNames.size(); ++p) {
-            if (f.at("name") == kNames[p]) {
+        for (std::size_t p = 0; p < names.size(); ++p) {
+            if (f.at("name") == names[p]) {
                 const auto size = f.at("size").get<std::uint64_t>();
                 out[p] = detail::CopyEntry{
-                    .name = kNames[p],
+                    .name = names[p],
                     .size = size,
                     .checksum = Checksum::from_hex(f.at("checksum").get<std::string>()),
                     .header_bytes =
@@ -87,6 +87,7 @@ void check_directory(const fs::path& dir) {
 
 Replicas Replicas::open(
     const ModelDir& dir,
+    const CodedPack& coded,
     std::span<const fs::path> dirs,
     const fs::path& sysfs,
     std::function<std::string(const fs::path&)> disk_of) {
@@ -102,11 +103,12 @@ Replicas Replicas::open(
         }
     };
     // The Model Directory's copies passed ModelDir::open's quick check.
-    add(Pack::coded, dir.coded_pack().reader(0).path());
+    const fs::path coded_path = coded.reader(0).path();
+    add(Pack::coded, coded_path);
     if (dir.has_host_pack()) {
         add(Pack::host, dir.host_pack().reader(0).path());
     }
-    const auto entries = pack_entries(dir.manifest());
+    const auto entries = pack_entries(dir.manifest(), {coded_path.filename().string(), "host-pack.gguf"});
     for (const fs::path& d : dirs) {
         check_directory(d);
         std::string listed;

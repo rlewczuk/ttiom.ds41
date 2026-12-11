@@ -39,10 +39,12 @@
 #include "ttiom/dense/device.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/config.hpp"
+#include "ttiom/engine/device_backend.hpp"
 #include "ttiom/engine/engine.hpp"
 #include "ttiom/engine/model.hpp"
 #include "ttiom/engine/watchdog.hpp"
 #include "ttiom/loader/model_dir.hpp"
+#include "ttiom/moe/device_form.hpp"
 #include "ttiom/protocol/event.hpp"
 
 namespace {
@@ -208,7 +210,10 @@ int calibrate_reader(const Config& cfg, double seconds, Clock::time_point start)
     // The Replicas' check first: a failure sweeps nothing (docs/engine.md § Reader calibration).
     std::optional<ttiom::reader::Replicas> replicas;
     try {
-        replicas.emplace(ttiom::reader::Replicas::open(*dir, cfg.get_paths("reader.replica_dirs")));
+        // The run's Coded Pack (host.form's), as step `reader` opens it.
+        const ttiom::moe::DeviceForm form =
+            ttiom::moe::make_device_form(ttiom::engine::device_params(cfg).host_form, *dir);
+        replicas.emplace(ttiom::reader::Replicas::open(*dir, *form.pack, cfg.get_paths("reader.replica_dirs")));
     } catch (const std::exception& e) {
         return fatal(start, 3, "startup_failed", std::string("reader: ") + e.what());
     }

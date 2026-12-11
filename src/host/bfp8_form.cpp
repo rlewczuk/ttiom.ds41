@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
 #include "host/bfp8_kernels.hpp"
+#include "host/coded_pack_form.hpp"
 #include "host/cpu_features.hpp"
 #include "host/mxfp4_kernels.hpp"
 #include "host/sweep.hpp"
@@ -56,7 +58,7 @@ public:
         inter_(shape.inter),
         x_bytes_(mxfp4::act_bytes(shape.dim)),
         h_bytes_(mxfp4::act_bytes(shape.inter)),
-        matrix_bytes_(bfp8_matrix_bytes(shape.inter, shape.dim)),
+        matrix_stride_(bfp8_matrix_stride(shape.inter, shape.dim)),
         xa_(static_cast<std::size_t>(max_rows) * x_bytes_),
         ha_(static_cast<std::size_t>(table_.max_picks()) * h_bytes_),
         sweep_(pool, units(), shape.experts) {}
@@ -138,7 +140,7 @@ private:
         const int e = t.active()[a];
         const int* es = t.exp_start();
         const std::byte* gate = t.record(e);
-        const std::byte* up = gate + m.matrix_bytes_;
+        const std::byte* up = gate + m.matrix_stride_;
         const int k_tiles = m.hidden_ / tile;
         const float limit = m.shape_.swiglu_limit;
         alignas(64) float g[chunk][tile];
@@ -178,7 +180,7 @@ private:
         }
         const int e = t.active()[a];
         const int* es = t.exp_start();
-        const std::byte* down = t.record(e) + 2 * m.matrix_bytes_;
+        const std::byte* down = t.record(e) + 2 * m.matrix_stride_;
         alignas(64) float o[chunk][tile];
         const std::byte* acts[chunk];
         float* op[chunk];
@@ -204,7 +206,7 @@ private:
     PickTable table_;
     int hidden_;  // K of gate and up, N of down
     int inter_;   // N of gate and up, K of down
-    std::size_t x_bytes_, h_bytes_, matrix_bytes_;
+    std::size_t x_bytes_, h_bytes_, matrix_stride_;
     Scratch xa_;  // max_rows × x_bytes_: x in bf16
     Scratch ha_;  // max_picks × h_bytes_: h per slot in bf16
     JobTimes times_;
@@ -218,7 +220,35 @@ private:
     Sweep sweep_;  // last: its destructor waits for a job before the scratch goes
 };
 
+class Bfp8Form final : public CodedPackForm {
+public:
+    Bfp8Form(const CodedPack& pack, const moe::MoeShape& shape) :
+        CodedPackForm(pack, "HostForm (bfp8_b)"), shape_(shape) {
+        shape_.layers = pack.layers();
+        shape_.experts = pack.experts();
+    }
+
+    FormKind kind() const override { return FormKind::bfp8_b; }
+    std::uint64_t scratch_bytes(int max_rows) const override { return bfp8_scratch_bytes(shape_, max_rows); }
+    std::unique_ptr<HostKernel> make_kernel(ThreadPool& pool, int max_rows) const override {
+        require_mxfp4_cpu_features(who);
+        if (pack_.form() != CodedForm::bfp8_b) {
+            invalid("the Coded Pack's form is not bfp8_b");
+        }
+        check_regions(
+            shape_.dim, shape_.inter, bfp8_matrix_stride(shape_.inter, shape_.dim), bfp8_record_bytes(shape_), who);
+        return make_bfp8_kernel(shape_, pool, max_rows);
+    }
+
+private:
+    moe::MoeShape shape_;  // the Model's, with the pack's layers and experts
+};
+
 }  // namespace
+
+std::unique_ptr<HostForm> make_bfp8_form(const CodedPack& pack, const moe::MoeShape& shape) {
+    return std::make_unique<Bfp8Form>(pack, shape);
+}
 
 std::unique_ptr<HostKernel> make_bfp8_kernel(const moe::MoeShape& shape, ThreadPool& pool, int max_rows) {
     return std::make_unique<Bfp8Kernel>(shape, pool, max_rows);

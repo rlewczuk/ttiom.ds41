@@ -25,6 +25,7 @@
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 #include "ttiom/loader/model_dir.hpp"
+#include "ttiom/moe/device_form.hpp"
 #include "ttiom/moe/moe_shape.hpp"
 #include "ttiom/moe/moe_step.hpp"
 #include "ttiom/placement/config.hpp"
@@ -72,8 +73,9 @@ struct MoeStepOptions {
     KitHost host = KitHost::small;
 };
 
-// A MoeStep and what it refers to (members in this order): the pool, the shipped Usage Profile, the Reader of the
-// Expert Cache's Promotions and the Host Cache's reads (on CPU 1, ENGINE's service CPU), the KitForm's Host Form and a
+// A MoeStep and what it refers to (members in this order): the pool, the shipped Usage Profile, the KitForm's
+// DeviceForm, the Reader of the Expert Cache's Promotions and the Host Cache's reads (on CPU 1, ENGINE's service CPU;
+// its Pack::coded the DeviceForm's pack), the KitForm's Host Form and a
 // real Host Cache of 8 GiB (unlocked, fill thread on CPU 1) with no fill (MoeOptions::host_fill forced false), so
 // every non-Hot expert is Offline until a step reads it. Not opened on a stack.
 class MoeStepKit {
@@ -86,10 +88,11 @@ public:
     host::ThreadPool& pool();
     placement::UsageProfile& profile();
     const host::HostForm& form();
+    const ttiom::moe::DeviceForm& device_form() const;
     KitHost host() const;
     void wait_host_cache_loaded();  // MoeOptions::host_cache_loaded's call, once prepare() started the fill
-    // The expert's record in the pack the form locates it in (the Host Pack for IQ2_XS, the Coded Pack for MXFP4),
-    // mapped read-only on first use.
+    // The expert's record in the pack the form locates it in (the Host Pack for IQ2_XS, the run's Coded Pack for MXFP4
+    // and BFP8_b), mapped read-only on first use.
     const std::byte* record(int layer, int expert);
 
 private:
@@ -103,6 +106,7 @@ private:
     placement::Config placement_;
     std::unique_ptr<host::ThreadPool> pool_;
     placement::UsageProfile profile_;
+    ttiom::moe::DeviceForm device_form_;  // the KitForm's kind's: the Hot kernel and the reader's Pack::coded
     reader::Reader reader_;
     HostCacheConfig host_config_;
     std::unique_ptr<host::HostForm> form_;

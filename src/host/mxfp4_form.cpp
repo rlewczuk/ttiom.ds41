@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "host/coded_pack_form.hpp"
 #include "host/cpu_features.hpp"
 #include "host/mxfp4_kernels.hpp"
 #include "host/sweep.hpp"
@@ -27,15 +28,6 @@ constexpr std::size_t fixed_bytes = std::size_t{64} * 1024;  // the kernel objec
 const char* const who = "HostKernel (mxfp4)";
 
 [[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument(std::string(who) + ": " + what); }
-
-// n with thousands grouped: 5,120.
-std::string grouped(int n) {
-    std::string s = std::to_string(n);
-    for (auto at = static_cast<std::ptrdiff_t>(s.size()) - 3; at > 0; at -= 3) {
-        s.insert(static_cast<std::size_t>(at), ",");
-    }
-    return s;
-}
 
 int max_picks_of(const Mxfp4Layout& layout, int max_rows) {
     return PickTable::max_picks_for(who, max_rows, layout.expert_used_count);
@@ -237,10 +229,9 @@ private:
     Sweep sweep_;  // last: its destructor waits for a job before the scratch goes
 };
 
-class Mxfp4Form final : public HostForm {
+class Mxfp4Form final : public CodedPackForm {
 public:
-    Mxfp4Form(const CodedPack& pack, const moe::MoeShape& shape) : pack_(pack) {
-        require_mxfp4_cpu_features("HostForm (mxfp4)");
+    Mxfp4Form(const CodedPack& pack, const moe::MoeShape& shape) : CodedPackForm(pack, "HostForm (mxfp4)") {
         layout_ = Mxfp4Layout{
             .layers = pack.layers(),
             .experts = pack.experts(),
@@ -252,46 +243,19 @@ public:
     }
 
     FormKind kind() const override { return FormKind::mxfp4; }
-    FileRange locate(int layer, int expert) const override {
-        const FileRange& r = pack_.expert(layer, expert).bytes;
-        return {static_cast<std::uint32_t>(reader::Pack::coded), r.offset, r.size};
-    }
-    std::uint64_t slot_bytes(int layer, int expert) const override {
-        return (locate(layer, expert).size + 4095) / 4096 * 4096;
-    }
     std::uint64_t scratch_bytes(int max_rows) const override { return mxfp4_scratch_bytes(layout_, max_rows); }
     std::unique_ptr<HostKernel> make_kernel(ThreadPool& pool, int max_rows) const override {
         require_mxfp4_cpu_features(who);
-        const auto dim = static_cast<std::uint32_t>(layout_.dim), inter = static_cast<std::uint32_t>(layout_.inter);
-        const std::uint32_t shapes[3][2] = {{inter, dim}, {inter, dim}, {dim, inter}};  // n, k
-        const std::size_t matrix_bytes = mxfp4_matrix_stride(layout_.inter, layout_.dim);
-        for (int l = 0; l < pack_.layers(); ++l) {
-            for (int e = 0; e < pack_.experts(); ++e) {
-                const CodedExpert& x = pack_.expert(l, e);
-                bool fits = x.bytes.size == mxfp4_record_bytes(layout_.dim, layout_.inter);
-                for (int m = 0; m < 3; ++m) {
-                    const CodedMatrix& t = x.matrices[static_cast<std::size_t>(m)];
-                    fits = fits && t.n == shapes[m][0] && t.k == shapes[m][1] &&
-                           t.bytes.offset == x.bytes.offset + static_cast<std::uint64_t>(m) * matrix_bytes;
-                }
-                if (!fits) {
-                    const CodedMatrix& g = x.matrices[0];
-                    const std::string d = grouped(layout_.dim), i = grouped(layout_.inter);
-                    invalid(
-                        "layer " + std::to_string(l) + " expert " + std::to_string(e) + "'s gate is [" +
-                        std::to_string(g.n) + ", " + std::to_string(g.k) + "]: the kernel needs gate and up [" + i +
-                        ", " + d + "] and down [" + d + ", " + i + "] (" + d + " × " + i + "), " +
-                        std::to_string(matrix_bytes) + " B apart (its region " + std::to_string(x.bytes.size) +
-                        " B, its matrices at +" + std::to_string(x.matrices[1].bytes.offset - x.bytes.offset) +
-                        " and +" + std::to_string(x.matrices[2].bytes.offset - x.bytes.offset) + ")");
-                }
-            }
-        }
+        check_regions(
+            layout_.dim,
+            layout_.inter,
+            mxfp4_matrix_stride(layout_.inter, layout_.dim),
+            mxfp4_record_bytes(layout_.dim, layout_.inter),
+            who);
         return make_mxfp4_kernel(layout_, pool, max_rows);
     }
 
 private:
-    const CodedPack& pack_;
     Mxfp4Layout layout_;
 };
 

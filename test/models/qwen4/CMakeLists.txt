@@ -591,6 +591,16 @@ add_dependencies(test_qwen4_engine ttiom)
 #   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --preset model -R '^qwen4_engine$'
 ttiom_add_test(NAME qwen4_engine COMMAND test_qwen4_engine --test-case=engine
                LABEL model TIMEOUT 130 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
+# qwen4_engine_bfp8 (case engine_bfp8, QWEN-RUNS/8BIT): build/ttiom at host.form bfp8_b, Qwen's defaults otherwise
+# (context_length 131,072) but memory.cap_mib 131,072; one 32-token greedy "The capital of France is": ready, one Host
+# Cache class of 3,342,336 B in memory_ledger, Hot and Cold picks both > 0. TIMEOUT 180 (the in-test deadline 165 s: a cold kernel cache compiles Qwen's program, 75.6 s).
+# 19.2 s (2026-12-11, QWEN-RUNS/8BIT, warm kernel cache, load 16.1 -> 14.7, io full avg60 76.7 -> 59.3: another job's
+# reads; open 6.8 s, cache_slots 7,926 of 10,240 experts, the initial load cancelled at the end: 701 loaded); peak RSS
+# 13.2 GB (ru_maxrss); writes 20 KiB (the kept run lines) besides tt-metal's (cache 7.7 MiB, logs 3.3 MiB, a kernel compile 10.8 MiB). Run
+# alone, >= 16 GB RAM free:
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --preset model -R '^qwen4_engine_bfp8$'
+ttiom_add_test(NAME qwen4_engine_bfp8 COMMAND test_qwen4_engine --test-case=engine_bfp8
+               LABEL model TIMEOUT 180 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
 # qwen4_engine_repro (case engine_repro): ttiom-eval repro's method in process (support/engine_run.hpp), kReproSets
 # (Reproducible Mode, context 8,192, memory.cap_mib 32,768, no fill): two 256-token greedy generates of passage.txt
 # on engine A, one on a fresh engine B; the three id lists, Session 0's position (1,335) and the 16 fixed ids' 16 x
