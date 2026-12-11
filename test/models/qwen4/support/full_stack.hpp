@@ -129,8 +129,9 @@ void zero_session(FullStack&, int session);
 // its own Session's rows past R) is not detected by comparing them.
 void clear_sessions(FullStack&);
 
-// Qwen's 32-row role buffers, then "session s rows" and "session s point" (session_bytes) for every s < sessions.
-ttiom::test::dense::ReplayProbe replay_probe(FullStack&, int sessions);
+// Qwen's 32-row role buffers, then "session s rows" and "session s point" (session_bytes) for every s < the stack's
+// Sessions.
+ttiom::test::dense::ReplayProbe replay_probe(FullStack&);
 
 // Token of `stream` at `position`: a hash into [1,000, 101,000), the same at every call.
 std::int32_t token(int stream, std::int64_t position);

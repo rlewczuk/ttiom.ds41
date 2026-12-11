@@ -208,9 +208,13 @@ TEST_SUITE("sweep") {
         // The sweep ran layer-major over 4 chunk sets (each layer's 4 chunks, then the next layer's), the chunk steps
         // step-major: the comparison is between the two paths.
         std::vector<int> layer_major, step_major;
+        for (int l = 0; l < L::kLayers; ++l) {
+            for (int c = 0; c < 4; ++c) {
+                layer_major.push_back(l);
+            }
+        }
         for (int c = 0; c < 4; ++c) {
-            for (int l = 0; l < 40; ++l) {
-                layer_major.push_back((((c * 40) + l) / 4));
+            for (int l = 0; l < L::kLayers; ++l) {
                 step_major.push_back(l);
             }
         }

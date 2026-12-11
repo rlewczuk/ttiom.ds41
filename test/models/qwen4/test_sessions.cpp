@@ -122,15 +122,23 @@ double seconds_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
-// The suite's stack; its traces go before the device.
+// The suite's stack; its traces go before the device. A case at another Session count closes it and opens its own
+// (one LayerStack at a time on the device), so the binary runs unfiltered.
 std::unique_ptr<t::FullStack> shared_stack;
 
 t::FullStack& shared(int sessions) {
+    if (shared_stack && shared_stack->config().sessions != sessions) {
+        shared_stack.reset();
+    }
     if (!shared_stack) {
         std::cout << "qwen4_sessions open: " << t::machine_state() << "\n";
         shared_stack =
             std::make_unique<t::FullStack>(t::FullStackOptions{.sessions = sessions, .context_length = kContext});
-        before_device_close([] { shared_stack.reset(); });
+        static const bool registered = [] {
+            before_device_close([] { shared_stack.reset(); });
+            return true;
+        }();
+        (void)registered;
     }
     REQUIRE(shared_stack->config().sessions == sessions);
     return *shared_stack;
@@ -147,17 +155,6 @@ void expect_equal(const t::SessionBytes& a, const t::SessionBytes& b) {
             FAIL_CHECK("differs first at byte " << (diff.first - x->begin()) << " of " << x->size());
         }
     }
-}
-
-// What case1's traced = eager pass leaves for the alone runs.
-struct Case1Multi {
-    Record logits;
-    std::vector<t::SessionBytes> state = std::vector<t::SessionBytes>(4);
-    bool done = false;
-};
-Case1Multi& case1_multi() {
-    static Case1Multi m;
-    return m;
 }
 
 }  // namespace
@@ -195,15 +192,21 @@ TEST_SUITE("case1") {
         CHECK(full.traces().total_bytes <= full.traces().region_bytes);
     }
 
-    // Spec (a) and (c): replay = eager over the plan, every Session's rows and point in the probe, the resets before
-    // their step; before and after each step, every Session that holds state and has no row in it read and compared.
-    TEST_CASE("Traced = eager over the plan; a Session holding state is unchanged by steps without its rows") {
+    // Spec (a), (b) and (c), DeepSeek's case 1 shape. Replay = eager over the plan, every Session's rows and point in
+    // the probe, the resets before their step; before and after each step, every Session that holds state and has no
+    // row in it read and compared. Then Session s alone in slot 3 - s, from zeroed state (zero_session: both slots
+    // start as the multi run's clear_sessions left them), its resets through FullStack::reset; its logits rows and its
+    // rows and point at its end position the same bits as Session s's in the multi run. Blind spot (as
+    // clear_sessions'): a valid row that reads pre-run bytes of its own slot reads zeros in both runs.
+    TEST_CASE(
+        "Traced = eager over the plan; a Session holding state unchanged by steps without its rows; each Session "
+        "alone in slot 3 - s the same bits") {
         t::FullStack& full = shared(4);
         LayerStack& stack = full.stack();
         const Plan plan = case1_plan(t::token);
         const std::vector<Step> steps = plan.steps();
-        Case1Multi& multi = case1_multi();
-        multi = {};
+        Record multi;
+        std::vector<t::SessionBytes> multi_state(4);
         std::map<std::size_t, t::SessionBytes> idle;
         std::map<std::pair<bool, std::size_t>, int> idle_checks;
 
@@ -233,17 +236,17 @@ TEST_SUITE("case1") {
             if (!replay) {
                 return;
             }
-            record_step(stack, plan, i, multi.logits);
+            record_step(stack, plan, i, multi);
             if (i + 1 == steps.size()) {
                 for (int s = 0; s < 4; ++s) {
                     CHECK(stack.position(s) == kCase1End[s]);
-                    multi.state[static_cast<std::size_t>(s)] = t::session_bytes(stack, s);
+                    multi_state[static_cast<std::size_t>(s)] = t::session_bytes(stack, s);
                 }
             }
         };
-        const auto t0 = std::chrono::steady_clock::now();
+        auto t0 = std::chrono::steady_clock::now();
         const std::vector<ReplayMismatch> mismatches =
-            compare_replay(stack, steps, t::replay_probe(full, 4), nullptr, after, before);
+            compare_replay(stack, steps, t::replay_probe(full), nullptr, after, before);
         std::cout << std::format("qwen4_sessions eager and traced passes: {:.1f} s\n", seconds_since(t0));
         for (const ReplayMismatch& m : mismatches) {
             INFO(std::format("step {}, {}", m.step, m.name));
@@ -257,37 +260,24 @@ TEST_SUITE("case1") {
                 CHECK(idle_checks[{replay, i}] == (want == kCase1Idle.end() ? 0 : want->second));
             }
         }
-        multi.done = true;
-    }
 
-    // Spec (b): Session s alone in slot 3 − s, from zeroed state (zero_session: both slots start as the multi run's
-    // clear_sessions left them), its resets through FullStack::reset; its logits rows and its rows and point at its
-    // end position the same bits as Session s's in the multi run. Blind spot (as clear_sessions'): a valid row that
-    // reads pre-run bytes of its own slot reads zeros in both runs.
-    TEST_CASE("Each Session alone in slot 3 - s: its logits rows, rows and point the same bits as in the multi run") {
-        t::FullStack& full = shared(4);
-        LayerStack& stack = full.stack();
-        const Case1Multi& multi = case1_multi();
-        REQUIRE(multi.done);
-        const Plan plan = case1_plan(t::token);
-        const auto t0 = std::chrono::steady_clock::now();
+        t0 = std::chrono::steady_clock::now();
         for (int s = 0; s < 4; ++s) {
             CAPTURE(s);
             const int slot = 3 - s;
             t::zero_session(full, slot);
             const Record alone = run(stack, plan.alone(s, slot), {}, [&full](int x) { full.reset(x); });
             full.calls().clear();
-            expect_equal(multi.logits, s, alone, slot);
-            CHECK(multi.logits.rows_of(s) == plan.logit_rows_of(s));
+            expect_equal(multi, s, alone, slot);
+            CHECK(multi.rows_of(s) == plan.logit_rows_of(s));
             CHECK(alone.rows_of(slot) == plan.logit_rows_of(s));
             CHECK(stack.position(slot) == kCase1End[s]);
             const t::SessionBytes state = t::session_bytes(stack, slot);
-            const t::SessionBytes& want = multi.state[static_cast<std::size_t>(s)];
-            expect_equal(want, state);
+            expect_equal(multi_state[static_cast<std::size_t>(s)], state);
             std::cout << std::format(
                 "qwen4_sessions: S{} {} logits rows, {} state bytes compared\n",
                 s,
-                multi.logits.rows_of(s),
+                multi.rows_of(s),
                 state.rows.size() + state.point.size());
         }
         std::cout << std::format("qwen4_sessions alone runs: {:.1f} s\n", seconds_since(t0));
@@ -301,7 +291,6 @@ TEST_SUITE("case2") {
     TEST_CASE("32 Sessions: the 81 captures fit the trace region, and a step allocates nothing") {
         t::FullStack& full = shared(32);
         LayerStack& stack = full.stack();
-        ttnn::MeshDevice& dev = stack.device();
         const ttiom::dense::TraceStats& stats = full.traces();
         std::ostringstream summary;
         stats.print_summary(summary);
@@ -320,34 +309,7 @@ TEST_SUITE("case2") {
             full.reset(s);
         }
         full.calls().clear();
-        const std::vector<Step> steps = plan.steps();
-        const auto step = [&](const Step& s) {
-            stack.run(s);
-            stack.logits();
-        };
-        step(steps.at(0));
-        for (std::size_t i = 1; i < steps.size(); ++i) {
-            const bool chunk = steps[i].tokens.size() > 32;
-            const std::string name = chunk ? "B3 chunk" : "B2 mixed";
-            CAPTURE(name);
-            GraphPeak peak{};
-            const auto [before, after] =
-                allocation_around(dev, [&] { peak = graph_peak(dev, [&] { step(steps[i]); }); }, name);
-            std::cout << std::format(
-                "qwen4_sessions32 graph peak, {}: {} buffer allocations, dram peak {} B, l1 peak {} B\n",
-                name,
-                peak.buffer_allocations,
-                peak.dram_peak_bytes,
-                peak.l1_peak_bytes);
-            CHECK(after.dram == before.dram);
-            CHECK(after.l1 == before.l1);
-            if (chunk) {
-                CHECK(peak.dram_peak_bytes < static_cast<long long>(transient_reserve_bytes));
-            } else {
-                CHECK(peak.buffer_allocations == 0);
-            }
-            full.calls().clear();
-        }
+        check_steps_allocate_nothing(stack, plan.steps(), "qwen4_sessions32", [&full] { full.calls().clear(); });
         std::cout << std::format("qwen4_sessions32 plan runs: {:.1f} s\n", seconds_since(t0));
     }
 }

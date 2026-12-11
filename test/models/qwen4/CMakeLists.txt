@@ -457,18 +457,19 @@ ttiom_add_test(NAME qwen4_trace_long COMMAND test_qwen4_trace --test-suite=long
 # shared open per entry; long (user: RUNTIME adds at most 30 s to the Quickcheck's device phase). Their fast default
 # coverage: qwen4_gdn_stage's "two parts against one, a third set unchanged" and "chunk padding rows change nothing",
 # qwen4_qsa's "padded rows" and "set independence", qwen4_engram_device's "a padded 32-row step changes only its own
-# Session's slot" and "two Sessions in one 32-row step", and qwen4_trace. Over 10 s: the 40-layer open (9-12 s).
+# Session's slot" and "two Sessions in one 32-row step", and qwen4_trace. Over 10 s: the 40-layer open (5 s quiet,
+# 9-12 s at load 13) and the plan runs.
 # qwen4_sessions (suite case1): a host check of the plan (DeepSeek's case 1 plus M6, a 32-row step with Session 2
 # idle); traced = eager over it (role buffers, logits, every Session's rows and point) with every idle Session that
-# holds state compared before and after its step (C: 2, M6: 1, in each run); each Session alone in slot 3 - s, its
-# logits rows, rows and point bitwise equal. 18.6 s entry: open 9.2 s, passes 5.9 s, alone runs 2.0 s (2026-12-11,
-# warm kernel cache, 1-min load 12.8 -> 13.7, io full avg60 4.9 -> 7.9: not quiet); peak RSS 5.4 GB; writes 0.3 MiB
-# besides tt-metal's cache (15.3 MiB) and logs (2.8 MiB). Captures 24.8 MiB at 4 Sessions.
+# holds state compared before and after its step (C: 2, M6: 1, in each run), then, in the same case, each Session
+# alone in slot 3 - s, its logits rows, rows and point bitwise equal. 12.6 s entry: open 4.9 s, passes 5.2 s, alone
+# runs 1.9 s (2026-12-11, warm kernel cache, 1-min load 2.2 -> 2.0, io full avg60 2.6); peak RSS 5.4 GB; writes
+# 0.3 MiB besides tt-metal's cache (15.3 MiB) and logs (2.8 MiB). Captures 24.8 MiB at 4 Sessions.
 # qwen4_sessions32 (suite case2): the open at 32 Sessions, 81 captures within the region, printed (24.9 MiB, largest
 # A_3 1.09 MiB); DeepSeek's case 2 plan: B2 allocates nothing (0 buffer allocations), B3's 500-row chunk dram peak
-# 128 MiB < 600 MiB. 14.6 s entry: open 11.7 s (2026-12-11, warm kernel cache, 1-min load 13.1 -> 12.8, io full avg60
-# 7.8 -> 9.4: not quiet); peak RSS 1.9 GB; writes 0.4 MiB besides tt-metal's cache (15.0 MiB) and logs (2.8 MiB).
-# Run each alone:
+# 128 MiB < 600 MiB. 7.4 s entry: open 5.0 s, plan runs 1.8 s (2026-12-11, warm kernel cache, 1-min load 2.0 -> 1.9,
+# io full avg60 2.6 -> 2.8); peak RSS 1.9 GB; writes 0.4 MiB besides tt-metal's cache (15.0 MiB) and logs (2.8 MiB).
+# The binary unfiltered runs both suites (the second closes the first's stack), 19.6 s. Run each alone:
 #   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --test-dir build -R '^qwen4_sessions$'
 #   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --test-dir build -R '^qwen4_sessions32$'
 add_executable(test_qwen4_sessions
@@ -583,14 +584,17 @@ add_dependencies(test_qwen4_engine ttiom)
 # per-class perf_writes means; E0 and E one zero region more after the short prompt). 17.9 s (2026-12-11, warm kernel
 # cache, load 14.5 -> 13.1, io full avg60 7.8 -> 7.7; startup 7.9 s, decode 7.0 tok/s); peak RSS 18.6 GB (/usr/bin/time
 # -v); writes 0.3 MiB besides tt-metal's logs (3.0 MiB). Decode perf_writes means: p 11.9, e0 1.03, e 1.03, l2 4.2,
-# l3 39.4 (1,785 writes in 31 steps). Run alone, >= 16 GB RAM free:
+# l3 39.4 (1,785 writes in 31 steps). TIMEOUT 120 (the in-test deadline 110 s): with a cold kernel cache Qwen's whole
+# program compiles, 75.6 s (2026-12-11, a fresh TT_METAL_CACHE, load 5.4 -> 5.1, io full avg60 2.8 -> 1.8; 1.0 GB of
+# tt-metal's cache), against 21.0 s warm right after (load 3.5 -> 5.3, io full avg60 3.0 -> 3.8). Run alone, >= 16 GB
+# RAM free:
 #   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --preset model -R '^qwen4_engine$'
 ttiom_add_test(NAME qwen4_engine COMMAND test_qwen4_engine --test-case=engine
-               LABEL model TIMEOUT 50 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
+               LABEL model TIMEOUT 120 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
 # qwen4_engine_repro (case engine_repro): ttiom-eval repro's method in process (support/engine_run.hpp), kReproSets
 # (Reproducible Mode, context 8,192, memory.cap_mib 32,768, no fill): two 256-token greedy generates of passage.txt
 # on engine A, one on a fresh engine B; the three id lists, Session 0's position (1,335) and the 16 fixed ids' 16 x
-# 248,320 fp32 score logits bitwise equal. 173.9 s (2026-12-11, warm kernel cache, load 13.1 -> 9.2, io full avg60
+# 248,320 fp32 score logits bitwise equal; the finals' waits end 400 s after the case starts (TIMEOUT 450). 173.9 s (2026-12-11, warm kernel cache, load 13.1 -> 9.2, io full avg60
 # 7.7 -> 13.5; opens 7.2 and 6.8 s, the generates 57.7, 42.5 and 55.8 s); peak RSS 18.7 GB; writes 4.4 MiB besides
 # tt-metal's logs (4.2 MiB). Run alone, >= 16 GB RAM free:
 #   scripts/device-run --device --ram --wait 1800 --timeout 1500 -- ctest --preset model -R '^qwen4_engine_repro$'

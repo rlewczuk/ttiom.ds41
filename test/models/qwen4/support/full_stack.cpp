@@ -314,8 +314,8 @@ void clear_sessions(FullStack& full) {
     full.calls().clear();
 }
 
-ttiom::test::dense::ReplayProbe replay_probe(FullStack& full, int sessions) {
-    return {.after_rows32 = [&full, sessions] {
+ttiom::test::dense::ReplayProbe replay_probe(FullStack& full) {
+    return {.after_rows32 = [&full, sessions = full.config().sessions] {
         q::Buffers& b = dynamic_cast<q::Program&>(ttiom::dense::detail::program(full.stack(), kDecodeRows)).buffers();
         ttiom::test::dense::ReplayEntries out;
         for (const auto& [name, tensor] : {

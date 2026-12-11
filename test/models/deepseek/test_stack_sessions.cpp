@@ -352,7 +352,6 @@ TEST_SUITE("sessions") {
         close_case1_rig();  // one LayerStack at a time on the device
         Rig rig(32);
         LayerStack& stack = *rig.stack;
-        ttnn::MeshDevice& dev = stack.device();
 
         const ttiom::dense::TraceStats& stats = testing::trace_stats(stack);
         std::ostringstream summary;
@@ -368,33 +367,6 @@ TEST_SUITE("sessions") {
         const Plan plan = case2_plan(prompt_token);
         (void)run(stack, plan);  // warm-up
         rig.log.calls.clear();
-        const std::vector<Step> steps = plan.steps();
-        const auto step = [&](const Step& s) {
-            stack.run(s);
-            stack.logits();
-        };
-        step(steps.at(0));
-        for (std::size_t i = 1; i < steps.size(); ++i) {
-            const bool chunk = steps[i].tokens.size() > 32;
-            const std::string name = chunk ? "B3 chunk" : "B2 mixed";
-            CAPTURE(name);
-            GraphPeak peak{};
-            const auto [before, after] =
-                allocation_around(dev, [&] { peak = graph_peak(dev, [&] { step(steps[i]); }); }, name);
-            std::cout << std::format(
-                "dense_sessions graph peak, {}: {} buffer allocations, dram peak {} B, l1 peak {} B\n",
-                name,
-                peak.buffer_allocations,
-                peak.dram_peak_bytes,
-                peak.l1_peak_bytes);
-            CHECK(after.dram == before.dram);
-            CHECK(after.l1 == before.l1);
-            if (chunk) {
-                CHECK(peak.dram_peak_bytes < static_cast<long long>(transient_reserve_bytes));
-            } else {
-                CHECK(peak.buffer_allocations == 0);
-            }
-            rig.log.calls.clear();
-        }
+        check_steps_allocate_nothing(stack, plan.steps(), "dense_sessions", [&] { rig.log.calls.clear(); });
     }
 }

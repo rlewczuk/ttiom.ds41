@@ -11,6 +11,11 @@
 
 #include <ttnn/device.hpp>
 
+namespace ttiom::dense {
+class LayerStack;
+struct Step;
+}  // namespace ttiom::dense
+
 namespace ttiom::test::dense {
 
 // The allocation check of docs/architecture.md § 4.3. Each helper runs step(), then waits for CQ0 (Finish), so
@@ -46,6 +51,16 @@ struct AliveBuffer {
 std::vector<AliveBuffer> graph_alive(ttnn::MeshDevice&, const std::function<void()>& step);
 
 inline constexpr std::size_t transient_reserve_bytes = std::size_t{600} << 20;  // cache.reserve_mib default
+
+// Spec § Case 2's step checks (DeepSeek's and Qwen's Sessions tests): steps[0] run, then each later step (with its
+// logits) under allocation_around and graph_peak, printed as "<label> graph peak, <B2 mixed | B3 chunk>: …"; CHECKs
+// that the DRAM and L1 totals are unchanged, that a step of at most 32 rows allocates no buffer and that a chunk's DRAM
+// peak is under transient_reserve_bytes. after_step runs after every step but the first (e.g. clearing a hook log).
+void check_steps_allocate_nothing(
+    ttiom::dense::LayerStack&,
+    const std::vector<ttiom::dense::Step>& steps,
+    std::string_view label,
+    const std::function<void()>& after_step);
 
 // A capture is open on CQ0. Hooks call it during open too.
 bool capturing(ttnn::MeshDevice&);

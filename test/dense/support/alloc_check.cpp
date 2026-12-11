@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include <format>
 #include <iostream>
 #include <map>
 #include <string>
@@ -17,6 +18,8 @@
 #include <ttnn/graph/graph_consts.hpp>
 #include <ttnn/graph/graph_processor.hpp>
 #include <ttnn/graph/graph_trace_utils.hpp>
+
+#include "ttiom/dense/layer_stack.hpp"
 
 namespace ttiom::test::dense {
 
@@ -130,5 +133,41 @@ std::vector<AliveBuffer> graph_alive(ttnn::MeshDevice& device, const std::functi
 }
 
 bool capturing(ttnn::MeshDevice& device) { return device.mesh_command_queue(0).trace_id().has_value(); }
+
+void check_steps_allocate_nothing(
+    ttiom::dense::LayerStack& stack,
+    const std::vector<ttiom::dense::Step>& steps,
+    std::string_view label,
+    const std::function<void()>& after_step) {
+    ttnn::MeshDevice& dev = stack.device();
+    const auto step = [&](const ttiom::dense::Step& s) {
+        stack.run(s);
+        stack.logits();
+    };
+    step(steps.at(0));
+    for (std::size_t i = 1; i < steps.size(); ++i) {
+        const bool chunk = steps[i].tokens.size() > 32;
+        const std::string name = chunk ? "B3 chunk" : "B2 mixed";
+        CAPTURE(name);
+        GraphPeak peak{};
+        const auto [before, after] =
+            allocation_around(dev, [&] { peak = graph_peak(dev, [&] { step(steps[i]); }); }, name);
+        std::cout << std::format(
+            "{} graph peak, {}: {} buffer allocations, dram peak {} B, l1 peak {} B\n",
+            label,
+            name,
+            peak.buffer_allocations,
+            peak.dram_peak_bytes,
+            peak.l1_peak_bytes);
+        CHECK(after.dram == before.dram);
+        CHECK(after.l1 == before.l1);
+        if (chunk) {
+            CHECK(peak.dram_peak_bytes < static_cast<long long>(transient_reserve_bytes));
+        } else {
+            CHECK(peak.buffer_allocations == 0);
+        }
+        after_step();
+    }
+}
 
 }  // namespace ttiom::test::dense

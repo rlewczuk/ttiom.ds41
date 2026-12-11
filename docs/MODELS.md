@@ -785,7 +785,7 @@ Docs later: `docs/architecture.md` § 3.5 (DeepSeek's) and § 11 (Qwen's).
 Settled:
 
 1. The per-layer timings are vectors sized at construction from the description's layers (`perf::Breakdown::Options::layers`); the Traced Segments are the Runtime's 2 · layers + 1 (`dense::segment_order(layers)`), from its parsed hyperparameters. Segment names stay A_L, B_L, H, the shared skeleton of § 6.3; what a segment holds is the recipe's (Qwen's GDN and QSA time sits in `device_a_ms` as DeepSeek's attention does). `FakeBackend` sizes its arrays from the fake Model.
-2. A decode step of either 40-layer Model makes 81 replays and 41 readbacks; the write counts differ per recipe (Qwen has one Engram layer): at most 139 for DeepSeek, 138 for Qwen (`qwen4_engine`; `docs/PERF.md` § Breakdown).
+2. A decode step of either 40-layer Model makes 81 replays and 41 readbacks; the write counts differ per recipe (Qwen has one Engram layer): at most 139 for DeepSeek, 138 for Qwen a step, plus the first decode step's zero regions after a short prompt tail (`qwen4_engine`; `docs/PERF.md` § Breakdown).
 
 ### 6.14 Eval and golden data
 

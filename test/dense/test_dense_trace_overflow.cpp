@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -75,9 +76,13 @@ Capture measure(Adds& adds, int ops) {
         .allocated = ttiom::dense::trace_allocated_bytes(mesh()) - allocated_before};
 }
 
-// The overflow's error is Traces' own, naming `segment` (any segment when empty) and the region.
+// The overflow's error is Traces' own, naming `segment` (any segment when empty), the capture's size and the region.
+// The counted size is Traces' internal and released with the capture, so the check is that a positive size is there.
 void check_overflow(const std::string& what, int layers, const std::string& segment) {
     MESSAGE(what);
+    std::smatch size;
+    CHECK(std::regex_search(what, size, std::regex(R"(segment \S+ \((\d+) B\) does not fit)")));
+    CHECK((!size.empty() && std::stoull(size[1].str()) > 0));
     CHECK(what.find("device.trace_region_mib") != std::string::npos);
     CHECK(what.find(std::to_string(kRegion)) != std::string::npos);
     CHECK(what.rfind("TT_FATAL", 0) != 0);

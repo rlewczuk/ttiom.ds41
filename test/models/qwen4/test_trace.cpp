@@ -156,8 +156,8 @@ void check_replay(
         }
         s.full->calls().clear();
     };
-    for (const auto& m : ttiom::test::dense::compare_replay(
-             s.full->stack(), steps, t::replay_probe(*s.full, 1), nullptr, after, before)) {
+    for (const auto& m :
+         ttiom::test::dense::compare_replay(s.full->stack(), steps, t::replay_probe(*s.full), nullptr, after, before)) {
         INFO("step " << m.step << ", " << m.name);
         FAIL_CHECK("replayed differs from eager at " << m.where);
     }

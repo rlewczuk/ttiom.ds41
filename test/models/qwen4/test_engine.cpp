@@ -40,7 +40,7 @@ void check_no_failure(const eng::EngineRun& r) {
     }
 }
 
-// The only diag of `r` with key `key` (and, for a per-phase diag, `phase`).
+// The diags of `r` with key `key` (and, for a per-phase diag, `phase`).
 std::vector<json> diags(const eng::EngineRun& r, const char* key, const char* phase = nullptr) {
     std::vector<json> d;
     for (const json& j : r.of("diag")) {
@@ -50,6 +50,10 @@ std::vector<json> diags(const eng::EngineRun& r, const char* key, const char* ph
     }
     return d;
 }
+
+// The engine's run, below qwen4_engine's ctest TIMEOUT (120 s), so a hang reports its own message and keeps the
+// run dir.
+constexpr auto kEngineDeadline = std::chrono::seconds(110);
 
 }  // namespace
 
@@ -68,7 +72,7 @@ TEST_CASE("engine") {
         {"--model-dir", model.string(), "--set", "memory.cap_mib=131072", "--set", "moe.host_fill=false"},
         {request},
         kept.dir,
-        std::chrono::seconds(600));
+        kEngineDeadline);
     CHECK(r.exit_code == 0);
     check_no_failure(r);
     for (const std::string& p : r.strict_problems) {
@@ -133,8 +137,8 @@ TEST_CASE("engine") {
     // E0 and E: one region a step, and one more on the first decode step: the zero region over the prompt tail's
     // rows of the same 32-row shape that turned into padding (dense::e0_regions, docs/architecture.md § 3.7).
     const auto total = [&](const char* c) { return std::llround(w.at(c).get<double>() * static_cast<double>(steps)); };
-    CHECK(total("e0") <= static_cast<long long>(steps) + 1);
-    CHECK(total("e") <= static_cast<long long>(steps) + 1);
+    CHECK(total("e0") == static_cast<long long>(steps) + 1);
+    CHECK(total("e") == static_cast<long long>(steps) + 1);
     CHECK(w.at("l2").get<double>() <= 80);
     CHECK(w.at("l3").get<double>() <= 40);
 
@@ -144,6 +148,9 @@ TEST_CASE("engine") {
 namespace {
 
 constexpr std::int64_t kReproTokens = 256;
+// The whole case's wait for finals, below qwen4_engine_repro's ctest TIMEOUT (450 s), so a hang reports its own
+// message and the case's checks run.
+constexpr auto kReproDeadline = std::chrono::seconds(400);
 
 json passage_request(const std::string& id) {
     return {
@@ -166,7 +173,7 @@ TEST_CASE("engine_repro") {
     std::cout << std::unitbuf;
     const ttiom::engine::Config config = q::qwen4_engine_config(q::kReproSets);
     q::pin_step_thread(config);
-    const auto timeout = std::chrono::seconds(600);
+    const auto deadline = std::chrono::steady_clock::now() + kReproDeadline;
     const auto probe = [](Probe& p) {
         return [&p](ttiom::engine::Backend& b) {
             p.position = b.position(0);
@@ -177,7 +184,8 @@ TEST_CASE("engine_repro") {
     const auto generate = [&](q::Driver& d, const std::string& name, const std::string& id) {
         const auto t = std::chrono::steady_clock::now();
         d.send(passage_request(id));
-        const bool done = d.wait_final(id, timeout);
+        const auto left = std::chrono::duration_cast<std::chrono::seconds>(deadline - std::chrono::steady_clock::now());
+        const bool done = d.wait_final(id, std::max(left, std::chrono::seconds(1)));
         CHECK_MESSAGE(done, "no final for " << id);
         std::cout << name << ": " << id << " "
                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count() << " s\n";
