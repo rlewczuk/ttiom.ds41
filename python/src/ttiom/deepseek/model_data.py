@@ -3,8 +3,9 @@
 (imported when an encoder is built)."""
 
 from collections.abc import Sequence
+from pathlib import Path
 
-from ttiom.models import ModelData
+from ttiom.models import ROOT, ModelData
 
 EFFORT_NAMES = ("low", "high", "max")  # the encoding's names; otherwise an integer 1-100
 
@@ -38,4 +39,15 @@ def _effort(effort: int | str | None) -> int | str | None:
     raise ValueError(f"reasoning effort {effort}: an integer 1-100 or one of {', '.join(EFFORT_NAMES)}")
 
 
-MODEL_DATA = ModelData(served_name="deepseek-v4.1-flash", encoder=_Encoder)
+MODEL_DATA = ModelData(
+    id="deepseek",
+    served_name="deepseek-v4.1-flash",
+    encoder=_Encoder,
+    ids=ROOT / "data" / "teacher" / "set.ids.json",
+    teacher_rows={"set": Path("teacher")},
+    speed_prompts=ROOT / "python" / "src" / "ttiom" / "eval" / "data" / "deepseek",
+    think_end="</think>",
+    call_markers=("｜DSML｜",),
+    bos=0,
+    eos=1,
+)

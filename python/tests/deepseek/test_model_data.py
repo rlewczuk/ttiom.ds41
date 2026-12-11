@@ -2,11 +2,23 @@
 """DeepSeek's ChatEncoder (ttiom.deepseek.model_data): prompts are encode_messages' text, efforts in the encoding's
 names are checked before it, and parse is parse_message_from_completion_text's dict or None."""
 
+from pathlib import Path
+
 import pytest
 
 from ttiom.client import Token
 from ttiom.client.encoding import encode_messages, eos_token, parse_message_from_completion_text
-from ttiom.models import model_data
+from ttiom.models import ROOT, model_data
+
+SPEED_PROMPT_FILES = sorted(
+    [
+        "batch-prompts.json",
+        "speed-prompt.txt",
+        "speed-prompt.ids.json",
+        "speed-prompt-32k.txt",
+        "speed-prompt-32k.ids.json",
+    ]
+)
 
 HISTORY = [{"role": "user", "content": "Hi"}]
 
@@ -51,3 +63,34 @@ def test_parse_thinking_reply(encoder):
 
 def test_parse_without_think_end_is_none(encoder):
     assert encoder.parse(tokens("Hmm", "Hello", eos_token), thinking=True) is None
+
+
+# --- ttiom-eval's fields
+
+TURN = [
+    {"role": "user", "content": "What is the weather?"},
+    {
+        "role": "assistant",
+        "reasoning_content": "I should call the tool.",
+        "content": "",
+        "tool_calls": [{"type": "function", "id": "c1", "function": {"name": "get", "arguments": '{"city": "Paris"}'}}],
+    },
+    {"role": "tool", "tool_call_id": "c1", "content": "sunny"},
+]
+
+
+def test_eval_fields():
+    d = model_data("deepseek-v4.1-flash")
+    assert d.id == "deepseek"
+    assert d.ids == ROOT / "data" / "teacher" / "set.ids.json" and d.ids.is_file()
+    assert d.teacher_rows == {"set": Path("teacher")}
+    assert d.speed_prompts == ROOT / "python" / "src" / "ttiom" / "eval" / "data" / "deepseek"
+    assert sorted(p.name for p in d.speed_prompts.iterdir()) == SPEED_PROMPT_FILES
+    assert (d.think_end, d.call_markers, d.bos, d.eos) == ("</think>", ("｜DSML｜",), 0, 1)
+
+
+def test_markers_are_in_a_rendered_reasoning_turn_and_tool_call(encoder):
+    text = encoder.prompt(TURN, thinking=True)["text"]
+    d = model_data("deepseek-v4.1-flash")
+    assert f"I should call the tool.{d.think_end}" in text
+    assert all(m in text for m in d.call_markers)

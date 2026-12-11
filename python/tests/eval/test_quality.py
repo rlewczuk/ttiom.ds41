@@ -210,7 +210,7 @@ def test_summary_common_keys(run, summary):
     assert argv[-3:] == ["--set", "placement.profile.shipped_only=true", "--fake-backend"]
     assert summary["started"] <= summary["finished"]
     md = (out / "summary.md").read_text()
-    assert "default" in md and "cpu-repro" in md and "0.107" in md
+    assert "default" in md and "cpu-repro" in md and "Strata" not in md  # Strata's KL is DeepSeek's (docs/PERF.md)
 
 
 def test_history_line(run, summary):
@@ -292,7 +292,7 @@ def test_table_shows_nll_and_the_skipped_share():
     head = "| config | KL | KL p99 | top-1 | conf. top-1 | PPL | PPL Teacher | NLL | NLL Teacher | skipped |"
     assert lines[0] == head
     assert lines[1] == "|---|---|---|---|---|---|---|---|---|---|"
-    row = "| default | 0.08000 (Strata 0.107) | 0.9000 | 88.00% | 97.50% | 3.300 | 3.200 | 1.2346 | 1.1632 | 0.00% |"
+    row = "| default | 0.08000 | 0.9000 | 88.00% | 97.50% | 3.300 | 3.200 | 1.2346 | 1.1632 | 0.00% |"
     assert lines[2] == row
     assert lines[3].endswith("| 1.2346 | 1.1632 | 12.35% |")
 

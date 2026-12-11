@@ -1484,8 +1484,8 @@ TEST_CASE("prefill_stream_iq2_xs") { prefill_stream_cells("iq2_xs", "engine_pref
 TEST_CASE("layer_skip_stream") {
     const std::filesystem::path model = model_dir_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
-    const nlohmann::json speed = nlohmann::json::parse(
-        std::ifstream(std::filesystem::path(TTIOM_SOURCE_DIR) / "python/src/ttiom/eval/data/speed-prompt.ids.json"));
+    const nlohmann::json speed = nlohmann::json::parse(std::ifstream(
+        std::filesystem::path(TTIOM_SOURCE_DIR) / "python/src/ttiom/eval/data/deepseek/speed-prompt.ids.json"));
     const std::vector<std::int32_t> prompt = speed.at("ids").get<std::vector<std::int32_t>>();
     REQUIRE(prompt.size() == 8192);
     const char* replicas = std::getenv("TTIOM_REPLICA_DIRS");  // NOLINT(concurrency-mt-unsafe): before any thread

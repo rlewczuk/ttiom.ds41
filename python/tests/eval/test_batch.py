@@ -14,17 +14,21 @@ import pytest
 from ttiom.eval import batch, prompt, telemetry
 from ttiom.eval.batch import Timeline
 from ttiom.eval.runs import RunError
+from ttiom.models import by_id
 
 from .conftest import BATCH_V1, BATCH_V1_TOKENS, OLD_V1_HEAD, write_stub
 
-# --- the prompt set
+# --- the prompt set (both Models': tests/eval/test_prompt.py; here DeepSeek's by hand)
+
+DEEPSEEK = by_id("deepseek").speed_prompts
 
 
 def test_the_committed_file_is_the_formula():
-    data = json.loads(batch.PROMPTS.read_text())
+    data = json.loads((DEEPSEEK / prompt.BATCH).read_text())
+    ids_path = prompt.pairs(DEEPSEEK)[prompt.TOKENS][1]
     assert data["version"] == "v1"
-    assert data["sha256"] == hashlib.sha256(prompt.IDS.read_bytes()).hexdigest()
-    assert batch.PROMPTS.read_text() == batch.prompts_json()
+    assert data["sha256"] == hashlib.sha256(ids_path.read_bytes()).hexdigest()
+    assert (DEEPSEEK / prompt.BATCH).read_text() == batch.prompts_json(ids_path)
     lengths = [e["tokens"] for e in data["prompts"]]
     assert len(lengths) == 32 == len(set(lengths))
     assert (min(lengths), max(lengths), sum(lengths)) == (100, 2000, 33585)
@@ -33,39 +37,46 @@ def test_the_committed_file_is_the_formula():
     assert data["prompts"][3] == {"tokens": 529, "offset": 3063, "start_s": 3}
 
 
-def test_prompts_are_bos_then_the_speed_prompt_slice():
-    ps = batch.read_prompts()
-    ids = prompt.read_prompt()
+def test_prompts_are_the_lead_then_the_speed_prompt_slice():
+    ids = prompt.read_prompt(prompt.pairs(DEEPSEEK)[prompt.TOKENS][1])
+    ps = batch.read_prompts(DEEPSEEK, 0)
     assert [len(p) for p in ps] == [e["tokens"] for e in batch.entries()]
     assert ps[3] == [0, *ids[3064:3592]]
-    assert all(p[0] == prompt.BOS for p in ps)
+    assert all(p[0] == 0 for p in ps)
+    assert batch.read_prompts(DEEPSEEK, None)[3] == ids[3063:3592]  # no lead: the slice from the offset
 
 
-def _write(tmp_path, data) -> object:
-    path = tmp_path / "batch-prompts.json"
-    path.write_text(json.dumps(data))
-    return path
+@pytest.fixture
+def copy(tmp_path):
+    """A copy of DeepSeek's batch-prompts.json and 8K ids file."""
+    for name in (prompt.BATCH, prompt.pairs(DEEPSEEK)[prompt.TOKENS][1].name):
+        (tmp_path / name).write_bytes((DEEPSEEK / name).read_bytes())
+    return tmp_path
 
 
-def test_a_changed_entry_raises(tmp_path):
-    data = json.loads(batch.PROMPTS.read_text())
-    data["prompts"][5]["offset"] += 1
+def _change(copy, change) -> None:
+    data = json.loads((copy / prompt.BATCH).read_text())
+    change(data)
+    (copy / prompt.BATCH).write_text(json.dumps(data))
+
+
+def test_a_changed_entry_raises(copy):
+    _change(copy, lambda d: d["prompts"][5].update(offset=d["prompts"][5]["offset"] + 1))
     with pytest.raises(RunError, match="formula"):
-        batch.read_prompts(_write(tmp_path, data))
+        batch.read_prompts(copy, 0)
 
 
-def test_a_changed_sha_raises(tmp_path):
-    data = json.loads(batch.PROMPTS.read_text())
-    data["sha256"] = "0" * 64
+def test_a_changed_sha_raises(copy):
+    _change(copy, lambda d: d.update(sha256="0" * 64))
     with pytest.raises(RunError, match="sha256"):
-        batch.read_prompts(_write(tmp_path, data))
+        batch.read_prompts(copy, 0)
 
 
-def test_a_changed_ids_file_raises(tmp_path):
-    ids = tmp_path / "ids.json"
-    ids.write_bytes(prompt.IDS.read_bytes() + b"\n")
+def test_a_changed_ids_file_raises(copy):
+    ids = prompt.pairs(copy)[prompt.TOKENS][1]
+    ids.write_bytes(ids.read_bytes() + b"\n")
     with pytest.raises(RunError, match="sha256"):
-        batch.read_prompts(ids_path=ids)
+        batch.read_prompts(copy, 0)
 
 
 # --- the arithmetic
@@ -424,7 +435,7 @@ def generators(engine_bin):
         run = Run("loaded", engine, time.monotonic() + T)
 
         def start():
-            started.append(batch.Generators(run, batch._cut_prompts(True)))
+            started.append(batch.Generators(run, batch._cut_prompts(by_id("deepseek"), True)))
             return started[-1]
 
         yield start

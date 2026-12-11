@@ -3,12 +3,13 @@
 vendored encoder, its effort checks, and parse with markers from special tokens only."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 import ttiom.qwen4
 from ttiom.client import Token
-from ttiom.models import model_data
+from ttiom.models import ROOT, model_data
 
 HISTORY = [{"role": "user", "content": "Hi"}]
 # The specials a prompt without tools or media may hold.
@@ -18,6 +19,15 @@ CALL_BODY = (
     "<parameter=city>\nParis\n</parameter>\n</function>\n"
 )
 CALL = {"type": "function", "function": {"name": "get", "arguments": '{"n": 3, "flag": true, "city": "Paris"}'}}
+SPEED_PROMPT_FILES = sorted(
+    [
+        "batch-prompts.json",
+        "speed-prompt.txt",
+        "speed-prompt.ids.json",
+        "speed-prompt-32k.txt",
+        "speed-prompt-32k.ids.json",
+    ]
+)
 CALL2 = {"type": "function", "function": {"name": "ping", "arguments": "{}"}}
 
 
@@ -141,3 +151,35 @@ def test_parsed_reply_renders_as_history(encoder):
     messages = [*HISTORY, parsed, {"role": "tool", "content": "sunny"}, {"role": "user", "content": "And?"}]
     text = joined(encoder.prompt(messages, thinking=True)["parts"])
     assert "<think>Hmm</think>Checking.<tool_call>" + CALL_BODY + "</tool_call><|im_end|>" in text
+
+
+# --- ttiom-eval's fields
+
+TURN = [
+    {"role": "user", "content": "What is the weather?"},
+    {
+        "role": "assistant",
+        "reasoning_content": "I should call the tool.",
+        "content": "",
+        "tool_calls": [{"type": "function", "id": "c1", "function": {"name": "get", "arguments": '{"city": "Paris"}'}}],
+    },
+    {"role": "tool", "tool_call_id": "c1", "content": "sunny"},
+]
+
+
+def test_eval_fields():
+    d = model_data("qwen4-35b-a3b")
+    assert d.id == "qwen4"
+    assert d.ids == ROOT / "data" / "teacher" / "qwen4.ids.json" and d.ids.is_file()
+    assert d.teacher_rows == {"set": Path("teacher-qwen4/set"), "long": Path("teacher-qwen4/long")}
+    assert d.speed_prompts == ROOT / "python" / "src" / "ttiom" / "eval" / "data" / "qwen4"
+    assert sorted(p.name for p in d.speed_prompts.iterdir()) == SPEED_PROMPT_FILES
+    assert (d.think_end, d.call_markers, d.bos, d.eos) == ("</think>", ("<tool_call>",), None, 248046)
+
+
+def test_markers_are_specials_of_a_rendered_reasoning_turn_and_tool_call(encoder):
+    parts = encoder.prompt(TURN, thinking=True)["parts"]
+    d = model_data("qwen4-35b-a3b")
+    at = parts.index({"special": d.think_end})
+    assert parts[at - 1] == "I should call the tool."
+    assert all({"special": m} in parts[at:] for m in d.call_markers)

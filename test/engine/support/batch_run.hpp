@@ -38,10 +38,10 @@ struct PromptSet {
     std::vector<double> start_s;
 };
 
-// python/src/ttiom/eval/data/batch-prompts.json under source_dir, checked against spec § Prompts' formula and the
-// sha256 of speed-prompt.ids.json beside it; prompt i is BOS, then ids[1 + offset .. offset + tokens - 1].
+// python/src/ttiom/eval/data/deepseek/batch-prompts.json under source_dir, checked against spec § Prompts' formula and
+// the sha256 of speed-prompt.ids.json beside it; prompt i is BOS, then ids[1 + offset .. offset + tokens - 1].
 inline PromptSet read_prompt_set(const std::filesystem::path& source_dir) {
-    const std::filesystem::path data = source_dir / "python" / "src" / "ttiom" / "eval" / "data";
+    const std::filesystem::path data = source_dir / "python" / "src" / "ttiom" / "eval" / "data" / "deepseek";
     const std::filesystem::path ids_path = data / "speed-prompt.ids.json";
     const nlohmann::json set = nlohmann::json::parse(std::ifstream(data / "batch-prompts.json"));
     if (set.at("version") != "v1") {

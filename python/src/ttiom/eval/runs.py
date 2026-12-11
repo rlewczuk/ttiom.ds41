@@ -17,6 +17,7 @@ from ttiom import paths
 from ttiom.client import PROTOCOL, Engine, EngineError, build_command
 from ttiom.eval import hygiene, scope
 from ttiom.eval.errors import RunError  # also re-exported: its importers take it from runs
+from ttiom.models import ModelData, by_id, model_data
 
 FAKE_VOCAB = 256  # the fake backend's byte ids, after its 3 special tokens
 # Last on every command line, so that neither --set nor --config turns it off (later --set wins).
@@ -24,6 +25,8 @@ FIXED = ("placement.profile.shipped_only", True)
 # The kinds that send only protocol 1's requests and read its finals, so they also serve builds of protocol 1 and 2
 # (the pre-Epic 98dea9f speaks 1; docs/PERF.md § A-B-B-A runner). Every other kind requires PROTOCOL.
 PROTOCOL_1_KINDS = frozenset({"speed", "quality", "batch-speed"})
+# The Model of a ready event without `model`: builds before ready.model served this Model only (plan Decision 3).
+UNNAMED_MODEL = "deepseek"
 # The start state's hygiene keys of a run without --cold.
 NOT_COLD = {"cold": False, "gate_wait_s": None, "fadvised_files": None, "fadvised_bytes": None}
 
@@ -106,6 +109,23 @@ class Session:
         self._runs = 0  # engine runs started: the scope unit's number
         self._runs_of: collections.Counter = collections.Counter()  # by name: memory.tsv's run
         self.records: list[Record] = []
+        self.model: ModelData | None = None  # the first engine's, from its ready event
+
+    def resolve_model(self, ready: dict) -> ModelData:
+        """The Model of an engine's ready event: the first sets self.model, every later one must be the same. A
+        different or unknown Model is a RunError naming it."""
+        name = ready.get("model")
+        try:
+            data = by_id(UNNAMED_MODEL) if name is None else model_data(name)
+        except KeyError as e:
+            raise RunError(e.args[0]) from None
+        if self.model is None:
+            self.model = data
+        elif data is not self.model:
+            raise RunError(
+                f"an engine serves {data.served_name}, but this invocation's first served {self.model.served_name}"
+            )
+        return data
 
     def _options(self, keys: Iterable, unit: str | None = None, cap_bytes: int | str | None = None) -> dict:
         # The cap key after the configuration's, so it wins over a --set of the same key.
@@ -167,7 +187,8 @@ class Session:
         memory = None
         try:
             try:
-                engine.wait_ready(run.left(), oldest=1 if self.kind in PROTOCOL_1_KINDS else PROTOCOL)
+                ready = engine.wait_ready(run.left(), oldest=1 if self.kind in PROTOCOL_1_KINDS else PROTOCOL)
+                self.resolve_model(ready)
                 engine.wait_cache_loaded(run.left())
                 # A build before the Host Cache fill (no moe.host_fill key) never writes host_cache_loaded.
                 if "moe.host_fill" in engine.config.get("config", {}):

@@ -57,10 +57,10 @@ constexpr int kGreedy = 16;
 constexpr std::size_t kScore = 16;
 constexpr std::size_t kVocab = 129'280;
 
-// python/src/ttiom/eval/data/speed-prompt.ids.json: BOS, then 8,191 ids of the speed prompt.
+// python/src/ttiom/eval/data/deepseek/speed-prompt.ids.json: BOS, then 8,191 ids of the speed prompt.
 Ids speed_prompt() {
     const std::filesystem::path path =
-        std::filesystem::path(TTIOM_SOURCE_DIR) / "python/src/ttiom/eval/data/speed-prompt.ids.json";
+        std::filesystem::path(TTIOM_SOURCE_DIR) / "python/src/ttiom/eval/data/deepseek/speed-prompt.ids.json";
     const nlohmann::json j = nlohmann::json::parse(std::ifstream(path));
     Ids ids = j.at("ids").get<Ids>();
     if (ids.size() != 8'192) {

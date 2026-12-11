@@ -121,7 +121,7 @@ COMMANDS: dict[str, Command] = {
         3600,
     ),
     "speed": Command(
-        "prefill and decode speed on the 8,192- or 32,768-id speed prompt (--make-ids: write its ids file)",
+        "prefill and decode speed on the Model's 8,192- or 32,768-id speed prompt (ids files: ttiom-quality speed-ids)",
         speed.add_arguments,
         speed.run,
         3600,

@@ -14,6 +14,7 @@ import numpy as np
 from ttiom.eval import batch, hygiene, server_speed
 from ttiom.eval.report import write_report, write_text
 from ttiom.eval.runs import RunError, Session
+from ttiom.models import ModelData
 
 ROOT = Path(__file__).resolve().parents[4]
 DATA = Path(__file__).resolve().parent / "data"
@@ -46,8 +47,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 # --- the figures (pure)
 
 
-def run_figures(final: dict, tokens: list) -> dict:
-    """One run's figures from its final and its Tokens; think_end / calls: a special `</think>` / DSML token seen."""
+def run_figures(final: dict, tokens: list, model: ModelData) -> dict:
+    """One run's figures from its final and its Tokens; think_end / calls: a special token of the Model's think_end /
+    one of its call_markers seen."""
     t = final.get("timings") or {}
     decode = (t.get("breakdown") or {}).get("decode") or {}
     completion = final.get("completion_tokens") or 0
@@ -61,8 +63,8 @@ def run_figures(final: dict, tokens: list) -> dict:
         "completion_tokens": completion,
         "finish_reason": final.get("finish_reason"),
         "counted": completion >= MIN_TOKENS,
-        "think_end": any(tok.special and tok.text == "</think>" for tok in tokens),
-        "calls": any(tok.special and "｜DSML｜" in tok.text for tok in tokens),
+        "think_end": any(tok.special and model.think_end in tok.text for tok in tokens),
+        "calls": any(tok.special and any(m in tok.text for m in model.call_markers) for tok in tokens),
     }
 
 
@@ -175,12 +177,13 @@ def generate_fields(line: dict) -> dict:
     return {k: line[k] for k in ("parts", *FIELDS) if k in line}
 
 
-def capture(server: Path, engine: Path | None, out: Path) -> dict[str, dict]:
-    """Each Request's generate line (DIR/capture/<name>-line.json); one without a grammar is a RunError."""
+def capture(server: Path, engine: Path | None, out: Path, model: ModelData) -> dict[str, dict]:
+    """Each Request's generate line for the Model (DIR/capture/<name>-line.json); one without a grammar is a
+    RunError."""
     lines = {}
     for name in REQUESTS:
-        request = json.loads((DATA / f"constrained-speed-{name}.json").read_text())
-        line = server_speed.capture_line(server, engine, request, out / name)
+        request = server_speed.with_model(json.loads((DATA / f"constrained-speed-{name}.json").read_text()), model)
+        line = server_speed.capture_line(server, engine, request, out / name, model)
         if "grammar" not in line:
             raise RunError(f"capture {name}: the server sent no grammar")
         write_text(out / f"{name}-line.json", json.dumps(line, ensure_ascii=False) + "\n")
@@ -194,12 +197,15 @@ def _append(path: Path, records: list[dict]) -> None:
         f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
 
 
-def one_session(session: Session, keys, lines: dict[str, dict], n: int) -> dict:
-    """sessions-1: per Request a short U warm-up, then U C C U with n Requests each; then the K=1 mask row."""
+def one_session(session: Session, keys, capture_lines, n: int) -> tuple[dict, dict[str, dict]]:
+    """sessions-1: the lines captured by capture_lines(model) once its engine names the Model; per Request a short U
+    warm-up, then U C C U with n Requests each; then the K=1 mask row. Returns (results, lines)."""
     name = "sessions-1"
     raw: list[dict] = []
     requests: dict[str, dict] = {}
     with session.engine(name, keys) as r:
+        model = session.model
+        lines = capture_lines(model)
 
         def go(request: str, phase: str, fields: dict, tag) -> dict:
             gen = r.engine.generate(**fields, timeout=r.left())
@@ -214,7 +220,7 @@ def one_session(session: Session, keys, lines: dict[str, dict], n: int) -> dict:
                     "final": gen.final,
                 }
             )
-            return run_figures(gen.final, tokens)
+            return run_figures(gen.final, tokens, model)
 
         for request in REQUESTS:
             c_fields = generate_fields(lines[request])
@@ -233,12 +239,12 @@ def one_session(session: Session, keys, lines: dict[str, dict], n: int) -> dict:
                 "criterion": criterion(u, c),
             }
             print(f"{name}: {request} done", flush=True)
-        batch_rows = mask_batches(r, lines[MASK_REQUEST], 1)
+        batch_rows = mask_batches(r, lines[MASK_REQUEST], 1, model)
     _append(session.out / name / "runs.jsonl", raw)
-    return {"requests": requests, **batch_rows}
+    return {"requests": requests, **batch_rows}, lines
 
 
-def mask_batches(r, line: dict, k: int) -> dict:
+def mask_batches(r, line: dict, k: int, model: ModelData) -> dict:
     """K concurrent copies of the line at temperature 1, seeds 1..K: first without its grammar (U), then with (C)."""
     c_fields = generate_fields(line)
     out: dict = {}
@@ -246,7 +252,9 @@ def mask_batches(r, line: dict, k: int) -> dict:
         base = c_fields if side == "c" else {f: v for f, v in c_fields.items() if f != "grammar"}
         requests = [{**base, "temperature": 1.0, "seed": s, "id": f"{side}{s}"} for s in range(1, k + 1)]
         timelines = batch.timed_generations(r, requests)
-        out[side] = [{"seed": s, **run_figures(t.final, [])} for s, t in zip(range(1, k + 1), timelines, strict=True)]
+        out[side] = [
+            {"seed": s, **run_figures(t.final, [], model)} for s, t in zip(range(1, k + 1), timelines, strict=True)
+        ]
         out[f"{side}_finals"] = [t.final for t in timelines]
         out[f"aggregate_{side}"] = aggregate_tok_s(timelines)
     return out
@@ -259,16 +267,18 @@ def run(args: argparse.Namespace) -> int:
     fake = [("fake.eos_after", -1)] if args.fake else []  # plan Decision 10
     start = hygiene.machine_state()
     t0 = time.monotonic()
-    lines = capture(server, args.engine, session.out / "capture")
+    lines = {}
     configs = []
     for k, context in batch.SPEED_CONFIGS:
         keys = [*fake, ("sessions", k), ("context_length", context)]
         if k == 1:
-            results = one_session(session, keys, lines, args.runs)
+            results, lines = one_session(
+                session, keys, lambda model: capture(server, args.engine, session.out / "capture", model), args.runs
+            )
         else:
             name = f"sessions-{k}"
             with session.engine(name, keys) as r:
-                results = mask_batches(r, lines[MASK_REQUEST], k)
+                results = mask_batches(r, lines[MASK_REQUEST], k, session.model)
             print(f"{name}: done", flush=True)
         configs.append({"name": f"sessions-{k}", "k": k, "results": results})
     end = hygiene.machine_state()
@@ -296,7 +306,7 @@ def run(args: argparse.Namespace) -> int:
         f"max_tokens tool {requests['tool']['max_tokens']}, json {requests['json']['max_tokens']}; "
         f"counted: >= {MIN_TOKENS} completion tokens",
         *(criterion_line(name, c) for name, c in crit.items()),
-        f"- tool C runs reaching </think> and the calls block: {reached}/{len(tool_c)}",
+        f"- tool C runs reaching {session.model.think_end} and the calls block: {reached}/{len(tool_c)}",
         "",
         *run_table(requests),
         "",

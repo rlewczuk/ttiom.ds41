@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """ttiom-eval batch-speed and batch-quality (002-ENGINE/BATCH/TESTS): many requests at once on one engine, from the
-committed prompt set data/batch-prompts.json."""
+Model's committed prompt set batch-prompts.json (in its speed_prompts dir)."""
 
 import argparse
 import dataclasses
@@ -13,17 +13,16 @@ from pathlib import Path
 
 import numpy as np
 
-from ttiom import paths
 from ttiom.eval import prompt, telemetry
-from ttiom.eval.quality import _compare_text, _results
+from ttiom.eval.quality import _compare_text, _results, add_teacher_arguments, teacher_defaults
 from ttiom.eval.report import write_report
 from ttiom.eval.runs import RunError, Session, fake_ids
 from ttiom.eval.scoring import score_segments
+from ttiom.models import ModelData
 from ttiom.quality import ids
 from ttiom.quality.metrics import compare
 from ttiom.quality.rows import read_rows, write_rows
 
-PROMPTS = prompt.DATA / "batch-prompts.json"
 VERSION = "v1"
 COUNT = 32
 CUT = 512  # the prompts' first ids in both reports
@@ -52,16 +51,18 @@ def entries() -> list[dict]:
     return out
 
 
-def prompts_json(ids_path: Path = prompt.IDS) -> str:
+def prompts_json(ids_path: Path) -> str:
     """The text of batch-prompts.json for the ids file at ids_path: one entry per line."""
     sha = hashlib.sha256(Path(ids_path).read_bytes()).hexdigest()
     lines = ",\n".join(f"  {json.dumps(e)}" for e in entries())
     return f'{{\n "version": "{VERSION}",\n "sha256": "{sha}",\n "prompts": [\n{lines}\n ]\n}}\n'
 
 
-def read_prompts(path: Path = PROMPTS, ids_path: Path = prompt.IDS) -> list[list[int]]:
-    """The 32 prompts: BOS, then the speed prompt's ids[1 + offset .. offset + tokens - 1]. A file whose version,
-    entries or sha256 of the ids file differ from the formula's is a RunError."""
+def read_prompts(directory: Path, bos: int | None) -> list[list[int]]:
+    """The 32 prompts of a speed_prompts dir, each `tokens` ids: the lead id `bos` when not None, then the 8,192-id
+    speed prompt's ids[len(lead) + offset .. offset + tokens - 1]. A batch-prompts.json whose version, entries or
+    sha256 of the ids file differ from the formula's is a RunError."""
+    path, ids_path = directory / prompt.BATCH, prompt.pairs(directory)[prompt.TOKENS][1]
     data = json.loads(Path(path).read_text())
     raw = Path(ids_path).read_bytes()
     if data.get("version") != VERSION:
@@ -71,7 +72,8 @@ def read_prompts(path: Path = PROMPTS, ids_path: Path = prompt.IDS) -> list[list
     if (sha := hashlib.sha256(raw).hexdigest()) != data.get("sha256"):
         raise RunError(f"{path}: sha256 {data.get('sha256')}, but {ids_path} has {sha}")
     all_ids = json.loads(raw)["ids"]
-    return [[prompt.BOS, *all_ids[1 + e["offset"] : e["offset"] + e["tokens"]]] for e in data["prompts"]]
+    lead = [] if bos is None else [bos]
+    return [[*lead, *all_ids[len(lead) + e["offset"] : e["offset"] + e["tokens"]]] for e in data["prompts"]]
 
 
 # --- the speed arithmetic
@@ -210,8 +212,8 @@ def timed_generations(run, requests: list[dict]) -> list[Timeline]:
     return out
 
 
-def _cut_prompts(fake: bool) -> list[list[int]]:
-    ps = [p[:CUT] for p in read_prompts()]
+def _cut_prompts(model: ModelData, fake: bool) -> list[list[int]]:
+    ps = [p[:CUT] for p in read_prompts(model.speed_prompts, model.bos)]
     return [fake_ids(p) for p in ps] if fake else ps
 
 
@@ -268,11 +270,12 @@ def _speed_table(configs: list[dict]) -> list[str]:
 
 def run_speed(args: argparse.Namespace) -> int:
     session = Session("batch-speed", args)
-    prompts = _cut_prompts(args.fake)
+    prompts = None  # the Model's, once its first engine is ready
     configs = []
     for n, context in (c for c in SPEED_CONFIGS if c[0] in args.sessions):
         name = f"sessions-{n}"
         with session.engine(name, (("sessions", n), ("context_length", context))) as r:
+            prompts = prompts or _cut_prompts(session.model, args.fake)
             requests = [
                 {"tokens": p, "max_tokens": args.tokens, "temperature": 0, "ignore_eos": True, "id": f"s{k}"}
                 for k, p in enumerate(prompts[:n])
@@ -423,19 +426,22 @@ def _quality_table(configs: list[dict]) -> list[str]:
 
 def run_quality(args: argparse.Namespace) -> int:
     session = Session("batch-quality", args)
-    segments = ids.read_ids(args.ids)
-    if args.fake:
-        segments = {name: fake_ids(s) for name, s in segments.items()}
-    expected = sum(len(s) - 1 for s in segments.values())  # 4,995 for TEACHER's set
-    teacher_path = args.teacher or paths.data_dir() / "teacher" / "teacher.tsv"
-    teacher = read_rows(teacher_path)  # before any engine starts
-    prompts = _cut_prompts(args.fake)
+    # given files are read before any engine starts; the Model's defaults once its first engine is ready
+    segments = None if args.ids is None else ids.read_ids(args.ids)
+    teacher_path = args.teacher
+    teacher = None if teacher_path is None else read_rows(teacher_path)
     configs = []
     for name, keys in QUALITY_CONFIGS.items():
         finals: list[dict] = []
         extra = {}
         with session.engine(name, keys) as r:
+            if not configs:
+                segments, teacher_path, teacher = teacher_defaults(args, session.model, segments, teacher)
+                if args.fake:
+                    segments = {s: fake_ids(x) for s, x in segments.items()}
+                expected = sum(len(s) - 1 for s in segments.values())  # 4,995 for TEACHER's set
             if name == "loaded":
+                prompts = _cut_prompts(session.model, args.fake)
                 gens = Generators(r, prompts)
                 try:
                     gens.wait_started()
@@ -453,7 +459,7 @@ def run_quality(args: argparse.Namespace) -> int:
         if (n := sum(len(x) for x in rows.values())) != expected:
             raise RunError(f"{name}: {n} rows, expected {expected}")
         path = session.out / name / "run.tsv"
-        write_rows(path, rows)
+        write_rows(path, rows, eos=session.model.eos)
         results = _results(compare(teacher, read_rows(path)))
         results["hot_share"] = hot_share(finals)
         results.update(extra)
@@ -519,5 +525,4 @@ def add_speed_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def add_quality_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--ids", metavar="FILE", type=Path, default=ids.TEXTS_DIR / "set.ids.json", help="the ids file")
-    parser.add_argument("--teacher", metavar="FILE", type=Path, help="default: $TTIOM_DATA_DIR/teacher/teacher.tsv")
+    add_teacher_arguments(parser)

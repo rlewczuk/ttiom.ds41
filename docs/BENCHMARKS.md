@@ -7,7 +7,7 @@ Measured results of the current engine and how to reproduce them. How to read th
 - AMD Ryzen 9 9950X (16 cores), 186 GiB of RAM, no swap, one Blackhole p150a on PCIe 4.0 x4, the Model Directory on one Intel 660p (1.29 GB/s calibrated).
 - Memory caps (`memory.cap_mib`) are the engine's whole host-memory budget, enforced by a cgroup, **not RAM sizes**: a machine with that much RAM runs at a smaller cap (README § Sizing). "8 cores" pins the engine to one CCD.
 - Unless noted: 1 Session, 8,192-token prompt, 256 decode steps, cold page cache, quiet machine, `placement.profile.read_only=true`, an already loaded Host Cache, the defaults of `docs/engine.md` § Hardware defaults. Decode is the median of three runs (a range when shown).
-- Quality is EVAL `default`: KL and top-1 agreement against the Teacher over 4,995 teacher-forced positions. Noise between runs of one configuration: ≈ 0.002 KL.
+- Quality is EVAL `default`: KL and top-1 agreement against the Model's Teacher over 4,995 teacher-forced positions of its Teacher set. DeepSeek: the Teacher rows of `data/teacher/set.ids.json`; noise between runs of one configuration ≈ 0.002 KL. Qwen: the fp32 Teacher (HF transformers) on `data/teacher/qwen4.ids.json`, paired against CEILING's four-part ceiling at ceiling precision (§ Qwen quality).
 - Engine builds `aae06b6` and `15b950a` (2026-11-25 to 27), tt-metal `ttiom/main`. The Prompt Cache landed later; § Prompt Cache gives its cost. The matrix has not been rerun since; the bold cells, quality, 32 Sessions and the Prompt Cache's restore were rerun A-B-B-A across the Model seams (§ Rerun after the Model seams), and the rows below keep their builds.
 
 ## Speed and quality by configuration
@@ -57,6 +57,23 @@ The refactor that made the engine's Model a seam (`007-QWEN4-35B/SEAMS`) against
 - **MXFP4 decode is SSD-bound** wherever experts are Offline: ≈ 14.5 ms per read of an 18.8 MB record on this drive. At 8 cores and 160 GiB a step has ≈ 148 ms of stall, ≈ 84 ms of Cold Expert compute and ≈ 56 ms of device time (partly overlapping). At 173 GiB, 741 more records in RAM cut the stall by 29 ms and changed nothing else.
 - **IQ2_XS at 160 GiB has no Offline experts:** Promotions are its only SSD traffic, and the step is the Cold Experts and the device.
 - **Prefill** is bound by the drive in MXFP4 (59–102 tok/s; 16 cores don't help) and by the CPU in IQ2_XS.
+
+## Qwen quality
+
+Qwen4-35B-A3B's default configuration against the fp32 Teacher (HF transformers) over the 4,995 positions of `data/teacher/qwen4.ids.json` (3,522 confident: Teacher top-1/top-2 margin > 1 nat), each run paired against CEILING's four-part ceiling (the same Teacher at ceiling precision, `$TTIOM_DATA_DIR/teacher-qwen4/ceiling/set`): 64-position blocks, 4,000 resamples, 95 % intervals. Build `cdd1115` (2026-12-11), clean; 16 cores, 128 GiB cap, 1 Session, `context_length` 131,072, `host.form` mxfp4, `qwen4.kv_format` bfp8_b, `qwen4.fp32` hc,qsa,indexer,router (the defaults); `ttiom-eval quality --model-dir $TTIOM_QWEN4_MODEL_DIR --cap-gib 128 --baseline $TTIOM_DATA_DIR/teacher-qwen4/ceiling/set`.
+
+| configuration | conf. top-1 | top-1 | KL | KL p99 | Δconf. top-1 vs ceiling | ΔKL vs ceiling |
+|:--|--:|--:|--:|--:|:--|:--|
+| ceiling (CEILING) | 99.49 % | 94.23 % | 0.0381 | 0.5653 | | |
+| `default` | 97.96 % | 90.37 % | 0.1012 | 1.3511 | −1.53 pp [−2.03, −1.06] | +0.0631 [+0.0496, +0.0779] |
+| `cpu-repro` (Reproducible Mode, every Routed Expert on the CPU) | 97.76 % | 89.87 % | 0.1008 | 1.3077 | −1.73 pp [−2.28, −1.19] | +0.0627 [+0.0486, +0.0790] |
+| `default`, `qwen4.kv_format` bf16 | 97.76 % | 89.71 % | 0.1015 | 1.4287 | −1.73 pp [−2.27, −1.19] | +0.0634 [+0.0483, +0.0802] |
+
+Per segment (`default`; conf. top-1 / top-1 / KL, ceiling in brackets): code 99.18 / 96.10 % / 0.0322 (100 / 97.80 % / 0.0061), docs 99.04 / 88.69 % / 0.0588 (100 / 92.79 % / 0.0165), english 98.05 / 84.68 % / 0.0951 (100 / 91.79 % / 0.0268), multilingual 98.99 / 94.69 % / 0.0513 (99.87 / 96.90 % / 0.0154), agent 94.81 / 87.69 % / 0.2686 (97.85 / 91.89 % / 0.1258). `cpu-repro`: code 99.18 / 95.80 % / 0.0315, docs 98.85 / 87.79 % / 0.0585, english 98.05 / 84.48 % / 0.0960, multilingual 98.74 / 93.99 % / 0.0507, agent 94.30 / 87.29 % / 0.2671. KL p99 is over the whole set only: `ttiom-quality compare` gives none per segment. Δtop-1 vs the ceiling: `default` −3.86 pp [−4.79, −2.95], `cpu-repro` −4.36 pp [−5.26, −3.50], bf16 KV −4.52 pp [−5.49, −3.60].
+
+- **The quantized target is missed**, narrowly: it asks confident top-1 ≥ ceiling − 1.5 pp and KL ≤ ceiling + 0.06 on the point estimates; `default` misses by 0.03 pp and 0.003 (bf16 KV does not help). The target is not relaxed (user decisions 2026-12-06, 2026-12-11).
+- **The miss is the expert quantization's, not the device's.** Paired against the same MXFP4 pack run in HF at ceiling precision (`expert-packs-qwen4/rows/mx-set-ceil`: 97.87 % / 89.69 % / 0.0923), `default` is +0.09 pp [−0.15, +0.33] confident top-1 and +0.0089 [+0.0019, +0.0176] KL.
+- Reproducible Mode repeats exactly on Qwen (`ttiom-eval repro`: 3 × 256 tokens, two engines, identical). Speed on this build, not final: prefill 330 tok/s, decode 7.9 tok/s on the 8,192-id prompt (`ttiom-eval speed`; Qwen's speed work and its rows are later).
 
 ## Long prompts
 
@@ -118,7 +135,7 @@ On top come the new tokens: 20–24 s for a 64-token suffix at 100K context, MXF
 
 ## Running benchmarks
 
-`ttiom-eval` runs the engine on the Model Directory and writes a report. Build the engine from a clean tree first, so the report's `ttiom_dirty` is false; run on a quiet machine:
+`ttiom-eval` runs the engine on the Model Directory and writes a report. The Model is the one the Model Directory holds (the engine's `ready.model`): each kind takes that Model's speed prompts, Teacher set and Request names (`docs/MODELS.md` § 6.14), so the commands are the same for both Models; give `--model-dir $TTIOM_QWEN4_MODEL_DIR` for Qwen. Build the engine from a clean tree first, so the report's `ttiom_dirty` is false; run on a quiet machine:
 
 ```sh
 set -a; . .cswd/machine.env; set +a
@@ -142,6 +159,9 @@ Each engine run is its own `scripts/device-run --device --ram` job, which the to
 | `--cap-gib N\|default` | run each engine under that memory cap, in a cgroup |
 | `--cores 8\|16` | 8 pins the engine to the first 8 cores of CPU 0's L3 |
 | `--configs`, `--sessions` | `quality`: the configurations (`default`, `cpu-repro`); `batch-speed`: a subset of 1, 8, 32 |
+| `--teacher-set NAME` | `quality`, `batch-quality`: the Model's Teacher set (default `set`; Qwen also `long`) |
+
+The speed prompts are committed per Model in `python/src/ttiom/eval/data/<model>/`; `uv run --project python ttiom-quality speed-ids --model deepseek|qwen4 [--prompt-tokens 32768]` rewrites an ids file from its text (DeepSeek's byte-identical).
 
 More commands: `matrix` (cores × cap × Host Form, resumable, `--dry-run`), `abba` (paired comparison of two settings or builds), `cache-restore`, `server-speed`, `constrained-speed`; `ttiom-eval <command> --help`, and `docs/PERF.md` for the method. Exit 0: the tool completed, whatever the numbers; 1: a tool or engine failure; 2: a usage error.
 

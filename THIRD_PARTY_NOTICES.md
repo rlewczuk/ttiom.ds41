@@ -621,7 +621,8 @@ The work is in the public domain.
 https://www.gutenberg.org/ebooks/308 (text file:
 https://www.gutenberg.org/cache/epub/308/pg308.txt)
 
-- The prose of `python/src/ttiom/eval/data/speed-prompt.txt` is Chapters II
+- The prose of `python/src/ttiom/eval/data/{deepseek,qwen4}/speed-prompt.txt`
+  (one file, the same in both directories) is Chapters II
   and XVI of Jerome K. Jerome, *Three Men in a Boat (to Say Nothing of the
   Dog)* (1889), as in Project Gutenberg eBook #308, downloaded on 2026-11-08.
   Changes: those two chapters only (each whole, with its heading and synopsis),
@@ -629,13 +630,14 @@ https://www.gutenberg.org/cache/epub/308/pg308.txt)
   paragraphs separated by one blank line, LF line ends. The underscores marking
   italics are kept. The rest of the file is ttiom's own code
   (`src/engine/generate.cpp`, `score.cpp`, `watchdog.cpp`).
-- The prose of `python/src/ttiom/eval/data/speed-prompt-32k.txt` is Chapters
-  I to V of the same eBook, downloaded on 2026-11-24 (from the Project
+- The prose of `python/src/ttiom/eval/data/{deepseek,qwen4}/speed-prompt-32k.txt`
+  is Chapters I to V of the same eBook, downloaded on 2026-11-24 (from the Project
   Gutenberg mirror https://gutenberg.pglaf.org/cache/epub/308/pg308.txt).
   Changes: as above, those five chapters only, each followed by one of
   ttiom's own code files (`src/engine/fake_backend.cpp`,
   `src/cache/expert_cache.cpp`, `src/host/thread_pool.cpp`,
   `src/engine/memory_ledger.cpp`) except the last; the 32,768-id prompt is cut
-  inside Chapter V.
+  inside Chapter V for DeepSeek, inside `memory_ledger.cpp` (before Chapter
+  V) for Qwen.
 
 The work is in the public domain.

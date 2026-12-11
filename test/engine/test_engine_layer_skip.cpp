@@ -42,10 +42,10 @@ constexpr int kDecode = 64;       // greedy decode steps after each prompt
 constexpr int kPool = 16;         // the pool of the gate's 16-core cell
 constexpr int kContext = 16'384;  // the 8,192-token prompt and its decode
 
-// python/src/ttiom/eval/data/speed-prompt.ids.json: BOS, then 8,191 ids of the speed prompt.
+// python/src/ttiom/eval/data/deepseek/speed-prompt.ids.json: BOS, then 8,191 ids of the speed prompt.
 Ids speed_prompt() {
     const std::filesystem::path path =
-        std::filesystem::path(TTIOM_SOURCE_DIR) / "python/src/ttiom/eval/data/speed-prompt.ids.json";
+        std::filesystem::path(TTIOM_SOURCE_DIR) / "python/src/ttiom/eval/data/deepseek/speed-prompt.ids.json";
     const nlohmann::json j = nlohmann::json::parse(std::ifstream(path));
     Ids ids = j.at("ids").get<Ids>();
     if (ids.size() != 8'192) {

@@ -796,13 +796,16 @@ Settled:
 ```python
 @dataclass(frozen=True)
 class ModelData:                 # ttiom.models; one instance per Model, defined in ttiom.<model>.model_data
+    id: str                      # the Model id ("deepseek", "qwen4"): ttiom.<id>, fake.model, speed-ids --model
     served_name: str             # the key: ready.model ("deepseek-v4.1-flash", "qwen4-35b-a3b")
+    encoder: Callable[[], ChatEncoder]  # builds a new encoder; no tokenizer, no checkpoint
     ids: Path                    # the Teacher ids file (data/teacher/set.ids.json; data/teacher/qwen4.ids.json)
-    teacher_rows: dict[str, Path]  # set name → rows dir under $TTIOM_DATA_DIR (teacher/; teacher-qwen4/set, …/long)
-    speed_prompts: Path          # python/src/ttiom/eval/data/<model>/
+    teacher_rows: Mapping[str, Path]  # set name → rows dir under $TTIOM_DATA_DIR (teacher; teacher-qwen4/set, …/long)
+    speed_prompts: Path          # python/src/ttiom/eval/data/<model>/: speed-prompt{,-32k}.{txt,ids.json}, batch-prompts.json
     think_end: str               # the reasoning end marker ("</think>" for both)
     call_markers: tuple[str, ...]  # text that marks a tool call in output tokens ("｜DSML｜"; "<tool_call>")
-    encoder: Callable[[], ChatEncoder]  # builds a new encoder; no tokenizer, no checkpoint
+    bos: int | None              # a speed prompt's lead id (0; None: none)
+    eos: int                     # the end id of quality rows (1; 248046, `<|im_end|>`)
 
 class ChatEncoder(Protocol):     # ttiom.models
     ends: tuple[str, ...]        # end-token texts, primary first
@@ -812,16 +815,15 @@ class ChatEncoder(Protocol):     # ttiom.models
         # the reply's tokens (end included) -> {"role": "assistant", "content", "reasoning_content", "tool_calls"}; None: does not parse
 
 def model_data(served_name: str) -> ModelData: ...  # KeyError naming it: no such Model
+def by_id(model_id: str) -> ModelData: ...          # by its Model id; KeyError naming it
 ```
 
 Settled:
 
-1. **`ttiom-eval` per Model:** it reads `ready.model` and takes the Model's data: ids (`data/teacher/set.ids.json` for DeepSeek; `data/teacher/qwen4.ids.json`, TEXTS's), Teacher rows (`$TTIOM_DATA_DIR/teacher/`; `teacher-qwen4/set/` and `teacher-qwen4/long/`), speed prompts (`python/src/ttiom/eval/data/<model>/`), request model names (the served name, never a literal `deepseek-v4.1-flash`), the constrained tools' markers, all from `model_data(ready.model)` above. The markers are Python constants in `ttiom.<model>.model_data`, the Python side's copy of what the C++ chat format emits (`constrained_speed.py`'s `｜DSML｜` test moves there); a Python test per Model encodes a tool call and a reasoning turn with the Model's `encoder` (the oracle the C++ format matches, § 6.8) and checks that the markers appear. No `--model` flag: the engine says which Model runs.
+1. **`ttiom-eval` per Model:** it reads `ready.model` and takes the Model's data: ids (`data/teacher/set.ids.json` for DeepSeek; `data/teacher/qwen4.ids.json`, TEXTS's), Teacher rows (`$TTIOM_DATA_DIR/teacher/`; `teacher-qwen4/set/` and `teacher-qwen4/long/`), speed prompts (`python/src/ttiom/eval/data/<model>/`), request model names (the served name, never a literal `deepseek-v4.1-flash`), the constrained tools' markers, a speed prompt's lead id and the rows' end id, all from `model_data(ready.model)` above. `runs.Session` resolves it from the first engine's `ready` (a `ready` without `model`, from a build before it, counts as DeepSeek); every later engine of the invocation must serve the same Model, else a `RunError` naming both. Each kind takes its defaults right after that `ready`; given options (`--ids`, `--teacher`) still win and are read before any engine. `quality` and `batch-quality` take `--teacher-set NAME` (default `set`), a key of `teacher_rows`: rows `<dir>/teacher.tsv`, ids `ids` for `set`, else `<dir>/<NAME>.ids.json`. The chat Requests of `server-speed` and `constrained-speed` carry no `model`: it is set to the served name when sent, and their capture's fake engine runs `fake.model` = the Model's id. The markers are Python constants in `ttiom.<model>.model_data`, the Python side's copy of what the C++ chat format emits; a Python test per Model (`python/tests/<model>/test_model_data.py`) encodes a tool call and a reasoning turn with the Model's `encoder` (the oracle the C++ format matches, § 6.8) and checks that the markers appear. No `--model` flag: the engine says which Model runs. The speed prompts' ids files come from `ttiom-quality speed-ids --model ID [--prompt-tokens 8192|32768]`: the Model's tokenizer (as `ids --model`), its lead id, and no 32-id window shared with its Teacher sets (`ids` and each `*.ids.json` in its `teacher_rows` dirs) or its Calibration Set (`$TTIOM_DATA_DIR/calibration/`, `calibration-qwen4/`); both Models' prompts are the same texts.
 2. **Teacher rows** come from `scripts/qwen4-teacher rows` in `ttiom.quality`'s format with `<|im_end|>` (248046) as `eos` (TEACHER's interface, as given), so `ttiom-eval quality` compares Qwen like DeepSeek.
 3. **Golden data from TEACHER's hooks:** the fp32 Teacher's forward hooks and function wrappers (`ttiom_qwen4_teacher.golden`) dump the sets `s1` and `l1` per layer and per op into `$TTIOM_DATA_DIR/refdata-qwen4/` in `docs/REFDATA.md`'s layout (`model/<set>/` with `manifest.json`, `ids.json`, `prefill/L{ll}.safetensors`, `decode/{kk}/…` and HF's cache state at each call end in `state/{RRRRR}/`; `reports/ceiling/`, each set rerun at CEILING's precision; `SHA256SUMS`), with `source` = `teacher`; written by `scripts/qwen4-teacher golden model --ceiling SPEC` and checked by `golden verify` (`docs/REFDATA.md` § Qwen golden data). No `kernels/` sets: the `OP-` Issues test against host references. No Python REF port of Qwen; DeepSeek's REF and RTX-5090 golden data stay DeepSeek's.
 4. **Test directories and support per Model:** § 3; the dense testkit is split: the Model-free metrics, tie rule and `HostTensor` stay `ttiom_dense_testkit` (`test/support/dense/`), shared by both Models' kits; DeepSeek's golden readers, selections, REF's report numbers and `dense_model_config.hpp` are `ttiom_deepseek_testkit` (`test/support/deepseek/`), and its dense tests' device support `ttiom_deepseek_test_support` (`test/models/deepseek/support/`, over the Model-free `ttiom_dense_test_support` in `test/dense/support/`); Qwen's support is `test/support/qwen4/` (`ttiom_qwen4_testkit`: the golden reader, the ceiling report, device bounds and selections), with bounds from the ceiling precision measured on `s1` / `l1` (`reports/ceiling/`) in `docs/REFDATA.md` § Device bounds' form.
-
-Docs later: `docs/BENCHMARKS.md` (Qwen's rows), `docs/PERF.md` § Quality fields.
 
 ## 7. Two to four cards
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from ttiom.eval import hygiene, prompt
 from ttiom.eval.report import write_report
 from ttiom.eval.runs import RunError, Session, fake_ids
+from ttiom.models import ModelData
 
 PROMPT_TOKENS = 100_000
 REPEATS = 3
@@ -48,17 +49,25 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--keep-cache", action="store_true", help="keep the cache dir after the run")
 
 
-def prompts(n: int, repeats: int) -> tuple[list[int], list[int], list[list[int]], list[list[int]]]:
-    """(P0, Q, host suffixes, SSD suffixes). P0: BOS + the 32K pair's ids after their BOS, repeated, cut to n. Q: the
-    8K pair's first SIDE_TOKENS ids. The suffixes: consecutive SUFFIX_TOKENS-id slices of the 8K pair after Q's, the
-    host ones first, so all are distinct and none overlaps Q."""
-    long = prompt.read_prompt(prompt.PAIRS[32768][1])
-    body = long[1:]
-    p0 = ([long[0]] + body * (n // len(body) + 1))[:n]
-    short = prompt.read_prompt(prompt.PAIRS[prompt.TOKENS][1])
+def _check_repeats(repeats: int, short_tokens: int = prompt.TOKENS) -> None:
+    """ValueError when the 8K pair has too few suffixes for `repeats` restores per Tier."""
+    most = (short_tokens - SIDE_TOKENS - SUFFIX_TOKENS) // SUFFIX_TOKENS + 1
+    if most < 2 * repeats:
+        raise ValueError(f"--repeats {repeats}: the 8K pair has suffixes for at most {most // 2}")
+
+
+def prompts(model: ModelData, n: int, repeats: int) -> tuple[list[int], list[int], list[list[int]], list[list[int]]]:
+    """(P0, Q, host suffixes, SSD suffixes) from the Model's speed prompts. P0: the lead id (bos, when not None) + the
+    32K pair's ids after it, repeated, cut to n. Q: the 8K pair's first SIDE_TOKENS ids. The suffixes: consecutive
+    SUFFIX_TOKENS-id slices of the 8K pair after Q's, the host ones first, so all are distinct and none overlaps Q."""
+    pairs = prompt.pairs(model.speed_prompts)
+    long = prompt.read_prompt(pairs[32768][1])
+    lead = 0 if model.bos is None else 1
+    body = long[lead:]
+    p0 = (long[:lead] + body * (n // len(body) + 1))[:n]
+    short = prompt.read_prompt(pairs[prompt.TOKENS][1])
+    _check_repeats(repeats, len(short))
     slices = [short[i : i + SUFFIX_TOKENS] for i in range(SIDE_TOKENS, len(short) - SUFFIX_TOKENS + 1, SUFFIX_TOKENS)]
-    if len(slices) < 2 * repeats:
-        raise ValueError(f"--repeats {repeats}: the 8K pair has suffixes for at most {len(slices) // 2}")
     return p0, short[:SIDE_TOKENS], slices[:repeats], slices[repeats : 2 * repeats]
 
 
@@ -173,11 +182,7 @@ def _write_events(path: Path, gens: list) -> None:
 
 def run(args: argparse.Namespace) -> int:
     session = Session("cache-restore", args)
-    p0, q, host_suffixes, ssd_suffixes = prompts(args.prompt_tokens, args.repeats)
-    if args.fake:
-        p0, q = fake_ids(p0), fake_ids(q)
-        host_suffixes = [fake_ids(s) for s in host_suffixes]
-        ssd_suffixes = [fake_ids(s) for s in ssd_suffixes]
+    _check_repeats(args.repeats)  # before any engine; the prompts come from the Model once its engine is ready
     d = _cache_dir(args, session)
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
@@ -194,6 +199,11 @@ def run(args: argparse.Namespace) -> int:
 
         host, ssd, configs = [], [], {}
         with session.engine("host", keys) as r:  # engine 1: the cold prefill, then K host restores; its exit flushes
+            p0, q, host_suffixes, ssd_suffixes = prompts(session.model, args.prompt_tokens, args.repeats)
+            if args.fake:
+                p0, q = fake_ids(p0), fake_ids(q)
+                host_suffixes = [fake_ids(s) for s in host_suffixes]
+                ssd_suffixes = [fake_ids(s) for s in ssd_suffixes]
             cold, _ = generate(r, p0)
             gens = [cold]
             for s in host_suffixes:

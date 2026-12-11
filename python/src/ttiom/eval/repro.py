@@ -34,9 +34,7 @@ def first_difference(runs: list[list[int]]) -> list[int] | None:
 
 def run(args: argparse.Namespace) -> int:
     session = Session("repro", args)
-    tokens = prompt.read_prompt()[:PROMPT_TOKENS]
-    if args.fake:
-        tokens = fake_ids(tokens)
+    tokens = []  # the Model's speed prompt's first PROMPT_TOKENS ids, once engine A is ready
 
     def generate(r) -> list[int]:
         return r.engine.complete(
@@ -44,6 +42,9 @@ def run(args: argparse.Namespace) -> int:
         ).tokens
 
     with session.engine(NAME, KEYS) as a:  # engine A: two requests
+        tokens = prompt.read_prompt(prompt.pairs(session.model.speed_prompts)[prompt.TOKENS][1])[:PROMPT_TOKENS]
+        if args.fake:
+            tokens = fake_ids(tokens)
         runs = [generate(a), generate(a)]
         config = a.engine.config["config"]
     with session.engine(NAME, KEYS) as b:  # engine B, fresh: one request

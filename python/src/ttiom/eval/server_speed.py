@@ -22,6 +22,7 @@ from ttiom.client import Token, build_command
 from ttiom.eval import hygiene
 from ttiom.eval.report import write_report, write_text
 from ttiom.eval.runs import Record, RunError, Session
+from ttiom.models import ModelData
 
 ROOT = Path(__file__).resolve().parents[4]
 REQUEST = Path(__file__).resolve().parent / "data" / "server-speed-request.json"
@@ -30,7 +31,19 @@ PHASES = ("S1", "D1", "D2", "S2")
 DECODE_RATIO_MIN = 0.98  # (f): server decode tok/s >= 0.98 x direct
 TTFT_SLACK_MS = 100.0  # (f): server TTFT - direct TTFT <= count ms + 100
 # The direct runs send what the server sent, generate.cache (its identities and segment map) included.
-GENERATE_FIELDS = ("temperature", "top_p", "top_k", "seed", "max_tokens", "stop", "ignore_eos", "cache")
+# the generate fields a server-rendered line may carry (Qwen's sampling defaults include the penalties)
+GENERATE_FIELDS = (
+    "temperature",
+    "top_p",
+    "top_k",
+    "presence_penalty",
+    "frequency_penalty",
+    "seed",
+    "max_tokens",
+    "stop",
+    "ignore_eos",
+    "cache",
+)
 STOP_TIMEOUT_S = 360  # docs/SERVER.md § On this machine: device-run's kill grace plus its reset
 SERVER_EXIT_WAIT_S = 2 * STOP_TIMEOUT_S + 60  # the server's own worst shutdown, plus its grace
 
@@ -334,11 +347,11 @@ def post_stream(port: int, key: str, request: dict, timeout: float) -> tuple[flo
         conn.close()
 
 
-def capture_line(server: Path, engine: Path | None, request: dict, out: Path) -> dict:
-    """The engine generate line the server renders for the Request (without its id), from a fake host server with
-    log.traffic all (plan Decision 2)."""
+def capture_line(server: Path, engine: Path | None, request: dict, out: Path, model: ModelData) -> dict:
+    """The engine generate line the server renders for the Request (without its id) to the Model, from a fake host
+    server with log.traffic all (plan Decision 2) whose fake engine serves the Model."""
     key = secrets.token_hex(16)
-    engine_command = build_command(fake=True, engine=engine)
+    engine_command = build_command(fake=True, engine=engine, sets=[("fake.model", model.id)])
     deadline = time.monotonic() + 60
     with _server(server, server_config(engine_command, key, "all"), out) as srv:
         port = srv.wait("listening", lambda: srv.port, deadline)
@@ -365,6 +378,11 @@ def _write_runs(path: Path, runs: list[dict]) -> None:
         f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in runs)
 
 
+def with_model(request: dict, model: ModelData) -> dict:
+    """A committed chat Request (it names no Model) for the Model: its served name as `model`."""
+    return {"model": model.served_name, **request}
+
+
 def s_phase(session: Session, name: str, keys, server: Path, request: dict, n: int) -> dict:
     out = session.out / name
     start = hygiene.machine_state()
@@ -375,6 +393,7 @@ def s_phase(session: Session, name: str, keys, server: Path, request: dict, n: i
     with _server(server, server_config(argv, key, "off"), out) as srv:
         port = srv.wait("listening", lambda: srv.port, deadline)
         config = srv.wait_engine(deadline)
+        request = with_model(request, session.resolve_model(srv.engine_events["ready"]))
         for i in range(n + 1):
             t_send, lines = post_stream(port, key, request, deadline - time.monotonic())
             events = list(sse_events(lines))
@@ -428,12 +447,15 @@ def run(args: argparse.Namespace) -> int:
     request = json.loads(REQUEST.read_text())
     keys = [("fake.eos_after", -1)] if args.fake else []  # 257 tokens on both sides (plan Decision 6)
     start = hygiene.machine_state()
-    line = capture_line(server, args.engine, request, session.out / "capture")
+    line = None  # captured for the Model once S1's engine has named it
     phases = {}
     for name in PHASES:
         if name.startswith("S"):
             phases[name] = s_phase(session, name, keys, server, request, args.runs)
         else:
+            if line is None:
+                model = session.model
+                line = capture_line(server, args.engine, with_model(request, model), session.out / "capture", model)
             phases[name] = d_phase(session, name, keys, line, args.runs)
         print(f"{name}: done", flush=True)
     end = hygiene.machine_state()

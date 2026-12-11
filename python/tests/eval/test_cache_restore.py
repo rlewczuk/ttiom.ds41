@@ -8,6 +8,7 @@ import os
 import pytest
 
 from ttiom.eval import cache_restore, cli
+from ttiom.models import by_id
 
 N = 4096
 
@@ -77,12 +78,12 @@ def test_keep_cache_keeps_the_dir(engine_bin, tmp_path):
 
 
 def test_prompts_distinct_and_disjoint():
-    p0, q, host, ssd = cache_restore.prompts(100_000, 3)
-    assert len(p0) == 100_000 and p0[0] == 0 and len(q) == 1024
+    p0, q, host, ssd = cache_restore.prompts(by_id("deepseek"), 100_000, 3)
+    assert len(p0) == 100_000 and p0[0] == 0 and p0.count(0) == 1 and len(q) == 1024
     assert len(host) == len(ssd) == 3 and all(len(s) == 64 for s in host + ssd)
     assert len({tuple(s) for s in host + ssd}) == 6
     with pytest.raises(ValueError):
-        cache_restore.prompts(100, 1000)
+        cache_restore.prompts(by_id("deepseek"), 100, 1000)
 
 
 def test_drive_of_names_the_mount(tmp_path):

@@ -3,8 +3,9 @@
 encoder (no tokenizer) as protocol parts and parsing a reply with the vendored tool-call detector."""
 
 from collections.abc import Sequence
+from pathlib import Path
 
-from ttiom.models import ModelData
+from ttiom.models import ROOT, ModelData
 
 THINK_END = "</think>"
 CALL_OPEN, CALL_CLOSE = "<tool_call>", "</tool_call>"
@@ -83,4 +84,15 @@ class _Encoder:
         return {"type": "function", "function": {"name": call.name, "arguments": call.parameters}}
 
 
-MODEL_DATA = ModelData(served_name="qwen4-35b-a3b", encoder=_Encoder)
+MODEL_DATA = ModelData(
+    id="qwen4",
+    served_name="qwen4-35b-a3b",
+    encoder=_Encoder,
+    ids=ROOT / "data" / "teacher" / "qwen4.ids.json",
+    teacher_rows={"set": Path("teacher-qwen4/set"), "long": Path("teacher-qwen4/long")},
+    speed_prompts=ROOT / "python" / "src" / "ttiom" / "eval" / "data" / "qwen4",
+    think_end=THINK_END,
+    call_markers=(CALL_OPEN,),
+    bos=None,
+    eos=248046,
+)

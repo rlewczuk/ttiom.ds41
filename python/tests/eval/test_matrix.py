@@ -10,10 +10,11 @@ import statistics
 import pytest
 
 from ttiom.client import Engine
+from ttiom.deepseek import model_data as deepseek_data
 from ttiom.eval import cli, hygiene, scope
 from ttiom.eval.runs import fake_ids
 from ttiom.eval.scoring import score_segments
-from ttiom.quality import ids as quality_ids
+from ttiom.models import by_id
 from ttiom.quality.rows import write_rows
 
 from .conftest import T
@@ -269,13 +270,15 @@ def test_row_from_fixture_files(tmp_path):
 
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
-    """$TTIOM_DATA_DIR, and a small set.ids.json for quality's default --ids; no Teacher (no engine started)."""
+    """$TTIOM_DATA_DIR, and a small set.ids.json as DeepSeek's ids (quality's default --ids); no Teacher (no engine
+    started)."""
     d = tmp_path / "data"
     monkeypatch.setenv("TTIOM_DATA_DIR", str(d))
     texts = tmp_path / "texts"
     texts.mkdir()
     _ids_file(texts / "set.ids.json")
-    monkeypatch.setattr(quality_ids, "TEXTS_DIR", texts)
+    deepseek = by_id("deepseek")
+    monkeypatch.setattr(deepseek_data, "MODEL_DATA", dataclasses.replace(deepseek, ids=texts / "set.ids.json"))
     return d
 
 

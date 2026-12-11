@@ -7,10 +7,10 @@ from pathlib import Path
 
 import numpy as np
 
-from ttiom import paths
 from ttiom.eval import prompt, telemetry
-from ttiom.eval.report import write_report, write_text
+from ttiom.eval.report import write_report
 from ttiom.eval.runs import RunError, Session, fake_ids
+from ttiom.models import ModelData
 
 MAX_TOKENS = 257  # the first token ends prefill; tokens 2-257 are the decode steps
 DECODE_STEPS = 256
@@ -40,20 +40,15 @@ def _runs(text: str) -> int:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--runs", metavar="N", type=_runs, default=1, help="engines, one run each (default 1)")
-    parser.add_argument("--make-ids", action="store_true", help="write the --ids file from --text; no engine runs")
-    parser.add_argument("--tokenizer", metavar="FILE", type=Path, help="default: $TTIOM_CHECKPOINT_DIR/tokenizer.json")
     parser.add_argument(
         "--prompt-tokens",
         type=int,
-        choices=sorted(prompt.PAIRS),
+        choices=sorted(prompt.NAMES),
         default=prompt.TOKENS,
-        help=f"the committed speed prompt pair to use (default {prompt.TOKENS})",
+        help=f"the Model's committed speed prompt pair to use (default {prompt.TOKENS})",
     )
     parser.add_argument(
-        "--text", metavar="FILE", type=Path, help="the prompt text (--make-ids; default: the --prompt-tokens pair's)"
-    )
-    parser.add_argument(
-        "--ids", metavar="FILE", type=Path, help="the prompt's ids file (default: the --prompt-tokens pair's)"
+        "--ids", metavar="FILE", type=Path, help="the prompt's ids file (default: the Model's --prompt-tokens pair's)"
     )
     parser.add_argument(
         "--cache-mark",
@@ -63,10 +58,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def prompt_files(args: argparse.Namespace) -> tuple[Path, Path]:
-    """(text, ids file): --text and --ids when given, else the --prompt-tokens pair's."""
-    text, ids = prompt.PAIRS[args.prompt_tokens]
-    return args.text or text, args.ids or ids
+def prompt_file(args: argparse.Namespace, model: ModelData) -> Path:
+    """The ids file: --ids when given, else the Model's --prompt-tokens pair's."""
+    return args.ids or prompt.pairs(model.speed_prompts)[args.prompt_tokens][1]
 
 
 def decode_stats(ms: list[float]) -> dict:
@@ -148,30 +142,23 @@ def _breakdown_table(b: dict) -> list[str]:
     ]
 
 
-def _make_ids(args: argparse.Namespace) -> int:
-    tokenizer = args.tokenizer or paths.checkpoint_dir() / "tokenizer.json"
-    text, ids = prompt_files(args)
-    data = prompt.make_ids(tokenizer, text, paths.data_dir(), tokens=args.prompt_tokens)
-    write_text(ids, json.dumps(data) + "\n")
-    print(f"wrote {ids}")
-    return 0
-
-
 def run(args: argparse.Namespace) -> int:
-    if args.make_ids:
-        return _make_ids(args)
     session = Session("speed", args)
-    tokens = prompt.read_prompt(prompt_files(args)[1])
-    if args.fake:
-        tokens = fake_ids(tokens)
+    # --ids is read before any engine; the Model's pair once its first engine is ready (it holds --prompt-tokens ids)
+    tokens = None if args.ids is None else prompt.read_prompt(args.ids)
     mark = args.cache_mark
-    if mark is not None and not 1 <= mark < len(tokens):
-        raise ValueError(f"--cache-mark {mark}: not in 1..{len(tokens) - 1}")
+    n_ids = args.prompt_tokens if tokens is None else len(tokens)
+    if mark is not None and not 1 <= mark < n_ids:
+        raise ValueError(f"--cache-mark {mark}: not in 1..{n_ids - 1}")
     cache = None if mark is None else {"marks": [mark]}  # a tokens prompt: boundary b is position b
     out = session.out / "default"
     per_run, config = [], None
     for n in range(1, args.runs + 1):
         with session.engine("default") as r:
+            if tokens is None:
+                tokens = prompt.read_prompt(prompt_file(args, session.model))
+            if n == 1 and args.fake:
+                tokens = fake_ids(tokens)
             gen = r.engine.generate(
                 tokens=tokens,
                 temperature=0,

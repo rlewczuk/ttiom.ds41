@@ -9,7 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ttiom import paths, qwen4
-from ttiom.quality import ids, sessions, teacher
+from ttiom.models import MODELS, by_id
+from ttiom.quality import ids, sessions, speed_ids, teacher
 from ttiom.quality.metrics import compare
 from ttiom.quality.rows import read_rows
 from ttiom.qwen4.tokenizer import PINS
@@ -59,16 +60,51 @@ def _ids_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", metavar="FILE", type=Path, help="default: <set>/set.ids.json, <set>/qwen4.ids.json")
 
 
-def _ids(args: argparse.Namespace) -> int:
-    if args.model == "qwen4":
+def _encoder(model: str, tokenizer: Path | None = None) -> tuple[Callable[[str], list[int]], str]:
+    """The Model's tokenizer as an encode function (special texts matched) and the sha256 naming its file."""
+    if model == "qwen4":
         tok = qwen4.tokenizer()
-        encode, sha = (lambda text: tok.tokenize_segment(text, allow_special=True)), PINS["tiktoken.model"]
-    else:
-        encode, sha = ids.deepseek_encode(args.tokenizer or paths.checkpoint_dir() / "tokenizer.json")
+        return (lambda text: tok.tokenize_segment(text, allow_special=True)), PINS["tiktoken.model"]
+    return ids.deepseek_encode(tokenizer or paths.checkpoint_dir() / "tokenizer.json")
+
+
+def _ids(args: argparse.Namespace) -> int:
+    encode, sha = _encoder(args.model, args.tokenizer)
     data = ids.make_ids(encode, sha, args.set, args.seg_tokens)
     out = args.out or args.set / _IDS_OUT[args.model]
     ids.write_ids(out, data)
     print(f"wrote {out}: {len(data['segments'])} segments of {args.seg_tokens} ids")
+    return 0
+
+
+# speed-ids
+
+
+def _speed_ids_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--model",
+        choices=MODELS,
+        required=True,
+        help="whose tokenizer, lead id, Teacher sets and Calibration Set (the values of ids --model)",
+    )
+    parser.add_argument(
+        "--prompt-tokens",
+        type=int,
+        choices=sorted(speed_ids.NAMES),
+        default=speed_ids.TOKENS,
+        help=f"the pair to write (default {speed_ids.TOKENS})",
+    )
+    parser.add_argument("--out", metavar="FILE", type=Path, help="default: the pair's ids file in the Model's dir")
+
+
+def _speed_ids(args: argparse.Namespace) -> int:
+    model = by_id(args.model)
+    text, out = speed_ids.pairs(model.speed_prompts)[args.prompt_tokens]
+    encode, sha = _encoder(args.model)
+    data = speed_ids.model_ids(model, encode, sha, paths.data_dir(), text, args.prompt_tokens)
+    out = args.out or out
+    out.write_text(json.dumps(data) + "\n")
+    print(f"wrote {out}: {len(data['ids'])} ids")
     return 0
 
 
@@ -177,6 +213,11 @@ def _long_sample(args: argparse.Namespace) -> int:
 
 COMMANDS: dict[str, Command] = {
     "ids": Command("tokenize the Teacher's texts into set.ids.json", _ids_arguments, _ids),
+    "speed-ids": Command(
+        "tokenize a Model's speed prompt text into its ids file (ttiom-eval's speed prompts)",
+        _speed_ids_arguments,
+        _speed_ids,
+    ),
     "teacher": Command("write the Teacher rows from the golden logits or from REF", _teacher_arguments, _teacher),
     "long-sample": Command(
         "build the Qwen Teacher's long coding-session sample from its recipe (data/teacher/qwen4-long.json)",
