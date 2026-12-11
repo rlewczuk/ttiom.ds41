@@ -1824,6 +1824,7 @@ MEM-LEDGER (`engine::MemoryLedger`, `src/engine/memory_ledger.{hpp,cpp}`; its fi
 | **Sum = the cap** | | | 171,798,691,840 | 171,798,691,840 |
 
 - **Prefill sweep buffers** (LAYER-MAJOR-SWEEP): the host buffers that span a sweep's chunks, sized from the code: MOE's job input `x` and Cold sum `y`, fp32, 20,480 B a row each (`src/moe/moe_step.cpp`:261–262); MOE's per-pick and per-row vectors, 413 B (`moe_step.cpp`:263–277); the per-(layer, chunk) `LayerStep` copies for the deferred `observe`, 1,920 B (40 layers × 6 picks × 8 B, § 10.7); ENGRAM's Lookup buffers over the sweep's rows, 24,960 B (`src/engram/lookup.cpp`:45–53); DENSE's per-chunk host step tables, 8,232 B (`src/models/deepseek/dense/step_tables.hpp`:36–63); and the Host Form's kernel scratch, which grows with the job's rows: IQ2_XS's 21,912 B a row (`src/host/iq2xs_form.cpp`:124–141) enters here, since the fitted prefill-window slope holds it at R and its `scratch_bytes` is 0; MXFP4's 37,968 B a row (`src/host/mxfp4_form.cpp`:277) through the Host Form scratch entry at `sweep_tokens` rows. At 32,768 rows and R = 2,048 that is 3.02 GB under IQ2_XS and 3.52 GB under MXFP4 (2.35 GB here, 1.17 GB more scratch), ≈ 6 % of a 64 GiB cap's Host Cache: ≈ 187 MXFP4 records fewer resident, read once more per sweep (≤ +1.7 % of its ≈ 217 GB) and more often in decode (an estimate). What else scales with R (DENSE's staging, embedding and `x` rows) stays at R, reused chunk by chunk (§ 3.2). The fitted prefill-window slope's parts, from the same buffers: DENSE's per-shape host buffers 42,544 B a row (`src/dense/layer_stack.cpp`'s `detail::Shape`) and two step tables of 8,232 B (its own and `StepTables`' last-written copy), MOE's 41,373 B, the IQ2_XS kernel's 21,912 B and ENGRAM's 24,960 B, 147,253 B in all; the other ≈ 23 KB of the 170,514 B (allocator rounding, DEVEXP's and the readers' host buffers) is not attributed.
+- **Qwen's constants** (`src/models/qwen4/model.cpp`; first measured by `QWEN-STACK/ASSEMBLY`, 2026-12-11, final by `QWEN-RUNS/PLACEMENT`): `fixed_buffers` 1,208,929,552 B and `prefill_per_row` 62,025 B, the least-squares fit over three `ttiom-eval speed --cap-gib 128` runs at chunk 2,048, 512 and 1,024 of the median `VmRSS` from `host_cache_loaded` on less the event's other anonymous entries (the Prompt Cache's untouched pool left out), against R (residuals within 0.03 % of the RSS); `sweep_per_row` 23,923 B from the code as DeepSeek's above, at width 2,048 and k 8 (MOE's `x` and `y` 16,384, its vectors 551, the `LayerStep` copies 2,560, ENGRAM's Lookup 4,224, the step tables' host values 204; unused at MXFP4, where `"auto"` is the chunk); `session_token_bytes` 20 B, the engine's per-token copies (the Resident ids, the prompt's ids, the Chain's ids and keys): Qwen's device state keeps no host bytes per token; `engram_allowance` DeepSeek's 1 GB, an allowance. With them run 1′'s `ledger_ratio` is 1.000.
 - The page-table entry is solved with the Host Cache: the Host Cache gets 512/513 of what the other entries leave, and the page tables the remainder (8 B per 4 KiB page).
 - The region is Σ slots × slot bytes of `host_classes` (§ 10.2), at most the Host Cache entry: 150,309,363,712 B with IQ2_XS here, where every record fits (§ 10.3).
 - **Prompt Cache host Tier** (`resolve_prompt_cache`, after `resolve_sweep`, only while the Prompt Cache is on): a set N is N MiB (`set`); `"auto"` takes the slack, the Host Cache entry less the region of the split without it, less 1 GiB (`slack`), when that leaves at least the fallback, else the fallback, taken from the Host Cache, whose records that no longer fit go Offline (`host_cache`): 1 GiB, with or without SSD directories (`docs/adr/006-cache.md`). Then the cap is split again with it; under `"auto"` a split that fails (the Host Cache below its floors) keeps the split without the entry and the Prompt Cache is off for the run, as a cap that starts without sweeps still starts (a set N's failed split fails startup). At A under IQ2_XS: slack 16,140,476,416 B → 14,368 MiB, the region unchanged. The sweep's `"auto"` decision is made without this entry. `ready.prompt_cache.host` reports the bytes and the source.
@@ -1940,34 +1941,34 @@ The custom ops, each an Issue of its own: `OP-GDN-STEP` (on `fused_recurrent_gat
 
 ### 11.2 Device memory budget
 
-*Estimates*, at one Session, from parameter counts (`research/model-files.md` §§ 3–4) and § 4's measured DeepSeek items; `QWEN-STACK/ASSEMBLY` replaces them with measured numbers.
+*Measured* by `QWEN-STACK/ASSEMBLY`'s run 1′ (2026-12-11, `ttiom-eval speed --cap-gib 128`: one Session, `context_length` 131,072, chunk 2,048, MXFP4, BFP8_b KV; the `diag` lines of `LayerStack::memory()`, which sum to § 4.2's allocatable DRAM).
 
 | Item | Bytes | Notes |
 |---|---|---|
-| **Usable for buffers** | **34,010,958,848** | § 4.2 |
-| Dense weights | ≈ 2,600,000,000 | 2.32 B non-expert parameters, the embedding excluded (CPU); 2-D weights BFP8_b (1.0625 B a value), router, gates, norms bf16 |
-| Activations and scratch, both shapes | ≈ 1,000,000,000 | scaled from § 4.2's 1.79 GB at width 5,120; includes the Hot Expert scan outputs (256 slots × 360,448 B at most) |
-| Reserve | 629,145,600 | `cache.reserve_mib` 600 |
-| Session state, fixed | 66,173,952 | § 11.1; `docs/MODELS.md` § 6.6 |
-| RoPE tables | 256 B × C | cos and sin `[C, 64]` bf16, one θ |
-| KV per position | 11,220 B × C (BFP8_b); 21,120 B × C (bf16) | 10 layers × (K and V 2 × 256 × 2 + pooled keys 128 / 4) values: 10,880 + 340 B at 1.0625 B a value; 20,480 + 640 B in bf16 |
-| **Expert Cache** | the rest | |
+| **Allocatable DRAM after open** | **34,178,731,008** | § 4.2 |
+| Dense weights (`weights`) | 3,661,365,248 | 2-D weights BFP8_b, the rest bf16 or fp32 as § 11.3, tile and page padding included; the embedding stays on the CPU |
+| KV (`kv`) | 1,544,992,768 | the Session's 1,536,801,792 (11,220 B × C of QSA K, V and pooled keys + the 66,173,952 B point state, § 11.1) and 8,190,976 shared |
+| Activations and scratch, both shapes (`activations`) | 1,495,453,184 | RoPE tables (256 B × C) and step tables included |
+| Engram hook (`hook engram`) | 8,519,680 | |
+| MoE hook (`hook moe`) | 17,399,328,768 | the Expert Cache, `cache_slots` 10,240 × 1,671,168 B = 17,112,760,320 (every Routed Expert Hot), and the hook's other buffers, 286,568,448 |
+| Trace region (`trace_region`) | 167,772,160 | 160 MiB (§ 6.3) |
+| Free (`free_dram`) | 9,901,299,200 | the reserve's 629,145,600 (`cache.reserve_mib` 600; a chunk's transients peak at 128 MiB, `qwen4_trace_long`) and 9,272,153,600 spare: the Expert Cache is capped at the 10,240 experts |
 
-One Routed Expert's Device Variant: MXFP4 1,671,168 B (1,536 pages of 1,088 B), 17.11 GB for all 10,240; BFP8_b 3,342,336 B, 34.23 GB for all. "Held" is the Expert Cache's bytes ÷ the Device Variant's, capped at 10,240 (slot granularity per layer, § 5.1, ignored).
+One Routed Expert's Device Variant: MXFP4 1,671,168 B (1,536 pages of 1,088 B), 17.11 GB for all 10,240; BFP8_b 3,342,336 B, 34.23 GB for all. Other contexts are *derived* from the measured items (`QWEN-RUNS/LONG-CONTEXT` measures them): KV = 11,220 B (BFP8_b) or 21,120 B (bf16) × C + 66,173,952; the Expert Cache's room = 17,112,760,320 + the free DRAM − the reserve, the free DRAM falling by (that KV per position + 256 B of RoPE tables) per position above the measured row. "Held" is that room ÷ the Device Variant, capped at 10,240 (slot granularity per layer, § 5.1, ignored).
 
-| `context_length` C | KV form | KV | Expert Cache | MXFP4 experts held | BFP8_b experts held |
+| `context_length` C | KV form | KV | Expert Cache room | MXFP4 experts held | BFP8_b experts held |
 |---|---|---|---|---|---|
-| 131,072 (128k) | BFP8_b | 1.47 GB | 28.21 GB | all 10,240 (11.10 GB spare) | 8,440 (82%) |
-| | bf16 | 2.77 GB | 26.91 GB | all (9.80 GB spare) | 8,052 (79%) |
-| 262,144 (256k) | BFP8_b | 2.94 GB | 26.71 GB | all (9.59 GB spare) | 7,990 (78%) |
-| | bf16 | 5.54 GB | 24.11 GB | all (7.00 GB spare) | 7,214 (70%) |
-| 524,288 (512k) | BFP8_b | 5.88 GB | 23.70 GB | all (6.59 GB spare) | 7,090 (69%) |
-| | bf16 | 11.07 GB | 18.51 GB | all (1.40 GB spare) | 5,537 (54%) |
-| 1,048,576 (1M) | BFP8_b | 11.77 GB | 17.68 GB | all (0.57 GB spare) | 5,290 (52%) |
-| | bf16 | 22.15 GB | 7.30 GB | 4,368 (43%) | 2,184 (21%) |
+| 131,072 (128k) | BFP8_b | 1.54 GB (measured) | 26.38 GB | all 10,240 (9.27 GB spare; measured) | 7,894 (77%) |
+| | bf16 | 2.83 GB | 25.09 GB | all (7.97 GB spare) | 7,505 (73%) |
+| 262,144 (256k) | BFP8_b | 3.01 GB | 24.88 GB | all (7.77 GB spare) | 7,444 (72%) |
+| | bf16 | 5.60 GB | 22.29 GB | all (5.17 GB spare) | 6,667 (65%) |
+| 524,288 (512k) | BFP8_b | 5.95 GB | 21.87 GB | all (4.76 GB spare) | 6,544 (63%) |
+| | bf16 | 11.14 GB | 16.68 GB | 9,982 (97%) | 4,991 (48%) |
+| 1,048,576 (1M) | BFP8_b | 11.83 GB | 15.86 GB | 9,487 (92%) | 4,743 (46%) |
+| | bf16 | 22.21 GB | 5.47 GB | 3,275 (31%) | 1,637 (15%) |
 
-- At MXFP4 every Routed Expert is Hot up to 1M with BFP8_b KV; the Placement Policy places all of them and the Cold Expert pool idles (`docs/MODELS.md` § 6.11, R5). At 1M the margin (0.57 GB) is inside the estimate's error: `QWEN-RUNS/LONG-CONTEXT` measures it.
-- In the 8-bit run, and at 1M with bf16 KV, experts are Cold or Offline, through the same tiers as DeepSeek's.
+- At MXFP4 with BFP8_b KV every Routed Expert is Hot up to 512k; the Placement Policy places all of them and the Cold Expert pool idles (`docs/MODELS.md` § 6.11, R5). At 1M the derived room is 1.25 GB short of all 10,240: `QWEN-RUNS/LONG-CONTEXT` measures it.
+- In the 8-bit run, at 1M, and at 512k with bf16 KV, experts are Cold or Offline, through the same tiers as DeepSeek's.
 - Each further Session costs 66.2 MB + 11,220 B × C (BFP8_b KV); `sessions` 4 at 256k take 12.0 GB.
 
 ### 11.3 Precision

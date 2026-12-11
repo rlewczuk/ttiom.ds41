@@ -50,20 +50,29 @@ engine::FakeCodec fake_codec_of_qwen() {
         .markup_ids = {3 + '<', 3 + '/', 3 + '"', 261, 262}};
 }
 
-// Not measured yet (QWEN-RUNS/BENCH): DeepSeek's four (cores, cap) rows, MXFP4 by default, chunk 2,048 and the sweep
-// at its "auto" value under both forms. No prefill.layer_skip: it is DeepSeek's key.
-std::vector<HardwareRow> estimated_rows() {
+// One (cores, cap) row: MXFP4 by default, chunk 2,048 and the sweep at its "auto" value under both forms.
+// No prefill.layer_skip: it is DeepSeek's key.
+HardwareRow row(int cores, std::uint64_t gib, std::string name) {
     using Values = std::vector<std::pair<std::string, nlohmann::json>>;
-    const auto row = [](int cores, std::uint64_t gib, std::string name) {
-        const Values values{{"prefill.chunk_tokens", 2048}, {"prefill.sweep_tokens", "auto"}};
-        return HardwareRow{
-            .cores = cores,
-            .cap_mib = gib * 1024,
-            .name = std::move(name),
-            .form = "mxfp4",
-            .forms = {{.form = "mxfp4", .values = values}, {.form = "bfp8_b", .values = values}}};
-    };
-    return {row(8, 128, "8c-128"), row(8, 160, "8c-top"), row(16, 128, "16c-128"), row(16, 160, "16c-top")};
+    const Values values{{"prefill.chunk_tokens", 2048}, {"prefill.sweep_tokens", "auto"}};
+    return HardwareRow{
+        .cores = cores,
+        .cap_mib = gib * 1024,
+        .name = std::move(name),
+        .form = "mxfp4",
+        .forms = {{.form = "mxfp4", .values = values}, {.form = "bfp8_b", .values = values}}};
+}
+
+// DeepSeek's four (cores, cap) rows.
+std::vector<HardwareRow> hardware_table() {
+    return {// Not measured yet (QWEN-RUNS/BENCH).
+            row(8, 128, "8c-128"),
+            row(8, 160, "8c-top"),
+            // Measured: QWEN-STACK/ASSEMBLY's run 1' (2026-12-11, ttiom-eval speed --cap-gib 128: prefill 329.3 tok/s,
+            // decode 7.89 tok/s, every expert Hot, ledger_ratio 1.000); untuned (QWEN-RUNS/BENCH tunes the rows).
+            row(16, 128, "16c-128"),
+            // Not measured yet (QWEN-RUNS/BENCH).
+            row(16, 160, "16c-top")};
 }
 
 }  // namespace
@@ -72,7 +81,7 @@ Model::Model() :
     limits_{
         .max_context = 1'048'576, .chunk_granule = 32, .chunk_granule_above = 256, .host_forms = {"mxfp4", "bfp8_b"}},
     constants_{.layers = 40, .experts = 256, .k = 8, .restore_ids = 2},
-    rows_(estimated_rows()),
+    rows_(hardware_table()),
     fake_(fake_codec_of_qwen()) {}
 
 std::string_view Model::id() const { return "qwen4"; }
@@ -105,23 +114,34 @@ std::vector<std::string> Model::kv_files(std::string_view host_form) const {
     throw std::invalid_argument("qwen4: no host.form " + std::string(host_form) + "; it has mxfp4 and bfp8_b");
 }
 
-// Estimates from DeepSeek's measured constants (src/models/deepseek/model.cpp), each scaled by the sizes it is made
-// of: widths 2,048 vs 5,120, vocabularies 248,320 vs 129,280, Engram values per token 1 × 16 × 128 vs 2 × 24 × 256.
+// First measured: QWEN-STACK/ASSEMBLY (2026-12-11; method in docs/architecture.md § 10.8); final: QWEN-RUNS/PLACEMENT.
 engine::LedgerModel Model::ledger() const {
     return {
-        // The page-cache allowance, not bound to the file's size: DeepSeek's 1 GB; estimate until QWEN-RUNS/PLACEMENT.
+        // The page-cache allowance, not a measurement (the Engram File is read buffered and reclaimed under the cap):
+        // DeepSeek's 1 GB, kept.
         .engram_allowance = 1'000'000'000,
-        // DeepSeek's 1,760,305,696 less its 32-row fp32 logits (16,547,840) × 2,048/5,120, plus 32 × 248,320 × 4 B
-        // of logits; estimate until QWEN-RUNS/PLACEMENT.
-        .fixed_buffers = 697'503'143 + 31'784'960,
-        // DeepSeek's 170,514 less ENGRAM's 24,960, × 2,048/5,120, plus 24,960 × 2,048/12,288; estimate until
-        // QWEN-RUNS/PLACEMENT.
-        .prefill_per_row = 58'222 + 4'160,
-        // DeepSeek's 76,485 less ENGRAM's 24,960, × 2,048/5,120, plus 24,960 × 2,048/12,288; estimate until
-        // QWEN-RUNS/PLACEMENT.
-        .sweep_per_row = 20'610 + 4'160,
-        // DeepSeek's 239 B per Session and context token; estimate until QWEN-RUNS/PLACEMENT.
-        .session_token_bytes = 239};
+        // The intercept of the least-squares fit over ASSEMBLY's runs 1-3 (ttiom-eval speed --cap-gib 128, chunk
+        // 2,048, 512, 1,024): the median VmRSS from host_cache_loaded on, less the memory_ledger event's other
+        // anonymous entries (the Prompt Cache's untouched pool left out), against R: 1,180,224,784 B with the
+        // session_state of 239 B a token the runs printed, plus the 28,704,768 B that the 20 B below take off it
+        // at C 131,072. Residuals within 0.03 % of the RSS.
+        .fixed_buffers = 1'208'929'552,
+        // The same fit's slope, B per chunk row.
+        .prefill_per_row = 62'025,
+        // The host bytes a row of a sweep past R that span its chunks, from the code (docs/architecture.md § 10.8):
+        // MOE's x and y at width 2,048, 2 x 8,192 (src/moe/moe_step.cpp:312-313); its per-pick and per-row vectors,
+        // DeepSeek's 413 at k 6 x 8/6 = 551 (moe_step.cpp:94-118); the LayerStep copies, 40 layers x 8 picks x 8 B =
+        // 2,560; ENGRAM's Lookup buffers, one Engram layer x 16 columns x 4 B x 2 ids plus 2,048 bf16 values = 4,224
+        // (src/engram/lookup.cpp:32-34, 77-80); the step tables' per-chunk host values, 51 u32 a row = 204
+        // (src/models/qwen4/dense/step_tables.hpp:50: program.cpp:42-43, engram_add.cpp:93-97, qsa.cpp:393-404,
+        // gdn.cpp:317-319, GDN's mask 32 a row). Unused at MXFP4, where "auto" is the chunk (every record resident).
+        .sweep_per_row = 23'923,
+        // Per Session and context token, from the code: Qwen's device code keeps no host bytes per token (QSA's K, V
+        // and pooled keys are device DRAM, src/models/qwen4/dense/qsa_state.cpp:91-100; the point is fixed-size), so
+        // the engine's own per-token copies: the Resident ids 4 B (src/engine/cache_lookup.hpp:26), the request's
+        // prompt ids 4 B (src/engine/generate.cpp:38), the Prompt Cache Chain's ids 4 B and its keys 16 B every 2
+        // positions (include/ttiom/prompt_cache/key.hpp:55-56).
+        .session_token_bytes = 20};
 }
 
 std::unique_ptr<engine::Codec> Model::open_codec(const ModelDir& dir) const {

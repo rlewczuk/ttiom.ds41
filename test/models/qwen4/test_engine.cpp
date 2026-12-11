@@ -51,9 +51,9 @@ std::vector<json> diags(const eng::EngineRun& r, const char* key, const char* ph
     return d;
 }
 
-// The engine's run, below qwen4_engine's ctest TIMEOUT (120 s), so a hang reports its own message and keeps the
+// The engine's run, below qwen4_engine's ctest TIMEOUT (130 s), so a hang reports its own message and keeps the
 // run dir.
-constexpr auto kEngineDeadline = std::chrono::seconds(110);
+constexpr auto kEngineDeadline = std::chrono::seconds(120);
 
 }  // namespace
 

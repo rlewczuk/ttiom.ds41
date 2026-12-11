@@ -581,22 +581,68 @@ add_dependencies(test_qwen4_engine ttiom)
 # qwen4_engine (case engine): build/ttiom at Qwen's defaults (context_length 131,072, sessions 1, sweep_tokens auto,
 # no shipped Usage Profile) but memory.cap_mib 131,072 and moe.host_fill false; one 32-token greedy "The capital of
 # France is": the startup lines, "Paris", the decode counts (81 and 41 + 1 per step exactly, writes <= 138 per step,
-# per-class perf_writes means; E0 and E one zero region more after the short prompt). 17.9 s (2026-12-11, warm kernel
-# cache, load 14.5 -> 13.1, io full avg60 7.8 -> 7.7; startup 7.9 s, decode 7.0 tok/s); peak RSS 18.6 GB (/usr/bin/time
-# -v); writes 0.3 MiB besides tt-metal's logs (3.0 MiB). Decode perf_writes means: p 11.9, e0 1.03, e 1.03, l2 4.2,
-# l3 39.4 (1,785 writes in 31 steps). TIMEOUT 120 (the in-test deadline 110 s): with a cold kernel cache Qwen's whole
-# program compiles, 75.6 s (2026-12-11, a fresh TT_METAL_CACHE, load 5.4 -> 5.1, io full avg60 2.8 -> 1.8; 1.0 GB of
-# tt-metal's cache), against 21.0 s warm right after (load 3.5 -> 5.3, io full avg60 3.0 -> 3.8). Run alone, >= 16 GB
-# RAM free:
+# per-class perf_writes means; E0 and E one zero region more after the short prompt). 15.3 s warm (2026-12-11,
+# QWEN-STACK/ASSEMBLY, run alone, load 1.5 -> 3.0, io full avg60 0.6 -> 3.2); peak RSS 18.6 GB (build/ttiom's VmHWM);
+# writes 0.3 MiB besides tt-metal's logs (3.0 MiB). Decode perf_writes means: p 11.9, e0 1.03, e 1.03, l2 4.2, l3 39.4
+# (1,785 writes in 31 steps). TIMEOUT 130 (the in-test deadline 120 s): with a cold kernel cache Qwen's whole program
+# compiles, 75.6 s (2026-12-11, QWEN-STACK/RUNTIME, a fresh TT_METAL_CACHE, load 5.4 -> 5.1, io full avg60 2.8 -> 1.8;
+# 1.0 GB of tt-metal's cache). Run alone, >= 16 GB RAM free:
 #   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --preset model -R '^qwen4_engine$'
 ttiom_add_test(NAME qwen4_engine COMMAND test_qwen4_engine --test-case=engine
-               LABEL model TIMEOUT 120 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
+               LABEL model TIMEOUT 130 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
 # qwen4_engine_repro (case engine_repro): ttiom-eval repro's method in process (support/engine_run.hpp), kReproSets
 # (Reproducible Mode, context 8,192, memory.cap_mib 32,768, no fill): two 256-token greedy generates of passage.txt
 # on engine A, one on a fresh engine B; the three id lists, Session 0's position (1,335) and the 16 fixed ids' 16 x
-# 248,320 fp32 score logits bitwise equal; the finals' waits end 400 s after the case starts (TIMEOUT 450). 173.9 s (2026-12-11, warm kernel cache, load 13.1 -> 9.2, io full avg60
-# 7.7 -> 13.5; opens 7.2 and 6.8 s, the generates 57.7, 42.5 and 55.8 s); peak RSS 18.7 GB; writes 4.4 MiB besides
-# tt-metal's logs (4.2 MiB). Run alone, >= 16 GB RAM free:
+# 248,320 fp32 score logits bitwise equal; the finals' waits end 400 s after the case starts (TIMEOUT 450). 154.4 s
+# warm (2026-12-11, QWEN-STACK/ASSEMBLY, run alone, load 3.0 -> 1.7, io full avg60 3.2 -> 12.7; opens 6.6 and 5.9 s,
+# engine A's two generates 88.3 s, engine B's 51.2 s); peak RSS 18.7 GB; writes 4.4 MiB besides tt-metal's logs
+# (4.2 MiB). Run alone, >= 16 GB RAM free:
 #   scripts/device-run --device --ram --wait 1800 --timeout 1500 -- ctest --preset model -R '^qwen4_engine_repro$'
 ttiom_add_test(NAME qwen4_engine_repro COMMAND test_qwen4_engine --test-case=engine_repro
                LABEL model TIMEOUT 450 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
+
+# ASSEMBLY (test_engine_cache.cpp): Qwen's Prompt Cache through the engine, in process on RUNTIME's harness with a
+# ForwardBackend (test/engine/support/forward_backend.hpp) watching the engine's saves and restores. Their fast default
+# checks: fake.model qwen4's Prompt Cache cases (test/engine) and KV-POLICY's LayerStack restores.
+add_executable(test_qwen4_engine_cache
+        test_engine_cache.cpp
+)
+target_include_directories(test_qwen4_engine_cache
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/test/engine
+)
+target_link_libraries(test_qwen4_engine_cache
+    PRIVATE
+        ttiom_qwen4_engine_support
+)
+target_compile_definitions(test_qwen4_engine_cache PRIVATE TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+# qwen4_engine_cache_exact (case cache_exact): kReproSets with prompt_cache.reproducible, sessions 2,
+# prompt_cache.device.sessions 1, prompt_cache.host.mib 1,024; three engines. E1: A (passage.txt, 1,080 ids, mark 777,
+# history_end 1,080, 32 ids), then B_dev (in place, tier device) and B_host (from host) at R 1,111: B_host's state
+# right after its restore A's saved end state, both B sets' ids, rows below the position, points and 16-id score
+# logits bitwise equal; A's calls end at 777 and 1,080. E2: A, then C (A's first 777 ids + 680 others) restored at 777
+# from host with a point (not in place), its state right after the restore A's at 777. E3: C with the mark on a fresh
+# engine: ids and score logits bitwise E2's; E3's calls end at 777 and 1,457. 113.1 s (2026-12-11, warm kernel cache,
+# load 0.7 -> 1.0, io full avg60 17.4 -> 30.4: the job's own model reads, entries run in sequence; opens 6.9, 5.9
+# and 5.5 s, A 26.2 s, B_dev and B_host 4.5 s, C 8.1 s restored and 26.6 s cold; restore_ms B_dev 25.2, B_host 38.3,
+# C 34.4); peak RSS 20.6 GB; 9.2 MiB written besides tt-metal's logs (4.1 MiB). TIMEOUT 300 (the finals' waits end
+# 270 s after the case starts): 2.7x the measured time, room for a cold kernel cache's first open (qwen4_engine's cold
+# run: + 60 s). Run alone, >= 16 GB RAM free:
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --preset model -R '^qwen4_engine_cache_exact$'
+ttiom_add_test(NAME qwen4_engine_cache_exact COMMAND test_qwen4_engine_cache --test-case=cache_exact
+               LABEL model TIMEOUT 300 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)
+# qwen4_engine_cache_ssd (case cache_ssd): kReproSets with prompt_cache.reproducible, sessions 1,
+# prompt_cache.host.mib 1,024, a temp SSD dir under TMPDIR (max_gib 1). Engine 1: A (passage.txt, 32 ids), then B (A +
+# its ids + 16 ids) in place (no side Request: the write budget, ASSEMBLY round 1 Q3); engine 2: B queued before ready,
+# restored from SSD at R 1,111: the same 32 ids, the Session's rows below its position, point and the 16 ids' score
+# logits after run() bitwise equal, ssd_cache_bytes the restored files' sizes (2 Blocks of 5,744,640 B payload, the
+# point's 66,173,952 B plus its rows from 1,024: 78,757,888 B with the headers). 60.8 s (2026-12-11, warm kernel cache,
+# load 1.0, io full avg60 30.4 -> 38.6: the job's own model reads, entries run in sequence; opens 6.8 and 5.9 s,
+# A 22.9 s, engine 1's B 4.1 s, engine 2's B 18.6 s; restore_ms 0.04 in place and 82.3 from SSD); peak RSS 19.2 GB;
+# 144.3 MiB written by the case (both engines' generation-end points and Blocks on SSD, within the 256 MiB budget of
+# ASSEMBLY's spec), besides tt-metal's logs (3.0 MiB). TIMEOUT 180 (the waits end 160 s after the case starts): 3x the
+# measured time, room for a cold first open. Run alone, >= 16 GB RAM free:
+#   scripts/device-run --device --ram --wait 1800 --timeout 900 -- ctest --preset model -R '^qwen4_engine_cache_ssd$'
+ttiom_add_test(NAME qwen4_engine_cache_ssd COMMAND test_qwen4_engine_cache --test-case=cache_ssd
+               LABEL model TIMEOUT 180 LOCKS device ram NEEDS TTIOM_QWEN4_MODEL_DIR)

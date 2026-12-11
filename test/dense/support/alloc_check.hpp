@@ -52,10 +52,11 @@ std::vector<AliveBuffer> graph_alive(ttnn::MeshDevice&, const std::function<void
 
 inline constexpr std::size_t transient_reserve_bytes = std::size_t{600} << 20;  // cache.reserve_mib default
 
-// Spec § Case 2's step checks (DeepSeek's and Qwen's Sessions tests): steps[0] run, then each later step (with its
-// logits) under allocation_around and graph_peak, printed as "<label> graph peak, <B2 mixed | B3 chunk>: …"; CHECKs
-// that the DRAM and L1 totals are unchanged, that a step of at most 32 rows allocates no buffer and that a chunk's DRAM
-// peak is under transient_reserve_bytes. after_step runs after every step but the first (e.g. clearing a hook log).
+// The Sessions tests' case 2 step checks (test/models/deepseek/test_stack_sessions.cpp,
+// test/models/qwen4/test_sessions.cpp): steps[0] run, then each later step (with its logits) under allocation_around
+// and graph_peak, printed as "<label> graph peak, <B2 mixed | B3 chunk>: …"; CHECKs that the DRAM and L1 totals are
+// unchanged, that a step of at most 32 rows allocates no buffer and that a chunk's DRAM peak is under
+// transient_reserve_bytes. after_step runs after every step but the first (e.g. clearing a hook log).
 void check_steps_allocate_nothing(
     ttiom::dense::LayerStack&,
     const std::vector<ttiom::dense::Step>& steps,

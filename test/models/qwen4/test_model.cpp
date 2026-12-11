@@ -108,13 +108,14 @@ TEST_CASE("Qwen: the four hardware rows, MXFP4, chunk 2,048 and sweep auto in bo
     }
 }
 
-TEST_CASE("Qwen: the memory ledger's estimates") {
+// QWEN-STACK/ASSEMBLY's first measured constants (runs 1-3 fit, the code's buffers); final: QWEN-RUNS/PLACEMENT.
+TEST_CASE("Qwen: the memory ledger's constants") {
     const ttiom::engine::LedgerModel l = qwen4::model().ledger();
     CHECK(l.engram_allowance == 1'000'000'000);
-    CHECK(l.fixed_buffers == 729'288'103);
-    CHECK(l.prefill_per_row == 62'382);
-    CHECK(l.sweep_per_row == 24'770);
-    CHECK(l.session_token_bytes == 239);
+    CHECK(l.fixed_buffers == 1'208'929'552);
+    CHECK(l.prefill_per_row == 62'025);
+    CHECK(l.sweep_per_row == 23'923);
+    CHECK(l.session_token_bytes == 20);
 }
 
 TEST_CASE("Qwen: the fake's description and the end ids on its ByteCodec") {

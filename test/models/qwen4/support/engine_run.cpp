@@ -83,7 +83,8 @@ EngineRun run_engine(
     const ttiom::engine::Config& config,
     std::string_view name,
     const std::function<void(Driver&)>& drive,
-    const std::function<void(ttiom::engine::Backend&)>& after) {
+    const std::function<void(ttiom::engine::Backend&)>& after,
+    const Wrap& wrap) {
     ttiom::test::engine::PipeBuf pipe;
     std::istream in(&pipe);
     ttiom::test::engine::LineSink out_sink(std::nullopt, ttiom::protocol::Stream::out);
@@ -91,7 +92,9 @@ EngineRun run_engine(
     std::ostream out(&out_sink), err(&err_sink);
     ttiom::engine::Engine engine(config, in, out, err);
     const auto t_open = Clock::now();
-    const std::unique_ptr<ttiom::engine::Backend> backend = ttiom::engine::make_device_backend(config, engine);
+    const std::unique_ptr<ttiom::engine::Backend> device = ttiom::engine::make_device_backend(config, engine);
+    const std::unique_ptr<ttiom::engine::Backend> wrapped = wrap ? wrap(*device) : nullptr;
+    ttiom::engine::Backend* const backend = wrapped ? wrapped.get() : device.get();
     EngineRun r{.code = -1, .out = {}, .err = {}, .open_s = seconds_since(t_open), .run_s = 0};
     std::cout << name << ": open " << r.open_s << " s\n";
     Driver driver(backend->codec(), pipe, out_sink);

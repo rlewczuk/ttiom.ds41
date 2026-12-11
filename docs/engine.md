@@ -100,7 +100,12 @@ A compiled-in table per Model (`engine::Model::hardware_rows()`; DeepSeek's in `
 | deepseek | 16 cores, 128 GiB (and below) | mxfp4 | 2,048, 8,192, false | 2,048, 8,192, false |
 | deepseek | 16 cores, 160 GiB | mxfp4 | 2,048, 8,192, false | 4,096, 4,096, true |
 
-Qwen's rows (`src/models/qwen4/model.cpp`) are estimates until `007-QWEN4-35B/QWEN-RUNS/BENCH` measures them: the same four (cores, cap) rows, each with `host.form` mxfp4 and, under both its Host Forms (mxfp4, bfp8_b), chunk 2,048 and `sweep_tokens` "auto"; it has no `prefill.layer_skip`.
+Qwen's rows (`src/models/qwen4/model.cpp`): the same four (cores, cap) rows, each with `host.form` mxfp4 and, under both its Host Forms (mxfp4, bfp8_b), chunk 2,048 and `sweep_tokens` "auto"; it has no `prefill.layer_skip`. `007-QWEN4-35B/QWEN-RUNS/BENCH` tunes them.
+
+| Model | row | `host.form` | MXFP4: chunk, `sweep_tokens` | BFP8_b: chunk, `sweep_tokens` | measured |
+|:--|:--|:--|:--|:--|:--|
+| qwen4 | 16 cores, 128 GiB (`16c-128`) | mxfp4 | 2,048, "auto" (the chunk: every record resident) | 2,048, "auto" | 2026-12-11, `QWEN-STACK/ASSEMBLY` run 1′ (`ttiom-eval speed --cap-gib 128`, 8,192-id prompt): prefill 329.3 tok/s, decode 7.89 tok/s, every expert Hot |
+| qwen4 | 8c-128, 8c-top, 16c-top | mxfp4 | 2,048, "auto" | 2,048, "auto" | no: estimates until `QWEN-RUNS/BENCH` |
 
 - `--fake-backend` applies the row too (the same config rule, so the `config` event agrees between modes): a fake process's defaults follow the machine's cores and cap. A test of a fake process that depends on a table key (prefill chunking, `host.form`) sets it; in-process fake configs (`test/engine/support/engine_harness.hpp` `fake_config`) take no row.
 - The `config` event shows a table value's source as `hardware` and gives the key as `hardware` {`cores`, `cap` (MiB), `model` (the Model's id), `row`, e.g. `"16c-top"`}; `--print-config` shows both.

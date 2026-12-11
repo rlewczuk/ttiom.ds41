@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <span>
 #include <string>
@@ -68,12 +69,15 @@ struct EngineRun {
 
 // A fresh Engine over make_device_backend(config) in process; prints "<name>: open <s> s". drive() runs on its own
 // thread from before run() (requests may queue before ready); stdin closes when it returns; Engine::run on the calling
-// (Step) thread; then after(backend) on that thread, before the backend closes.
+// (Step) thread; then after(backend) on that thread, before the backend closes. `wrap`, when given, makes the backend
+// the engine and after() see from the device backend (e.g. a ForwardBackend, test/engine/support/forward_backend.hpp).
+using Wrap = std::function<std::unique_ptr<ttiom::engine::Backend>(ttiom::engine::Backend&)>;
 EngineRun run_engine(
     const ttiom::engine::Config&,
     std::string_view name,
     const std::function<void(Driver&)>& drive,
-    const std::function<void(ttiom::engine::Backend&)>& after = {});
+    const std::function<void(ttiom::engine::Backend&)>& after = {},
+    const Wrap& wrap = {});
 
 // One PartKind::score part (1-16 ids) at the session's position: ids.size() x vocab fp32.
 std::vector<float> score_logits(ttiom::engine::Backend&, std::int32_t session, std::span<const std::int32_t> ids);
