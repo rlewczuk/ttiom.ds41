@@ -50,7 +50,9 @@ def sent(monkeypatch) -> list:
 
 def _main(tmp_path, monkeypatch, engine_bin, *argv) -> int:
     monkeypatch.setenv("TTIOM_DATA_DIR", str(tmp_path / "data"))
-    return cli.main([*argv, "--fake", "--engine", str(engine_bin), "--out", str(tmp_path / "out")])
+    # The default SSD Tier's O_DIRECT I/O on $TTIOM_TMP_DIR's disk queues behind other writers (10.9 s at load 16.9).
+    cache = ("--cache-dir", str(tmp_path / "cache")) if argv[0] == "cache-restore" else ()
+    return cli.main([*argv, "--fake", "--engine", str(engine_bin), "--out", str(tmp_path / "out"), *cache])
 
 
 # The DeepSeek token lists, from the tree before the change (19a5977f).
