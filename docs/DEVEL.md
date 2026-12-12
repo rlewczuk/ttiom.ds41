@@ -46,7 +46,7 @@ Machine paths are CMake cache options and environment variables of the same name
 | `TTIOM_QWEN4_EXPERT_STATS_DIR` | Qwen4-35B-A3B's expert statistics (`manifest.json`, `layer-LL.safetensors`), which `ttiom-convert build` reads for its MXFP4 Coded Pack (`--expert-stats-dir` overrides it) | environment only |
 | `TTIOM_BUN` | bun, for the opt-in OR compliance test (`server_or_compliance`, which runs the vendored `third_party/openresponses`) | FILEPATH |
 | `TTIOM_TMP_DIR` | temp files of the tests and tools (`docs/TESTING_MANUAL.md` § Test temp files); the scripts make `$TTIOM_TMP_DIR/<checkout dir name>` the `TMPDIR` | environment only |
-| `TTIOM_TEST_TMP_DIR` | tmpfs temp files of the ctest `pytest_host*` entries only | environment only |
+| `TTIOM_TEST_TMP_DIR` | tmpfs temp files of the ctest `pytest_host*` entries and `test_loader`'s scratch only | environment only |
 
 The machine's values live in `.cswd/machine.env` (git-ignored), as `NAME=value` lines; `TTIOM_ENV=<file>` names another file. `scripts/quickcheck`, `scripts/fullcheck` and `scripts/device-run` load it, and variables already in the environment win. For your own shell: `set -a; . .cswd/machine.env; set +a`.
 

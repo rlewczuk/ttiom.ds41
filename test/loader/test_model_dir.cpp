@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <doctest/doctest.h>
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -48,6 +51,7 @@ using ttiom::test::loader::fixture;
 using ttiom::test::loader::qwen4_files;
 using ttiom::test::loader::record;
 using ttiom::test::loader::restore;
+using ttiom::test::loader::scratch_base;
 using ttiom::test::loader::scratch_dir;
 using ttiom::test::loader::scratch_file;
 using json = nlohmann::json;
@@ -96,9 +100,9 @@ std::filesystem::path next_copy_dir() {
 // Files over this size are hard links in a ModelCopy: the Pack, the Engram File, the shards.
 constexpr std::uintmax_t linked_size = 64U << 10;
 
-// A copy of the synthetic Model Directory under scratch_dir(), removed at construction
-// and destruction: the small files copied, the large ones hard links to the process's
-// writable copies (scratch_file), which a test may change in place and the destructor
+// A copy of the synthetic Model Directory under scratch_dir() (tmpfs when TTIOM_TEST_TMP_DIR is set: its writes and
+// O_DIRECT reads never wait on the disk), removed at construction and destruction: the small files copied, the large
+// ones hard links to the process's writable copies (scratch_file), which a test may change in place and the destructor
 // restores to the fixture's bytes. A full copy wrote ~33 MB per case (subcase), a private
 // copy of a changed Pack ~30 MB (docs/TESTING_MANUAL.md § Test disk writes). One at a
 // time; the shared fixture is never written.
@@ -442,6 +446,25 @@ void sparse_host_pack(const ModelCopy& copy, const bool with_records) {
 }  // namespace
 
 TEST_SUITE("host") {
+    TEST_CASE("loader scratch: on TTIOM_TEST_TMP_DIR when set") {
+        const std::string pid = std::to_string(::getpid());
+        const std::filesystem::path old = std::filesystem::path(TTIOM_LOADER_FIXTURES "-scratch") / pid;
+        CHECK(scratch_base(nullptr) == old);
+        CHECK(scratch_base("") == old);
+        CHECK(scratch_base("/fast") == std::filesystem::path("/fast") / TTIOM_CHECKOUT_NAME / ("loader-" + pid));
+
+        const char* fast = std::getenv("TTIOM_TEST_TMP_DIR");
+        CHECK(scratch_dir() == scratch_base(fast));
+        const auto file = scratch_file(engram_name);
+        CHECK(file.parent_path().parent_path() == scratch_dir());
+        if (fast != nullptr && *fast != '\0') {
+            MESSAGE("TTIOM_TEST_TMP_DIR=" << std::string(fast));
+            struct statfs fs{};
+            REQUIRE(::statfs(file.c_str(), &fs) == 0);
+            CHECK(fs.f_type == TMPFS_MAGIC);
+        }
+    }
+
     TEST_CASE("modeldir: the synthetic directory opens") {
         const ModelShape shape = shape_from_record();
         {

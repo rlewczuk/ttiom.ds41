@@ -91,7 +91,8 @@ target_compile_definitions(test_loader
         TTIOM_LOADER_FIXTURES="${fixtures}"
 )
 
-# ~2 s quiet, ~8 s under a bulk write to /v/data2: its many-read cases read /dev/shm copies (shm_copy, loader_test.hpp).
+# ~2 s quiet, ~8 s under a bulk write to /v/data2: its many-read cases read /dev/shm copies (shm_copy, loader_test.hpp),
+# and its scratch is on $TTIOM_TEST_TMP_DIR (scratch_dir, the same), which machine.sh exports to ctest.
 ttiom_add_test(NAME host_loader COMMAND test_loader --test-suite=host LABEL host)
 set_tests_properties(host_loader PROPERTIES FIXTURES_REQUIRED loader_fixtures)
 

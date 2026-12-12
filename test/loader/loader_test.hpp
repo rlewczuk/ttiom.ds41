@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -69,13 +70,26 @@ inline const nlohmann::json& record() {
     return parsed;
 }
 
-// <fixtures>-scratch/<pid>/, made on first use and removed when the process exits.
-// Outside the fixture directory, which loader_fixtures_deterministic compares while
-// test_loader may be running.
+// The scratch directory for a TTIOM_TEST_TMP_DIR value: <it>/<checkout dir name>/loader-<pid> when set and
+// non-empty, the checkout's tmpfs dir that scripts/clean-tmp removes; else <fixtures>-scratch/<pid>, on the build
+// tree's disk. Either is outside the fixture directory, which loader_fixtures_deterministic compares while test_loader
+// may be running.
+inline std::filesystem::path scratch_base(const char* test_tmp_dir) {
+    const auto pid = std::to_string(::getpid());
+    if (test_tmp_dir != nullptr && *test_tmp_dir != '\0') {
+        return std::filesystem::path(test_tmp_dir) / TTIOM_CHECKOUT_NAME / ("loader-" + pid);
+    }
+    return std::filesystem::path(TTIOM_LOADER_FIXTURES "-scratch") / pid;
+}
+
+// scratch_base($TTIOM_TEST_TMP_DIR), made on first use and removed when the process exits. On tmpfs (machine.env),
+// because the cases write their scratch files and then read them back with O_DIRECT, and on the shared disk such a
+// read of dirty pages waits for their writeback behind other jobs' writes: seconds a case under a concurrent build or
+// Quickcheck (007-QWEN4-35B/QWEN-PERF/FIXES/HOST-LOADER-MODELDIR-13S-AT-LOAD-5). ~30 MiB of RAM while test_loader
+// runs (docs/TESTING_MANUAL.md § Test temp files).
 inline const std::filesystem::path& scratch_dir() {
     struct Dir {
-        std::filesystem::path path =
-            std::filesystem::path(TTIOM_LOADER_FIXTURES "-scratch") / std::to_string(::getpid());
+        std::filesystem::path path = scratch_base(std::getenv("TTIOM_TEST_TMP_DIR"));
         Dir() { std::filesystem::create_directories(path); }
         Dir(const Dir&) = delete;
         Dir& operator=(const Dir&) = delete;
@@ -122,9 +136,10 @@ inline const std::filesystem::path& shm_copy(const std::filesystem::path& relati
     return it->second.path;
 }
 
-// The process's writable copy of model/<name>, made on first use: a test may change it in
-// place (ModelCopy links to it) and then restores it (restore), instead of copying the file.
-// ~30 MiB once per process (the Pack, at least its 16 MiB D), on its first user.
+// The process's writable copy of model/<name> in scratch_dir()/linked, made on first use: a test may change it in
+// place (ModelCopy hard-links to it, so both stay under scratch_dir()) and then restores it (restore), instead of
+// copying the file. ~23 MiB once per process (the Pack, at least its 16 MiB D, the Engram File and the shards), on its
+// first user.
 inline std::filesystem::path scratch_file(const std::string& name) {
     const auto path = scratch_dir() / "linked" / name;
     if (!std::filesystem::exists(path)) {
