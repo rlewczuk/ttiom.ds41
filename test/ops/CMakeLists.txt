@@ -66,6 +66,22 @@ target_link_libraries(test_ops_tile_row_write
 
 ttiom_add_test(NAME dense_op_tile_row_write_device COMMAND test_ops_tile_row_write LABEL device TIMEOUT 450)
 
+add_executable(test_ops_tile_row_read
+        test_tile_row_read.cpp
+)
+
+target_include_directories(test_ops_tile_row_read
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(test_ops_tile_row_read
+    PRIVATE
+        ttiom_dense_test_support
+)
+
+ttiom_add_test(NAME dense_op_tile_row_read_device COMMAND test_ops_tile_row_read LABEL device TIMEOUT 450)
+
 add_executable(test_ops_hc_post
         test_hc_post.cpp
         hc_reference.cpp

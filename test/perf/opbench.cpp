@@ -99,7 +99,9 @@
 #include "ttiom/ops/mxfp4_matmul.hpp"
 #include "ttiom/ops/qsa_attention.hpp"
 #include "ttiom/ops/rounding.hpp"
+#include "ttiom/ops/row_write.hpp"
 #include "ttiom/ops/sinkhorn.hpp"
+#include "ttiom/ops/tile_row_read.hpp"
 #include "ttnn_compat/gather.hpp"
 
 namespace {
@@ -1035,6 +1037,58 @@ void add_head_tail(Table& t) {
                          ttnn::argmax(
                              slice(rm, {0, 0, 0, 0}, {1, 1, 1, kVocab}), -1, true, std::nullopt, std::nullopt, am);
                      }};
+                 }});
+}
+
+// ---- tile_row_read: ttiom::ops::read_tile_rows of Qwen's fp32 TILE logits [32, 248,320] (OP-TILE-ROW-READ) -------
+// row1: H's head row into [1, vocab]; rows<n>: rows [0, n) into [n, vocab] (row by row below
+// tile_row_read_dense_rows, else dense); against today's untilize + copy and an
+// untilize transient + write_rows of one row, at the same vocabulary (head_tail/* is at DeepSeek's).
+
+void add_tile_row_read(Table& t) {
+    constexpr std::uint32_t vocab = 248'320;  // Qwen's
+    // n rows: H's head row (the step's last) into [1, vocab] at n = 1, else rows [0, n) into [n, vocab].
+    const auto table = [](ttnn::MeshDevice& d, std::uint32_t n) {
+        std::vector<std::uint32_t> v(R, ttiom::ops::skip_row);
+        if (n == 1) {
+            v[R - 1] = 0;
+        } else {
+            std::iota(v.begin(), v.begin() + n, 0U);
+        }
+        const tt::tt_metal::TensorSpec spec(
+            ttnn::Shape({R}),
+            tt::tt_metal::TensorLayout(DataType::UINT32, tt::tt_metal::PageConfig(Layout::ROW_MAJOR), MemoryConfig{}));
+        return Tensor::from_vector(std::move(v), spec, &d);
+    };
+    for (const std::uint32_t n : {1U, 2U, 3U, 4U, 8U, R}) {
+        const std::string name = n == 1 ? "tile_row_read/row1" : "tile_row_read/rows" + std::to_string(n);
+        t.push_back({name, 10, 0, [=](ttnn::MeshDevice& d) {
+                         const Tensor logits = rnd(d, {R, vocab}, DataType::FLOAT32);
+                         const Tensor rows = table(d, n);
+                         const Tensor out = zeros(d, {n, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
+                         const Tensor want = zeros(d, {n, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
+                         return Case{
+                             .run = [=] { ttiom::ops::read_tile_rows(logits, rows, out); },
+                             .differing =
+                                 [=] {
+                                     ttiom::ops::write_rows(ttnn::untilize(logits), rows, want, 0);
+                                     ttiom::ops::read_tile_rows(logits, rows, out);
+                                     return differing(out, want);
+                                 },
+                             .against = "untilize",
+                             .bound = 0};
+                     }});
+    }
+    t.push_back({"tile_row_read/untilize-copy", 10, 0, [](ttnn::MeshDevice& d) {
+                     const Tensor logits = rnd(d, {R, vocab}, DataType::FLOAT32);
+                     const Tensor rm = zeros(d, {R, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
+                     return Case{.run = [=] { ttnn::copy(ttnn::untilize(logits), rm); }};
+                 }});
+    t.push_back({"tile_row_read/untilize-write_rows", 10, 0, [=](ttnn::MeshDevice& d) {
+                     const Tensor logits = rnd(d, {R, vocab}, DataType::FLOAT32);
+                     const Tensor rows = table(d, true);
+                     const Tensor out = zeros(d, {1, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
+                     return Case{.run = [=] { ttiom::ops::write_rows(ttnn::untilize(logits), rows, out, 0); }};
                  }});
 }
 
@@ -2370,6 +2424,7 @@ Table benches() {
     add_index_candidates(t);
     add_sinkhorn(t);
     add_head_tail(t);
+    add_tile_row_read(t);
     add_rounding(t);
     add_attn_glue(t);
     add_sdpa_glue(t);
