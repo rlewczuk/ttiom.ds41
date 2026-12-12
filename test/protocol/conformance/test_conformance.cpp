@@ -366,7 +366,9 @@ Outcome failing(const Engine& e, const std::vector<std::string>& sets) {
     return o;
 }
 
-Outcome exit4(const Engine& e) { return failing(e, {"fake.throw_at_step=2"}); }
+// b's arrival checks must end before the throw: a generate still in its checks gets no final (docs/ENGINE-JSONL.md
+// § Exit codes). Steps 0-1 sleep step_ms; step 2 throws before its sleep.
+Outcome exit4(const Engine& e) { return failing(e, {"fake.throw_at_step=2", "fake.step_ms=100"}); }
 Outcome exit5(const Engine& e) { return failing(e, {"fake.hang_at_step=2", "step_timeout_ms=1000"}); }
 
 // A hangs in its first step; once its admission's progress shows, stdout is held and 400 requests are queued in one
