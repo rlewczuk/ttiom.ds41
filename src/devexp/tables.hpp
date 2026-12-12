@@ -85,13 +85,18 @@ private:
     std::vector<float> tiles_;
 };
 
-// The prefill shape's grouped rows (ARCH § 5.2): each picked slot's rows, ascending, in groups of at most
-// kMaxGroupRows (larger groups split: the GEMM's per-core M stays small), the groups in ascending slot order,
-// cut into passes greedily. A pass of n groups pads them to n' x Mg rows: Mg the power of two in [32, 128] that
-// holds its largest group, n' the power of two >= n but at most min(slots, 2R / Mg), so a pass holds at most ARCH's
-// 2R grouped rows and the programs stay few. mxfp4_matmul's grouped mode takes any group count but reads group g
-// from slot select[g], which must be below `slots` (higher indices read outside the slot range): padding groups
-// repeat a real group's slot. The n' <= slots bound is kept as the grouping rule, not required by the op.
+// The prefill shape's grouped rows (ARCH § 5.2), in groups of Mg ∈ {32, 64, 128} rows:
+// - Pieces: a slot's c picks, rows ascending, give c / 128 groups of 128, then the remainder r > 0 one group of its
+//   size class: r <= 32 a 32, r <= 64 a 64, 64 < r <= 96 a 64 and a 32, else a 128. So each slot pads < 32 rows.
+// - Buckets: the groups by Mg, 128 first, each in ascending slot order (the order is free: see targets below).
+// - Passes, per bucket: full passes of cap = min(slots, 2R / Mg) groups, then the tail of t < cap groups: one pass of
+//   n' = min(pow2_ceil(t), cap) when its padding groups cost less than one more pass, else the largest power of two
+//   <= t split off as a pass of its own, and again (the costs in tables.cpp, kRowUs and kPassUs). So a pass holds at
+//   most ARCH's 2R grouped rows, n' is a power of two <= cap or cap itself, and the distinct pass shapes [n', Mg] per
+//   (slots, R) are at most 3 × (log2(cap) + 2), the programs compiled on first use.
+// mxfp4_matmul's grouped mode takes any group count but reads group g from slot select[g], which must be below
+// `slots` (higher indices read outside the slot range): padding groups repeat the pass's first group's slot, with
+// zero rows and weights. The n' <= slots bound is kept as the grouping rule, not required by the op.
 inline constexpr int kMaxGroupRows = 128;
 
 struct PrefillPass {
@@ -114,7 +119,10 @@ struct PrefillPass {
 // picks per row in the prefill shape, which the tables hold).
 std::vector<PrefillPass> prefill_passes(int slots, int R, int k, std::span<const HotPick> picks);
 // The most grouped rows prefill_passes() returns over all passes for R rows of at most k picks each: the table
-// capacity (n' doubles at most n groups of at most 128 rows: 2 * 128 * (slots + kR / 128 + 1)).
+// capacity (the pieces pad < 32 rows a slot, and a pass's n' < 2n for its n real groups: 2 * (kR + 32 * slots)).
 std::size_t max_prefill_rows(int slots, int R, int k);
+// The most passes prefill_passes() returns for R rows of at most k picks each: every pass holds a real group, and a
+// slot of c rows gives at most c / 128 + 2 groups.
+std::size_t max_prefill_passes(int slots, int R, int k);
 
 }  // namespace ttiom::devexp

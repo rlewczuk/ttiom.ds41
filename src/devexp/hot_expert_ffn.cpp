@@ -216,6 +216,7 @@ struct HotExpertFfn::State {
         ttnn::Tensor gather_table, target_table, index_table, weight_table;
         int prefill_layer = -1;
         std::vector<PassViews> prefill;
+        bool every_plane = false;  // every row has k picks: the passes write every row of yall
     };
     std::vector<PrefillSet> sets;
 
@@ -278,7 +279,7 @@ struct HotExpertFfn::State {
     Geometry geometry(int largest) const {
         Geometry g{};
         g.table_rows = devexp::max_prefill_rows(largest, max_rows, shape.k);
-        g.pass_cap = g.table_rows / (std::size_t{2} * devexp::kMaxGroupRows);  // >= the groups, so >= the passes
+        g.pass_cap = devexp::max_prefill_passes(largest, max_rows, shape.k);
         const std::uint32_t alignment = device.allocator()->get_alignment(mt::BufferType::DRAM);
         g.index_stride = (static_cast<std::size_t>(largest) * 2 + alignment - 1) / alignment * alignment / 2;
         g.weight_align = std::size_t{device.allocator()->get_num_banks(mt::BufferType::DRAM)} * kTile;
@@ -403,6 +404,9 @@ struct HotExpertFfn::State {
         const int writes = built.empty() ? 0 : 4;
         tables_of_set.prefill = std::move(built);
         tables_of_set.prefill_layer = layer;
+        // check_picks and prefill_passes allow at most k distinct picks a row, so k·R picks are k in every row.
+        tables_of_set.every_plane =
+            picks.size() == static_cast<std::size_t>(shape.k) * static_cast<std::size_t>(max_rows);
         return writes;
     }
 
@@ -461,7 +465,9 @@ struct HotExpertFfn::State {
             return;
         }
         const ttnn::Tensor x_rm = ttnn::untilize(x);
-        zero_yall();
+        if (!tables_of_set.every_plane) {  // else every plane row is written below before it is read
+            zero_yall();
+        }
         for (const PassViews& v : tables_of_set.prefill) {
             (void)ttnn::embedding(
                 v.gather,

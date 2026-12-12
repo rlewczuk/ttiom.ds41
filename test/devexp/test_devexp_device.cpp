@@ -1032,9 +1032,49 @@ std::vector<HotPick> uneven_picks(const Layer& layer, int R, int k, unsigned see
     return picks;
 }
 
+// A skewed routing of kMaxRows (128) rows at k 8 over 16 slots, so every size class of the prefill pieces occurs
+// (devexp::prefill_passes): slots 0 and 1 in every row (one 128-row piece each), slot 2 in 80 rows (a 64 and a 32),
+// slot 3 in 52 (a 64), slot 4 in 20 (a 32), the rest random among slots 5-15; with `full`, every row has k picks,
+// else row r has k − (r % 3).
+std::vector<HotPick> skewed_picks(const Layer& layer, int k, bool full, unsigned seed) {
+    REQUIRE(layer.slots.count == 16);
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> slot(5, 15);
+    std::uniform_real_distribution<float> weight(0.01F, 0.5F);
+    std::vector<HotPick> picks;
+    for (int r = 0; r < kMaxRows; ++r) {
+        std::vector<int> used{0, 1};
+        if (r < 80) {
+            used.push_back(2);
+        }
+        if (r % 5 < 2 || r == 127) {
+            used.push_back(3);
+        }
+        if (r < 20) {
+            used.push_back(4);
+        }
+        const int want = full ? k : k - (r % 3);
+        while (static_cast<int>(used.size()) < want) {
+            const int s = slot(rng);
+            if (std::find(used.begin(), used.end(), s) == used.end()) {
+                used.push_back(s);
+            }
+        }
+        for (const int s : used) {
+            picks.push_back({r, layer.ids[s], static_cast<std::int16_t>(s), weight(rng)});
+        }
+    }
+    return picks;
+}
+
 // One 128-row prefill call against the 32-row path on each 32-row block of the same rows and picks: every bit equal.
-void check_blocks(HotExpertFfn& ffn, int layer_index, const Layer& layer, const std::vector<float>& x, int k, int dim) {
-    const std::vector<HotPick> picks = uneven_picks(layer, kMaxRows, k, static_cast<unsigned>(k * 1000 + dim));
+void check_blocks(
+    HotExpertFfn& ffn,
+    int layer_index,
+    const Layer& layer,
+    const std::vector<float>& x,
+    const std::vector<HotPick>& picks,
+    int dim) {
     ttnn::Tensor out = device_out(kMaxRows, dim);
     ffn.run(layer_index, layer.slots, device_x(x, kMaxRows, dim), picks, out);
     const std::vector<float> chunk = to_host(out);
@@ -1066,11 +1106,14 @@ void check_blocks(HotExpertFfn& ffn, int layer_index, const Layer& layer, const 
 TEST_SUITE("device") {
     // The prefill combine's claim (007-QWEN4-35B/QWEN-PERF/FIXES/PREFILL-MOE-COMBINE): each row's picks are added in
     // ascending slot order from +0, as the 32-row path adds them, however the passes group them. Several passes at
-    // both shapes (DeepSeek's layer 0: 8 slots, ~72 rows a slot, 2 groups of Mg 128 a pass; Qwen-like: 16 slots, ~52
-    // rows a slot, 4 groups of Mg 64 a pass), rows with k down to k − 3 picks, so every rank plane is used.
+    // both shapes (DeepSeek's layer 0: 8 slots, ~72 rows a slot; Qwen-like: 16 slots, ~52 rows a slot), rows with k
+    // down to k − 3 picks, so every rank plane is used; then skewed Qwen-like routings with every piece size class
+    // (devexp::prefill_passes), with and without every row at k picks (the combine buffer's zero fill skipped).
     TEST_CASE("prefill: a 128-row call equals the 32-row path block by block, bit for bit") {
         SUBCASE("mini DeepSeek shape, k 6") {
-            check_blocks(*model().ffn, 0, model().layers[0], golden_x(0, kMaxRows), 6, kDim);
+            const Layer& layer = model().layers[0];
+            check_blocks(
+                *model().ffn, 0, layer, golden_x(0, kMaxRows), uneven_picks(layer, kMaxRows, 6, 6000 + kDim), kDim);
         }
         SUBCASE("Qwen-like shape, k 8") {
             static std::unique_ptr<HotExpertFfn> ffn;
@@ -1088,7 +1131,15 @@ TEST_SUITE("device") {
             for (float& v : x) {
                 v = round_bf16(normal(rng));
             }
-            check_blocks(*ffn, 0, *layer, x, kQwenLike.k, kQwenLike.dim);
+            const int k = kQwenLike.k;
+            check_blocks(
+                *ffn, 0, *layer, x, uneven_picks(*layer, kMaxRows, k, (k * 1000) + kQwenLike.dim), kQwenLike.dim);
+            // Every size class, a slot split into 64 + 32 and tail passes; then every row with k picks (the combine
+            // buffer's zero fill skipped: every plane row is written) and again rows with fewer, after it: a skipped
+            // fill there would leave the full call's values in their unwritten planes.
+            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, false, 31), kQwenLike.dim);
+            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, true, 32), kQwenLike.dim);
+            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, false, 33), kQwenLike.dim);
             ffn.reset();
             layer.reset();
         }

@@ -15,6 +15,7 @@
 #include <random>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -105,6 +106,42 @@ std::vector<float> reference(
         y[n] = s;
     }
     return y;
+}
+
+// A seeded routing of R rows over `slots` slots, k distinct picks a row: "uniform" (each row's slots uniform),
+// "skewed" (slots 0 and 1 in every row, the rest Zipf-like, weight 1 / (s + 1)), or "one pick" (the open's warm-up:
+// row 0, slot 0).
+std::vector<ttiom::HotPick> model_routing(int slots, int k, int R, const std::string& kind) {
+    std::vector<ttiom::HotPick> picks;
+    if (kind == "one pick") {
+        picks.push_back({0, 0, 0, 0.5F});
+        return picks;
+    }
+    std::mt19937 rng(static_cast<unsigned>((slots * 131) + R + k));
+    std::vector<double> w(static_cast<std::size_t>(slots), 1.0);
+    if (kind == "skewed") {
+        for (int s = 0; s < slots; ++s) {
+            w[static_cast<std::size_t>(s)] = 1.0 / (s + 1);
+        }
+    }
+    std::discrete_distribution<int> pick(w.begin(), w.end());
+    std::uniform_real_distribution<float> weight(0.01F, 1.0F);
+    for (int r = 0; r < R; ++r) {
+        std::vector<int> used;
+        if (kind == "skewed") {
+            used = {0, 1};
+        }
+        while (static_cast<int>(used.size()) < k) {
+            const int s = pick(rng);
+            if (std::find(used.begin(), used.end(), s) == used.end()) {
+                used.push_back(s);
+            }
+        }
+        for (const int s : used) {
+            picks.push_back({r, static_cast<std::int16_t>(s), static_cast<std::int16_t>(s), weight(rng)});
+        }
+    }
+    return picks;
 }
 
 }  // namespace
@@ -494,35 +531,40 @@ TEST_SUITE("host") {
         CHECK_THROWS_AS(ttiom::devexp::prefill_passes(8, 128, 6, picks), std::invalid_argument);
     }
 
-    TEST_CASE("prefill passes: large groups split at 128 rows, passes hold at most 2R rows and `slots` groups") {
+    TEST_CASE("prefill passes: a slot's rows become 128-row pieces and one remainder of its size class") {
         using ttiom::HotPick;
         std::vector<HotPick> picks;
-        picks.reserve(300);
+        picks.reserve(400);
         for (int r = 0; r < 300; ++r) {
-            picks.push_back({r, 1, 1, 1.0F});  // slot 1: 128 + 128 + 44 rows
+            picks.push_back({r, 1, 1, 1.0F});  // slot 1: 128 + 128 + 44 rows → two 128 pieces and a 64
         }
-        picks.push_back({7, 2, 0, 1.0F});  // slot 0: one row
+        picks.push_back({7, 2, 0, 1.0F});  // slot 0: one row → a 32
+        for (int r = 0; r < 70; ++r) {
+            picks.push_back({r, 3, 2, 1.0F});  // slot 2: 70 rows → a 64 and a 32
+        }
         const int R = 320;
         const auto passes = ttiom::devexp::prefill_passes(3, R, 6, picks);
-        int groups = 0;
-        std::vector<std::uint16_t> order;
+        // Buckets by Mg, the largest first, each in ascending slot order; at most min(slots, 2R / Mg) = 3 groups a
+        // pass.
+        REQUIRE(passes.size() == 3);
+        CHECK(passes[0].group_rows == 128);
+        CHECK(passes[0].slots == std::vector<std::uint16_t>{1, 1});
+        CHECK(passes[1].group_rows == 64);
+        CHECK(passes[1].slots == std::vector<std::uint16_t>{1, 2});
+        CHECK(passes[2].group_rows == 32);
+        CHECK(passes[2].slots == std::vector<std::uint16_t>{0, 2});
         for (const auto& p : passes) {
             CHECK(p.rows() <= 2 * R);
-            CHECK(p.groups <= 3);
-            order.insert(order.end(), p.slots.begin(), p.slots.end());
-            groups += p.groups;
         }
-        // 640 rows per pass at Mg 128 allow 5 groups, but at most 3 (the slots): passes of 3 and 1 groups.
-        REQUIRE(passes.size() == 2);
-        CHECK(groups == 4);
-        CHECK(passes[0].slots == std::vector<std::uint16_t>{0, 1, 1});
-        CHECK(passes[1].slots == std::vector<std::uint16_t>{1});
-        CHECK(passes[0].group_rows == 128);
-        CHECK(passes[1].group_rows == 64);  // Mg per pass: its largest group, 44 rows
-        CHECK(passes[1].gather[43] == 299);
-        // Row 7 is slot 0's rank 0 and slot 1's rank 1 in pass 0.
-        CHECK(passes[0].targets[0] == 7);
-        CHECK(passes[0].targets[128 + 7] == R + 7);
+        CHECK(passes[1].gather[43] == 299);      // slot 1's remainder: rows 256 .. 299
+        CHECK(passes[1].weights[44] == 0.0F);    // padding
+        CHECK(passes[1].gather[64 + 63] == 63);  // slot 2's first 64 rows, then rows 64 .. 69 at Mg 32
+        CHECK(passes[2].gather[32 + 5] == 69);
+        CHECK(passes[2].targets[32 + 6] == ttiom::ops::skip_row);
+        // Row 7 is slot 0's rank 0 (pass 2) and slot 1's rank 1 (pass 0), slot 2's rank 2 (pass 1).
+        CHECK(passes[2].targets[0] == 7);
+        CHECK(passes[0].targets[7] == R + 7);
+        CHECK(passes[1].targets[64 + 7] == (2 * R) + 7);
         // A pass of 2R = 128 rows at Mg 128 holds one group.
         const auto narrow =
             ttiom::devexp::prefill_passes(8, 64, 6, std::vector<HotPick>{{0, 1, 1, 1.0F}, {0, 2, 2, 1.0F}});
@@ -539,6 +581,58 @@ TEST_SUITE("host") {
         CHECK(split[0].groups == 2);
         CHECK(split[1].groups == 1);
         CHECK(split[1].targets[0] == 2 * 64 + 0);  // the rows' third pick, in pass 1, is their rank 2
+    }
+
+    TEST_CASE("prefill passes: size classes at their edges") {
+        using ttiom::HotPick;
+        // Per slot s its rows, and the Mg of the groups it should give.
+        const std::vector<std::pair<int, std::vector<int>>> cases{
+            {1, {32}},
+            {32, {32}},
+            {33, {64}},
+            {64, {64}},
+            {65, {64, 32}},
+            {96, {64, 32}},
+            {97, {128}},
+            {128, {128}},
+            {129, {128, 32}},
+            {256, {128, 128}},
+            {300, {128, 128, 64}}};
+        for (const auto& [count, want] : cases) {
+            CAPTURE(count);
+            std::vector<HotPick> picks;
+            for (int r = 0; r < count; ++r) {
+                picks.push_back({r, 0, 0, 1.0F});
+            }
+            std::vector<int> got;
+            for (const auto& p : ttiom::devexp::prefill_passes(1, 2048, 8, picks)) {
+                for (int g = 0; g < p.groups; ++g) {
+                    got.push_back(p.group_rows);
+                }
+            }
+            CHECK(got == want);
+        }
+    }
+
+    TEST_CASE("prefill passes: a bucket's tail is one padded pass or splits off powers of two, by the cost rule") {
+        using ttiom::HotPick;
+        // t one-row slots of a 256-slot layer at R 2,048: all Mg 32, cap min(256, 4096 / 32) = 128.
+        const auto sizes = [](int t) {
+            std::vector<HotPick> picks;
+            for (int s = 0; s < t; ++s) {
+                picks.push_back({s, static_cast<std::int16_t>(s), static_cast<std::int16_t>(s), 1.0F});
+            }
+            std::vector<int> n;
+            for (const auto& p : ttiom::devexp::prefill_passes(256, 2048, 8, picks)) {
+                CHECK(p.group_rows == 32);
+                n.push_back(p.groups);
+            }
+            return n;
+        };
+        CHECK(sizes(3) == std::vector<int>{4});            // one padding group (32 rows) costs less than a pass
+        CHECK(sizes(100) == std::vector<int>{64, 32, 4});  // 28 padding groups would cost more than a pass
+        CHECK(sizes(128) == std::vector<int>{128});
+        CHECK(sizes(200) == std::vector<int>{128, 64, 8});
     }
 
     TEST_CASE("prefill passes stay within max_prefill_rows") {
@@ -563,12 +657,87 @@ TEST_SUITE("host") {
                 }
                 std::size_t rows = 0;
                 std::size_t grouped = 0;
-                for (const auto& p : ttiom::devexp::prefill_passes(slots, R, 6, picks)) {
+                const auto passes = ttiom::devexp::prefill_passes(slots, R, 6, picks);
+                for (const auto& p : passes) {
                     rows += p.rows();
                     grouped += p.targets.size() - std::count(p.targets.begin(), p.targets.end(), ttiom::ops::skip_row);
                 }
                 CHECK(grouped == picks.size());
                 CHECK(rows <= ttiom::devexp::max_prefill_rows(slots, R, 6));
+                CHECK(passes.size() <= ttiom::devexp::max_prefill_passes(slots, R, 6));
+            }
+        }
+    }
+
+    TEST_CASE("prefill passes at the Models' shapes: coverage, the shape family, the bounds and the padding") {
+        struct Shape {
+            const char* model;
+            int slots, k;
+            // Padded / valid grouped rows at most (uniform, skewed). Qwen: Spec § Tests' bound, set from the real
+            // chunk (runs-log.md step 1: 2.30 before). DeepSeek: today's ratio on the same seeded routings, computed
+            // once with the base's (c30cd186) prefill_passes: uniform 1.0859 / 1.0365, skewed 1.1667 / 1.0365 at
+            // R 2,048 / 8,192 (Qwen's then: 2.0 / 1.25, 1.5 / 1.25).
+            double uniform_2k, skewed_2k, uniform_8k, skewed_8k;
+        };
+        for (const Shape& m :
+             {Shape{"qwen4", 256, 8, 1.35, 1.35, 1.35, 1.35},
+              Shape{"deepseek", 26, 6, 1.0859, 1.1667, 1.0365, 1.0365}}) {
+            for (const int R : {2048, 8192}) {
+                for (const char* routing : {"uniform", "skewed", "one pick"}) {
+                    CAPTURE(m.model);
+                    CAPTURE(R);
+                    CAPTURE(routing);
+                    const std::vector<ttiom::HotPick> picks = model_routing(m.slots, m.k, R, routing);
+                    const auto passes = ttiom::devexp::prefill_passes(m.slots, R, m.k, picks);
+                    std::set<std::pair<int, int>> covered;  // (row, slot)
+                    std::size_t rows = 0;
+                    for (const auto& p : passes) {
+                        const int cap = std::min(m.slots, 2 * R / p.group_rows);
+                        CHECK((p.group_rows == 32 || p.group_rows == 64 || p.group_rows == 128));
+                        CHECK(p.groups <= cap);
+                        CHECK((std::has_single_bit(static_cast<unsigned>(p.groups)) || p.groups == cap));
+                        CHECK(p.rows() <= 2 * R);
+                        std::set<std::uint16_t> real_slots;
+                        std::vector<int> padding_groups;
+                        for (int g = 0; g < p.groups; ++g) {
+                            int used = 0;
+                            for (int i = 0; i < p.group_rows; ++i) {
+                                const auto at = static_cast<std::size_t>((g * p.group_rows) + i);
+                                if (p.targets[at] == ttiom::ops::skip_row) {
+                                    CHECK(p.weights[at] == 0.0F);
+                                    CHECK(p.gather[at] == 0);
+                                    continue;
+                                }
+                                CHECK(i == used);  // a group's picks first, then its padding
+                                ++used;
+                                CHECK(covered.emplace(static_cast<int>(p.gather[at]), p.slots[g]).second);
+                            }
+                            // A piece of its size class: at most 31 padding rows.
+                            CHECK((used == 0 || p.group_rows - used < 32));
+                            if (used > 0) {
+                                real_slots.insert(p.slots[g]);
+                            } else {
+                                padding_groups.push_back(p.slots[g]);
+                            }
+                        }
+                        for (const int s : padding_groups) {
+                            CHECK(real_slots.contains(static_cast<std::uint16_t>(s)));
+                        }
+                        rows += static_cast<std::size_t>(p.rows());
+                    }
+                    CHECK(covered.size() == picks.size());
+                    CHECK(rows <= ttiom::devexp::max_prefill_rows(m.slots, R, m.k));
+                    CHECK(passes.size() <= ttiom::devexp::max_prefill_passes(m.slots, R, m.k));
+                    const double ratio = static_cast<double>(rows) / static_cast<double>(picks.size());
+                    MESSAGE(
+                        std::string(m.model) << " R " << R << " " << std::string(routing) << ": " << passes.size()
+                                             << " passes, padded/valid " << ratio);
+                    if (std::string(routing) == "uniform") {
+                        CHECK(ratio <= (R == 2048 ? m.uniform_2k : m.uniform_8k));
+                    } else if (std::string(routing) == "skewed") {
+                        CHECK(ratio <= (R == 2048 ? m.skewed_2k : m.skewed_8k));
+                    }
+                }
             }
         }
     }
