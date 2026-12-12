@@ -28,6 +28,7 @@
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -1927,6 +1928,98 @@ Tensor mx_x(ttnn::MeshDevice& dev, const std::vector<float>& x, const std::vecto
     return Tensor::from_vector(x, mx_spec(DataType::BFLOAT16, Layout::TILE, d), &dev);
 }
 
+// A grouped call over the groups' `slots` of `count` slots at m: 32 rows a group, x shared ([1, 1, 32, K]) or copied
+// ([1, G, 32, K]: x repeated into every group, or with per_group each group its own rows, as down's h). check: +inf
+// when any group's rows differ in a bit from the scan output of the same x rows and slot (run once in make), else the
+// rel L2 against the fp64 host matmul. per_group needs distinct slots (the scan's per-slot x holds one block a slot).
+// A slot of ttiom::ops::kMxfp4Pad is a padding group: its rows must be +0.
+Case mx_grouped_case(
+    ttnn::MeshDevice& d,
+    const MxShape& m,
+    std::uint32_t count,
+    const std::vector<std::uint32_t>& slots,
+    bool shared,
+    bool per_group,
+    DataType odt,
+    float sigma,
+    std::uint32_t seed) {
+    using ttiom::ops::Mxfp4Mode;
+    const auto G = static_cast<std::uint32_t>(slots.size());
+    const Tensor w = mx_slots(d, m, MxForm::mxfp4, count);
+    const std::vector<std::uint16_t> idx(slots.begin(), slots.end());
+    const Tensor it = Tensor::from_vector(idx, mx_spec(DataType::UINT16, Layout::ROW_MAJOR, {1, 1, 1, G}), &d);
+    const std::size_t block = std::size_t{R} * m.k;
+    const std::vector<float> x = mx_fp8_rows(std::size_t{per_group ? G : 1U} * R, m.k, seed, sigma);
+    std::vector<std::uint32_t> groups(G), x_blocks(G, 0), real, real_x, real_slots;  // real: not padding
+    std::iota(groups.begin(), groups.end(), 0U);
+    if (per_group) {
+        x_blocks = groups;
+    }
+    for (std::uint32_t g = 0; g < G; ++g) {
+        if (slots[g] != ttiom::ops::kMxfp4Pad) {
+            real.push_back(g);
+            real_x.push_back(x_blocks[g]);
+            real_slots.push_back(slots[g]);
+        }
+    }
+    Tensor xt;
+    if (shared) {
+        xt = mx_x(d, x, {1, 1, R, m.k});
+    } else {
+        std::vector<float> copies;
+        copies.reserve(block * G);
+        for (std::uint32_t g = 0; g < G; ++g) {
+            const auto first = x.begin() + static_cast<std::ptrdiff_t>(block * x_blocks[g]);
+            copies.insert(copies.end(), first, first + static_cast<std::ptrdiff_t>(block));
+        }
+        xt = mx_x(d, copies, {1, G, R, m.k});
+    }
+    // the scan of the same x rows and slots
+    std::vector<float> scan_x(per_group ? block * count : block, 0.0F);
+    for (std::size_t i = 0; i < (per_group ? real.size() : 1U); ++i) {
+        std::copy_n(
+            x.begin() + static_cast<std::ptrdiff_t>(block * (per_group ? real[i] : 0)),
+            block,
+            scan_x.begin() + static_cast<std::ptrdiff_t>(per_group ? block * real_slots[i] : 0));
+    }
+    const Tensor scan_out = zeros(d, {1, count, R, m.n}, odt);
+    ttiom::ops::mxfp4_matmul(
+        Mxfp4Mode::scan,
+        mx_x(d, scan_x, {1, per_group ? count : 1U, R, m.k}),
+        w,
+        mx_mask_tensor(d, real_slots, count),
+        scan_out);
+    const auto scan = std::make_shared<const std::vector<float>>(scan_out.to_vector<float>());
+    const Tensor out = zeros(d, {1, G, R, m.n}, odt);
+    return Case{
+        .run = [=] { ttiom::ops::mxfp4_matmul(Mxfp4Mode::grouped, xt, w, it, out); },
+        .check =
+            [=] {
+                const std::vector<float> got = out.to_vector<float>();
+                const std::size_t rows = std::size_t{R} * m.n;
+                const std::vector<float> zero(rows, 0.0F);
+                for (std::uint32_t g = 0; g < G; ++g) {
+                    const float* want =
+                        slots[g] == ttiom::ops::kMxfp4Pad ? zero.data() : scan->data() + (rows * slots[g]);
+                    if (std::memcmp(got.data() + (rows * g), want, rows * sizeof(float)) != 0) {
+                        return std::numeric_limits<double>::infinity();
+                    }
+                }
+                return mx_check(out, x, m, R, real, real_x, real_slots, MxForm::mxfp4, count);
+            },
+        .against = "fp64 host, bitwise scan",
+        .bound = mx_bound(odt)};
+}
+
+// The groups' slots of a compact call with `distinct` picked slots i · count / distinct, padded to G groups by
+// repeating the last (devexp::CompactStage under bfp8_slot_matmul, and before OP-MXFP4-MATMUL-COMPACT) or with the
+// padding index (pad).
+std::vector<std::uint32_t> mx_padded(std::uint32_t distinct, std::uint32_t G, std::uint32_t count, bool pad = false) {
+    std::vector<std::uint32_t> v = mx_spread(distinct, count);
+    v.resize(G, pad ? std::uint32_t{ttiom::ops::kMxfp4Pad} : v.back());
+    return v;
+}
+
 void add_mxfp4_matmul(Table& t) {
     using ttiom::ops::Mxfp4Mode;
     const auto bytes = [](const MxShape& m, std::uint32_t n) { return n * (double(m.n) * m.k / 2048) * kMxPageBytes; };
@@ -1978,6 +2071,26 @@ void add_mxfp4_matmul(Table& t) {
                     {std::format("mxfp4_matmul/{}-grouped-mg{}-g{}", m.name, mg, n), 20, bytes(m, n), make, n * mg});
             }
         }
+        // The compact path (DECODE-MOE-COMPACT): 8 groups on 6 distinct slots (DeepSeek's k) and 2 repeats of the
+        // last, x copied into each group (before OP-MXFP4-MATMUL-COMPACT) or shared; -g6: the 6 alone; -g8-pad: the
+        // 6 and 2 padding groups (kMxfp4Pad, the compact path since). Down reads per-group h, never a shared x: its
+        // groups are copied, the 6 alone or with 2 padding groups.
+        const auto compact = [&](const std::string& variant, std::uint32_t G, bool shared, bool pad) {
+            const std::vector<std::uint32_t> slots = mx_padded(6, G, kMxSlots, pad);
+            const auto make = [=](ttnn::MeshDevice& d) {
+                return mx_grouped_case(d, m, kMxSlots, slots, shared, down, odt, sigma, 13 + m.n);
+            };
+            t.push_back({std::format("mxfp4_matmul/{}-{}", m.name, variant), 20, bytes(m, pad ? 6 : G), make});
+        };
+        if (down) {
+            compact("grouped-copied-g6", 6, false, false);
+            compact("grouped-copied-g8-pad", 8, false, true);
+            continue;
+        }
+        compact("grouped-copied-g8", 8, false, false);
+        compact("grouped-shared-g8", 8, true, false);
+        compact("grouped-shared-g6", 6, true, false);
+        compact("grouped-shared-g8-pad", 8, true, true);
     }
     for (const std::uint32_t n : {1U, 2U, 8U}) {
         // Replay r's set: the eager set shifted by 1, 2, 3, 4, 6, 7 (never a multiple of 5, n = 8's period), so each
@@ -2026,6 +2139,62 @@ void add_mxfp4_matmul(Table& t) {
         };
         const double layer_bytes = bytes(kMxShapes[0], n) + bytes(kMxShapes[1], n) + bytes(kMxShapes[2], n);
         t.push_back({std::format("mxfp4_matmul/bl-slotlist-n{}", n), 20, layer_bytes, make});
+    }
+    // Qwen's decode shapes (OP-MXFP4-MATMUL-COMPACT), S = 64 slots as bfp8_slot_matmul's twins: gate [512, 2048] (up
+    // is gate's shape) and down [2048, 512], G groups or active slots on slots i · 64 / G.
+    // qwen-gate-grouped-copied-g<G> (DECODE-MOE-COMPACT's compact path), -grouped-shared-g<G> (its gate and up after
+    // this leaf), -scan-n<G> (shared x); -grouped-shared-g8-u6: 6 distinct slots and 2 repeats of the last, -g8-pad6:
+    // the 6 and 2 padding groups, -g6: the 6 alone. qwen-down: per-group h, -grouped-copied and -scan-n<G> (per-slot
+    // h).
+    constexpr std::uint32_t kQwenSlots = 64;
+    constexpr MxShape kQwenGate{"gate", 512, 2048}, kQwenDown{"down", 2048, 512};
+    for (const MxShape& m : {kQwenGate, kQwenDown}) {
+        const bool down = m.n > m.k;
+        const DataType odt = down ? DataType::FLOAT32 : DataType::BFLOAT16;
+        const float sigma = down ? 0.05F : 1.0F;
+        const auto grouped = [&](const std::string& variant, const std::vector<std::uint32_t>& slots, bool shared) {
+            const auto make = [=](ttnn::MeshDevice& d) {
+                return mx_grouped_case(d, m, kQwenSlots, slots, shared, down, odt, sigma, 17 + m.n);
+            };
+            t.push_back(
+                {std::format("mxfp4_matmul/qwen-{}-{}", m.name, variant),
+                 20,
+                 bytes(
+                     m,
+                     static_cast<std::uint32_t>(std::count_if(
+                         slots.begin(), slots.end(), [](std::uint32_t v) { return v != ttiom::ops::kMxfp4Pad; }))),
+                 make});
+        };
+        for (const std::uint32_t G : {8U, 16U, 32U, 64U}) {
+            grouped(std::format("grouped-copied-g{}", G), mx_spread(G, kQwenSlots), false);
+            if (!down) {
+                grouped(std::format("grouped-shared-g{}", G), mx_spread(G, kQwenSlots), true);
+            }
+            const auto make = [=](ttnn::MeshDevice& d) {
+                const Tensor w = mx_slots(d, m, MxForm::mxfp4, kQwenSlots);
+                const std::vector<std::uint32_t> active = mx_spread(G, kQwenSlots);
+                const Tensor mask = mx_mask_tensor(d, active, kQwenSlots);
+                const std::uint32_t xs = down ? kQwenSlots : 1;  // down: per-slot h
+                const std::vector<float> x = mx_fp8_rows(std::size_t{xs} * R, m.k, 7 + m.n, sigma);
+                const Tensor xt = mx_x(d, x, {1, xs, R, m.k});
+                const Tensor out = zeros(d, {1, kQwenSlots, R, m.n}, odt);
+                return Case{
+                    .run = [=] { ttiom::ops::mxfp4_matmul(Mxfp4Mode::scan, xt, w, mask, out); },
+                    .check =
+                        [=] {
+                            const std::vector<std::uint32_t> xb = down ? active : std::vector<std::uint32_t>(G, 0);
+                            return mx_check(out, x, m, R, active, xb, active, MxForm::mxfp4, kQwenSlots);
+                        },
+                    .against = "fp64 host",
+                    .bound = mx_bound(odt)};
+            };
+            t.push_back({std::format("mxfp4_matmul/qwen-{}-scan-n{}", m.name, G), 20, bytes(m, G), make});
+        }
+        if (!down) {
+            grouped("grouped-shared-g8-u6", mx_padded(6, 8, kQwenSlots), true);
+            grouped("grouped-shared-g8-pad6", mx_padded(6, 8, kQwenSlots, true), true);
+            grouped("grouped-shared-g6", mx_spread(6, kQwenSlots), true);
+        }
     }
 }
 

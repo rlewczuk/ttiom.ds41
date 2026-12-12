@@ -2,10 +2,10 @@
 
 // mxfp4_matmul's reader (BRISC, NOC 0): x blocks by multicast, W as Coded Form pages (004-IQUANTS/MXFP4-MATMUL's A1).
 //
-// The units come from select on the device: the active slots in ascending order (scan, bf16 mask) or the n groups
-// (grouped, uint16 slot indices), so one program serves any picks. The reader hands their count to compute through
-// cb_count (scan only: grouped mode's count is n). Item g = u · nt + c (unit u, output column c) is core g mod
-// cores's (partition.hpp mirrors these formulas on the host; the writer has its own copy).
+// The units come from select on the device: the active slots in ascending order (scan, bf16 mask) or the groups
+// whose index is not the padding sentinel 0xFFFF, in ascending order (grouped, uint16 slot indices), so one program
+// serves any picks. The reader hands their count to compute through cb_count. Item g = u · nt + c (unit u, output
+// column c) is core g mod cores's (partition.hpp mirrors these formulas on the host; the writer has its own copy).
 //
 // Per unit, per K block b (kb tiles, nb blocks):
 //   x block  mt x kb bf16 tiles into cb_x, the same L1 address on every core: the sender core reads them from DRAM
@@ -15,7 +15,9 @@
 //            read barrier, each page read to a pair of 576-B bfp4_b tiles in cb_in (64 B in) and its two exponent
 //            sections written by this RISC-V (MXFP4-PROBE's reader).
 // The first item's W goes before the x block (decode needs no x), so the decode starts while the multicast is
-// pending. In shared scan mode (one x row for every slot, nb == 1) the units after the first take no x block.
+// pending. With a shared x (x [1, 1, 32, K]: one x row block for every slot or group, scan or grouped) and nb == 1, the
+// units after the first take no x block: x is multicast once per call. With nb > 1 a shared x block is re-sent per
+// unit and K block, as a copied one is.
 //
 // Runtime args: w, x and select addresses, this core's index, sender (1 on the one sender core), the sender's NoC
 // x, y, the multicast rectangle's NoC start x, y and end x, y.
@@ -36,7 +38,7 @@ constexpr uint32_t nt = get_compile_time_arg_val(8);             // output tile 
 constexpr uint32_t slot_pages = get_compile_time_arg_val(9);     // Coded Form pages of one slot
 constexpr uint32_t select_len = get_compile_time_arg_val(10);    // S (scan) or n (grouped)
 constexpr uint32_t grouped = get_compile_time_arg_val(11);       // 0 scan, 1 grouped
-constexpr uint32_t x_shared = get_compile_time_arg_val(12);      // scan: one x row for every slot
+constexpr uint32_t x_shared = get_compile_time_arg_val(12);      // x [1, 1, 32, K]: one x row block for every unit
 constexpr uint32_t select_bytes = get_compile_time_arg_val(13);  // select's aligned page
 constexpr uint32_t num_cores = get_compile_time_arg_val(14);
 constexpr uint32_t sem_ready = get_compile_time_arg_val(15);
@@ -50,19 +52,29 @@ constexpr uint32_t page_bytes = 1088;
 constexpr uint32_t pair_bytes = 1152;
 constexpr uint32_t x_tile = 2048;
 constexpr uint32_t group_pages = (kb / 2) % 4 == 0 ? 4 : ((kb / 2) % 2 == 0 ? 2 : 1);  // pages per read barrier
-constexpr bool shared = grouped == 0 && x_shared != 0 && nb == 1;
+constexpr bool shared = x_shared != 0 && nb == 1;
 
-// The units into the 64-B-aligned scratch as uint16 slots, unit u at [u]; returns their count. Scan: the active
-// slots in ascending order, compacted in place over the mask (slot s active iff bits & 0x7FFF != 0). Grouped: the
-// indices as read. (Copied verbatim in the writer.)
+constexpr uint16_t kPad = 0xFFFF;  // grouped: a padding group's index
+
+// The units into the 64-B-aligned scratch; returns their count. Scan: the active slots in ascending order, uint16
+// unit u at [u], compacted in place over the mask (slot s active iff bits & 0x7FFF != 0). Grouped: the indices stay
+// as read at [g], and unit u's group goes to [select_bytes / 2 + u], the groups whose index is not kPad in
+// ascending order. (Copied verbatim in the writer.)
 template <typename A>
 inline uint32_t load_units(const A& sel, uint32_t scratch) {
     noc_async_read(sel.get_noc_addr(0), scratch, select_bytes);
     noc_async_read_barrier();
-    if constexpr (grouped != 0) {
-        return select_len;
-    }
     volatile tt_l1_ptr uint16_t* v = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(scratch);
+    if constexpr (grouped != 0) {
+        volatile tt_l1_ptr uint16_t* group_of = v + (select_bytes / 2);
+        uint32_t a = 0;
+        for (uint32_t g = 0; g < select_len; ++g) {
+            if (v[g] != kPad) {
+                group_of[a++] = static_cast<uint16_t>(g);
+            }
+        }
+        return a;
+    }
     uint32_t a = 0;
     for (uint32_t s = 0; s < select_len; ++s) {
         if ((v[s] & 0x7FFFU) != 0) {
@@ -139,11 +151,10 @@ void kernel_main() {
     const uint32_t scratch = (get_write_ptr(cb_sel) + 63) & ~63U;
     const uint32_t units = load_units(sel, scratch);
     volatile tt_l1_ptr uint16_t* slot_of = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(scratch);
-    if constexpr (grouped == 0) {
-        cb_reserve_back(cb_count, 1);
-        *reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_write_ptr(cb_count)) = units;
-        cb_push_back(cb_count, 1);
-    }
+    volatile tt_l1_ptr uint16_t* group_of = slot_of + (select_bytes / 2);
+    cb_reserve_back(cb_count, 1);
+    *reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_write_ptr(cb_count)) = units;
+    cb_push_back(cb_count, 1);
 
     const uint32_t ready_addr = get_semaphore(sem_ready);
     const uint32_t valid_addr = get_semaphore(sem_valid);
@@ -157,8 +168,10 @@ void kernel_main() {
     constexpr uint32_t block_tiles = mt * kb;
 
     for (uint32_t u = 0; u < units; ++u) {
-        const uint32_t slot = slot_of[u];
-        const uint32_t xr = grouped != 0 ? u * mt : (x_shared != 0 ? 0 : slot);  // first x tile row
+        const uint32_t g = grouped != 0 ? group_of[u] : 0;
+        const uint32_t slot = grouped != 0 ? slot_of[g] : slot_of[u];
+        // first x tile row: 0 when shared, the group's row block (grouped) or the slot (scan) when not
+        const uint32_t xr = x_shared != 0 ? 0 : (grouped != 0 ? g * mt : slot);
         const bool new_x = !shared || u == 0;
         const uint32_t first = first_item(u, core);
         const uint32_t n_items = item_count(first);

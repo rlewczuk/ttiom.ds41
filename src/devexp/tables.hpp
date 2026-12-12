@@ -49,11 +49,13 @@ private:
     std::vector<float> tiles_;
 };
 
-// The 32-row shape's compact variant (ARCH § 5.4): mxfp4_matmul's grouped mode over G = kCompactGroups groups, group g
-// on the g-th picked slot in ascending order, padding groups repeating the last picked slot at weight 0, so the slot
-// sum adds the scan's non-zero terms in the scan's order: the same bits. One G: a larger G's B_L captures overflow
+// The 32-row shape's compact variant (ARCH § 5.4): the Hot kernel's grouped mode over G = kCompactGroups groups, group
+// g on the g-th picked slot in ascending order, padding groups at weight 0 (mxfp4_matmul: the padding index, which
+// reads no W and gives +0; bfp8_slot_matmul: the last picked slot repeated), so the slot sum adds the scan's non-zero
+// terms in the scan's order: the same bits. One G: a larger G's B_L captures overflow
 // Qwen's trace region (ARCH § 6.3), and more distinct slots take the scan.
 inline constexpr int kCompactGroups = 8;
+inline constexpr std::uint16_t kCompactPad = 0xFFFF;  // mxfp4_matmul's padding index (ops::kMxfp4Pad)
 
 // The groups of the compact variant for a 32-row call that picks `distinct` slots of a layer with `slots`:
 // kCompactGroups when the layer has the variant (more than kCompactGroups slots, and dim / 32 pages whole DRAM bank
@@ -65,7 +67,9 @@ int distinct_slots(std::span<const HotPick> picks);  // the distinct pick slots,
 
 // One layer's compact tables as the device holds them, as ScanStage: the kCompactGroups slot indices (u16, [1, 1, 1,
 // G] ROW_MAJOR) and the bytes of the [1, G, 32, 1] fp32 TILE weights (per group the rows' weights in its slot, 0 for
-// rows without a pick there and in padding groups). They start as the zero-filled allocation. update() stages picks
+// rows without a pick there and in padding groups). Padding groups take kCompactPad when pad_index, else the last
+// picked slot. They start as the allocation: weights 0, idx kCompactPad (pad_index) or 0, so before any pick the
+// variant reads no W under pad_index. update() stages picks
 // of 1 to kCompactGroups distinct slots and says which of the two differ, bit for bit, from what was staged before.
 class CompactStage {
 public:
@@ -73,7 +77,7 @@ public:
         bool idx = false, weights = false;
         bool operator==(const Changed&) const = default;
     };
-    explicit CompactStage(int slots);
+    explicit CompactStage(int slots, bool pad_index = false);
     // Checks the picks (check_picks) and their distinct slots (1 to kCompactGroups; std::invalid_argument) first.
     Changed update(std::span<const HotPick> picks);
     const std::vector<std::uint16_t>& idx() const { return idx_; }
@@ -81,6 +85,7 @@ public:
 
 private:
     int slots_;
+    bool pad_index_;
     std::vector<std::uint16_t> idx_;
     std::vector<float> tiles_;
 };

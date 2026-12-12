@@ -40,10 +40,10 @@ public:
     // Bytes allocate_scan() takes for a largest layer of `slots` slots at the shape, at the p150a's 8 DRAM banks, each
     // buffer in whole bank rows (32 rows × (6 inter + 4 dim) B per slot where its pages are whole bank rows: 1,097,728
     // B at DeepSeek's; more where they are not or 2 · inter > dim: 144 KiB at the mini Qwen's 64 / 64 with 1 to 4
-    // slots), plus the compact variant's 8 copies of x where a layer of `slots` has it (8 × 32 rows × 2 dim B: 1 MiB at
-    // Qwen's, 2.5 MiB at DeepSeek's); MOE sizes the Expert Cache budget with it before Policy::initial() settles (ARCH
-    // § 4.3).
-    static std::uint64_t scan_bytes(const moe::MoeShape& shape, int slots);
+    // slots), plus, under a Hot kernel other than mxfp4_matmul (whose grouped mode reads one shared x), the compact
+    // variant's 8 copies of x where a layer of `slots` has it (8 × 32 rows × 2 dim B: 1 MiB at Qwen's); MOE sizes the
+    // Expert Cache budget with it before Policy::initial() settles (ARCH § 4.3).
+    static std::uint64_t scan_bytes(const moe::MoeShape& shape, int slots, moe::HotKernel hot);
     // The DRAM one set of the prefill shape's flat pick tables takes for a largest layer of `slots` slots, in the
     // Expert Cache budget's unit (free bytes per bank × banks); 0 at max_rows 32 or 0 slots. A Prefill Sweep's
     // W_max − 1 extra sets come out of the budget with the scan outputs (ARCH §§ 4.3, 4.4).

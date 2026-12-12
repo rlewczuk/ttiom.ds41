@@ -31,6 +31,7 @@
 #include "test_paths.hpp"
 #include "ttiom/devexp/hot_expert_ffn.hpp"
 #include "ttiom/host/host_form.hpp"
+#include "ttiom/ops/mxfp4_matmul.hpp"
 #include "ttiom/perf/breakdown.hpp"
 
 namespace {
@@ -119,8 +120,8 @@ TEST_SUITE("model") {
         }
         std::clog << "qwen4_moe_all_hot: largest S_l " << s_max << ", least "
                   << *std::min_element(slots.begin(), slots.end()) << "; scan bytes at S_max "
-                  << ttiom::HotExpertFfn::scan_bytes(s, s_max) << " B; initial load " << load << " s; " << missing
-                  << " (layer, expert) without a slot (bound 0)\n";
+                  << ttiom::HotExpertFfn::scan_bytes(s, s_max, &ttiom::ops::mxfp4_matmul) << " B; initial load " << load
+                  << " s; " << missing << " (layer, expert) without a slot (bound 0)\n";
         REQUIRE(missing == 0);
 
         const ttiom::MoeCounters before = m.counters();

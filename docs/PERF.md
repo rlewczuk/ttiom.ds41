@@ -1287,6 +1287,35 @@ The program's CBs, semaphores and kernels had a `CoreRangeSet` of 110 one-core r
 
 - Every case is faster: ≈ 1–3.5 µs a call where the kernels run long, and 4–13 µs at the short calls (n = 1: 45.1, 45.2, 56.1; grouped Mg 32 × 1: 41.9, 41.9, 37.0). In a trace a launch's dispatch overlaps the call before it, so the ≈ 40 µs saved shows only where it bounded the call; at these shapes the kernels' own time (≈ 37–45 µs) mostly did.
 
+#### Grouped mode with a shared x and the padding index (`007-QWEN4-35B/QWEN-PERF/FIXES/OP-MXFP4-MATMUL-COMPACT`)
+
+2026-12-12, tt-metal packages 670c211f1e, one quiet device job each (load 6.3 → 2.9 and 2.9 → 1.4, io full avg60 3.2 → 0.04): `TTIOM_OPBENCH_ARGS='mxfp4_matmul/*'`, main e6c630b1 then the leaf; the padding rows from a second leaf job (load 1.3 → 4.7). µs per call, median of 5 replays of 20 calls; GB/s the pages of the distinct slots read. Every grouped bench below equals the scan output of the same x rows and slots bitwise (its check is +inf otherwise) and is within the op tests' rel L2 bound against the fp64 host matmul. DeepSeek's main-side families (`<m>-scan-n*`, `<m>-grouped-mg*`, `bl-slotlist-*`) are unchanged within 1 µs on the leaf (largest: down-grouped-mg128-g1 59.5 → 60.5).
+
+Qwen's decode shapes, S = 64 (`qwen-<m>-…`), groups on slots i · 64 / G:
+
+| G | gate grouped, x copied (main's compact path) | gate grouped, shared x (the leaf's) | gate scan, n = G | down grouped (per-group h) | down scan, per-slot h |
+|---|---|---|---|---|---|
+| 8 | 114.0 (39 GB/s) | **43.3** (103 GB/s) | 45.1 | 54.2 | 70.6 |
+| 16 | 222.7 | 56.3 | 58.0 | 104.4 | 119.3 |
+| 32 | 441.0 | 81.3 | 82.9 | 205.6 | 216.1 |
+| 64 | 875.8 | 141.4 (252 GB/s) | 142.3 | 408.6 | 407.6 |
+
+- Copied x costs ≈ 13.7 µs a group, one multicast handshake per group; shared x is the scan's cost, slightly below it (no mask compaction of 64 entries).
+- Down keeps per-group h (52 µs in the compact path's profile, ≈ 85 GB/s); its speed is OP-MXFP4-MATMUL-SPEED's.
+
+The padding index (DeepSeek's one Session picks k = 6 slots, so the compact path pads 2 of its 8 groups):
+
+| bench | 6 distinct + 2 repeats | 6 + 2 padding groups | 6 groups |
+|---|---|---|---|
+| DeepSeek gate, shared x | 192.3 | **162.6** | 162.0 |
+| DeepSeek up, shared x | 192.1 | 162.6 | 161.8 |
+| DeepSeek down, per-group h | (8 distinct, `grouped-mg32-g8`: 246) | 188.2 | 185.3 |
+| DeepSeek gate, x copied (main's compact path) | 297.4 | | |
+| Qwen gate, shared x | 43.4 | 32.1 | 32.0 |
+
+- A padding group costs nothing: the 30 µs a gate or up call it saves at DeepSeek's shape is over the plan's 5 µs bar, so the leaf keeps it (`kMxfp4Pad`, `docs/architecture.md` § 5.4). Qwen's one Session always fills its 8 groups.
+- At DeepSeek's shapes the compact path's gate and up go 297 → 163 µs and its down ≈ 246 → 188 µs, ≈ 0.33 ms a layer.
+
 ### bfp8_slot_matmul (`007-QWEN4-35B/OP-BFP8-SLOT-MATMUL`)
 
 2026-12-05, ttiom `ca436908` (the Issue branch's opbench commit), tt-metal `0.81.0~dev20261013+1143.670c211f1e` RelWithDebInfo; `bfp8_slot_matmul/*` (36 benches) in 4.1 s, warm kernel cache; load 5.97 → 5.97, io full avg60 4.36 → 4.08. µs per call (median), GB/s of the active slots' pages (BFP8_b: N·K / 1024 pages, MXFP4: N·K / 2048, 1,088 B each), and the ratio of the two page rates. Every check within its bound: rel L2 ≈ 9.5e-4 bf16 out, ≈ 2.5e-4 fp32 out (bfp8; random bf16 x), ≈ 5.0e-4 and 7.1e-5 (mx twins; FP8 x).
@@ -2346,6 +2375,7 @@ Notes:
 - 32 Sessions pick more than 8 distinct slots a layer and keep the scan.
 - The engine does not count which variant ran.
 - PROFILE's projection with every FIXES leaf is 39.5 ms a step (~25 tok/s). This leaf brings the step to 61.0 ms, as projected for it alone.
+- `OP-MXFP4-MATMUL-COMPACT` (2026-12-12, main e6c630b1 against the leaf, same tt-metal e2c005851b, `--runs 3`): gate and up read the shared x, 112.6 → 41.9 µs a call; B_L 445.4 → 291.5 µs (median of 40); decode 16.22 → 18.04 tok/s, p50 61.64 → 55.42 ms (−6.2 ms a step against the expected −5), prefill 935.1 → 982.0 tok/s; quality rows byte-identical. § mxfp4_matmul has the op's numbers, the Issue's `runs-log.md` every run.
 
 A-B-B-A against main, A = a5611990, 2 rounds:
 - Qwen, `ttiom-eval abba --kind batch-speed --cap-gib 128` (32 Sessions × 4K):

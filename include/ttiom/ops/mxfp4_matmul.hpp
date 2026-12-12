@@ -12,6 +12,9 @@ namespace ttiom::ops {
 
 using Mxfp4Mode = SlotMode;
 
+// Grouped mode's padding index: a group of it reads no W, its out place is +0.
+inline constexpr std::uint16_t kMxfp4Pad = 0xFFFF;
+
 // Fused Coded Form decode and matmul: out = x · Wᵀ per slot (scan) or per group (grouped), W read from a Coded
 // Form slot tensor as stored (docs/formats.md § Coded Pack, Page layout). LoFi, fp32 Dest; K reduced in ascending
 // K-tile order with exact fp32 partials between K blocks. Enqueued on CQ0; allocates nothing; the mask and index
@@ -21,7 +24,8 @@ using Mxfp4Mode = SlotMode;
 // | Tensor          | Shape                                         | Dtype              | Layout    | Memory            |
 // |-----------------|-----------------------------------------------|--------------------|-----------|-------------------|
 // | x (scan)        | [1, 1, 32, K] (shared) or [1, S, 32, K]       | BFLOAT16           | TILE      | DRAM interleaved  |
-// | x (grouped)     | [1, n, Mg, K], Mg ∈ {32, 64, 128}             | BFLOAT16           | TILE      | DRAM interleaved  |
+// | x (grouped)     | [1, n, Mg, K], Mg ∈ {32, 64, 128}, or         | BFLOAT16           | TILE      | DRAM interleaved  |
+// |                 | [1, 1, 32, K] (shared)                        |                    |           |                   |
 // | w               | [1, S, N·K / 2048, 272]                       | UINT32             | ROW_MAJOR | DRAM interleaved  |
 // | select (scan)   | [1, 1, 1, S]: 1.0 active, 0.0 inactive        | BFLOAT16           | ROW_MAJOR | DRAM interleaved  |
 // | select (grouped)| [1, 1, 1, n]: the slot of each group          | UINT16             | ROW_MAJOR | DRAM interleaved  |
@@ -34,12 +38,18 @@ using Mxfp4Mode = SlotMode;
 // - The output dtype is out's. Scan: each active slot s gives x · W_sᵀ from the shared x or from x's row block s,
 //   into out's slot s; inactive slots' places are +0 on every call, eager and replayed. Slot s is active iff its
 //   mask value is nonzero, ignoring the sign (bits & 0x7FFF; -0 is inactive). Grouped: group g gives
-//   x_g · W_sᵀ for s = select[g], all n groups computed, repeated indices included.
-// - Scan and grouped mode give the same bits for the same x row and slot.
-// - Not checked: mask values other than ±0 and 1.0 (any other nonzero value is active) and indices >= S, which read
-//   pages outside slot range.
+//   x_g · W_sᵀ for s = select[g], repeated indices included; x_g is x's row block g, or the one shared x
+//   [1, 1, 32, K] for every group. Index 0xFFFF (kMxfp4Pad) marks a padding group: no W read, its out place +0 on
+//   every call, eager and replayed, as scan mode's inactive slots.
+// - A shared x (scan or grouped) is multicast to the cores once per call when K ≤ 5,120 (one K block), else once
+//   per unit and K block, as a copied x is.
+// - Scan mode, grouped mode with a shared x and grouped mode with a copied x give the same bits for the same x row
+//   and slot.
+// - Not checked: mask values other than ±0 and 1.0 (any other nonzero value is active) and indices >= S other than
+//   0xFFFF, which read pages outside slot range.
 // - The compute config is fixed: LoFi, fp32_dest_acc_en, math_approx_mode false. The program-cache key is the mode
-//   and the shapes and out's dtype, never the mask or index values or the buffer addresses.
+//   and the shapes (so a shared and a copied x are distinct entries) and out's dtype, never the mask or index values
+//   or the buffer addresses.
 // - std::invalid_argument, naming the tensor, for any other dtype, layout, memory, shape, device or aliasing,
 //   thrown before anything is enqueued.
 void mxfp4_matmul(

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// mxfp4_matmul's writer (NCRISC). The units come from select as in the reader (load_units, its scan path copied
-// verbatim; grouped mode reads no select here: every group is a unit).
-// Scan: first +0 tiles from a zeroed L1 tile over the inactive slots' places, tile (q-th inactive slot, column c)
-// split over the cores as the items are (partition.hpp); then, per unit, per item of this core: its mt output tiles
-// from cb_out to tiles (out_row + m) · nt + c of out (out_row: the slot in scan mode, g · mt in grouped mode).
+// mxfp4_matmul's writer (NCRISC). The units come from select as in the reader (load_units, copied verbatim).
+// First +0 tiles from a zeroed L1 tile over the places without a unit (scan: the inactive slots; grouped: the
+// padding groups), the q-th such place's mt tiles of column c split over the cores as the items are
+// (partition.hpp); then, per unit, per item of this core: its mt output tiles from cb_out to tiles
+// (out_row + m) · nt + c of out (out_row: the slot in scan mode, g · mt for the unit's group g in grouped mode).
 // Runtime args: out and select addresses, this core's index.
 #include <cstdint>
 
@@ -24,14 +24,23 @@ constexpr uint32_t out_tile = get_compile_time_arg_val(9);  // bytes of an out t
 constexpr auto out_args = TensorAccessorArgs<10>();
 constexpr auto sel_args = TensorAccessorArgs<out_args.next_compile_time_args_offset()>();
 
+constexpr uint16_t kPad = 0xFFFF;  // grouped: a padding group's index
+
 template <typename A>
 inline uint32_t load_units(const A& sel, uint32_t scratch) {
-    if constexpr (grouped != 0) {
-        return select_len;  // out_row is g · mt: the indices are the reader's, not needed here
-    }
     noc_async_read(sel.get_noc_addr(0), scratch, select_bytes);
     noc_async_read_barrier();
     volatile tt_l1_ptr uint16_t* v = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(scratch);
+    if constexpr (grouped != 0) {
+        volatile tt_l1_ptr uint16_t* group_of = v + (select_bytes / 2);
+        uint32_t a = 0;
+        for (uint32_t g = 0; g < select_len; ++g) {
+            if (v[g] != kPad) {
+                group_of[a++] = static_cast<uint16_t>(g);
+            }
+        }
+        return a;
+    }
     uint32_t a = 0;
     for (uint32_t s = 0; s < select_len; ++s) {
         if ((v[s] & 0x7FFFU) != 0) {
@@ -57,34 +66,37 @@ void kernel_main() {
     const uint32_t scratch = (get_write_ptr(cb_sel) + 63) & ~63U;
     const uint32_t units = load_units(sel, scratch);
     volatile tt_l1_ptr uint16_t* slot_of = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(scratch);
+    volatile tt_l1_ptr uint16_t* group_of = slot_of + (select_bytes / 2);
+    volatile tt_l1_ptr uint16_t* unit_of = grouped != 0 ? group_of : slot_of;  // the place (slot or group) of unit u
 
-    if constexpr (grouped == 0) {
-        if (units < select_len) {
-            const uint32_t zero = get_write_ptr(cb_zero);
-            volatile tt_l1_ptr uint32_t* z = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(zero);
-            for (uint32_t i = 0; i < out_tile / 4; ++i) {
-                z[i] = 0;
-            }
-            uint32_t next = 0;  // the next active unit; the units are ascending
-            uint32_t q = 0;     // inactive slots so far
-            for (uint32_t s = 0; s < select_len; ++s) {
-                if (next < units && slot_of[next] == s) {
-                    ++next;
-                    continue;
-                }
-                const uint32_t first = first_item(q, core);
-                const uint32_t count = item_count(first);
-                for (uint32_t i = 0; i < count; ++i) {
-                    noc_async_write_page((s * nt) + first + (i * num_cores), dst, zero);
-                }
-                ++q;
-            }
-            noc_async_writes_flushed();
+    if (units < select_len) {
+        const uint32_t zero = get_write_ptr(cb_zero);
+        volatile tt_l1_ptr uint32_t* z = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(zero);
+        for (uint32_t i = 0; i < out_tile / 4; ++i) {
+            z[i] = 0;
         }
+        constexpr uint32_t rows = grouped != 0 ? mt : 1;  // tile rows of a place
+        uint32_t next = 0;                                // the next unit; the units are ascending
+        uint32_t q = 0;                                   // places without a unit so far
+        for (uint32_t s = 0; s < select_len; ++s) {
+            if (next < units && unit_of[next] == s) {
+                ++next;
+                continue;
+            }
+            const uint32_t first = first_item(q, core);
+            const uint32_t count = item_count(first);
+            for (uint32_t i = 0; i < count; ++i) {
+                for (uint32_t m = 0; m < rows; ++m) {
+                    noc_async_write_page((((s * rows) + m) * nt) + first + (i * num_cores), dst, zero);
+                }
+            }
+            ++q;
+        }
+        noc_async_writes_flushed();
     }
 
     for (uint32_t u = 0; u < units; ++u) {
-        const uint32_t out_row = grouped != 0 ? u * mt : slot_of[u];
+        const uint32_t out_row = grouped != 0 ? group_of[u] * mt : slot_of[u];
         const uint32_t first = first_item(u, core);
         const uint32_t n_items = item_count(first);
         for (uint32_t i = 0; i < n_items; ++i) {

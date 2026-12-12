@@ -30,8 +30,8 @@ namespace {
 class RealHot final : public HotSeam {
 public:
     RealHot(ttnn::MeshDevice& device, const MoeShape& shape, HotKernel hot, int max_rows) :
-        shape_(shape), ffn_(device, shape, hot, max_rows) {}
-    std::uint64_t scan_bytes(int slots) const override { return HotExpertFfn::scan_bytes(shape_, slots); }
+        shape_(shape), hot_(hot), ffn_(device, shape, hot, max_rows) {}
+    std::uint64_t scan_bytes(int slots) const override { return HotExpertFfn::scan_bytes(shape_, slots, hot_); }
     std::uint64_t table_bytes(int slots) const override { return ffn_.prefill_table_bytes(slots); }
     void allocate_scan(std::span<const std::uint16_t> slots, int sets) override { ffn_.allocate_scan(slots, sets); }
     int write_picks(int layer, int R, std::span<const HotPick> picks, int set) override {
@@ -46,6 +46,7 @@ public:
 
 private:
     MoeShape shape_;
+    HotKernel hot_;
     HotExpertFfn ffn_;
 };
 

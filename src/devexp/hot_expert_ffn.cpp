@@ -26,6 +26,7 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "devexp/tables.hpp"
+#include "ttiom/ops/mxfp4_matmul.hpp"
 #include "ttiom/ops/rounding.hpp"
 #include "ttiom/ops/row_write.hpp"
 
@@ -167,6 +168,12 @@ struct PassViews {
     FfnViews ffn;
 };
 
+// The Hot kernel's grouped mode takes one shared x [1, 1, 32, K] for every group and a padding index (mxfp4_matmul),
+// so the compact variant needs no copies of x and its padding groups read no W; bfp8_slot_matmul's grouped mode reads
+// x's row block g for group g and a slot for every group.
+bool mxfp4_hot(moe::HotKernel hot) { return hot == &ops::mxfp4_matmul; }
+static_assert(devexp::kCompactPad == ops::kMxfp4Pad);
+
 }  // namespace
 
 struct HotExpertFfn::State {
@@ -182,8 +189,10 @@ struct HotExpertFfn::State {
     std::map<int, FfnViews> views;     // per distinct slot count
     std::vector<ttnn::Tensor> y_slot;  // [1, 1, 32, dim] views of y, per slot, when dim / 32 pages are whole bank rows
     ttnn::Tensor y_one;                // else: [1, 1, 32, dim], each slot's y copied there in turn
-    // The compact variant's x, copied into each of its G groups ([1, G, 32, dim] bf16), and its per-group views; its
-    // other buffers are make_views(G) of the scan's. Allocated where a layer has the variant.
+    // The compact variant's x, copied into each of its G groups ([1, G, 32, dim] bf16), and its per-group views, under
+    // a Hot kernel without a shared-x grouped mode (bfp8_slot_matmul); mxfp4_matmul's gate and up read the layer's x
+    // [1, 1, 32, dim] itself (mxfp4_hot). The variant's other buffers are make_views(G) of the scan's. Allocated where
+    // a layer has the variant.
     ttnn::Tensor group_x_buf;
     std::vector<ttnn::Tensor> group_x;
     std::vector<LayerTables> layers;
@@ -620,11 +629,15 @@ struct HotExpertFfn::State {
             slot_sum(f, t.slots, out);
             return;
         }
-        for (const ttnn::Tensor& g : group_x) {
-            ttnn::copy(x, g);
-        }
         const FfnViews& f = views.at(devexp::kCompactGroups);
-        ffn(f, slots, t.mask, group_x_buf, t.group_weights, t.idx);
+        if (mxfp4_hot(hot)) {
+            ffn(f, slots, t.mask, x, t.group_weights, t.idx);
+        } else {
+            for (const ttnn::Tensor& g : group_x) {
+                ttnn::copy(x, g);
+            }
+            ffn(f, slots, t.mask, group_x_buf, t.group_weights, t.idx);
+        }
         slot_sum(f, devexp::kCompactGroups, out);
     }
 };
@@ -648,7 +661,7 @@ HotExpertFfn::HotExpertFfn(ttnn::MeshDevice& device, const moe::MoeShape& shape,
 
 HotExpertFfn::~HotExpertFfn() = default;
 
-std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots) {
+std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots, moe::HotKernel hot) {
     if (slots < 0) {
         throw std::invalid_argument(std::string(kWho) + "::scan_bytes: negative slots");
     }
@@ -659,7 +672,7 @@ std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots) {
     // static: no device here), each in the budget's unit: its pages rounded up to whole bank rows, as bank_bytes counts
     // them. gate, up, h bf16 of S × inter / 32 pages; y fp32 of S × dim / 32 pages, or more where gate's and up's fp32
     // copies need it (y_spec); y_one when dim / 32 is not whole bank rows; the compact variant's G copies of x, bf16 of
-    // G × dim / 32 pages, where a layer of `slots` has the variant.
+    // G × dim / 32 pages, where a layer of `slots` has the variant and the Hot kernel has no shared-x grouped mode.
     constexpr std::uint64_t kBanks = 8, kBf16Page = std::uint64_t{kTile} * kTile * 2, kFp32Page = 2 * kBf16Page;
     const auto whole_rows = [](std::uint64_t pages) { return (pages + kBanks - 1) / kBanks * kBanks; };
     const auto S = static_cast<std::uint64_t>(slots);
@@ -671,7 +684,7 @@ std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots) {
         bytes += whole_rows(dim_pages) * kFp32Page;
     }
     constexpr int G = devexp::kCompactGroups;
-    if (devexp::compact_groups(G, slots, dim_pages % kBanks == 0) > 0) {
+    if (!mxfp4_hot(hot) && devexp::compact_groups(G, slots, dim_pages % kBanks == 0) > 0) {
         bytes += std::uint64_t{G} * dim_pages * kBf16Page;
     }
     return bytes;
@@ -714,12 +727,14 @@ void HotExpertFfn::allocate_scan(std::span<const std::uint16_t> slots, int prefi
     const bool aligned = (s.dim / kTile) % s.banks == 0;
     const auto has_compact = [&](int count) { return devexp::compact_groups(G, count, aligned) > 0; };
     if (has_compact(largest)) {
-        s.group_x_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, G, kTile, s.dim}));
-        for (std::uint32_t g = 0; g < G; ++g) {
-            s.group_x.push_back(view(
-                s.group_x_buf,
-                tile_spec(DataType::BFLOAT16, {1, 1, kTile, s.dim}),
-                std::uint64_t{g} * (s.dim / kTile)));
+        if (!mxfp4_hot(s.hot)) {
+            s.group_x_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, G, kTile, s.dim}));
+            for (std::uint32_t g = 0; g < G; ++g) {
+                s.group_x.push_back(view(
+                    s.group_x_buf,
+                    tile_spec(DataType::BFLOAT16, {1, 1, kTile, s.dim}),
+                    std::uint64_t{g} * (s.dim / kTile)));
+            }
         }
         if (!s.views.contains(G)) {
             s.views.emplace(G, s.make_views(G));
@@ -739,9 +754,9 @@ void HotExpertFfn::allocate_scan(std::span<const std::uint16_t> slots, int prefi
         }
         if (has_compact(count)) {
             t.variants = 2;
-            t.compact = devexp::CompactStage(count);
-            t.idx = ttnn::Tensor::from_vector(
-                std::vector<std::uint16_t>(G, 0), row_major_spec(DataType::UINT16, {1, 1, 1, G}), &s.device);
+            t.compact = devexp::CompactStage(count, mxfp4_hot(s.hot));
+            t.idx =
+                ttnn::Tensor::from_vector(t.compact.idx(), row_major_spec(DataType::UINT16, {1, 1, 1, G}), &s.device);
             t.group_weights = s.zeros(tile_spec(DataType::FLOAT32, {1, G, kTile, 1}));
         }
         s.layers.push_back(std::move(t));

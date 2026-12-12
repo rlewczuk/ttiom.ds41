@@ -388,6 +388,23 @@ TEST_SUITE("host") {
         CHECK(stage.idx() == std::vector<std::uint16_t>{8, 9, 10, 11, 12, 13, 14, 15});
     }
 
+    TEST_CASE("compact stage with the padding index: padding groups and the allocation take 0xFFFF") {
+        using ttiom::HotPick;
+        using ttiom::devexp::CompactStage;
+        constexpr std::uint16_t kPad = ttiom::devexp::kCompactPad;
+        CompactStage stage(16, true);
+        CHECK(stage.idx() == std::vector<std::uint16_t>(8, kPad));  // as allocated: no W read before any pick
+        const std::vector<HotPick> picks{{0, 40, 11, 0.25F}, {5, 7, 3, 0.5F}, {17, 9, 6, 2.0F}};
+        CHECK(stage.update(picks) == CompactStage::Changed{.idx = true, .weights = true});
+        CHECK(stage.idx() == std::vector<std::uint16_t>{3, 6, 11, kPad, kPad, kPad, kPad, kPad});
+        std::vector<HotPick> eight;
+        for (int s = 0; s < 8; ++s) {
+            eight.push_back({0, 1, static_cast<std::int16_t>(s), 1.0F});
+        }
+        CHECK(stage.update(eight).idx);
+        CHECK(stage.idx() == std::vector<std::uint16_t>{0, 1, 2, 3, 4, 5, 6, 7});
+    }
+
     TEST_CASE("compact stage refuses 0 or more than 8 distinct slots and bad picks, before any change") {
         using ttiom::HotPick;
         using ttiom::devexp::CompactStage;

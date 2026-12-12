@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <utility>
@@ -39,7 +40,21 @@ struct Mxfp4Rect {
 };
 Mxfp4Rect mxfp4_mcast_rect(std::span<const std::pair<std::uint32_t, std::uint32_t>> coords, std::uint32_t grid_y);
 
+// The shape rules of mxfp4_matmul's contract (include/ttiom/ops/mxfp4_matmul.hpp) for x, w, select and out, each of
+// rank 4 with dim 0 == 1 (checked by the caller). Grouped mode takes x [1, n, Mg, K] (copied: one row block a group)
+// or [1, 1, 32, K] (shared: every group reads the same 32 rows); out [1, n, Mg, N]. Throws std::invalid_argument
+// naming the tensor.
+using Mxfp4Shape = std::array<std::uint32_t, 4>;
+void mxfp4_check_shapes(
+    bool grouped, const Mxfp4Shape& xs, const Mxfp4Shape& ws, const Mxfp4Shape& ss, const Mxfp4Shape& os);
+
 // The scan units from the mask's bf16 bits: slot s is active iff mask[s] & 0x7FFF != 0 (-0 inactive).
 std::vector<std::uint32_t> mxfp4_scan_units(std::span<const std::uint16_t> mask);
+
+// Grouped mode's padding sentinel: a group of this index reads no W and its out place is +0.
+inline constexpr std::uint16_t kMxfp4Pad = 0xFFFF;
+
+// The grouped units from the indices: the groups whose index is not kMxfp4Pad, ascending.
+std::vector<std::uint32_t> mxfp4_grouped_units(std::span<const std::uint16_t> indices);
 
 }  // namespace ttiom::ops::detail

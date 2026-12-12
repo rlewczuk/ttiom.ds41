@@ -182,6 +182,16 @@ TEST_SUITE("host") {
         CHECK(r1.y1 == 4);
     }
 
+    TEST_CASE("partition: grouped units are the groups without the padding index") {
+        using Units = std::vector<std::uint32_t>;
+        const std::uint16_t plain[] = {5, 0, 5};
+        const std::uint16_t padded[] = {kMxfp4Pad, 3, kMxfp4Pad, 0xFFFE, 0};
+        const std::uint16_t pads[] = {kMxfp4Pad, kMxfp4Pad};
+        CHECK(mxfp4_grouped_units(plain) == Units{0, 1, 2});
+        CHECK(mxfp4_grouped_units(padded) == Units{1, 3, 4});
+        CHECK(mxfp4_grouped_units(pads).empty());
+    }
+
     TEST_CASE("partition: scan units from the mask, grouped units are the groups") {
         constexpr std::uint16_t kOne = 0x3F80, kZero = 0, kNegZero = 0x8000;
         using Units = std::vector<std::uint32_t>;
@@ -195,6 +205,45 @@ TEST_SUITE("host") {
         CHECK(mxfp4_scan_units(two) == Units{0, 2});
         CHECK(mxfp4_scan_units(all) == Units{0, 1, 2, 3});
         CHECK(mxfp4_scan_units(odd) == Units{0, 1, 3});
+    }
+
+    TEST_CASE("shape rules: grouped mode takes a copied or a shared x") {
+        using Has = doctest::Contains;
+        // Qwen's gate at S = 64: W [512, 2048], 512 pages a slot.
+        const Mxfp4Shape w{1, 64, 512, 272};
+        const auto x = [](std::uint32_t n, std::uint32_t mg) { return Mxfp4Shape{1, n, mg, 2048}; };
+        const auto out = [](std::uint32_t n, std::uint32_t mg) { return Mxfp4Shape{1, n, mg, 512}; };
+        const auto sel = [](std::uint32_t n) { return Mxfp4Shape{1, 1, 1, n}; };
+        for (const std::uint32_t n : {1U, 8U, 64U}) {
+            CAPTURE(n);
+            CHECK_NOTHROW(mxfp4_check_shapes(true, x(1, 32), w, sel(n), out(n, 32)));  // shared
+            CHECK_NOTHROW(mxfp4_check_shapes(true, x(n, 32), w, sel(n), out(n, 32)));  // copied
+            CHECK_NOTHROW(mxfp4_check_shapes(true, x(n, 128), w, sel(n), out(n, 128)));
+        }
+        // today's scan shapes
+        CHECK_NOTHROW(mxfp4_check_shapes(false, x(1, 32), w, sel(64), out(64, 32)));
+        CHECK_NOTHROW(mxfp4_check_shapes(false, x(64, 32), w, sel(64), out(64, 32)));
+        // a shared x has 32 rows; a copied one has n row blocks; out has n groups
+        CHECK_THROWS_WITH_AS(
+            mxfp4_check_shapes(true, x(1, 64), w, sel(8), out(8, 64)),
+            Has("x [1, 1, 64, 2048] has not select's 8 groups, nor is it a shared [1, 1, 32, K]"),
+            std::invalid_argument);
+        CHECK_THROWS_WITH_AS(
+            mxfp4_check_shapes(true, x(2, 32), w, sel(8), out(8, 32)),
+            Has("x [1, 2, 32, 2048] has not select's 8 groups"),
+            std::invalid_argument);
+        CHECK_THROWS_WITH_AS(
+            mxfp4_check_shapes(true, x(1, 32), w, sel(8), out(1, 32)),
+            Has("out [1, 1, 32, 512] is not [1, n, Mg, N]"),
+            std::invalid_argument);
+        CHECK_THROWS_WITH_AS(
+            mxfp4_check_shapes(true, x(1, 32), Mxfp4Shape{1, 64, 256, 272}, sel(8), out(8, 32)),
+            Has("w [1, 64, 256, 272] has 256 pages"),
+            std::invalid_argument);
+        CHECK_THROWS_WITH_AS(
+            mxfp4_check_shapes(false, x(2, 32), w, sel(64), out(64, 32)),
+            Has("x [1, 2, 32, 2048] is neither"),
+            std::invalid_argument);
     }
 
     TEST_CASE("decode_coded equals the oracle's values bitwise") {
@@ -514,6 +563,53 @@ void grouped_case(const Shape& m, bool fp32) {
     }
 }
 
+// Grouped mode with a shared x [1, 1, 32, K] against grouped mode with x copied into every group and against scan
+// mode on the same x, bitwise: group g's rows equal scan's slot idx[g] rows, and a padding group's (kMxfp4Pad) are
+// +0 over the filled out. Index lists: G = 1, repeated indices, G = 2S (every slot twice), one slot thrice, padding
+// groups among others, padding only.
+void shared_case(const Shape& m, bool fp32) {
+    const ttnn::Tensor w = slots_of(m);
+    const auto x = fp8_rows(32, m.k, 41 + m.n, fp32 ? 0.05F : 1.0F);
+    const ttnn::Tensor xt = tile_tensor(x, DataType::BFLOAT16, {1, 1, 32, m.k});
+    const DataType dtype = fp32 ? DataType::FLOAT32 : DataType::BFLOAT16;
+    const ttnn::Tensor scan_out = filled(dtype, {1, kSlots, 32, m.n});
+    ttiom::ops::mxfp4_matmul(Mxfp4Mode::scan, xt, w, mask_tensor(std::vector<float>(kSlots, 1.0F)), scan_out);
+    const auto scan = scan_out.to_vector<float>();
+    for (const std::vector<std::uint16_t>& idx :
+         {std::vector<std::uint16_t>{2},
+          {3, 0, 3, 1},
+          {0, 1, 2, 3, 3, 2, 1, 0},
+          {1, 1, 1},
+          {kMxfp4Pad, 2, kMxfp4Pad, 0, kMxfp4Pad},
+          {kMxfp4Pad, kMxfp4Pad}}) {
+        const auto groups = static_cast<std::uint32_t>(idx.size());
+        CAPTURE(groups);
+        std::vector<float> copies;
+        copies.reserve(x.size() * groups);
+        for (std::uint32_t g = 0; g < groups; ++g) {
+            copies.insert(copies.end(), x.begin(), x.end());
+        }
+        const ttnn::Tensor sel = index_tensor(idx);
+        const ttnn::Tensor shared_out = filled(dtype, {1, groups, 32, m.n});
+        const ttnn::Tensor copied_out = filled(dtype, {1, groups, 32, m.n});
+        ttiom::ops::mxfp4_matmul(Mxfp4Mode::grouped, xt, w, sel, shared_out);
+        ttiom::ops::mxfp4_matmul(
+            Mxfp4Mode::grouped, tile_tensor(copies, DataType::BFLOAT16, {1, groups, 32, m.k}), w, sel, copied_out);
+        const auto shared = shared_out.to_vector<float>();
+        const auto copied = copied_out.to_vector<float>();
+        CHECK(differing_bits(shared, copied) == 0);
+        for (std::uint32_t g = 0; g < groups; ++g) {
+            CAPTURE(g);
+            const auto rows = rows_of(shared, std::size_t{32} * g, 32, m.n);
+            if (idx[g] == kMxfp4Pad) {
+                CHECK(all_pos_zero(rows));
+            } else {
+                CHECK(differing_bits(rows, rows_of(scan, std::size_t{32} * idx[g], 32, m.n)) == 0);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 TEST_SUITE("device") {
@@ -695,6 +791,10 @@ TEST_SUITE("device") {
             grouped(xg, w, index_tensor({1, 0, 1}), out),
             Has("x [1, 2, 32, 64] has not select's 3 groups"),
             std::invalid_argument);
+        CHECK_THROWS_WITH_AS(  // a shared x has 32 rows
+            grouped(filled(DataType::BFLOAT16, {1, 1, 64, 64}), w, idx, filled(DataType::FLOAT32, {1, 2, 64, 32})),
+            Has("nor is it a shared [1, 1, 32, K]"),
+            std::invalid_argument);
         CHECK_THROWS_WITH_AS(
             grouped(xg, w, idx, filled(DataType::FLOAT32, {1, 2, 64, 32})),
             Has("out [1, 2, 64, 32] is not [1, n, Mg, N]"),
@@ -753,6 +853,39 @@ TEST_SUITE("device") {
                 CHECK(differing_bits(rows_of(got, 0, 32, m->n), rows_of(scan, std::size_t{32} * kSlot, 32, m->n)) == 0);
             }
         }
+    }
+
+    TEST_CASE("device: grouped gate, shared x, bf16 out: same bits as copied x and scan") {
+        shared_case(gate(), false);
+    }
+
+    TEST_CASE("device: grouped down, shared x, fp32 out: same bits as copied x and scan") { shared_case(down(), true); }
+
+    TEST_CASE("device: grouped shared x, trace replay with new indices") {
+        // One captured grouped call (gate, shared x, G = 4, bf16 out), replayed after each of three index lists is
+        // written into the same select buffer; each replay equals the eager call, bitwise, and no program is added.
+        const ttnn::Tensor w = slots_of(gate());
+        const ttnn::Tensor x = tile_tensor(fp8_rows(32, gate().k, 33, 1.0F), DataType::BFLOAT16, {1, 1, 32, gate().k});
+        ttnn::Tensor idx = index_tensor({0, 1, 2, 3});
+        const ttnn::Tensor out = filled(DataType::BFLOAT16, {1, 4, 32, gate().n});
+        const ttnn::Tensor eager = filled(DataType::BFLOAT16, {1, 4, 32, gate().n});
+        ttnn::MeshDevice* mesh = &device();
+        auto& cache = device().get_program_cache();
+        ttiom::ops::mxfp4_matmul(Mxfp4Mode::grouped, x, w, idx, out);  // compiled
+        const std::size_t entries = cache.num_entries();
+        const auto id = ttnn::operations::trace::begin_trace_capture(mesh, ttnn::QueueId(0));
+        ttiom::ops::mxfp4_matmul(Mxfp4Mode::grouped, x, w, idx, out);
+        ttnn::operations::trace::end_trace_capture(mesh, id, ttnn::QueueId(0));
+        for (const std::vector<std::uint16_t>& g :
+             {std::vector<std::uint16_t>{3, 3, 3, 3}, {1, kMxfp4Pad, 2, kMxfp4Pad}, {2, 3, 0, 1}}) {
+            ttnn::copy_to_device(ttnn::Tensor::from_vector(g, idx.tensor_spec()), idx, ttnn::QueueId(0));
+            ttnn::operations::trace::execute_trace(mesh, id, ttnn::QueueId(0), true);
+            const auto replayed = out.to_vector<float>();
+            ttiom::ops::mxfp4_matmul(Mxfp4Mode::grouped, x, w, idx, eager);
+            CHECK(differing_bits(replayed, eager.to_vector<float>()) == 0);
+            CHECK(cache.num_entries() == entries);
+        }
+        ttnn::operations::trace::release_trace(mesh, id);
     }
 
     TEST_CASE("device: trace replay with new masks") {

@@ -36,6 +36,7 @@
 #include "coded.hpp"
 #include "deepseek_shape.hpp"
 #include "device_fixture.hpp"
+#include "devexp/tables.hpp"
 #include "devexp_test.hpp"
 #include "emulation.hpp"
 #include "golden.hpp"
@@ -572,13 +573,13 @@ namespace {
 // in the budget's unit. The layer's mask and weights tables are measured by allocating tensors of their specs; the rest
 // of allocate_scan's allocation is the scan buffers. A first allocate_scan at the same shape and slots, unmeasured,
 // leaves its new programs' binaries behind (4-6 KiB a bank when the case runs alone), so they are not counted.
-std::uint64_t scan_taken(const ttiom::moe::MoeShape& shape, std::uint32_t slots) {
+std::uint64_t scan_taken(
+    const ttiom::moe::MoeShape& shape, std::uint32_t slots, ttiom::moe::HotKernel hot = &ttiom::ops::mxfp4_matmul) {
     auto& d = device();
-    HotExpertFfn(d, shape, &ttiom::ops::mxfp4_matmul, 32)
-        .allocate_scan(std::vector<std::uint16_t>{static_cast<std::uint16_t>(slots)});
+    HotExpertFfn(d, shape, hot, 32).allocate_scan(std::vector<std::uint16_t>{static_cast<std::uint16_t>(slots)});
     std::size_t scan_alloc = 0;
     {
-        HotExpertFfn ffn(d, shape, &ttiom::ops::mxfp4_matmul, 32);
+        HotExpertFfn ffn(d, shape, hot, 32);
         const auto [b, a] = test::dense::allocation_around(
             d,
             [&] { ffn.allocate_scan(std::vector<std::uint16_t>{static_cast<std::uint16_t>(slots)}); },
@@ -642,7 +643,9 @@ std::uint64_t scan_taken(const ttiom::moe::MoeShape& shape, std::uint32_t slots)
 
 TEST_SUITE("device") {
     TEST_CASE("scan_bytes equals what allocate_scan takes for a layer of 7 slots") {
-        CHECK(scan_taken(ttiom::test::kDeepSeekShape, 7) == HotExpertFfn::scan_bytes(ttiom::test::kDeepSeekShape, 7));
+        CHECK(
+            scan_taken(ttiom::test::kDeepSeekShape, 7) ==
+            HotExpertFfn::scan_bytes(ttiom::test::kDeepSeekShape, 7, &ttiom::ops::mxfp4_matmul));
     }
 
     // MOE/MINI: the mini's buffers are not whole bank rows (6 and 8 bf16 pages, y_one) and y holds more than S × dim;
@@ -651,7 +654,8 @@ TEST_SUITE("device") {
     TEST_CASE("scan_bytes equals what allocate_scan takes at the mini shape, 3 and 4 slots") {
         for (const std::uint32_t S : {3U, 4U}) {
             CAPTURE(S);
-            const std::uint64_t taken = scan_taken(kMiniShape, S), bound = HotExpertFfn::scan_bytes(kMiniShape, S);
+            const std::uint64_t taken = scan_taken(kMiniShape, S),
+                                bound = HotExpertFfn::scan_bytes(kMiniShape, S, &ttiom::ops::mxfp4_matmul);
             MESSAGE("mini, ", S, " slots: allocate_scan takes ", taken, " B, scan_bytes ", bound, " B");
             CHECK(taken == bound);
             CHECK(bound == 147456);
@@ -1249,6 +1253,19 @@ std::vector<HotPick> row_picks(int row, std::initializer_list<int> slots, float 
 
 // The compact variant against the scan, bitwise, on the small fixture: ~1 s in all.
 TEST_SUITE("device") {
+    TEST_CASE("scan_bytes equals what allocate_scan takes where a layer has the compact variant, both Hot kernels") {
+        // 12 slots at kCompactShape: the variant's 8 copies of x (8 dim / 32 pages each) only under bfp8_slot_matmul;
+        // mxfp4_matmul's gate and up read the layer's x. scan_taken leaves out only the scan's tables, so it also
+        // counts the variant's own (idx and weights, from the reserve, not in scan_bytes) under both kernels alike:
+        // the two kernels' takes differ by the copies, as their scan_bytes do.
+        constexpr std::uint64_t kCopies =
+            std::uint64_t{ttiom::devexp::kCompactGroups} * (kCompactShape.dim / 32) * 2048;
+        const std::uint64_t mx = HotExpertFfn::scan_bytes(kCompactShape, 12, &ttiom::ops::mxfp4_matmul);
+        const std::uint64_t b8 = HotExpertFfn::scan_bytes(kCompactShape, 12, &ttiom::ops::bfp8_slot_matmul);
+        CHECK(b8 == mx + kCopies);
+        CHECK(scan_taken(kCompactShape, 12, &ttiom::ops::bfp8_slot_matmul) - scan_taken(kCompactShape, 12) == b8 - mx);
+    }
+
     TEST_CASE("compact: variants per layer, and 1 row with 8 then 1 to 7 picks (padding groups)") {
         CompactFixture& f = compact();
         CHECK(f.ffn->variants(0) == 2);

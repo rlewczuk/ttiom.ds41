@@ -7,9 +7,10 @@
 //   matmul   Dest m (m < mt) = [partial m from cb_part, unpacked to Dest in fp32] + sum over k of x[m, k] W[n, k]^T
 //            (matmul_tiles with B transposed: the slot holds W [N, K], nk), K in ascending order; packed to
 //            cb_part (fp32) between blocks, to cb_out (bf16 or fp32) after the last.
-// The unit count comes from the reader through cb_count (scan) or is n (grouped); the items follow from it as in
+// The unit count comes from the reader through cb_count; the items follow from it as in
 // the reader (partition.hpp). cb_x: a unit with a new x block waits for it (at its first item's matmul); its last
-// user frees it after its last block. Shared scan mode: one x block for all units; otherwise one per unit and block.
+// user frees it after its last block. A shared x (scan or grouped, nb == 1): one x block for all units; otherwise one
+// per unit and block.
 // Runtime args: this core's index.
 #include <cstdint>
 
@@ -57,9 +58,8 @@ constexpr uint32_t nb = get_compile_time_arg_val(7);
 constexpr uint32_t mt = get_compile_time_arg_val(8);
 constexpr uint32_t nt = get_compile_time_arg_val(9);
 constexpr uint32_t num_cores = get_compile_time_arg_val(10);
-constexpr uint32_t grouped_units = get_compile_time_arg_val(11);  // n (grouped); 0: scan, the count from cb_count
-constexpr uint32_t shared = get_compile_time_arg_val(12);         // one x block for all units
-constexpr uint32_t batch = kb % 4 == 0 ? 4 : 2;                   // decoded tiles per acquire
+constexpr uint32_t shared = get_compile_time_arg_val(11);  // one x block for all units
+constexpr uint32_t batch = kb % 4 == 0 ? 4 : 2;            // decoded tiles per acquire
 
 inline uint32_t first_item(uint32_t u, uint32_t core) {
     return (core + num_cores - ((u * nt) % num_cores)) % num_cores;
@@ -94,12 +94,9 @@ inline void decode_block() {
 
 void kernel_main() {
     const uint32_t core = get_arg_val<uint32_t>(0);
-    uint32_t units = grouped_units;
-    if constexpr (grouped_units == 0) {
-        cb_wait_front(cb_count, 1);
-        units = read_tile_value(cb_count, 0, 0);
-        cb_pop_front(cb_count, 1);
-    }
+    cb_wait_front(cb_count, 1);
+    const uint32_t units = read_tile_value(cb_count, 0, 0);
+    cb_pop_front(cb_count, 1);
     constexpr uint32_t block_tiles = mt * kb;
     compute_kernel_hw_startup(cb_in, cb_w);
     bool need_x = false;  // the current x block not yet waited for (carried over units that share it)
