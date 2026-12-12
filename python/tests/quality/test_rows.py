@@ -180,3 +180,16 @@ def test_read_rows_skips_short_lines(tmp_path):
     lines[0] = "\t".join(lines[0].split("\t")[:71])
     (tmp_path / "r.tsv").write_text("\n".join(lines) + "\n")
     assert list(read_rows(tmp_path / "r.tsv")["code"]) == [1]
+
+
+def test_read_rows_keep_is_the_full_read_restricted(tmp_path):
+    logits = _logits()
+    ids = _ids(logits)
+    write_rows(tmp_path / "r.tsv", {"a": rows_from_logits(ids, logits), "b": rows_from_logits(ids, logits)})
+    full = read_rows(tmp_path / "r.tsv")
+    keep = {"a": range(3, 6), "c": range(0, 1)}  # b not named: read whole; c no segment of the file
+    got = read_rows(tmp_path / "r.tsv", keep)
+    assert list(got) == ["a", "b"]
+    assert got["a"] == {p: r for p, r in full["a"].items() if p in range(3, 6)}
+    assert got["b"] == full["b"]
+    assert read_rows(tmp_path / "r.tsv", {"a": range(100, 200)})["a"] == {}

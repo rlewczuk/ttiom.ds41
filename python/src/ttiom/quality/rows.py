@@ -101,15 +101,27 @@ def write_rows(path: Path | str, segments: Mapping[str, Sequence[Row]], eos: int
     os.replace(f"{seg_path}.tmp", seg_path)
 
 
-def read_rows(path: Path | str) -> dict[str, dict[int, Row]]:
-    """A rows file and its .seg.json -> {segment: {pos: Row}}. Lines with fewer than 72 fields are skipped, as
+def read_rows(path: Path | str, keep: Mapping[str, range] | None = None) -> dict[str, dict[int, Row]]:
+    """A rows file and its .seg.json -> {segment: {pos: Row}}, read line by line. With keep, a segment it names keeps
+    only the positions in its range (one not named is read whole). Lines with fewer than 72 fields are skipped, as
     read_run skips them; logp(eos) of exactly -1e30 comes back as None."""
-    lines = Path(path).read_text().splitlines()
-    out: dict[str, dict[int, Row]] = {}
-    for s in json.loads(Path(f"{path}.seg.json").read_text())["segments"]:
-        seg: dict[int, Row] = {}
-        for line in lines[s["first_line"] : s["end_line"]]:
-            f = line.split("\t")
+    listed = json.loads(Path(f"{path}.seg.json").read_text())["segments"]
+    out: dict[str, dict[int, Row]] = {s["name"]: {} for s in listed}  # in the listed order
+    segments = sorted(listed, key=lambda s: s["first_line"])
+    k, seg, wanted = -1, None, None
+    with open(path) as lines:
+        for n, line in enumerate(lines):
+            while k + 1 < len(segments) and n >= segments[k + 1]["first_line"]:
+                k += 1
+                seg = out[segments[k]["name"]] = {}
+                wanted = None if keep is None else keep.get(segments[k]["name"])
+            if k < 0 or n >= segments[k]["end_line"]:
+                continue
+            if wanted is not None:  # the position alone first: most lines of a long file are left out
+                head = line.split("\t", 1)[0]
+                if not head.isdigit() or int(head) not in wanted:
+                    continue
+            f = line.rstrip("\n").split("\t")
             if len(f) < FIELDS:
                 continue
             top = tuple((int(i), float(lp)) for i, lp in (z.split(":") for z in f[8:FIELDS]))
@@ -117,5 +129,4 @@ def read_rows(path: Path | str) -> dict[str, dict[int, Row]]:
             seg[int(f[0])] = Row(
                 int(f[0]), int(f[1]), float(f[2]), int(f[3]), float(f[4]), None if le == NO_EOS else le, top
             )
-        out[s["name"]] = seg
     return out

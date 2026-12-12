@@ -29,7 +29,7 @@ __all__ = [
     "scope_argv",
 ]
 
-PROTOCOL = 5  # the engine protocol this client speaks: config.protocol must match it (or lie in wait_ready's range)
+PROTOCOL = 6  # the engine protocol this client speaks: config.protocol must match it (or lie in wait_ready's range)
 # A final with one of these error codes means the engine is going down (docs/ENGINE-JSONL.md § Exit codes).
 FATAL_CODES = frozenset({"backend_error", "step_timeout", "startup_failed"})
 _EXIT = object()  # put in every outstanding request's queue when the process has ended
@@ -52,6 +52,7 @@ class Completion(NamedTuple):
 class Score(NamedTuple):
     events: list[dict]
     final: dict
+    dropped: int = 0  # score events below keep_from, counted and not kept
 
 
 class RequestError(Exception):
@@ -472,21 +473,38 @@ class Engine:
         text = "".join(t.text for t in generation.tokens)
         return Completion([t.token for t in generation.tokens], text, generation.final)
 
-    def score(self, tokens: Iterable[int], id: str | None = None, timeout: float | None = None) -> Score:  # noqa: A002
+    def score(
+        self,
+        tokens: Iterable[int],
+        id: str | None = None,  # noqa: A002
+        timeout: float | None = None,
+        *,
+        start: int = 0,
+        keep_from: int | None = None,
+    ) -> Score:
+        """A score request: `start` > 0 is the protocol field (rows from start, the history restored through the
+        Prompt Cache; protocol 6), sent only then, so a plain score also serves older engines. With keep_from, events
+        of pos < keep_from are counted in Score.dropped as they arrive, never held."""
         deadline = _deadline(timeout)
         request = self._register(id)
-        self._send(request, {"type": "score", "id": request.id, "tokens": list(tokens)})
-        events = []
+        message = {"type": "score", "id": request.id, "tokens": list(tokens)}
+        if start > 0:
+            message["start"] = start
+        self._send(request, message)
+        events, dropped = [], 0
         try:
             while (event := self._next_event(request, deadline)).get("type") != "final":
                 if event.get("type") == "score":
-                    events.append(event)
+                    if keep_from is not None and event["pos"] < keep_from:
+                        dropped += 1
+                    else:
+                        events.append(event)
         except TimeoutError:
             self._abandon(request)
             raise
         self._check_final(event, deadline)
         events.sort(key=lambda e: e["pos"])
-        return Score(events, event)
+        return Score(events, event, dropped)
 
     def count(
         self,

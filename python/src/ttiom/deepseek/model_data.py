@@ -50,4 +50,5 @@ MODEL_DATA = ModelData(
     call_markers=("｜DSML｜",),
     bos=0,
     eos=1,
+    generation_prompt=None,
 )

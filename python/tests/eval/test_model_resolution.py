@@ -85,7 +85,7 @@ def test_deepseek_quality_scores_what_it_scored_before(engine_bin, tmp_path, mon
     write_rows(tmp_path / "data" / "teacher" / "teacher.tsv", {"x": [Row(0, 1, -1.0, 1, -1.0, -2.0, ((1, -1.0),))]})
     got = []
 
-    def score(engine, segments, timeout=None, finals=None):
+    def score(engine, segments, timeout=None, finals=None, **_):
         got.extend(["score", list(s)] for s in segments.values())
         raise _Stop
 
@@ -147,7 +147,7 @@ def test_qwen_quality_scores_its_teacher_set(engine_bin, tmp_path, monkeypatch):
     write_rows(rows / "teacher.tsv", {"x": [Row(0, 1, -1.0, 1, -1.0, -2.0, ((1, -1.0),))]})
     got = []
 
-    def score(engine, segments, timeout=None, finals=None):
+    def score(engine, segments, timeout=None, finals=None, **_):
         got.extend(segments.values())
         raise _Stop
 

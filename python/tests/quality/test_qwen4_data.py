@@ -8,6 +8,7 @@ import json
 import pytest
 
 from ttiom import paths
+from ttiom.models import by_id
 from ttiom.quality import ids, sessions
 from ttiom.quality.ids import TEXTS_DIR
 from ttiom.quality.paired import pair
@@ -66,6 +67,13 @@ def test_the_long_sample_matches_the_manifest():
     assert long_ids[-2:] == [IM_END, NL]
     assert hashlib.sha256(sessions.ids_bytes(long_ids)).hexdigest() == result["sha256"]["ids_u32le"]
     assert _sha(d / "long.txt") == result["sha256"]["long.txt"]
+
+
+@pytest.mark.needs("TTIOM_DATA_DIR")
+def test_the_generation_prompt_opens_each_assistant_message_of_the_long_sample():
+    long_ids = ids.read_ids(_dir("long") / "long.ids.json")["long"]
+    g = list(by_id("qwen4").generation_prompt)
+    assert sum(long_ids[i : i + len(g)] == g for i in range(len(long_ids) - len(g) + 1)) == 280
 
 
 @pytest.mark.needs("TTIOM_DATA_DIR")

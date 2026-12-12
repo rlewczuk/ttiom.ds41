@@ -344,6 +344,30 @@ TEST_SUITE("score") {
         check_values(out, tokens, {});
     }
 
+    TEST_CASE("start with the Prompt Cache off: windows from 0, rows from start, cached_tokens 0, values a full's") {
+        EngineHarness h({"prompt_cache.host.mib=0"});
+        const Ids tokens = sequence(200);
+        json line = score("s", tokens);
+        line["start"] = 37;
+        const Lines out = serve(h, {line});
+        const Lines events = of(out, "score", "s");
+        REQUIRE(events.size() == 162);
+        CHECK(events.front().at("pos") == 37);
+        CHECK(events.back().at("pos") == 198);
+        const json f = of(out, "final")[0];
+        CHECK(f.at("finish_reason") == "done");
+        CHECK(f.at("positions") == 162);
+        CHECK(f.at("cached_tokens") == 0);
+        CHECK(h.fake().record().windows.front().start == 0);
+        const auto rows = reference_rows({}, tokens);
+        for (std::size_t k = 0; k < events.size(); ++k) {
+            CAPTURE(k);
+            const ScoreRow r = score_row(rows[37 + k], tokens[38 + k], 1);
+            CHECK(events[k].at("logp").get<double>() == r.logp);
+            CHECK(events[k].at("argmax") == r.argmax);
+        }
+    }
+
     TEST_CASE("values: 40 tokens with fake.tie_logits; ties inside the top 64 go to the lower id") {
         const std::vector<std::string> sets{"fake.tie_logits=true"};
         EngineHarness h(sets);
@@ -397,6 +421,8 @@ TEST_SUITE("score") {
             {"text", with("text", "x"), "text"},
             {"65 tokens with context_length=64", score("bad", sequence(65)), "tokens", {"context_length=64"}},
             {"token id 266", score("bad", {3, 266, 4}), "tokens", {}, true},
+            {"start past N - 2", with("start", 2), "start"},
+            {"start negative", with("start", -1), "start"},
         };
         for (const Row& row : rows) {
             CAPTURE(row.name);

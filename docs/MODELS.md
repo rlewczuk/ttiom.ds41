@@ -806,6 +806,8 @@ class ModelData:                 # ttiom.models; one instance per Model, defined
     call_markers: tuple[str, ...]  # text that marks a tool call in output tokens ("｜DSML｜"; "<tool_call>")
     bos: int | None              # a speed prompt's lead id (0; None: none)
     eos: int                     # the end id of quality rows (1; 248046, `<|im_end|>`)
+    generation_prompt: tuple[int, ...] | None  # the ids an assistant turn's prompt ends with: `drift`'s turn
+                                 # boundaries (None, unverified; 248045 74455 198 248068, `<|im_start|>assistant\n<think>`)
 
 class ChatEncoder(Protocol):     # ttiom.models
     ends: tuple[str, ...]        # end-token texts, primary first

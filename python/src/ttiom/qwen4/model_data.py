@@ -95,4 +95,5 @@ MODEL_DATA = ModelData(
     call_markers=(CALL_OPEN,),
     bos=None,
     eos=248046,
+    generation_prompt=(248045, 74455, 198, 248068),  # <|im_start|>assistant\n<think>
 )

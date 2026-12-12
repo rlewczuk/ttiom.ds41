@@ -589,8 +589,12 @@ struct EngineState {
             job.cache = arrival;
             return job;
         } else if (auto* sc = std::get_if<protocol::Score>(request)) {
-            queue_request(
-                Request{.id = std::move(sc->id), .kind = Kind::score, .tokens = std::move(sc->tokens), .arrived = now});
+            queue_request(Request{
+                .id = std::move(sc->id),
+                .kind = Kind::score,
+                .tokens = std::move(sc->tokens),
+                .score_start = sc->start,
+                .arrived = now});
         } else if (auto* count = std::get_if<protocol::Count>(request)) {
             if (codec == nullptr) {
                 reject_line(protocol::Rejection{
@@ -1020,6 +1024,9 @@ void Running::final(
     std::optional<PromptCache::End> saved;
     if (reached_ && state_.prompt_cache && request.kind == Kind::generate) {
         saved = state_.prompt_cache->end(*this);
+    } else if (reached_ && state_.prompt_cache) {
+        // A score stores nothing, and its rows past R are no resident prompt: the Session holds no in-place match.
+        state_.prompt_cache->forget(session);
     }
     Counters stats{};
     double own_stall_ms = 0;
@@ -1451,7 +1458,8 @@ int serve(
             std::int32_t slot = -1;
             if (!s.prompt_cache) {
                 slot = lowest_free(used);
-            } else if (a.r->request.kind == Kind::generate) {
+            } else if (a.r->request.kind == Kind::generate || a.r->request.score_start > 0) {
+                // A score with `start` restores as a generate of tokens[0..start] would (R <= start).
                 match = s.prompt_cache->admit(a.runner->prompt_ids(), a.r->request, backend);
                 slot = match->session;
             } else {
@@ -1463,7 +1471,7 @@ int serve(
             if (s.failed) {
                 return s.fail_exit();
             }
-            if (match) {
+            if (match && a.r->request.kind == Kind::generate) {  // a score is no Turn
                 report_break(s, *a.r, *match, a.runner->prompt_ids());
             }
             a.runner->admitted(match ? &*match : nullptr);

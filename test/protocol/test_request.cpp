@@ -40,6 +40,9 @@ TEST_CASE("serialize writes the doc's request lines") {
         wire(Score{.id = "s1", .tokens = {0, 4740, 1179, 301, 5}}) ==
         json::parse(R"({"type":"score","id":"s1","tokens":[0,4740,1179,301,5]})"));
     CHECK(
+        wire(Score{.id = "s2", .tokens = {0, 4740, 1179}, .start = 1}) ==
+        json::parse(R"({"type":"score","id":"s2","tokens":[0,4740,1179],"start":1})"));
+    CHECK(
         wire(Count{.id = "c1", .prompt = Parts{{Special{bos}, "Hello"}}}) ==
         json::parse(R"({"type":"count","id":"c1","parts":[{"special":"<｜begin▁of▁sentence｜>"},"Hello"]})"));
     CHECK(wire(Cancel{"r1"}) == json::parse(R"({"type":"cancel","id":"r1"})"));
@@ -190,6 +193,13 @@ TEST_CASE("messages keep the engine's wording where the rule is unchanged") {
     CHECK(
         rejected(R"({"type":"score","id":"x","tokens":[1,2,3]})", Limits{.context_length = 2}).message ==
         "tokens: 3 tokens pass context_length 2");
+    CHECK(msg(R"({"type":"score","id":"x","tokens":[1,2,3],"start":2})") == "start: out of range 0..1");
+    CHECK(msg(R"({"type":"score","id":"x","tokens":[1,2,3],"start":-1})") == "start: out of range 0..1");
+    CHECK(msg(R"({"type":"score","id":"x","tokens":[1,2,3],"start":1.5})") == "start: not an integer");
+    CHECK(msg(R"({"type":"score","id":"x","tokens":[1,2,3],"start":"1"})") == "start: not an integer");
+    CHECK(
+        parse(R"({"type":"score","id":"x","tokens":[1,2,3],"start":0})", Limits{}) ==
+        Parsed{Request{Score{.id = "x", .tokens = {1, 2, 3}}}});
     CHECK(
         msg(R"({"type":"generate","id":"x","text":"a","presence_penalty":2.0001})") ==
         "presence_penalty: outside [-2, 2]");
@@ -255,6 +265,7 @@ TEST_CASE("every request type and prompt form round-trips: parse(serialize(x)) =
         requests.push_back(Generate{.id = "pen", .prompt = Text{"x"}, .presence_penalty = v, .frequency_penalty = -v});
     }
     requests.push_back(Score{.id = "s", .tokens = {3, 2147483647}});
+    requests.push_back(Score{.id = "s", .tokens = {3, 4, 5}, .start = 1});
     requests.push_back(Cancel{.id = "r"});
     for (const Request& r : requests) {
         const Parsed p = parse(serialize(r), limits);
@@ -310,6 +321,8 @@ TEST_CASE("check() gives the rejection of parse(serialize(r)), and nullopt for a
         Score{.id = "s", .tokens = {}},
         Score{.id = "s", .tokens = {1, 2, 3, 4, 5}},
         Score{.id = "s", .tokens = {-1}},
+        Score{.id = "s", .tokens = {1, 2, 3}, .start = 2},
+        Score{.id = "s", .tokens = {1, 2, 3}, .start = -1},
         Count{.id = "c", .prompt = Tokens{{1, 2, 3, 4}}},
         Count{.id = "c", .prompt = Parts{}},
         Count{.id = "c", .prompt = Tokens{{-3}}},

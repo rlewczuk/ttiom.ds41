@@ -1006,7 +1006,7 @@ TEST_SUITE("prompt_cache") {
             {gen("a",
                  {{"tokens", token_prompt(2000)}, {"max_tokens", 2}, {"cache", {{"entry", "keep"}, {"ttl_s", 3600}}}}),
              gen("b", {{"tokens", token_prompt(30000, 1)}, {"max_tokens", 2}})});
-        // The harness strict-checks every line it reads: the code is one protocol 5 knows.
+        // The harness strict-checks every line it reads: the code is one the protocol knows.
         CHECK(warnings(r.err, "prompt_cache_evict_explicit") == 1);
         const auto w = std::find_if(r.err.begin(), r.err.end(), [](const json& e) {
             return e.at("type") == "warning" && e.at("code") == "prompt_cache_evict_explicit";

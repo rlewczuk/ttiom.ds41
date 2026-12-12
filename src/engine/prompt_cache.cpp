@@ -676,6 +676,13 @@ void PromptCache::idle(std::int32_t session) {
     residents_.at(static_cast<std::size_t>(session)).busy = false;
 }
 
+void PromptCache::forget(std::int32_t session) {
+    const std::lock_guard lock(resident_mutex_);
+    Resident& r = residents_.at(static_cast<std::size_t>(session));
+    r.tokens = std::make_shared<const std::vector<std::int32_t>>();
+    r.position = 0;
+}
+
 std::optional<PromptCache::PointRead> PromptCache::read_point(
     Backend& backend, std::int32_t session, const pc::Chain& c, PlannedPoint point) {
     const std::int64_t R = point.position;

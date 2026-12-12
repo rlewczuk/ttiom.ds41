@@ -497,6 +497,80 @@ TEST_SUITE("cache_restore") {
         live.close();
     }
 
+    // Score rows take ~1.5 ms each at the fake vocabulary: short prompts, with min_tokens low enough to store them.
+    TEST_CASE("Score with start: after a generate of S[0, P), it restores R = P and writes exactly P … N − 2") {
+        Live live(with({"fake.kv_logits=true", "prompt_cache.min_tokens=16"}));
+        const Ids S = prompt_of(260, 2);
+        const std::int64_t P = 200, N = 260;
+        live.run(gen("g", Ids(S.begin(), S.begin() + P), 1, {{"cache", {{"history_end", P}}}}));
+        const json f = live.run(json{{"type", "score"}, {"id", "s"}, {"tokens", S}, {"start", P}});
+        live.run(json{{"type", "score"}, {"id", "full"}, {"tokens", S}});
+        const Lines out = live.h->out().lines();
+        CHECK(f.at("finish_reason") == "done");
+        CHECK(f.at("cached_tokens") == P);
+        CHECK(f.at("positions") == N - 1 - P);
+        CHECK(admission_of(out, "s").at("cache").at("cached_tokens") == P);
+        const Lines rows_s = of(out, "score", "s"), rows_full = of(out, "score", "full");
+        REQUIRE(rows_s.size() == static_cast<std::size_t>(N - 1 - P));
+        REQUIRE(rows_full.size() == static_cast<std::size_t>(N - 1));
+        for (std::size_t k = 0; k < rows_s.size(); ++k) {
+            CAPTURE(k);
+            json a = rows_s[k], b = rows_full[static_cast<std::size_t>(P) + k];
+            CHECK(a.at("pos") == P + static_cast<std::int64_t>(k));
+            a.erase("id");
+            b.erase("id");
+            CHECK(a == b);
+        }
+        CHECK(final_of(out, "full").at("cached_tokens") == 0);
+        live.close();
+    }
+
+    TEST_CASE("Score with start above R: a point at 150 below start 200; rows still from 200 and equal") {
+        Live live(with({"fake.kv_logits=true", "prompt_cache.min_tokens=16"}));
+        const Ids S = prompt_of(260, 2);
+        live.run(gen("g", Ids(S.begin(), S.begin() + 150), 1, {{"cache", {{"history_end", 150}}}}));
+        const json f = live.run(json{{"type", "score"}, {"id", "s"}, {"tokens", S}, {"start", 200}});
+        live.run(json{{"type", "score"}, {"id", "full"}, {"tokens", S}});
+        const Lines out = live.h->out().lines();
+        CHECK(f.at("cached_tokens") == 150);
+        CHECK(f.at("positions") == 59);
+        const Lines rows_s = of(out, "score", "s"), rows_full = of(out, "score", "full");
+        REQUIRE(rows_s.size() == 59);
+        for (std::size_t k = 0; k < rows_s.size(); ++k) {
+            CAPTURE(k);
+            json a = rows_s[k], b = rows_full[200 + k];
+            a.erase("id");
+            b.erase("id");
+            CHECK(a == b);
+        }
+        live.close();
+    }
+
+    TEST_CASE(
+        "Score with start: no Turn, nothing stored; its Session then has no in-place match, B restores from host") {
+        const std::vector<std::string> sets = with({"prompt_cache.min_tokens=16"});
+        Live live(sets);
+        const Ids S = prompt_of(260, 2);
+        live.run(gen("g", Ids(S.begin(), S.begin() + 200), 1, {{"cache", {{"history_end", 200}}}}));
+        const pc::Stats before = live.h->engine().prompt_cache()->stats();
+        live.run(json{{"type", "score"}, {"id", "s"}, {"tokens", S}, {"start", 200}});
+        const pc::Stats after = live.h->engine().prompt_cache()->stats();
+        CHECK(after.blocks == before.blocks);
+        CHECK(after.points == before.points);
+        CHECK(after.entries == before.entries);
+        const json f = live.run(gen("b", S, 2));
+        const Lines out = live.h->out().lines();
+        CHECK(of(live.h->err().lines(), "cache_break").empty());
+        CHECK(admission_of(out, "s").at("session") == 0);
+        const json b = admission_of(out, "b");
+        CHECK(b.at("session") == 0);
+        CHECK(b.at("cache").at("cached_tokens") == 200);
+        CHECK(b.at("cache").at("tier") == "host");
+        CHECK(f.at("cached_tokens") == 200);
+        CHECK(live.ids("b") == cold(sets, gen("b", S, 2)));
+        live.close();
+    }
+
     TEST_CASE("Cancel right after admission: final.cached_tokens = R") {
         auto h = std::make_unique<EngineHarness>(base);
         CancelAtRestore backend(*h);

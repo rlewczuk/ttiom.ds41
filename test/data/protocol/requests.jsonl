@@ -9,6 +9,7 @@
 {"line": "{\"type\":\"score\",\"id\":\"s1\",\"tokens\":[0,4740,1179,301,5]}", "code": null, "field": ""}
 {"line": "{\"type\":\"score\",\"id\":\"s2\",\"tokens\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}", "code": null, "field": ""}
 {"line": "{\"type\":\"score\",\"id\":\"s3\",\"tokens\":[0,2147483647]}", "code": null, "field": ""}
+{"line": "{\"type\":\"score\",\"id\":\"s4\",\"tokens\":[0,1,2,3,4,5],\"start\":4}", "code": null, "field": ""}
 {"line": "{\"type\":\"count\",\"id\":\"c1\",\"text\":\"Hello\"}", "code": null, "field": ""}
 {"line": "{\"type\":\"count\",\"id\":\"c2\",\"tokens\":[7]}", "code": null, "field": ""}
 {"line": "{\"type\":\"count\",\"id\":\"c3\",\"parts\":[{\"special\":\"<｜begin▁of▁sentence｜>\"},\"Hello\"]}", "code": null, "field": ""}
@@ -90,6 +91,9 @@
 {"line": "{\"type\":\"score\",\"id\":\"x\",\"tokens\":[1]}", "code": "bad_request", "field": "tokens"}
 {"line": "{\"type\":\"score\",\"id\":\"x\",\"tokens\":[]}", "code": "bad_request", "field": "tokens"}
 {"line": "{\"type\":\"score\",\"id\":\"x\",\"tokens\":[1,\"2\"]}", "code": "bad_request", "field": "tokens"}
+{"line": "{\"type\":\"score\",\"id\":\"x\",\"tokens\":[1,2],\"start\":1}", "code": "bad_request", "field": "start"}
+{"line": "{\"type\":\"score\",\"id\":\"x\",\"tokens\":[1,2],\"start\":-1}", "code": "bad_request", "field": "start"}
+{"line": "{\"type\":\"score\",\"id\":\"x\",\"tokens\":[1,2],\"start\":true}", "code": "bad_request", "field": "start"}
 {"line": "{\"type\":\"score\",\"id\":\"x\",\"tokens\":[1,-2]}", "code": "bad_request", "field": "tokens"}
 {"line": "{\"type\":\"score\",\"id\":\"x\",\"tokens\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}", "code": "bad_request", "field": "tokens"}
 {"line": "{\"type\":\"embed\",\"id\":\"\"}", "code": "bad_request", "field": "id"}

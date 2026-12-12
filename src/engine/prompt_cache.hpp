@@ -139,10 +139,10 @@ public:
     std::int32_t device_sessions() const { return device_sessions_; }
     const std::shared_ptr<prompt_cache::Store>& store() const { return store_; }
 
-    // A generate's lookup at admission against the Sessions (busy: begun and not yet ended or idle), with its Session
-    // chosen.
+    // The lookup at admission of a generate, or of a score with `start` (prompt tokens[0..start]), against the Sessions
+    // (busy: begun and not yet ended or idle), with its Session chosen.
     CacheMatch admit(std::span<const std::int32_t> prompt, const Request&, Backend&);
-    // A score's Session: choose_session's no-match rule.
+    // The Session of a score without `start`: choose_session's no-match rule.
     std::int32_t free_session() const;
 
     // The SSD Tier (SSD-READS), opened by run() before `ready` over the usable dirs: a failure is one
@@ -183,14 +183,17 @@ public:
         std::span<const std::int32_t> prompt,
         std::chrono::steady_clock::time_point deadline,
         Prefetch* arrival = nullptr);
-    // Running::begin, the `admission`-th request: with `match` (a generate's) its restore, else reset; the Session
-    // busy, its resident chain the restored prompt rows. A stored object failing its check is discarded and looked
-    // up once more, else R = 0, with warning prompt_cache_restore_failed; `match` is left as restored. Returns the time
-    // the restore (or reset) returned: the end of restore_ms.
+    // Running::begin, the `admission`-th request: with `match` (a generate's, or a score's with `start`) its restore,
+    // else reset; the Session busy, its resident chain the restored prompt rows. A stored object failing its check is
+    // discarded and looked up once more, else R = 0, with warning prompt_cache_restore_failed; `match` is left as
+    // restored. Returns the time the restore (or reset) returned: the end of restore_ms.
     std::chrono::steady_clock::time_point begin(
         const Running&, CacheMatch* match, std::uint64_t admission, std::span<const std::int32_t> prompt);
     // The request in `session` is gone: the Session idle.
     void idle(std::int32_t session);
+    // A score's end: its Session's resident chain emptied (no tokens, position 0), as a score without restore leaves
+    // it.
+    void forget(std::int32_t session);
     // A generate's targets after admission (Running::cache_targets): off under min_tokens; else on from R, with the
     // end of prompt, marks and segment ends of its generate.cache.
     CacheTargets targets(const Running&, std::span<const std::int32_t> ids, std::int64_t R);

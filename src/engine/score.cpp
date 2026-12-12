@@ -53,13 +53,32 @@ public:
             return false;
         }
         r_.prompt_tokens = n_;
+        start_ = q.score_start;
         logits_.resize(window_rows * static_cast<std::size_t>(r_.info.vocab));
         return true;
     }
 
-    void admitted(const CacheMatch* /*match*/) override {
-        r_.publish(
-            {protocol::ProgressEvent{.id = r_.request.id, .prompt_tokens = n_, .prefilled = 0, .session = r_.session}});
+    // With `start`, the lookup prompt tokens[0..start]: R <= start, since a lookup leaves at least one row to feed.
+    std::span<const std::int32_t> prompt_ids() const override {
+        if (start_ == 0) {
+            return {};
+        }
+        return std::span(r_.request.tokens).first(static_cast<std::size_t>(start_) + 1);
+    }
+
+    void admitted(const CacheMatch* match) override {
+        const std::int64_t R = match ? match->cached_tokens : 0;
+        at_ = R;
+        std::optional<protocol::ProgressCache> cache;
+        if (match) {
+            cache = protocol::ProgressCache{
+                .matched_tokens = match->matched_tokens,
+                .cached_tokens = R,
+                .tier = match->tier,
+                .restore_ms = r_.restore_ms};
+        }
+        r_.publish({protocol::ProgressEvent{
+            .id = r_.request.id, .prompt_tokens = n_, .prefilled = 0, .session = r_.session, .cache = cache}});
     }
 
     std::optional<Feed> feed() override {
@@ -90,6 +109,9 @@ public:
         events.reserve(t);
         for (std::size_t row = 0; row < t; ++row) {
             const std::int64_t pos = at_ + static_cast<std::int64_t>(row);
+            if (pos < start_) {  // R <= pos < start: fed for the history, not written
+                continue;
+            }
             const std::int32_t target = q.tokens[static_cast<std::size_t>(pos) + 1];
             const auto values = std::span<const float>(logits_).subspan(row * vocab, vocab);
             const auto t0 = timed ? Clock::now() : Clock::time_point{};
@@ -100,7 +122,7 @@ public:
             events.push_back(score_event(q.id, pos, target, row_result));
         }
         at_ += static_cast<std::int64_t>(t);
-        r_.positions = at_;
+        r_.positions = std::max<std::int64_t>(0, at_ - start_);
         if (!r_.first_call) {
             throw std::logic_error("score: rows fed before any backend call");
         }
@@ -115,7 +137,8 @@ public:
 private:
     std::size_t rows() const { return std::min(window_rows, static_cast<std::size_t>(n_ - 1 - at_)); }
 
-    std::int64_t n_ = 0, at_ = 0;  // at_: the rows scored so far
+    std::int64_t n_ = 0, at_ = 0;  // at_: the next row to feed, from R
+    std::int64_t start_ = 0;       // the first row written
     std::vector<float> logits_;
     bool ran_ = false;
 };

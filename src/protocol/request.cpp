@@ -108,7 +108,13 @@ json to_json(const Generate& g) {
     return o;
 }
 
-json to_json(const Score& s) { return {{"type", "score"}, {"id", s.id}, {"tokens", s.tokens}}; }
+json to_json(const Score& s) {
+    json o{{"type", "score"}, {"id", s.id}, {"tokens", s.tokens}};
+    if (s.start != 0) {  // 0 is the absent field's value
+        o["start"] = s.start;
+    }
+    return o;
+}
 
 json to_json(const Count& c) {
     json o{{"type", "count"}, {"id", c.id}};
@@ -268,6 +274,13 @@ void check_score_count(std::size_t size, const Limits& limits) {
     }
     if (n > limits.context_length) {
         bad("tokens", std::to_string(n) + " tokens pass context_length " + std::to_string(limits.context_length));
+    }
+}
+
+void check_score_start(std::int64_t start, std::size_t size) {
+    const auto last = static_cast<std::int64_t>(size) - 2;
+    if (start < 0 || start > last) {
+        bad("start", range(0, last));
     }
 }
 
@@ -692,6 +705,10 @@ Score read_score(const json& o, std::string id, const Limits& limits) {
     Score s{.id = std::move(id), .tokens = read_ids(*it)};
     check_token_ids(s.tokens);
     check_score_count(s.tokens.size(), limits);
+    if (const auto st = o.find("start"); st != o.end()) {
+        s.start = read_integer(*st, "start");
+        check_score_start(s.start, s.tokens.size());
+    }
     return s;
 }
 
@@ -754,7 +771,7 @@ const std::array<Kind, 8> kinds{
          "ignore_eos",
          "grammar",
          "cache"}},
-    Kind{"score", {"tokens"}},
+    Kind{"score", {"tokens", "start"}},
     Kind{"count", {"text", "tokens", "parts"}},
     Kind{"cache.stats", {}},
     Kind{"cache.get", {"entry"}},
@@ -941,6 +958,7 @@ std::optional<Rejection> check(const Request& request, const Limits& limits) {
                 [&](const Score& x) {
                     check_token_ids(x.tokens);
                     check_score_count(x.tokens.size(), limits);
+                    check_score_start(x.start, x.tokens.size());
                 },
                 [&](const Count& x) {
                     check_prompt(x.prompt);

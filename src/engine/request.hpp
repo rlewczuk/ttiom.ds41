@@ -50,6 +50,7 @@ struct Request {
     Kind kind = Kind::generate;
     protocol::Prompt prompt{};           // a generate's
     std::vector<std::int32_t> tokens{};  // a score's
+    std::int64_t score_start = 0;        // a score's `start`: rows below it are not written
     Sampling sampling{};
     bool asks_sampling = false;  // set temperature != 0, seed != 0, top_p != 1 or top_k != 0 (sampling_overridden)
     float presence_penalty = 0, frequency_penalty = 0;  // kept in Reproducible Mode; not asks_sampling
@@ -112,8 +113,8 @@ public:
     bool cancelled() const;     // its cancel, request_stop() or fail()
     bool cancel_asked() const;  // its cancel or fail(), not request_stop()
     // The request reached the backend: counters() before, then reset(session), or with the Prompt Cache on its
-    // restore of `match` (a generate's lookup of `prompt`, started at `lookup`; null for a score), the `admission`-th,
-    // and restore_ms.
+    // restore of `match` (a generate's lookup of `prompt`, started at `lookup`; null for a score without `start`), the
+    // `admission`-th, and restore_ms.
     void begin(
         CacheMatch* match = nullptr,
         std::uint64_t admission = 0,
@@ -193,9 +194,11 @@ public:
 
     // At admission, before the backend: tokenization and start checks; false after reject().
     virtual bool start() = 0;
-    // A generate's prompt ids once start() passed (the Prompt Cache's lookup); empty for other kinds.
+    // The prompt ids of the Prompt Cache's lookup once start() passed: a generate's, or a score's with `start`
+    // (tokens[0..start]); empty otherwise.
     virtual std::span<const std::int32_t> prompt_ids() const { return {}; }
-    // Its Session is chosen and begin() ran (`match`: a generate's lookup while the Prompt Cache is on, else null):
+    // Its Session is chosen and begin() ran (`match`: the lookup of a generate, or of a score with `start`, while the
+    // Prompt Cache is on, else null):
     // the admission progress.
     virtual void admitted(const CacheMatch* match) = 0;
     virtual std::optional<Feed> feed() = 0;  // nullopt: nothing to feed now

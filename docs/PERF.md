@@ -128,10 +128,11 @@ P is `prefill` or `decode`, `bd[P]` is `timings.breakdown[P]`; the order is that
 `ttiom-eval quality [--configs default,cpu-repro] [--teacher-set NAME]` (`python/src/ttiom/eval/quality.py`) scores the Teacher's segments per config (`--configs` picks a subset, in that order; an unknown or repeated name is a usage error, exit 2) and compares them with the Teacher rows. Per config, `summary.json` `results` holds, for `all` and under `segments` for each segment, `positions`, `kl`, `top1`, `ppl`, `ppl_teacher`, and `nll` and `nll_teacher`: the mean teacher-forced NLL per position in nats (ln of the PPLs), the measure skip calibration reads besides KL; `all` adds `kl_p99`, and `skipped_share` and `substituted_share`, Σ `stats.skipped_picks` or `substituted_picks` over Σ `routed_picks` of the config's score finals (0 with skipping off). `--set moe.skip.…` applies to every config run. The table shows NLL and the skipped share beside KL and PPL.
 
 - **Defaults from the Model.** The ids and Teacher rows are the served Model's (`ready.model`, `docs/MODELS.md` § 6.14), taken right after the first engine is ready: `--teacher-set NAME` (default `set`) picks one of its Teacher sets (DeepSeek: `set`, rows `$TTIOM_DATA_DIR/teacher/`; Qwen: `set` and `long`, `teacher-qwen4/set/` and `teacher-qwen4/long/`), rows `<dir>/teacher.tsv`, ids the Model's `ids` for `set`, else `<dir>/<NAME>.ids.json`; a set the Model lacks is an error listing its sets. `--ids` and `--teacher` override them and are read before any engine starts. The run rows' end id is the Model's (`eos`: DeepSeek 1, Qwen 248046). `batch-quality` takes the same three options.
+- **`--last N`, `--first M`, `--prefix-prefill`** (long samples; § Long-horizon checks). `--first M` cuts each segment to its first M ids before scoring (len′ = min(len, M)); the Teacher keeps its numbering, and its rows P … len′ − 2 stay valid (row p depends on ids ≤ p + 1). `--last N` keeps the last N positions of each segment, P = len′ − 1 − N … len′ − 2: every position is still scored from 0, the client drops the rows below P as they arrive (`Engine.score(keep_from=P)`, counted in `Score.dropped`, which must equal P), and the Teacher and `--baseline` rows are read line by line keeping only those positions (`read_rows(keep=)`); the run must give Σ min(N, len′ − 1) rows. `--prefix-prefill` (with `--last`) instead runs per segment a generate of its first P ids (`max_tokens` 1, temperature 0, `cache.history_end` P), then the score with `start` P (protocol 6, `docs/engine.md` § Score requests), which must report `cached_tokens` P: one prefill plus N/16 windows instead of len′/16, and the history built by the prefill path, as in an agent session. It needs protocol 6 and the Prompt Cache on (`ready.prompt_cache`), else an error before the first request. `compare.txt` then comes from the filtered rows; `summary.json` `options` records the three.
 - **DeepSeek's reference.** Strata's KL on DeepSeek's set is 0.107 (the bound the gates below quote); the table does not print it.
 
 - **Confident top-1.** `results` (`all` and each segment) also holds `confident`, the count of confident positions (the Teacher row's top-1/top-2 logp margin over `CONFIDENT_NATS` = 1.0 nat, so the set is the same for every run), and `top1_confident`, the top-1 agreement over them (NaN at 0). The table and the console line show conf. top-1 beside top-1; `ttiom-quality compare` has a `conf top1` column after `top1`, and its `--json` the same two keys.
-- **`--baseline DIR`** (rows: `DIR/teacher.tsv` and its `.seg.json`, e.g. `$TTIOM_DATA_DIR/teacher-qwen4/ceiling/set`; read before the first engine starts, so an unreadable DIR fails at once) adds `paired` {`baseline`, `top1`, `top1_confident`, `kl`} to each config's `results`, each {`delta`, `lo`, `hi`} of run − baseline over the run's positions (`ttiom.quality.paired.pair`; the baseline must hold each of them, more is fine), and the Δconf. top-1, Δtop-1 (pp) and ΔKL columns with their intervals. The interval: 64-position blocks within each segment, 4,000 resamples of the blocks with replacement (`default_rng(0)`), Σ block sums / Σ block counts, 2.5th–97.5th percentiles; confident top-1 as a ratio estimator over each block's confident positions.
+- **`--baseline DIR`** (rows: `DIR/teacher.tsv` and its `.seg.json`, e.g. `$TTIOM_DATA_DIR/teacher-qwen4/ceiling/set`; checked before the first engine starts, so a missing file fails at once, and read once the segments are known) adds `paired` {`baseline`, `top1`, `top1_confident`, `kl`} to each config's `results`, each {`delta`, `lo`, `hi`} of run − baseline over the run's positions (`ttiom.quality.paired.pair`; the baseline must hold each of them, more is fine), and the Δconf. top-1, Δtop-1 (pp) and ΔKL columns with their intervals. The interval: 64-position blocks within each segment, 4,000 resamples of the blocks with replacement (`default_rng(0)`), Σ block sums / Σ block counts, 2.5th–97.5th percentiles; confident top-1 as a ratio estimator over each block's confident positions.
 
 ### Matrix driver (`matrix`)
 
@@ -185,7 +186,7 @@ The TTFT, aggregate, KL, top-1 and NLL columns are `n/a` because only `speed` ra
 - **Metrics** (direction d: +1 higher is better, −1 lower): `speed` `decode_tok_s_median` and `prefill_tok_s` (+1); `batch-speed` `sessions-32` `aggregate_tok_s` (+1); `quality` `default` `kl` (−1) and `top1` (+1).
 - **Statistic.** Per round r = ((B₁ + B₂) ÷ (A₁ + A₂))^d (A₁ slot 1, B₁ slot 2, B₂ slot 3, A₂ slot 4); `gain` = median of the rounds' r − 1, positive when B is better; `noise` = the largest |X₁ − X₂| ÷ ((X₁ + X₂) ÷ 2) over both arms of every round; `beyond_noise` = |`gain`| > `noise`. Example: A 10.0, 10.2 and B 10.6, 10.5 give r = 21.1 ÷ 20.2 = 1.04455, `gain` +0.0446, `noise` 0.2 ÷ 10.1 = 0.0198, `beyond_noise` true. A metric missing or `null` in any run of a complete round has null statistics.
 - **A failed run** (`oom_killed`, `gate_timeout`, `error`, with its `failed.json`) ends the invocation: no later run starts, the report has the runs so far and statistics over complete rounds only, no `abba` history line, exit 1.
-- **Older builds.** A build whose `config` event lacks `moe.host_fill` (before the Host Cache fill) is served after `cache_loaded`, without waiting for `host_cache_loaded`. It has no cap key and no affinity-mask topology, so it runs only at `--cap-gib default --cores 16`; its telemetry fields are `n/a`. `speed`, `quality` and `batch-speed` (so `abba` over them) serve protocols 1 to 5, since they send only protocol 1's requests; the pre-Epic build `98dea9f` speaks 1. Every other kind requires protocol 5. A build without the SSD counters gets batch-speed's four SSD figures `n/a`, and one without the skip counters quality's skip shares 0.
+- **Older builds.** A build whose `config` event lacks `moe.host_fill` (before the Host Cache fill) is served after `cache_loaded`, without waiting for `host_cache_loaded`. It has no cap key and no affinity-mask topology, so it runs only at `--cap-gib default --cores 16`; its telemetry fields are `n/a`. `speed`, `quality` and `batch-speed` (so `abba` over them) serve protocols 1 to 6, since they send only protocol 1's requests; the pre-Epic build `98dea9f` speaks 1. Every other kind requires protocol 6. A build without the SSD counters gets batch-speed's four SSD figures `n/a`, and one without the skip counters quality's skip shares 0.
 - **Report.** `summary.json`: the common header (from the first run's), `abba` {`kind`, `rounds`, `arms` {`A`, `B`: {`engine`, `model_dir`, `keys`, `args`}}, `cell`}, `runs` [{`round`, `slot`, `arm`, `out`, `status`, `reason`, `started`, `finished`, `metrics`, `telemetry` (the 21 fields; not for `quality`), `memory`, `machine`}] and `statistics` {metric: {`direction`, `ratios`, `gain`, `noise`, `beyond_noise`}}. `summary.md`: the runs in order with start time, load1 start→end, status, the metrics and (not for `quality`) the decode Hot / Host Cache / Offline rates, stall ms per step, prefill stall, demand read and queue means and SSD bytes per decode token by class; then one row per metric. One `history.jsonl` line, `kind` `abba`, headline per metric `gain`, `noise`, `beyond_noise`.
 
 **Device run 2** (2026-11-22, an A-A check: `export TTIOM_TEST_LOCK_WAIT=1800 TTIOM_DEVICE_WAIT=1800; uv run --project python ttiom-eval abba --kind speed --rounds 1 --cap-gib 128 --cores 8`, ttiom `cb8d0d62fb74` clean, tt-metal `670c211f1e`, Model Directory `ds-41-flash-1017-pack2`). Each run started quiet (load1 < 16, io full avg60 < 5), but other Workers' Quickchecks arrived after the gate in both invocations (load1 at the end ≥ 16), so the spec's re-run was taken and both are recorded. A first attempt (`20261122-024527-abba`) ended `gate_timeout` before any engine, with four Quickchecks running.
@@ -204,6 +205,60 @@ The TTFT, aggregate, KL, top-1 and NLL columns are `n/a` because only `speed` ra
 - First invocation: decode `gain` −0.0033, `noise` 0.0662; prefill `gain` −0.2562, `noise` 0.0498, `beyond_noise` true. Both B runs ran under the load of a build that arrived after their gate, and it took a quarter of prefill: the same-arm `noise` cannot see load that falls on one arm's pair.
 - Re-run: decode `gain` +0.0828, `noise` 0.1416; prefill `gain` +0.0029, `noise` 0.2441; `beyond_noise` false for both, so |`gain`| ≤ max(`noise`, 0.02). The noise is the load's, not the engine's. No OOM kill; peak RSS 125.2 GiB of the 128 GiB cap in every run. The telemetry's pick rates and SSD bytes are `n/a` until HOST-TIER/PHASE-COUNTERS; demand read 7.65–8.16 ms, queue 1.32–2.16 ms per read.
 - So on a shared machine the gate at the start does not keep a run quiet. Read an `abba` only together with its runs' end load, and re-run when any end load1 is ≥ 16.
+
+## Long-horizon checks (`007-QWEN4-35B/QWEN-PERF/FIXES/LONG-CHECK`)
+
+Two checks every QWEN-PERF fix and REMEASURE run against main, beside the Teacher set, so that a change that keeps short-context quality but drifts in long agent sessions is caught. Both use the Qwen long agent sample (`$TTIOM_DATA_DIR/teacher-qwen4/long/`, one segment `long` of 263,604 ids, Teacher rows at every position) cut to the first 129,024 ids, what fits `context_length` 131,072 with room to decode.
+
+### Check 3: long-sample KL at depth (`quality --last`)
+
+```sh
+ttiom-eval quality --model-dir $TTIOM_QWEN4_MODEL_DIR --teacher-set long --first 129024 --last 2048 --prefix-prefill \
+    --configs default --cap-gib 128 --baseline $TTIOM_DATA_DIR/eval/LONG-CHECK-baseline-long
+```
+
+Positions 126,975 … 129,022 (2,048 rows), the 126,975-id history prefilled by one generate, the rows scored from its Restore Point. Pass (`QWEN-PERF/plan.md` decision 3): KL ≤ main's + 0.002 and no confident top-1 drop whose 95 % paired interval excludes 0; a bit-exact change: `default/run.tsv` byte-identical to the baseline's `teacher.tsv` (`cmp`).
+
+### Check 4: multi-turn drift (`ttiom-eval drift`)
+
+`ttiom-eval drift [--teacher-set NAME | --ids FILE] [--first M] [--start S] [--depths K] [--tokens T] [--baseline DIR]` plus the common options (`python/src/ttiom/eval/drift.py`; one config, `default` plus `--set`; not Reproducible Mode; `--timeout` 1800). It replays the transcript as the agent session it was and decodes greedily at K depths:
+
+- **Transcript:** the set's one segment (default `long`), its first M ids (default `context_length` − 2,048 = 129,024). **Turn boundaries:** the position right after each occurrence of the Model's `generation_prompt` (`docs/MODELS.md` § 6.14; Qwen `<|im_start|>assistant\n<think>`, 280 in the sample; a Model without one is refused), found on the original ids.
+- **Depths:** targets tₖ = S + k(E − S)/(K − 1), E = M − T, each depth bₖ the last boundary ≤ tₖ; K distinct, else an error. Defaults S 8,192, K 8, T 512 give 7,795; 24,469; 42,533; 56,668; 76,930; 92,201; 111,235; 128,270 (115 turns up to the last).
+- **Replay** (one engine; every request `tokens` with `cache.history_end` its prompt length, so the Prompt Cache carries each turn from the previous one): per boundary b in order a generate of ids[0:b] (`max_tokens` 1, temperature 0), request `r<turn>`. At a depth instead: `d<k>-pre`, a generate of ids[0:b − 1] (a Restore Point at b − 1); `d<k>-gen`, ids[0:b] with `max_tokens` T, temperature 0, `ignore_eos` → tokens D; `d<k>-score`, `score(ids[0:b] + D, start=b − 1)` → T rows, positions b − 1 … b + T − 2 (its `cached_tokens` must be b − 1). The next turn continues the transcript (D dropped).
+- **Report:** `summary.json` `drift` {`sha256` of the cut ids, `M`, `S`, `K`, `T`, `boundaries`, `depths`, `targets`}; `results` `depths` [{`depth`, `target`, `turn`, `tokens` (D), `finish_reason`, `decode_tok_s`, `rows`}], `requests` [{`id`, `type`, `prompt`, `cached_tokens`, `prefill_ms`, `wall_s`}], `walls` {`replay_s`, `decode_s`, `score_s`}; `default/rows.tsv` (segments `d1` … `dK`, absolute positions) and `default/events.jsonl` (the score events as received).
+- **`--baseline DIR`** (another drift report; the same `sha256`, M, S, K, T, boundaries and depths, else an error before the first request): where D ≠ D_base, `d<k>-forced` scores ids[0:b] + D_base too (`default/forced.tsv`); where equal, the own rows serve. Per depth: `first_difference` (token index, or null), `tokens_equal`, `rows_equal` (every score event field but `id`), and `forced` {`positions`, `mean_kl` KL(baseline ‖ this) over the baseline's top 64, `agreement` top-1}; `compare` {`bitwise_equal` (tokens, rows and the `cached_tokens` sequence of the non-forced requests), `mean_kl` over all K·T positions, `max_depth_mean_kl`, `agreement`}.
+- **Pass rules** (user-approved): a bit-exact change: every token and row bitwise equal at every depth (`compare.bitwise_equal`). A numerics-changing change: `compare.mean_kl` ≤ max(0.005, R) = 0.00693 overall, and at each depth k `forced.mean_kl` ≤ 2 · max(max(0.005, R), R_k), where R_k is R's run at that depth (user decision 2026-12-12; table below). A miss goes to the user with the numbers before merge. `drift` reports the numbers; it gives no verdict.
+
+### Baselines and R
+
+Main's baselines were built from main 636b8e4f plus LONG-CHECK (the pre-rebase build 47748993, the reports' `ttiom_commit`), with main's numerics. They hold for a change whose base has no later numerics-changing merge; otherwise run them anew at the base.
+
+| baseline | path | from |
+|---|---|---|
+| check 3 | `$TTIOM_DATA_DIR/eval/LONG-CHECK-baseline-long/teacher.tsv` (+ `.seg.json`, 2,048 rows, sha256 2b9a040d…) | run 4: KL 0.13353, top-1 93.70 %, conf. top-1 98.04 % against the Teacher |
+| check 4 | `$TTIOM_DATA_DIR/eval/LONG-CHECK-baseline-drift/` | run 5 |
+
+LONG-CHECK's runs on 2026-12-12 (A = B with DECODE-MOE-COMPACT and PREFILL-MOE-COMBINE reverted):
+
+| run | what | wall | written | result |
+|---|---|---|---|---|
+| 2 | check 3 on A | 491 s | 2.3 MB | 2,048 rows, `cached_tokens` 126,975 |
+| 3 | drift on A | 1,316 s | 13.1 MB | decode 7.9 tok/s; replay 700 s, decode 524 s, score 46 s |
+| 4 | check 3 on B, baseline run 2 | 203 s | 2.2 MB | `run.tsv` byte-identical, paired deltas 0 |
+| 5 | drift on B, baseline run 3 | 575 s | 13.0 MB | bitwise equal at all 8 depths; decode 16.2 tok/s; replay 225 s, decode 256 s, score 46 s |
+| 6 | drift on B with `qwen4.kv_format=bf16`, baseline run 5 | 621 s | 17.4 MB | R |
+
+R is the mean KL(B ‖ B with bf16 KV) over the 4,096 decoded positions: **R = 0.00693**, top-1 agreement 97.78 %. The overall threshold is therefore max(0.005, R) = 0.00693. The per-depth values R_k, and the per-depth bounds of the pass rule that follow from them:
+
+| depth | 7,795 | 24,469 | 42,533 | 56,668 | 76,930 | 92,201 | 111,235 | 128,270 |
+|---|---|---|---|---|---|---|---|---|
+| R_k mean KL | 0.016586 | 0.021652 | 0.003346 | 0.002398 | 0.001848 | 0.001767 | 0.005870 | 0.001982 |
+| agreement | 96.88 % | 95.51 % | 99.02 % | 97.27 % | 99.41 % | 97.85 % | 98.63 % | 97.66 % |
+| first difference | 115 | 87 | 55 | 52 | 17 | 109 | 5 | 35 |
+| per-depth bound 2 · max(0.00693, R_k) | 0.03317 | 0.04330 | 0.01386 | 0.01386 | 0.01386 | 0.01386 | 0.01386 | 0.01386 |
+
+`cap_honoured` reads false on drift runs: the Prompt Cache's host pool fills during the replay, so `ledger_ratio` is about 0.78. Peak RSS was 27–29 GiB under a 128 GiB cap, with no OOM.
 
 ## Streaming prefill (`005-SSD-STREAMING/PREFILL-STREAM`)
 

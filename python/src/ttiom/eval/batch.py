@@ -460,10 +460,11 @@ def run_quality(args: argparse.Namespace) -> int:
             raise RunError(f"{name}: {n} rows, expected {expected}")
         path = session.out / name / "run.tsv"
         write_rows(path, rows, eos=session.model.eos)
-        results = _results(compare(teacher, read_rows(path)))
+        run_rows = read_rows(path)
+        results = _results(compare(teacher, run_rows))
         results["hot_share"] = hot_share(finals)
         results.update(extra)
-        (session.out / name / "compare.txt").write_text(_compare_text(teacher_path, path))
+        (session.out / name / "compare.txt").write_text(_compare_text(teacher_path, teacher, path, run_rows))
         configs.append({"name": name, "config": config, "results": results})
     one = configs[0]["results"]
     for c in configs[1:]:

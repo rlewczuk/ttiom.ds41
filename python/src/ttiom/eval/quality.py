@@ -2,9 +2,8 @@
 """ttiom-eval quality: TEACHER's segments scored in two configurations and compared with the Teacher rows."""
 
 import argparse
-import contextlib
-import io
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 from ttiom import paths
@@ -12,8 +11,8 @@ from ttiom.eval.report import write_report
 from ttiom.eval.runs import RunError, Session, fake_ids
 from ttiom.eval.scoring import score_segments
 from ttiom.models import ModelData
-from ttiom.quality import cli as quality_cli
 from ttiom.quality import ids
+from ttiom.quality.cli import compare_head, compare_lines
 from ttiom.quality.metrics import compare
 from ttiom.quality.paired import pair
 from ttiom.quality.rows import read_rows, write_rows
@@ -57,11 +56,15 @@ def add_teacher_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def teacher_defaults(
-    args: argparse.Namespace, model: ModelData, segments: dict | None, teacher: list | None
+    args: argparse.Namespace,
+    model: ModelData,
+    segments: dict | None,
+    teacher: list | None,
+    keep: Callable[[dict], dict] | None = None,
 ) -> tuple[dict, Path, list]:
     """(segments, Teacher rows path, Teacher rows): the given ones (read before any engine), else those of the Model's
     --teacher-set (rows dir $TTIOM_DATA_DIR/<teacher_rows[NAME]>). A set the Model lacks is a RunError naming its
-    sets."""
+    sets. keep(segments) gives read_rows' filter for a Teacher read here."""
     if args.teacher_set not in model.teacher_rows:
         raise RunError(
             f"--teacher-set {args.teacher_set}: {model.served_name} has the Teacher sets "
@@ -76,8 +79,34 @@ def teacher_defaults(
         segments = ids.read_ids(ids_path)
     teacher_path = args.teacher or rows_dir() / "teacher.tsv"
     if teacher is None:
-        teacher = read_rows(teacher_path)
+        teacher = read_rows(teacher_path, None if keep is None else keep(segments))
     return segments, teacher_path, teacher
+
+
+def _positive(text: str) -> int:
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive integer")
+    return n
+
+
+def cut(segments: dict, first: int | None) -> dict:
+    """--first M: each segment's first M ids."""
+    return segments if first is None else {s: x[:first] for s, x in segments.items()}
+
+
+def keep_from(segments: dict, last: int | None) -> dict | None:
+    """--last N: each segment's first kept position, len - 1 - N (0 when shorter); None without --last."""
+    return None if last is None else {s: max(0, len(x) - 1 - last) for s, x in segments.items()}
+
+
+def keep_ranges(segments: dict, last: int | None) -> dict | None:
+    """read_rows' filter of --last (and --first): positions P … len - 2 of each (cut) segment."""
+    starts = keep_from(segments, last)
+    return None if starts is None else {s: range(starts[s], len(x) - 1) for s, x in segments.items()}
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -94,6 +123,24 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="DIR",
         type=Path,
         help="rows (DIR/teacher.tsv) to pair each config with: run - baseline with 95 %% block-bootstrap intervals",
+    )
+    parser.add_argument(
+        "--last",
+        metavar="N",
+        type=_positive,
+        help="keep only the last N positions of each segment (the rest still fed; Teacher and baseline rows filtered)",
+    )
+    parser.add_argument(
+        "--first",
+        metavar="M",
+        type=_positive,
+        help="cut each segment to its first M ids before scoring (Teacher positions keep their numbering)",
+    )
+    parser.add_argument(
+        "--prefix-prefill",
+        action="store_true",
+        help="with --last: each segment's history through a generate's prefill, then a score from its Restore Point "
+        "(protocol 6, the Prompt Cache on)",
     )
 
 
@@ -117,14 +164,19 @@ def _results(c: dict, finals: list[dict] | None = None) -> dict:
     return out
 
 
-def _compare_text(teacher: Path, rows: Path) -> str:
-    """The stdout of `ttiom-quality compare --segments TEACHER RUN`."""
-    text = io.StringIO()
-    with contextlib.redirect_stdout(text):
-        code = quality_cli.main(["compare", "--segments", str(teacher), str(rows)])
-    if code != 0:
-        raise RunError(f"ttiom-quality compare {teacher} {rows} exited with {code}")
-    return text.getvalue()
+def _compare_text(teacher_path: Path, teacher: dict, path: Path, rows: dict) -> str:
+    """What `ttiom-quality compare --segments TEACHER RUN` prints, from rows already read (under --last, the filtered
+    ones: the CLI would read the whole Teacher file)."""
+    return "\n".join([*compare_head(teacher_path), *compare_lines(path, compare(teacher, rows), True)]) + "\n"
+
+
+def check_prefix_prefill(engine) -> None:
+    """--prefix-prefill's needs, before the first request: protocol 6 (score start) and the Prompt Cache on."""
+    protocol = engine.config.get("protocol")
+    if not isinstance(protocol, int) or protocol < 6:
+        raise RunError(f"--prefix-prefill: the engine speaks protocol {protocol}, score start needs 6")
+    if not (engine.ready_event or {}).get("prompt_cache"):
+        raise RunError("--prefix-prefill: the engine's Prompt Cache is off (ready has no prompt_cache)")
 
 
 def _interval(v: dict, scale: float, digits: int, unit: str = "") -> str:
@@ -155,23 +207,52 @@ def _table(configs: list[dict]) -> list[str]:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.prefix_prefill and args.last is None:
+        raise RunError("--prefix-prefill needs --last")
     session = Session("quality", args)
+
+    def keep(segments: dict) -> dict | None:
+        return keep_ranges(cut(segments, args.first), args.last)
+
     # Given files are read before any engine starts, so a missing one fails at once; the Model's defaults right after
-    # its first engine is ready, before the first request.
+    # its first engine is ready, before the first request. Under --last a given Teacher without --ids waits for the
+    # Model's ids, which its filter needs.
     segments = None if args.ids is None else ids.read_ids(args.ids)
     teacher_path = args.teacher
-    teacher = None if teacher_path is None else read_rows(teacher_path)
-    baseline = None if args.baseline is None else read_rows(args.baseline / "teacher.tsv")
+    teacher = None
+    if teacher_path is not None:
+        if args.last is None or segments is not None:
+            teacher = read_rows(teacher_path, None if segments is None else keep(segments))
+        elif not teacher_path.is_file():
+            raise RunError(f"--teacher {teacher_path}: no such file")
+    if args.baseline is not None and not (args.baseline / "teacher.tsv").is_file():
+        raise RunError(f"--baseline {args.baseline}: no teacher.tsv")
+    baseline = None
     configs = []
     for name in args.configs:
         finals: list[dict] = []
         with session.engine(name, CONFIGS[name]) as r:
             if not configs:
-                segments, teacher_path, teacher = teacher_defaults(args, session.model, segments, teacher)
+                segments, teacher_path, teacher = teacher_defaults(args, session.model, segments, teacher, keep)
+                segments = cut(segments, args.first)
                 if args.fake:
                     segments = {s: fake_ids(x) for s, x in segments.items()}
-                expected = sum(len(s) - 1 for s in segments.values())  # 4,995 for TEACHER's set
-            rows = score_segments(r.engine, segments, timeout=r.left(), finals=finals)
+                if args.baseline is not None:
+                    baseline = read_rows(args.baseline / "teacher.tsv", keep_ranges(segments, args.last))
+                starts = keep_from(segments, args.last)
+                expected = sum(
+                    len(s) - 1 if args.last is None else min(args.last, len(s) - 1) for s in segments.values()
+                )  # 4,995 for TEACHER's set
+            if args.prefix_prefill:
+                check_prefix_prefill(r.engine)
+            rows = score_segments(
+                r.engine,
+                segments,
+                timeout=r.left(),
+                finals=finals,
+                keep_from=starts,
+                prefix_prefill=args.prefix_prefill,
+            )
             config = r.engine.config["config"]
         if (n := sum(len(x) for x in rows.values())) != expected:
             raise RunError(f"{name}: {n} rows, expected {expected}")
@@ -181,10 +262,11 @@ def run(args: argparse.Namespace) -> int:
         results = _results(compare(teacher, run_rows), finals)
         if baseline is not None:
             results["paired"] = {"baseline": str(args.baseline), **pair(teacher, run_rows, baseline)}
-        (session.out / name / "compare.txt").write_text(_compare_text(teacher_path, path))
+        (session.out / name / "compare.txt").write_text(_compare_text(teacher_path, teacher, path, run_rows))
         configs.append({"name": name, "config": config, "results": results})
     headline = {c["name"]: {"kl": c["results"]["kl"], "top1": c["results"]["top1"]} for c in configs}
-    summary = write_report(session, configs, headline, _table(configs))
+    options = {"last": args.last, "first": args.first, "prefix_prefill": args.prefix_prefill}
+    summary = write_report(session, configs, headline, _table(configs), {"options": options})
     for c in summary["configs"]:
         r = c["results"]
         print(

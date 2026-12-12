@@ -142,25 +142,34 @@ def _compare_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", metavar="OUT", type=Path, help="write {RUN: result} here")
 
 
+def compare_lines(path: Path, result: dict, segments: bool) -> list[str]:
+    """compare's table lines of one RUN's compare() result: `all`, and with segments a line per segment."""
+    return [
+        f"{path.name[:40]:40s} {seg:13s} {v['positions']:5d} {100 * v['top1']:6.2f}% "
+        f"{100 * v['top1_confident']:8.2f}% {v['kl']:8.5f} {v.get('kl_p99', float('nan')):8.4f} "
+        f"{v['ppl']:7.3f} {v['ppl_ref']:7.3f}"
+        for seg, v in result.items()
+        if seg == "all" or segments
+    ]
+
+
+def compare_head(teacher_path: Path) -> list[str]:
+    return [
+        f"reference: {teacher_path}",
+        f"{'run':40s} {'segment':13s} {'pos':>5s} {'top1':>7s} {'conf top1':>9s} {'KL':>8s} {'KL p99':>8s} "
+        f"{'PPL':>7s} {'PPL ref':>7s}",
+    ]
+
+
 def _compare(args: argparse.Namespace) -> int:
     """Strata's cmd_compare (tools/quant_quality.py L323-335): its table and its JSON, plus the confident top-1."""
     teacher = read_rows(args.teacher)
-    print(f"reference: {args.teacher}")
-    print(
-        f"{'run':40s} {'segment':13s} {'pos':>5s} {'top1':>7s} {'conf top1':>9s} {'KL':>8s} {'KL p99':>8s} "
-        f"{'PPL':>7s} {'PPL ref':>7s}"
-    )
+    print("\n".join(compare_head(args.teacher)))
     results = {}
     for path in args.runs:
         r = results[str(path)] = compare(teacher, read_rows(path))
-        for seg, v in r.items():
-            if seg != "all" and not args.segments:
-                continue
-            print(
-                f"{path.name[:40]:40s} {seg:13s} {v['positions']:5d} {100 * v['top1']:6.2f}% "
-                f"{100 * v['top1_confident']:8.2f}% {v['kl']:8.5f} {v.get('kl_p99', float('nan')):8.4f} "
-                f"{v['ppl']:7.3f} {v['ppl_ref']:7.3f}"
-            )
+        for line in compare_lines(path, r, args.segments):
+            print(line)
     if args.json is not None:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(results, indent=1) + "\n")

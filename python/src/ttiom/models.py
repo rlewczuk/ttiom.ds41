@@ -49,6 +49,8 @@ class ModelData:
     call_markers: tuple[str, ...]  # special tokens (Qwen) or their substrings (DeepSeek) that mark a tool call
     bos: int | None  # a speed prompt's lead id; None: none
     eos: int  # the end id of quality rows (rows.write_rows' eos)
+    # The ids an assistant turn's prompt ends with (drift's turn boundaries); None: not verified for the Model
+    generation_prompt: tuple[int, ...] | None
 
 
 def by_id(model_id: str) -> ModelData:
