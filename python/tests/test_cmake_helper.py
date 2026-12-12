@@ -729,6 +729,7 @@ class Suspect:
         self.dir.mkdir()
         self.marker = self.dir / "device.suspect"
         self.calls = tmp / "calls"
+        self.tt_metal = tmp / "tt-metal"
         self.probe = tmp / "probe"
         self.probe.write_text(
             f'#!/bin/sh\necho probe >> {self.calls}\necho "UMD noise" >&2\n'
@@ -744,6 +745,9 @@ class Suspect:
             "TTIOM_LOCKS_HELD": "device",
             "TTIOM_LOCK_DIR": str(self.dir),
             "TTIOM_DEVICE_RESET": str(self.reset),
+            # A device entry writing over 1 MiB walks tt-metal's cache: a private empty one, not the machine's.
+            "TT_METAL_CACHE": str(self.tt_metal),
+            "TT_METAL_LOGS_PATH": str(self.tt_metal),
             **variables,
         }
 
@@ -1003,6 +1007,8 @@ def test_a_rerun_entrys_write_line_counts_both_runs_and_leaves_out_the_probe_and
     assert result.returncode == 0, result.stderr
     [written] = [int(bytes_) for bytes_, name, case in rows(writes) if case == "-"]
     assert 2 * MiB <= written < 3 * MiB
+    # The walk ran (over 1 MiB), on Suspect's private empty cache.
+    assert [bytes_ for bytes_, name, case in rows(writes) if case == "(tt-metal cache)"] == ["0"]
 
 
 # A device entry of a job gets a deadline on its device opens (TTIOM_DEVICE_OPEN_TIMEOUT, src/device_open.hpp): an open
