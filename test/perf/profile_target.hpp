@@ -80,6 +80,20 @@ public:
     // state is zeros), its Engram history the ids before P. A target that cannot refuses TargetOptions::jump in
     // check.
     virtual void jump(int session, std::int64_t P, std::span<const std::int32_t> ids) = 0;
+    // The Session handed over between processes (segment_profile's unprofiled fill): save writes the Session at P,
+    // computed, to `file` and returns its bytes; load resumes the Session at P from such a file, as the engine's
+    // restore does, its Engram history the ids before P. Only where hands_over(); the defaults throw std::logic_error.
+    virtual bool hands_over() const { return false; }
+    virtual std::uint64_t save(int /*session*/, std::int64_t /*P*/, const std::filesystem::path& /*file*/) {
+        throw std::logic_error("segment_profile: " + model() + " cannot hand a Session over");
+    }
+    virtual void load(
+        int /*session*/,
+        std::int64_t /*P*/,
+        const std::filesystem::path& /*file*/,
+        std::span<const std::int32_t> /*ids*/) {
+        throw std::logic_error("segment_profile: " + model() + " cannot hand a Session over");
+    }
     // config.json's moe after the run: the MoE hook's counters, null for a hook without; std::runtime_error when a
     // check on them fails.
     virtual nlohmann::json moe_record() = 0;

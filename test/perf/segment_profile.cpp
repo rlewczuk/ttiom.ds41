@@ -16,6 +16,7 @@
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -93,6 +94,11 @@ struct Options {
 };
 
 Options options;
+// The two-process fill (docs/PERF.md § Options --position): a profiled run at P > 0 whose target hands a Session
+// over (handover) has its fill run first by this program again with --profiler off (the fill child, marked by the
+// internal TTIOM_SEGMENT_PROFILE_FILL), which saves the Session at P into <out>/fill/state.bin; the profiled process
+// loads it instead of filling, so no fill program reaches the profiler.
+bool handover = false, fill_child = false;
 std::vector<std::string> args_seen;  // the runner's options as given, for config.json
 std::unique_ptr<tp::ProfileTarget> target;
 int n_layers = 0;  // target->layers()
@@ -438,6 +444,40 @@ void close_sockets_on_exec() {
     }
 }
 
+// The fill child: this program with `args` and --profiler off into <out>/fill, waited for; std::runtime_error when it
+// fails. Before the re-exec, so the device is not open here; the child opens it and closes it before it exits.
+void run_fill_child(const std::vector<std::string>& args, const std::filesystem::path& out) {
+    std::vector<std::string> child = args;
+    child.insert(child.end(), {"--profiler", "off", "--out", (out / "fill").string()});  // last wins
+    std::vector<char*> argv = {const_cast<char*>("/proc/self/exe")};
+    for (std::string& s : child) {
+        argv.push_back(s.data());
+    }
+    argv.push_back(nullptr);
+    ::unsetenv("TTIOM_SEGMENT_PROFILE_ARGS");  // in args already
+    ::setenv("TTIOM_SEGMENT_PROFILE_FILL", "1", 1);
+    close_sockets_on_exec();
+    pid_t pid = 0;
+    const int rc = posix_spawn(&pid, "/proc/self/exe", nullptr, nullptr, argv.data(), environ);
+    ::unsetenv("TTIOM_SEGMENT_PROFILE_FILL");
+    if (rc != 0) {
+        throw std::runtime_error(std::string("cannot start the fill process: ") + std::strerror(rc));
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            throw std::runtime_error(std::string("waitpid on the fill process: ") + std::strerror(errno));
+        }
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        throw std::runtime_error(
+            "the fill process failed (" +
+            (WIFEXITED(status) ? "exit " + std::to_string(WEXITSTATUS(status))
+                               : "signal " + std::to_string(WTERMSIG(status))) +
+            ")");
+    }
+}
+
 struct Run {
     std::filesystem::path out;
     json config;
@@ -447,12 +487,12 @@ struct Run {
 Run run_setup;
 
 // The runner's MoE hook over the target's (DeepSeek's zero hook, Qwen's MoeStep). It reads the profiler after every
-// second B_L that runs eagerly while `reading` (open's warm-ups, the fill's chunks), so their thousands of eager
-// programs never fill the profiler's buffers; never inside a capture, and never in a replay, which calls no hook. While
-// recording a profiled prefill chunk it notes the next program's runtime id at the run call (run_start, before
-// LayerStack::run: a Session restarted at position 0 is reset inside it) and at each boundary hook call (begin, route,
-// cold, end), which bracket the segments, and opens a Tracy zone ttiom.hook.<name> ("chunk:<c> layer:<L>") around
-// each.
+// second B_L that runs eagerly while `reading` (open's warm-ups and the prefill warm-up chunk; a fill chunk is drained
+// once after it instead), so their thousands of eager programs never fill the profiler's buffers; never inside a
+// capture, and never in a replay, which calls no hook. While recording a profiled prefill chunk it notes the next
+// program's runtime id at the run call (run_start, before LayerStack::run: a Session restarted at position 0 is reset
+// inside it) and at each boundary hook call (begin, route, cold, end), which bracket the segments, and opens a Tracy
+// zone ttiom.hook.<name> ("chunk:<c> layer:<L>") around each.
 class ProfileMoe final : public tp::ForwardingMoe {
 public:
     struct Mark {
@@ -625,6 +665,75 @@ json read_profiler(ttnn::MeshDevice& device, const std::filesystem::path& out, s
     return j;
 }
 
+// A --position-fill prefill fill in this process (--profiler off, the fill child, a target without a handover), not
+// recorded under the profiler. Each drained marker still costs tt-metal's processing and a Tracy zone (≈ 15 s and
+// ≈ 1.1 GB of capture per Qwen chunk), so a target that can hand its Session over runs the fill in a child. Under the
+// profiler, while it lives, ttnn's op messages are off (no
+// TT_DNN_DEVICE_OP zones and no op-name map inserts, so the map stops growing) and the report is moved aside, so the
+// fill's drains append to a report of their own, removed at the end with the earlier report put back; the `rows`
+// counts of the phases before and after stay valid. Each drain is a read without op names and without a recount.
+// tt-metal opens the report at every write and closes it after (profiler_analysis.cpp), and every drain is
+// synchronous, so nothing is written into the moved file.
+class UnrecordedFill {
+public:
+    UnrecordedFill(const std::filesystem::path& out, std::uintmax_t& bytes) :
+        report_(out / "profiler" / ".logs" / "cpp_device_perf_report.csv"), bytes_(bytes) {
+        if (!options.profiler) {
+            return;
+        }
+        active_ = true;
+        set_op_messages(false);
+        kept_ = std::filesystem::exists(report_);
+        if (kept_) {
+            std::filesystem::rename(report_, kept());
+        }
+    }
+    UnrecordedFill(const UnrecordedFill&) = delete;
+    UnrecordedFill& operator=(const UnrecordedFill&) = delete;
+    ~UnrecordedFill() {
+        if (!active_) {
+            return;
+        }
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(report_, ec);
+        bytes_ += ec ? 0 : size;
+        std::filesystem::remove(report_, ec);
+        if (kept_) {
+            std::filesystem::rename(kept(), report_, ec);
+        }
+        set_op_messages(true);
+    }
+
+    // One drain of the profiler's buffers after a chunk's Finish; its host ms (0 with the profiler off).
+    [[nodiscard]] double drain(ttnn::MeshDevice& device) const {
+        if (!active_) {
+            return 0;
+        }
+        const auto start = clock_type::now();
+        tt::tt_metal::ReadMeshDeviceProfilerResults(device, tt::tt_metal::ProfilerReadState::NORMAL);
+        return std::chrono::duration<double, std::milli>(clock_type::now() - start).count();
+    }
+
+private:
+    // ttnn re-reads TTNN_OP_PROFILER at every op and only ever sets its flag (op_profiler_serialize.hpp), so off needs
+    // both; the variable is overwritten, never unset, so environ is not reshuffled. Called between chunks only.
+    static void set_op_messages(bool on) {
+        ::setenv("TTNN_OP_PROFILER", on ? "1" : "0", 1);
+#if defined(TRACY_ENABLE)
+        tt::tt_metal::op_profiler::op_profiler_is_enabled = on;
+#endif
+    }
+    [[nodiscard]] std::filesystem::path kept() const {
+        std::filesystem::path p = report_;
+        return p += ".keep";
+    }
+
+    std::filesystem::path report_;
+    std::uintmax_t& bytes_;
+    bool active_ = false;
+    bool kept_ = false;
+};
+
 double ms_since(clock_type::time_point start) {
     return std::chrono::duration<double, std::milli>(clock_type::now() - start).count();
 }
@@ -655,6 +764,7 @@ TEST_CASE("segment_profile") {
     if (decodes()) {
         config["decode_positions"] = {first, first + n_positions - 1};
     }
+    config["fill"] = nullptr;
     write_json(r.out / "config.json", config);
 
     // The Breakdown of the prefill chunks: the stack's only around a measured chunk; a target's MoE hook may time
@@ -743,8 +853,18 @@ TEST_CASE("segment_profile") {
         chunk_ran = chunk_ran || n == chunk_tokens;
     };
     // The Session at --position: its first P tokens in chunks, as alone (§ 8.2.5 rule 5: a tail of ≤ 32 rows is one
-    // short-prompt part), the profiler read after each chunk and every second eager B_L; or, with --position-fill
-    // jump, the target's jump. `again`: the Session starts over first.
+    // short-prompt part), never recorded: with a handover, loaded from the fill child's file (the fill ran there with
+    // the profiler off); else in this process (UnrecordedFill: the profiler, if on, drained once after each chunk,
+    // none inside it); or, with --position-fill jump, the target's jump. `again`: the Session starts over first.
+    struct {
+        int chunks = 0;
+        double wall_ms = 0, drain_ms = 0;
+        std::vector<double> chunk_wall_ms;
+        std::uintmax_t report_bytes = 0;  // the unrecorded report's
+        int loads = 0;                    // handover: the Session loaded from the fill child's file
+        double load_ms = 0;
+    } filled;
+    const std::filesystem::path state_file = r.out / (fill_child ? "" : "fill") / "state.bin";
     const auto fill = [&](bool again) {
         if (again) {
             target->reset(options.slot);
@@ -753,22 +873,57 @@ TEST_CASE("segment_profile") {
             target->jump(options.slot, first, tokens);
             return;
         }
+        if (handover) {
+            const auto start = clock_type::now();
+            target->load(options.slot, first, state_file, tokens);
+            filled.load_ms += ms_since(start);
+            ++filled.loads;
+            return;
+        }
+        const UnrecordedFill unrecorded(r.out, filled.report_bytes);
         std::int64_t pos = 0;
-        hook.reading = options.profiler;
         for (int k = 0; pos < first; ++k) {
             const auto start = clock_type::now();
             const int n = static_cast<int>(std::min<std::int64_t>(chunk_tokens, first - pos));
             run_rows(ttiom::dense::Mode::Prefill, pos, n);
-            json p = read_profiler(device, r.out, rows);
-            p["name"] = "prefill chunk " + std::to_string(k);
-            p["mode"] = "warmup";
-            p["position"] = pos;
-            p["wall_ms"] = ms_since(start);
-            phases.push_back(p);
+            const double drain_ms = unrecorded.drain(device);
+            const double wall_ms = ms_since(start);
+            phases.push_back(
+                {{"name", "prefill chunk " + std::to_string(k)},
+                 {"mode", "warmup"},
+                 {"rows", options.profiler ? json{rows, rows} : json(nullptr)},
+                 {"sessions", json::array()},
+                 {"untraced", 0},
+                 {"position", pos},
+                 {"wall_ms", wall_ms},
+                 {"drain_ms", drain_ms}});
+            ++filled.chunks;
+            filled.chunk_wall_ms.push_back(wall_ms);
+            filled.wall_ms += wall_ms;
+            filled.drain_ms += drain_ms;
             pos += n;
         }
-        hook.reading = false;
     };
+
+    if (fill_child) {  // the fill, then the Session at --position saved for the profiled process; nothing else
+        fill(false);
+        const auto save_start = clock_type::now();
+        const std::uint64_t state_bytes = target->save(options.slot, first, state_file);
+        const double save_ms = ms_since(save_start);
+        write_json(
+            r.out / "fill.json",
+            {{"chunks", filled.chunks},
+             {"wall_ms", filled.wall_ms},
+             {"chunk_wall_ms", filled.chunk_wall_ms},
+             {"open_ms", open_ms},
+             {"save_ms", save_ms},
+             {"state_bytes", state_bytes},
+             {"load_start", config["load_start"]},
+             {"load_end", dense::machine_state()}});
+        std::cout << "segment_profile: fill process: " << filled.chunks << " chunks, " << filled.wall_ms
+                  << " ms, saved " << state_bytes << " bytes in " << save_ms << " ms\n";
+        return;
+    }
 
     if (decodes()) {
         fill(false);
@@ -846,7 +1001,8 @@ TEST_CASE("segment_profile") {
             fill(true);
         }
         {
-            // The reset's state writes (row_write programs) and the fill's are no chunk's: a read of their own.
+            // The reset's state writes (row_write programs) and a jump's are no chunk's: a read of their own (after a
+            // prefill fill, the fill's last drain took them, so it holds the programs since).
             tt::tt_metal::distributed::Finish(queue);
             json p = read_profiler(device, r.out, rows);
             p["name"] = "before the measured chunks";
@@ -878,6 +1034,35 @@ TEST_CASE("segment_profile") {
             p["layer_events"] = layer_events(breakdown.take_segments());
             phases.push_back(p);
         }
+    }
+    if (filled.loads > 0) {
+        std::filesystem::remove(state_file);
+        std::ifstream child_file(r.out / "fill" / "fill.json");
+        const json child = json::parse(child_file);
+        config["fill"] = {
+            {"process", "child"},
+            {"chunks", child["chunks"]},
+            {"wall_ms", child["wall_ms"]},
+            {"chunk_wall_ms", child["chunk_wall_ms"]},
+            {"open_ms", child["open_ms"]},
+            {"save_ms", child["save_ms"]},
+            {"state_bytes", child["state_bytes"]},
+            {"load_ms", filled.load_ms},
+            {"loads", filled.loads},
+            {"recorded", false}};
+        std::cout << "segment_profile: fill handed over: " << child["chunks"] << " chunks, " << filled.loads
+                  << " loads in " << filled.load_ms << " ms\n";
+    } else if (filled.chunks > 0) {
+        config["fill"] = {
+            {"process", "same"},
+            {"chunks", filled.chunks},
+            {"wall_ms", filled.wall_ms},
+            {"drain_ms", filled.drain_ms},
+            {"recorded", false}};
+    }
+    if (filled.chunks > 0 && options.profiler) {
+        std::cout << "segment_profile: fill " << filled.chunks << " chunks, " << filled.wall_ms << " ms, drains "
+                  << filled.drain_ms << " ms, " << filled.report_bytes << " report bytes not recorded\n";
     }
     config["moe"] = target->moe_record();
     config["load_end"] = dense::machine_state();
@@ -928,6 +1113,11 @@ int main(int argc, char** argv) {
             r.out = std::filesystem::path(tmp) / "segment-profile" / stamp.data();
         }
         std::filesystem::create_directories(r.out);
+        fill_child = std::getenv("TTIOM_SEGMENT_PROFILE_FILL") != nullptr;
+        handover = options.profiler && !options.jump && options.position > 0 && target->hands_over();
+        if (handover && std::getenv("TTIOM_SEGMENT_PROFILE_REEXEC") == nullptr) {
+            run_fill_child(args, r.out);
+        }
         r.config = {
             {"ttiom_commit", ttiom_commit()},
             {"tt_metal_version", command_output("dpkg-query -W -f '${Version}' tt-metalium 2>/dev/null")},

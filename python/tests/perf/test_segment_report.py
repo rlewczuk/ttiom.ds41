@@ -417,6 +417,34 @@ def test_prefill_breakdown_check(qwen_dir, capsys):
     ]
 
 
+def test_in_process_fill_phases_are_skipped(qwen_dir, capsys):
+    # segment_profile's in-process fill (--profiler off, or a target that cannot hand its Session over): each fill
+    # chunk is a warm-up phase with empty rows (its drained rows are dropped from the report) and drain_ms, and
+    # config.json's fill sums them. The fixture as at --position 2048: one fill chunk before the decode step.
+    seg_path, cfg_path = qwen_dir / "segments.json", qwen_dir / "config.json"
+    data, config = json.loads(seg_path.read_text()), json.loads(cfg_path.read_text())
+    fill = {
+        "name": "prefill chunk 0",
+        "mode": "warmup",
+        "rows": [1, 1],
+        "sessions": [],
+        "untraced": 0,
+        "position": 0,
+        "wall_ms": 20.5,
+        "drain_ms": 15.0,
+    }
+    data["phases"].insert(1, fill)
+    config["fill"] = {"process": "same", "chunks": 1, "wall_ms": 20.5, "drain_ms": 15.0, "recorded": False}
+    seg_path.write_text(json.dumps(data))
+    cfg_path.write_text(json.dumps(config))
+    run = sr.load_run(qwen_dir)
+    pre = sorted((i for i in run.instances if i.mode == "prefill"), key=lambda i: i.call)
+    assert [i.call // 1024 for i in pre] == list(range(10, 17))  # the chunk's 7 programs, all attributed
+    assert len([i for i in run.instances if i.mode == "step"]) == 6
+    assert sr.main([str(qwen_dir)]) == 0
+    assert "prefill chunk 0 at 0: wall 0.035 ms" in capsys.readouterr().out
+
+
 def test_prefill_breakdown_check_not_within(qwen_dir, capsys):
     data = json.loads((qwen_dir / "segments.json").read_text())
     pre = next(p for p in data["phases"] if p["mode"] == "prefill")

@@ -134,6 +134,50 @@ public:
         full_->engram().seed(session, P, ids.subspan(static_cast<std::size_t>(P - h), static_cast<std::size_t>(h)));
     }
 
+    // The file: rows [0, P) in the KvPolicy's layout, then the point at P (source 0, Qwen's only one); P in whole
+    // 32-row groups.
+    bool hands_over() const override { return true; }
+
+    std::uint64_t save(int session, std::int64_t P, const std::filesystem::path& file) override {
+        const q::Qwen4KvPolicy policy = kv_policy(P);
+        std::vector<std::byte> rows(policy.rows_bytes(0, P)), point(policy.point_bytes(P));
+        full_->stack().read_rows(session, 0, P, rows);
+        full_->stack().read_point(session, P, point, 0);
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(rows.data()), static_cast<std::streamsize>(rows.size()));
+        out.write(reinterpret_cast<const char*>(point.data()), static_cast<std::streamsize>(point.size()));
+        out.close();
+        if (!out) {
+            throw std::runtime_error("qwen4: cannot write " + file.string());
+        }
+        return rows.size() + point.size();
+    }
+
+    // The engine's restore order (DeviceBackend::restore, after the Prompt Cache's row writes): the Session and the
+    // MoE hook reset, the rows written (the Session stale), the point restored, the Engram history seeded.
+    void load(
+        int session, std::int64_t P, const std::filesystem::path& file, std::span<const std::int32_t> ids) override {
+        const q::Qwen4KvPolicy policy = kv_policy(P);
+        std::vector<std::byte> rows(policy.rows_bytes(0, P)), point(policy.point_bytes(P));
+        if (std::filesystem::file_size(file) != rows.size() + point.size()) {
+            throw std::runtime_error(
+                "qwen4: " + file.string() + " holds " + std::to_string(std::filesystem::file_size(file)) +
+                " bytes, not the " + std::to_string(rows.size() + point.size()) + " of a Session at " +
+                std::to_string(P));
+        }
+        std::ifstream in(file, std::ios::binary);
+        in.read(reinterpret_cast<char*>(rows.data()), static_cast<std::streamsize>(rows.size()));
+        in.read(reinterpret_cast<char*>(point.data()), static_cast<std::streamsize>(point.size()));
+        if (!in) {
+            throw std::runtime_error("qwen4: cannot read " + file.string());
+        }
+        reset(session);
+        full_->stack().write_rows(session, 0, P, rows);
+        full_->stack().restore(session, P, point);
+        const std::int64_t h = std::min<std::int64_t>(history_, P);
+        full_->engram().seed(session, P, ids.subspan(static_cast<std::size_t>(P - h), static_cast<std::size_t>(h)));
+    }
+
     nlohmann::json moe_record() override {
         const ttiom::MoeCounters c = kit_->step().counters();
         const nlohmann::json j = {
@@ -153,6 +197,14 @@ public:
     }
 
 private:
+    q::Qwen4KvPolicy kv_policy(std::int64_t P) const {
+        if (P <= 0 || P % 32 != 0) {
+            throw std::invalid_argument(
+                "qwen4: a Session is handed over at a position in whole 32-row groups, not " + std::to_string(P));
+        }
+        return q::Qwen4KvPolicy(full_->recipe().session_state().kv_io().format());
+    }
+
     q::Qwen4Args args_;
     std::unique_ptr<moe::MoeStepKit> kit_;
     std::unique_ptr<qwen4::FullStack> full_;
