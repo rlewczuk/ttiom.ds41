@@ -258,7 +258,7 @@ R is the mean KL(B ‖ B with bf16 KV) over the 4,096 decoded positions: **R = 0
 | first difference | 115 | 87 | 55 | 52 | 17 | 109 | 5 | 35 |
 | per-depth bound 2 · max(0.00693, R_k) | 0.03317 | 0.04330 | 0.01386 | 0.01386 | 0.01386 | 0.01386 | 0.01386 | 0.01386 |
 
-Runs 3–6 (before the `prompt_cache_host_used` column) read `ledger_ratio` about 0.78 and `cap_honoured` null under the rule of § memory fields; new drift runs pair the pool's fill with each row's RSS and read true. Peak RSS was 27–29 GiB under a 128 GiB cap, with no OOM.
+Drift runs 3, 5 and 6 (before the `prompt_cache_host_used` column) read `ledger_ratio` about 0.78 and `cap_honoured` null under the rule of § memory fields; new drift runs pair the pool's fill with each row's RSS and read true. Peak RSS was 27–29 GiB under a 128 GiB cap, with no OOM.
 
 ## Streaming prefill (`005-SSD-STREAMING/PREFILL-STREAM`)
 
@@ -2268,7 +2268,7 @@ Decode per step (means over the 256 decode steps of the median run):
 
 ## Decode Hot Experts compact (`007-QWEN4-35B/QWEN-PERF/FIXES/DECODE-MOE-COMPACT`)
 
-2026-12-11/12. Main was a5611990, built in a scratch worktree. The leaf was built at 6acbc550 (`docs/architecture.md` § 5.4 compact variant, § 6.1 B_L variants). Same tt-metal packages 670c211f1e for both. Each run went through `scripts/device-run --device --ram` after the quiet gate. Every run, with its command, load and io, is in the Issue's `runs-log.md`.
+2026-12-11/12. Main was a5611990, built in a scratch worktree. The leaf was built at 6acbc550 on its branch, merged as 03c7d860 (`docs/architecture.md` § 5.4 compact variant, § 6.1 B_L variants). Same tt-metal packages 670c211f1e for both. Each run went through `scripts/device-run --device --ram` after the quiet gate. Every run, with its command, load and io, is in the Issue's `runs-log.md`.
 
 Qwen all-Hot at 1 Session, ASSEMBLY run 1′'s command:
 - `ttiom-eval speed --model-dir $TTIOM_QWEN4_MODEL_DIR --cap-gib 128 --ids …/speed-prompt-qwen4.ids.json`, or `--prompt-tokens 32768`;
@@ -2299,7 +2299,7 @@ A-B-B-A against main, A = a5611990, 2 rounds:
 - Qwen, `ttiom-eval abba --kind batch-speed --cap-gib 128` (32 Sessions × 4K):
   - First run: aggregate gain −0.0028, noise 0.0017; decode p50 193.7 → 194.2 ms.
     - 32 Sessions take the scan, so the cost was on the host: a `std::set` count of the distinct picked slots in `route`, ~12 µs a layer.
-  - After the allocation-free count (70fdae23): gain −0.0014, noise 0.0014; A 166.36–166.74 tok/s, B 166.03–166.53.
+  - After the allocation-free count (merged with the leaf, 03c7d860): gain −0.0014, noise 0.0014; A 166.36–166.74 tok/s, B 166.03–166.53.
     - A boundary pass: gain −0.0014031 against noise 0.0014287. The remaining −0.14 % has no identified cause; the candidates in that Issue's `runs-log.md` are `route`'s extra host work and DRAM placement shifted by the 1 MiB `group_x_buf`.
 - DeepSeek, `ttiom-eval abba --kind speed --cores 16 --cap-gib 160 --set host.form=mxfp4 --set placement.profile.read_only=true`:
   - decode gain −0.0017, noise 0.0170; prefill +0.0000, noise 0.0120.
