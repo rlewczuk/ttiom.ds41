@@ -841,7 +841,7 @@ A measured prefill chunk's programs are attributed by their runtime ids. The run
 ### The run directory
 
 - `config.json`: `ttiom_commit` (`-dirty` with uncommitted changes), `tt_metal_version` (the package), `build_type`, `model` and `model_dir`, the options and `args` (`sessions`, `context_length`, `slot`, `position`, `position_fill`, `chunks`, `engram` among them), `env` (the variables set), `load_start` and `load_end` (1-minute load, io full avg60), `decode_positions` ([first, last]; decoding modes), `moe` (Qwen: see above; DeepSeek null), `tracy_capture_pid`.
-- `segments.json`: `segments`, all 81 in step order: `name`, `class` (A, B, H), `layer` (H: 40), `layer_kind`, `trace_id` (its `MeshTraceId`), `selected`. `phases`, one per profiler read in order: `name`, `mode` (`warmup` for open, the prefill chunks, the warm-up steps and the step before the replays; `step`; `replay`; `prefill`, a measured chunk), `rows` ([first, end) data rows of the report this read appended), `sessions` (the read's `[trace id, replay session]` pairs, from `GetLatestProgramsPerfData()`), `untraced` (its programs outside any trace), `wall_ms` (a step's or chunk's wall around `run` + `Finish`; a replay phase's list of replay walls), `step`, `position`, `segment`. A `prefill` phase adds `chunk`, `tokens`, `ops` (per segment the [first, end) report ids, the runtime ids encoded with the device id as `GLOBAL CALL COUNT` is: id × 1024 on device 0), `programs`, `breakdown` (the Breakdown's component totals over the chunk, `dispatch_ms`, `device_a_ms`, `sync_ms`, `routing_ms` among them, with `writes` and `readbacks`) and `layer_events` (per Event, its ms after each layer's L1 readback returned).
+- `segments.json`: `segments`, all 81 in step order: `name`, `class` (A, B, H), `layer` (H: 40), `layer_kind`, `trace_id` (its `MeshTraceId`), `selected`. `variants`, B_L's variant captures (Qwen's compact Hot Experts; empty for DeepSeek): `name` (`B_3v1`), `segment` (its B_L), `variant`, `trace_id`; the summarizer reports each as a segment of its own after its B_L, and counts one capture of B_L, the one replayed, in the whole step. `phases`, one per profiler read in order: `name`, `mode` (`warmup` for open, the prefill chunks, the warm-up steps and the step before the replays; `step`; `replay`; `prefill`, a measured chunk), `rows` ([first, end) data rows of the report this read appended), `sessions` (the read's `[trace id, replay session]` pairs, from `GetLatestProgramsPerfData()`), `untraced` (its programs outside any trace), `wall_ms` (a step's or chunk's wall around `run` + `Finish`; a replay phase's list of replay walls), `step`, `position`, `segment`, `variant` (a replay phase's: the B_L variant the base step's `route` chose, whose capture it replays; docs/architecture.md § 6.1). A `prefill` phase adds `chunk`, `tokens`, `ops` (per segment the [first, end) report ids, the runtime ids encoded with the device id as `GLOBAL CALL COUNT` is: id × 1024 on device 0), `programs`, `breakdown` (the Breakdown's component totals over the chunk, `dispatch_ms`, `device_a_ms`, `sync_ms`, `routing_ms` among them, with `writes` and `readbacks`) and `layer_events` (per Event, its ms after each layer's L1 readback returned).
 - `profiler/.logs/cpp_device_perf_report.csv`: tt-metal's per-program report, appended at every read: `GLOBAL CALL COUNT` (the program's runtime id, given at capture), `METAL TRACE ID`, `METAL TRACE REPLAY SESSION ID`, `OP NAME`, `CORE COUNT`, `DEVICE KERNEL DURATION [ns]` and its start and end cycles, `OP TO OP LATENCY [ns]` (tt-metal's columns: `tt_metal/impl/profiler/profiler_analysis.cpp`).
 - With `--tracy`: `run.tracy` (~160 MB for the default selection), and, written by the summarizer's first run, `tracy_ops_data.csv` (`tracy-csvexport -m -s ";"`: the `TT_DNN_DEVICE_OP` messages, as tt-metal's `process_ops_logs.py` reads them; ~69 MB, one full message per call) and `host_zones.csv` (`tracy-csvexport -u`: every host zone with `name`, `zone_text`, `ns_since_start`, `exec_time_ns`, `thread`, except the device profiler's own, which are 99 % of them and run only inside the runner's reads).
 - Written by the summarizer: `ops.csv`, `segments.csv`.
@@ -2200,3 +2200,41 @@ Decode per step (means over the 256 decode steps of the median run):
 
 - **Cause:** the 741 extra Host records remove about 2.1 Demand Reads per token, and the stall falls by 29.3 of the step's 29.8 ms; Cold FFN compute and device time do not move.
 - **Caveat:** a 173 GiB cap fits only on an otherwise idle machine (MemAvailable ≈ 7.5 GiB left). The first attempt (`f-mx8-173-unlocked`) died with `step_timeout` in its 2nd run when a parallel build took the RAM (its run 1: 4.01).
+
+## Decode Hot Experts compact (`007-QWEN4-35B/QWEN-PERF/FIXES/DECODE-MOE-COMPACT`)
+
+2026-12-11/12. Main was a5611990, built in a scratch worktree. The leaf was built at 6acbc550 (`docs/architecture.md` § 5.4 compact variant, § 6.1 B_L variants). Same tt-metal packages 670c211f1e for both. Each run went through `scripts/device-run --device --ram` after the quiet gate. Every run, with its command, load and io, is in the Issue's `runs-log.md`.
+
+Qwen all-Hot at 1 Session, ASSEMBLY run 1′'s command:
+- `ttiom-eval speed --model-dir $TTIOM_QWEN4_MODEL_DIR --cap-gib 128 --ids …/speed-prompt-qwen4.ids.json`, or `--prompt-tokens 32768`;
+- `ttiom-eval quality --configs default`, against ASSEMBLY run 4's rows;
+- `segment_profile_qwen4` in decode step mode (`--profiler off --mode step`, then profiled `--segments layers=0,3`).
+
+| | main | leaf |
+|---|---|---|
+| decode tok/s, 8,192 ids (p50 ms) | 7.88 (126.87) | **16.22** (61.64) |
+| decode tok/s, 32,768 ids (p50 ms) | 7.85 (127.33) | **16.09** (62.16) |
+| prefill tok/s, 8,192 / 32,768 ids | 312.6 / 319.2 | 312.8 / 314.7 |
+| greedy tokens vs main, 8,192 / 32,768 ids | | 257 / 257, 257 / 257 equal |
+| quality `default`: KL, top-1, conf. top-1 | 0.10142, 90.21 %, 97.98 % | the same; `run.tsv` byte-identical |
+| segment_profile step wall, profiler off | 126.54 ms | **60.97 ms** (−65.57; PROFILE projected −65.5, to 61.0) |
+| B_L: ops, device (median of 40) | 271, 1,763.9 µs | 31, 445.6 µs |
+| host gap before B_L (median; Σ a step) | 288.4 µs (12.2 ms) | 50.8 µs (2.1 ms) |
+| L2 pick-table bytes a step (40 layers) | 41,963,520 (mask + 1 MiB weights a layer) | 1,311,360 (idx + 32 KiB weights a layer) |
+| Breakdown `writes` a decode step | 93.48 | 93.48 |
+| trace captures (`qwen4_layers_full`) | 81, 90,611,712 B | 121, 98,803,712 B (each `B_Lv1` 204,800 B) |
+
+Notes:
+- One Session's step takes the compact variant in every layer: all 40 B_L replays in the profile are `B_Lv1`.
+- 32 Sessions pick more than 8 distinct slots a layer and keep the scan.
+- The engine does not count which variant ran.
+- PROFILE's projection with every FIXES leaf is 39.5 ms a step (~25 tok/s). This leaf brings the step to 61.0 ms, as projected for it alone.
+
+A-B-B-A against main, A = a5611990, 2 rounds:
+- Qwen, `ttiom-eval abba --kind batch-speed --cap-gib 128` (32 Sessions × 4K):
+  - First run: aggregate gain −0.0028, noise 0.0017; decode p50 193.7 → 194.2 ms.
+    - 32 Sessions take the scan, so the cost was on the host: a `std::set` count of the distinct picked slots in `route`, ~12 µs a layer.
+  - After the allocation-free count (70fdae23): gain −0.0014, noise 0.0014; A 166.36–166.74 tok/s, B 166.03–166.53.
+- DeepSeek, `ttiom-eval abba --kind speed --cores 16 --cap-gib 160 --set host.form=mxfp4 --set placement.profile.read_only=true`:
+  - decode gain −0.0017, noise 0.0170; prefill +0.0000, noise 0.0120.
+  - Hot share 6.7 %, so the Cold Experts dominate the step.

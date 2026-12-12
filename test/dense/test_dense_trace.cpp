@@ -188,7 +188,10 @@ public:
     }
     void end(const Step& step) override { log_.add("moe.end", -1, shape_of(step)); }
 
-    void route(const MoeInput& in) override { log_.add("moe.route", in.layer, shape_of(in.step)); }
+    int route(const MoeInput& in) override {
+        log_.add("moe.route", in.layer, shape_of(in.step));
+        return 0;
+    }
     void cold(const MoeInput& in) override {
         const int R = shape_of(in.step);
         log_.add("moe.cold", in.layer, R);

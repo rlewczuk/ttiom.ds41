@@ -150,7 +150,7 @@ void SweepMoeHook::begin(const Step& step) {
 
 void SweepMoeHook::end(const Step&) { calls.push_back({'M', "end"}); }
 
-void SweepMoeHook::route(const MoeInput& in) {
+int SweepMoeHook::route(const MoeInput& in) {
     calls.push_back({'M', "route", in.layer, in.chunk, in.chunks, in.first_row, in.rows});
     const std::span<const bfloat16> x = in.x_host();
     std::vector<float>& cold = cold_rows_.at(static_cast<std::size_t>(in.chunk));
@@ -164,6 +164,7 @@ void SweepMoeHook::route(const MoeInput& in) {
             cold[(static_cast<std::size_t>(r) * kWidth) + j] = 0.125f * static_cast<float>(row[j]);
         }
     }
+    return 0;
 }
 
 void SweepMoeHook::hot(const MoeDeviceInput& in) {

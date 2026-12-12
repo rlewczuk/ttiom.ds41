@@ -22,5 +22,6 @@ void set_replay(LayerStack&, bool);  // on (the default): steps at R = 32 replay
 void warm_kv_io(LayerStack&);        // open's kv_io warm-up again: a row read and write-back, a retile of Session 0
 const TraceStats& trace_stats(const LayerStack&);                    // the captures of open
 const std::vector<ttnn::MeshTraceId>& trace_ids(const LayerStack&);  // theirs, in segment_order(layers)
+ttnn::MeshTraceId trace_id(const LayerStack&, SegmentId);            // any segment's, B_L's variants included
 
 }  // namespace ttiom::dense::testing

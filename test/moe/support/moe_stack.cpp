@@ -341,12 +341,14 @@ void LayerForwardHook::end(const Step& s) {
     ref_.end(s);
     moe_.end(s);
 }
-void LayerForwardHook::route(const ttiom::dense::MoeInput& in) {
-    at(in.layer).route(in);
+int LayerForwardHook::route(const ttiom::dense::MoeInput& in) {
+    const int variant = at(in.layer).route(in);
     if (in.layer == layer_ && on_route_) {
         on_route_(in);
     }
+    return variant;
 }
+int LayerForwardHook::variants(int layer) const { return moe_.variants(layer); }
 void LayerForwardHook::hot(const ttiom::dense::MoeDeviceInput& in) { at(in.layer).hot(in); }
 void LayerForwardHook::cold(const ttiom::dense::MoeInput& in) { at(in.layer).cold(in); }
 void LayerForwardHook::combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) {

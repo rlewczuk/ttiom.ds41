@@ -253,7 +253,7 @@ constexpr float kRecorded = 3.5F;
 class RecordingMoe final : public ttiom::dense::MoeHook {
 public:
     explicit RecordingMoe(t::Driver& d) : d_(d) {}
-    void route(const ttiom::dense::MoeInput&) override {}
+    int route(const ttiom::dense::MoeInput&) override { return 0; }
     void hot(const ttiom::dense::MoeDeviceInput& in) override {
         hot_layers.push_back(in.layer);
         hot_x.push_back(in.x.buffer()->address());

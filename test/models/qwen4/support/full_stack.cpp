@@ -78,10 +78,11 @@ public:
         log(calls_, "moe.end", -1, R(s));
         inner_.end(s);
     }
-    void route(const ttiom::dense::MoeInput& in) override {
+    int route(const ttiom::dense::MoeInput& in) override {
         log(calls_, "moe.route", in.layer, R(in.step));
-        inner_.route(in);
+        return inner_.route(in);
     }
+    int variants(int layer) const override { return inner_.variants(layer); }
     void hot(const ttiom::dense::MoeDeviceInput& in) override {
         log(calls_, "moe.hot", in.layer, rows_of(in.x));
         inner_.hot(in);

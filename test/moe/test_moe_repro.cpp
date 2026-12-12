@@ -407,7 +407,9 @@ public:
     void prepare(const ttiom::dense::Context& c) override { hooks_.front()->prepare(c); }
     void begin(const ttiom::dense::Step& s) override { hooks_.at(current_)->begin(s); }
     void end(const ttiom::dense::Step& s) override { hooks_.at(current_)->end(s); }
-    void route(const ttiom::dense::MoeInput& in) override { hooks_.at(current_)->route(in); }
+    int route(const ttiom::dense::MoeInput& in) override { return hooks_.at(current_)->route(in); }
+    // Every hook's MoeStep is the same one: the variants of the first, at open.
+    int variants(int layer) const override { return hooks_.front()->variants(layer); }
     void hot(const ttiom::dense::MoeDeviceInput& in) override { hooks_.at(current_)->hot(in); }
     void cold(const ttiom::dense::MoeInput& in) override { hooks_.at(current_)->cold(in); }
     void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override {

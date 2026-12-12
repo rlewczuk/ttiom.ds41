@@ -168,9 +168,9 @@ class CountingRefMoeHook final : public RefMoeHook {
 public:
     std::array<std::array<int, 4>, kLayers> calls{};  // [layer][route, hot, cold, combine]
 
-    void route(const ttiom::dense::MoeInput& in) override {
+    int route(const ttiom::dense::MoeInput& in) override {
         ++calls.at(in.layer)[0];
-        RefMoeHook::route(in);
+        return RefMoeHook::route(in);
     }
     void hot(const ttiom::dense::MoeDeviceInput& in) override {
         ++calls.at(in.layer)[1];

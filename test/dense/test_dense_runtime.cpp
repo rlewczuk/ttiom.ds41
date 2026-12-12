@@ -343,7 +343,7 @@ public:
     void begin(const Step&) override { r_.add("moe.begin"); }
     void end(const Step&) override { r_.add("moe.end"); }
 
-    void route(const MoeInput& in) override {
+    int route(const MoeInput& in) override {
         r_.add("moe.route", in.layer);
         CAPTURE(in.layer);
         CHECK(in.rows == r_.rows);
@@ -359,6 +359,7 @@ public:
         CHECK(picks);
         CHECK(weights);
         check_x(in);
+        return 0;
     }
 
     void hot(const MoeDeviceInput& in) override {

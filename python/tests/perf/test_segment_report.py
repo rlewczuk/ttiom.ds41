@@ -120,6 +120,27 @@ def test_class_totals_and_the_whole_step(run_dir):
     assert t.step_wall_ms == (pytest.approx(0.045), pytest.approx(0.04))
 
 
+def test_a_variant_capture_is_its_own_segment_after_its_base(run_dir):
+    # B_0's programs (trace 1) come from its variant capture B_0v1; the replay phase names the variant route chose.
+    data = json.loads((run_dir / "segments.json").read_text())
+    data["segments"][1]["trace_id"] = 99
+    data["variants"] = [{"name": "B_0v1", "segment": "B_0", "variant": 1, "trace_id": 1}]
+    replay_b0 = next(p for p in data["phases"] if p.get("segment") == "B_0")
+    replay_b0["variant"] = 1
+    (run_dir / "segments.json").write_text(json.dumps(data))
+    run = sr.load_run(run_dir)
+    assert list(run.segments) == ["A_0", "B_0", "B_0v1", "A_1", "H"]
+    v = run.segments["B_0v1"]
+    assert (v.cls, v.layer, v.layer_kind, v.selected, v.base, v.variant) == ("B", 0, "window", True, "B_0", 1)
+    assert {i.segment for i in run.instances if i.mode == "replay"} == {"A_0", "B_0v1", "H"}
+    segs = sr.segment_rows(run, sr.op_rows(run, {}, {}), None)
+    replay = {r.segment.name: r for r in segs if r.mode == "replay"}
+    assert (replay["B_0v1"].device_us, replay["B_0v1"].wall_us) == (pytest.approx(1.2), pytest.approx(1.6))
+    t = sr.totals(run, segs)
+    assert t.per_class[("replay", "B")] == (1, pytest.approx(1.2), pytest.approx(0.05))
+    assert t.step_us == pytest.approx(23.85)  # B_0 measured through its variant, as before
+
+
 def test_attrs_and_stages_from_tracy(run_dir):
     attrs = sr.read_op_attrs(run_dir / sr.TRACY_OPS)
     assert attrs[101] == (

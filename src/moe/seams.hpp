@@ -36,7 +36,10 @@ public:
     virtual void allocate_scan(std::span<const std::uint16_t> slots, int sets) = 0;
     // `set`: a Prefill Sweep chunk's table set, 0 outside sweeps.
     virtual int write_picks(int layer, int R, std::span<const HotPick> picks, int set) = 0;  // the writes it made
-    virtual void enqueue(int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set) = 0;
+    virtual int variants(int layer) const = 0;  // the 32-row shape's, after allocate_scan
+    virtual int variant(int layer) const = 0;   // the last 32-row write_picks' choice
+    virtual void enqueue(
+        int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set, int variant) = 0;
 };
 
 class ColdSeam {  // host::ColdExpertFfn

@@ -68,6 +68,22 @@ TEST_CASE("segment_order(3) lists A_0, B_0, A_1, B_1, A_2, B_2, H; H's layer is 
     CHECK(order[4].layer == 2);
 }
 
+TEST_CASE("segment B's variants: B_L is variant 0, the others are named B_Lv<n>; segment_order has variant 0 only") {
+    CHECK(ttiom::dense::name({.kind = SegmentId::Kind::B, .layer = 3}) == "B_3");
+    CHECK(ttiom::dense::name({.kind = SegmentId::Kind::B, .layer = 3, .variant = 1}) == "B_3v1");
+    CHECK(ttiom::dense::name({.kind = SegmentId::Kind::B, .layer = 39, .variant = 2}) == "B_39v2");
+    for (const SegmentId id : segment_order(kLayers)) {
+        CHECK(id.variant == 0);
+    }
+    TraceStats stats{.bytes = {}, .total_bytes = 0, .region_bytes = 1 << 20};
+    stats.add({.kind = SegmentId::Kind::B, .layer = 0}, 100);
+    stats.add({.kind = SegmentId::Kind::B, .layer = 0, .variant = 1}, 30);
+    CHECK(stats.total_bytes == 130);
+    std::ostringstream out;
+    stats.print(out);
+    CHECK(out.str().find("B_0v1") != std::string::npos);
+}
+
 TEST_CASE("replays: exactly at R = 32 with replay on and no eager mode set") {
     CHECK(replays(shape_of(Mode::Decode, 1), true, false));
     for (int rows = 1; rows <= 16; ++rows) {

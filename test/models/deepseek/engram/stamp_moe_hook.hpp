@@ -24,7 +24,8 @@ public:
         inner_.begin(step);
     }
     void end(const ttiom::dense::Step& step) override { inner_.end(step); }
-    void route(const ttiom::dense::MoeInput& in) override { inner_.route(in); }
+    int route(const ttiom::dense::MoeInput& in) override { return inner_.route(in); }
+    int variants(int layer) const override { return inner_.variants(layer); }
     void hot(const ttiom::dense::MoeDeviceInput& in) override { inner_.hot(in); }
     void cold(const ttiom::dense::MoeInput& in) override { inner_.cold(in); }
     void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override { inner_.combine(in, out); }

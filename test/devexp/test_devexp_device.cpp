@@ -9,10 +9,12 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <random>
@@ -840,7 +842,8 @@ TEST_SUITE("device") {
         double bytes[2] = {}, us[2] = {};
         for (const int layer : {0, 1}) {
             const Layer& l = layers[static_cast<std::size_t>(layer)];
-            ffn->run(layer, l.slots, x, picks_for(l, 1, kQwenLike.k, 0), out);
+            // 2 rows of 8 picks: 9 distinct slots, so the scan (variant 0, the one captured below) compiles first.
+            ffn->run(layer, l.slots, x, picks_for(l, 2, kQwenLike.k, 0), out);
             const std::size_t before = d.get_trace_buffers_size();
             const auto trace = ttnn::operations::trace::begin_trace_capture(&d, ttnn::QueueId(0));
             ffn->enqueue(layer, l.slots, x, out);
@@ -947,6 +950,20 @@ TEST_SUITE("device") {
             check_out(0, got, want, picks.size(), qwen.dim);
             const auto last = got.begin() + static_cast<std::ptrdiff_t>(R - 1) * qwen.dim;
             CHECK(std::all_of(last, last + qwen.dim, [](float v) { return v == 0.0F; }));
+            if (R == 32) {
+                // Row 0's picks alone (8 distinct slots of 10): the compact variant (docs/architecture.md § 5.4), the
+                // scan call's row 0 bitwise.
+                CHECK(ffn->variant(0) == 0);
+                std::vector<HotPick> row0;
+                std::copy_if(
+                    picks.begin(), picks.end(), std::back_inserter(row0), [](const HotPick& p) { return p.row == 0; });
+                ttnn::Tensor out0 = device_out(R, qwen.dim);
+                ffn->run(0, layer->slots, device_x(x, R, qwen.dim), row0, out0);
+                CHECK(ffn->variant(0) == 1);
+                const std::vector<float> got0 = to_host(out0);
+                // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison): bit-exact rows wanted
+                CHECK(std::memcmp(got0.data(), got.data(), static_cast<std::size_t>(qwen.dim) * sizeof(float)) == 0);
+            }
         }
         ffn.reset();
         layer.reset();
@@ -1074,6 +1091,210 @@ TEST_SUITE("device") {
             check_blocks(*ffn, 0, *layer, x, kQwenLike.k, kQwenLike.dim);
             ffn.reset();
             layer.reset();
+        }
+    }
+}
+
+namespace {
+
+// The compact variant's fixture (docs/architecture.md § 5.4): a small Qwen-like shape whose dim / 32 pages (8) are
+// whole DRAM bank rows, k 8; layer 0 of 12 slots (it has the variant), layer 1 of none. Its compact output is checked
+// against the scan's bitwise through row independence: the same rows among a filler row that picks every slot (12
+// distinct, so the scan), and against the emulation.
+constexpr ttiom::moe::MoeShape kCompactShape{
+    .layers = 2, .experts = 64, .k = 8, .dim = 256, .inter = 128, .swiglu_limit = 0.0F, .round_fp8 = false};
+constexpr int kFillerRow = 31;
+
+const Base& compact_base(int matrix) {
+    static const std::vector<Base> bases = [] {
+        std::vector<Base> out;
+        for (int m = 0; m < 3; ++m) {
+            out.push_back(make_coded_base(m, kCompactShape.dim, kCompactShape.inter));
+        }
+        return out;
+    }();
+    return bases[static_cast<std::size_t>(matrix)];
+}
+
+struct CompactFixture {
+    std::unique_ptr<HotExpertFfn> ffn;
+    Layer layer, none;
+    std::vector<float> x;  // [32, dim] bf16-exact N(0, 1)
+};
+
+CompactFixture& compact() {
+    static std::unique_ptr<CompactFixture> f;
+    if (!f) {
+        f = std::make_unique<CompactFixture>();
+        f->ffn = std::make_unique<HotExpertFfn>(device(), kCompactShape, &ttiom::ops::mxfp4_matmul, 32);
+        f->layer = make_layer(12, 7, {}, compact_base);
+        f->ffn->allocate_scan(std::vector<std::uint16_t>{12, 0});
+        std::mt19937 rng(11);
+        std::normal_distribution<float> normal(0.0F, 1.0F);
+        f->x.resize(std::size_t{32} * kCompactShape.dim);
+        for (float& v : f->x) {
+            v = round_bf16(normal(rng));
+        }
+        test::dense::before_device_close([] { f.reset(); });
+    }
+    return *f;
+}
+
+struct Called {
+    std::vector<float> out;
+    int variant;
+};
+
+Called compact_call(std::span<const HotPick> picks) {
+    CompactFixture& f = compact();
+    ttnn::Tensor out = device_out(32, kCompactShape.dim);
+    f.ffn->run(0, f.layer.slots, device_x(f.x, 32, kCompactShape.dim), picks, out);
+    return {to_host(out), f.ffn->variant(0)};
+}
+
+// picks plus the filler row on every slot: the scan.
+std::vector<HotPick> with_filler(std::span<const HotPick> picks) {
+    std::vector<HotPick> all(picks.begin(), picks.end());
+    for (int s = 0; s < 12; ++s) {
+        all.push_back({kFillerRow, compact().layer.ids[s], static_cast<std::int16_t>(s), 0.125F});
+    }
+    return all;
+}
+
+bool same_rows(const std::vector<float>& a, const std::vector<float>& b, int rows) {
+    const std::size_t n = static_cast<std::size_t>(rows) * kCompactShape.dim;
+    // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison): bit-exact rows wanted
+    return a.size() >= n && b.size() >= n && std::memcmp(a.data(), b.data(), n * sizeof(float)) == 0;
+}
+
+// The compact call of picks (rows below kFillerRow) takes variant 1 and gives the scan's bits on rows 0-30, and the
+// emulation's values.
+void check_compact(std::span<const HotPick> picks) {
+    const Called c = compact_call(picks);
+    const Called scan = compact_call(with_filler(picks));
+    CHECK(c.variant == 1);
+    CHECK(scan.variant == 0);
+    CHECK(same_rows(c.out, scan.out, kFillerRow));
+    const std::vector<Pick> emu = emulation_picks(picks, compact().layer.experts);
+    const std::vector<float> want = row_sums(
+        32,
+        emu,
+        pick_outputs(compact().x, emu, kCompactShape.dim, kCompactShape.swiglu_limit, kCompactShape.round_fp8),
+        kCompactShape.dim);
+    check_out(0, c.out, want, picks.size(), kCompactShape.dim);
+}
+
+std::vector<HotPick> row_picks(int row, std::initializer_list<int> slots, float weight0 = 0.1F) {
+    std::vector<HotPick> picks;
+    float w = weight0;
+    for (const int s : slots) {
+        picks.push_back({row, compact().layer.ids[s], static_cast<std::int16_t>(s), w});
+        w += 0.05F;
+    }
+    return picks;
+}
+
+}  // namespace
+
+// The compact variant against the scan, bitwise, on the small fixture: ~1 s in all.
+TEST_SUITE("device") {
+    TEST_CASE("compact: variants per layer, and 1 row with 8 then 1 to 7 picks (padding groups)") {
+        CompactFixture& f = compact();
+        CHECK(f.ffn->variants(0) == 2);
+        CHECK(f.ffn->variants(1) == 1);
+        CHECK(f.ffn->variant(0) == 0);
+        check_compact(row_picks(0, {2, 4, 5, 7, 8, 9, 10, 11}));  // G = 8 exactly: no padding
+        std::vector<int> slots{11, 1, 6, 3, 0, 9, 4};
+        for (std::size_t n = 1; n <= slots.size(); ++n) {
+            CAPTURE(n);
+            std::vector<HotPick> picks;
+            for (std::size_t i = 0; i < n; ++i) {
+                picks.push_back(
+                    {5,
+                     f.layer.ids[slots[i]],
+                     static_cast<std::int16_t>(slots[i]),
+                     0.3F - (0.02F * static_cast<float>(i))});
+            }
+            check_compact(picks);
+        }
+    }
+
+    TEST_CASE("compact: 4 rows sharing 6 slots, and routing-weight ties") {
+        std::vector<HotPick> picks;
+        for (const auto& row :
+             {row_picks(0, {1, 3, 5}),
+              row_picks(1, {3, 5, 7, 9}),
+              row_picks(2, {1, 9, 10}),
+              row_picks(30, {10, 7, 5, 3, 1, 9})}) {
+            picks.insert(picks.end(), row.begin(), row.end());
+        }
+        check_compact(picks);
+        // Ties: equal weights in a row, and two rows on one slot with one weight.
+        std::vector<HotPick> ties;
+        for (const int s : {2, 6, 8}) {
+            ties.push_back({4, compact().layer.ids[s], static_cast<std::int16_t>(s), 0.25F});
+        }
+        ties.push_back({9, compact().layer.ids[6], 6, 0.25F});
+        check_compact(ties);
+    }
+
+    TEST_CASE("compact: no Hot pick takes the scan and writes +0; 9 distinct slots take the scan; a 0-slot layer") {
+        CompactFixture& f = compact();
+        const Called none = compact_call({});
+        CHECK(none.variant == 0);
+        CHECK(std::all_of(
+            none.out.begin(), none.out.end(), [](float v) { return std::bit_cast<std::uint32_t>(v) == 0; }));
+        const std::vector<HotPick> nine = row_picks(3, {0, 1, 2, 3, 4, 5, 6, 7, 8});
+        const Called scan = compact_call(nine);
+        CHECK(scan.variant == 0);
+        CHECK(same_rows(scan.out, compact_call(with_filler(nine)).out, kFillerRow));
+        ttnn::Tensor out = device_out(32, kCompactShape.dim);
+        f.ffn->run(1, f.none.slots, device_x(f.x, 32, kCompactShape.dim), {}, out);
+        CHECK(f.ffn->variant(1) == 0);
+        const std::vector<float> zeros = to_host(out);
+        CHECK(std::all_of(zeros.begin(), zeros.end(), [](float v) { return v == 0.0F; }));
+        CHECK_THROWS_AS(
+            f.ffn->enqueue(1, f.none.slots, device_x(f.x, 32, kCompactShape.dim), out, 0, 1), std::out_of_range);
+    }
+
+    TEST_CASE("compact: replays of both variants equal eager calls, alternating, the scan tables right after compact") {
+        CompactFixture& f = compact();
+        auto& d = device();
+        const ttnn::Tensor x = device_x(f.x, 32, kCompactShape.dim);
+        ttnn::Tensor out = device_out(32, kCompactShape.dim);
+        // Both variants' programs compiled before the first capture.
+        f.ffn->run(0, f.layer.slots, x, row_picks(0, {1, 2}), out);
+        f.ffn->run(0, f.layer.slots, x, with_filler({}), out);
+        ttnn::MeshTraceId traces[2];
+        for (const int v : {0, 1}) {
+            traces[v] = ttnn::operations::trace::begin_trace_capture(&d, ttnn::QueueId(0));
+            f.ffn->enqueue(0, f.layer.slots, x, out, 0, v);
+            ttnn::operations::trace::end_trace_capture(&d, traces[v], ttnn::QueueId(0));
+        }
+        const std::vector<std::vector<HotPick>> steps{
+            row_picks(0, {3, 4, 5, 6, 7, 8, 9, 10}),
+            with_filler(row_picks(1, {2, 3})),
+            row_picks(2, {11, 0}),
+            with_filler(row_picks(0, {3, 4})),
+            row_picks(7, {5}),
+            {},
+            row_picks(4, {1, 2, 3}),
+            with_filler({}),
+        };
+        int last = -1;
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            CAPTURE(i);
+            const Called eager = compact_call(steps[i]);
+            f.ffn->write_picks(0, 32, steps[i]);
+            const int v = f.ffn->variant(0);
+            CHECK(v == eager.variant);
+            ttnn::operations::trace::execute_trace(&d, traces[v], ttnn::QueueId(0), true);
+            CHECK(same_rows(to_host(out), eager.out, 32));
+            CHECK(v != last);  // the steps alternate
+            last = v;
+        }
+        for (const auto t : traces) {
+            ttnn::operations::trace::release_trace(&d, t);
         }
     }
 }

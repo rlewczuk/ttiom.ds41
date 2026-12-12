@@ -76,11 +76,20 @@ struct MoeDeviceInput {  // device phases: device tensors only
     // [1,1,R,dim] bf16 TILE: the MoE input as the recipe made it (DeepSeek's: the ffn_norm output after FP8 rounding)
     const ttnn::Tensor& x;
     int chunk = 0;  // a Prefill Sweep's chunk (MoeInput::chunk); 0 in a chunk step
+    // The variant of segment B_L being run or captured (MoeHook::route's; docs/architecture.md § 6.1); 0 at the chunk
+    // shape.
+    int variant = 0;
 };
 
 class MoeHook : public Hook {
 public:
-    virtual void route(const MoeInput&) = 0;      // host: Hot/Cold split, write the Hot pick tables
+    // host: Hot/Cold split, write the Hot pick tables. Returns the variant of segment B_L the tables are for, which
+    // DENSE replays (or runs) next and passes to hot: below variants(layer), 0 at the chunk shape.
+    [[nodiscard]] virtual int route(const MoeInput&) = 0;
+    // The 32-row shape's variants of segment B_L (docs/architecture.md § 6.1), after prepare: DENSE captures each. A
+    // wrapper forwards it with route; one that does not has no capture for a variant its inner route returns, and the
+    // replay throws std::out_of_range.
+    virtual int variants(int /*layer*/) const { return 1; }
     virtual void hot(const MoeDeviceInput&) = 0;  // device: the Hot Experts into the hook's Hot sum
     // host: the Cold Experts, write their sum; in a Prefill Sweep (chunks > 1) once per layer, after every chunk's
     // `hot`, and it writes no sum

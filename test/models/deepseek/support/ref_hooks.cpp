@@ -273,12 +273,12 @@ void RecordingMoeHook::end(const Step& step) {
     }
 }
 
-void RecordingMoeHook::route(const MoeInput& in) {
+int RecordingMoeHook::route(const MoeInput& in) {
     log_.calls.push_back(moe_host_call(HookPhase::Route, in));
-    if (inner_ != nullptr) {
-        inner_->route(in);
-    }
+    return inner_ != nullptr ? inner_->route(in) : 0;
 }
+
+int RecordingMoeHook::variants(int layer) const { return inner_ != nullptr ? inner_->variants(layer) : 1; }
 
 void RecordingMoeHook::hot(const MoeDeviceInput& in) {
     log_.calls.push_back(device_call('M', HookPhase::Hot, in.layer, rows_of(in.x), {info(in.x)}));

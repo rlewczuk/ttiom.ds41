@@ -129,8 +129,9 @@ public:
         moe->begin(s);
     }
     void end(const ttiom::dense::Step& s) override { moe->end(s); }
-    void route(const ttiom::dense::MoeInput& in) override {
-        moe->route(in);
+    int variants(int layer) const override { return moe->variants(layer); }
+    int route(const ttiom::dense::MoeInput& in) override {
+        const int variant = moe->route(in);
         Route r{
             .step = static_cast<int>(steps.size()) - 1,
             .layer = in.layer,
@@ -140,6 +141,7 @@ public:
             r.hot += moe->cache().slot(in.layer, e) >= 0 ? 1 : 0;
         }
         routes.push_back(std::move(r));
+        return variant;
     }
     void hot(const ttiom::dense::MoeDeviceInput& in) override { moe->hot(in); }
     void cold(const ttiom::dense::MoeInput& in) override { moe->cold(in); }

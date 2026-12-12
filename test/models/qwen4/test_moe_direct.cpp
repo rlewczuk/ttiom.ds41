@@ -449,7 +449,7 @@ void driver_phase(const char* name, MoeStep& m, Drivers& drivers, const Run& run
                         .weights = call.weights,
                         .x_host = [&call] { return std::span<const bfloat16>(call.x_bf16); }};
                     m.begin(c.step);
-                    m.route(in);
+                    d.env(R).variant = m.route(in);          // segment B_L's variant, as LayerStack::run passes it
                     c.program.segment_b(layer, d.hooks(R));  // the Shared Expert, then the Hot Experts on moe_x()
                     m.cold(in);
                     // Program::ffn_tail's first two steps (its third, gr_write_ffn, is GR's).

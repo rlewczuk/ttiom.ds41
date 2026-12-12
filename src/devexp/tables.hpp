@@ -49,6 +49,42 @@ private:
     std::vector<float> tiles_;
 };
 
+// The 32-row shape's compact variant (ARCH § 5.4): mxfp4_matmul's grouped mode over G = kCompactGroups groups, group g
+// on the g-th picked slot in ascending order, padding groups repeating the last picked slot at weight 0, so the slot
+// sum adds the scan's non-zero terms in the scan's order: the same bits. One G: a larger G's B_L captures overflow
+// Qwen's trace region (ARCH § 6.3), and more distinct slots take the scan.
+inline constexpr int kCompactGroups = 8;
+
+// The groups of the compact variant for a 32-row call that picks `distinct` slots of a layer with `slots`:
+// kCompactGroups when the layer has the variant (more than kCompactGroups slots, and dim / 32 pages whole DRAM bank
+// rows, dim_pages_aligned: the x and y group views) and 1 <= distinct <= kCompactGroups (a padding group repeats a
+// picked slot: with none, there is no loaded slot to read); else 0, the scan. The layer has the variant iff
+// compact_groups(kCompactGroups, slots, aligned) > 0.
+int compact_groups(int distinct, int slots, bool dim_pages_aligned);
+int distinct_slots(std::span<const HotPick> picks);  // the distinct pick slots, counted up to kCompactGroups + 1
+
+// One layer's compact tables as the device holds them, as ScanStage: the kCompactGroups slot indices (u16, [1, 1, 1,
+// G] ROW_MAJOR) and the bytes of the [1, G, 32, 1] fp32 TILE weights (per group the rows' weights in its slot, 0 for
+// rows without a pick there and in padding groups). They start as the zero-filled allocation. update() stages picks
+// of 1 to kCompactGroups distinct slots and says which of the two differ, bit for bit, from what was staged before.
+class CompactStage {
+public:
+    struct Changed {
+        bool idx = false, weights = false;
+        bool operator==(const Changed&) const = default;
+    };
+    explicit CompactStage(int slots);
+    // Checks the picks (check_picks) and their distinct slots (1 to kCompactGroups; std::invalid_argument) first.
+    Changed update(std::span<const HotPick> picks);
+    const std::vector<std::uint16_t>& idx() const { return idx_; }
+    const std::vector<float>& weight_tiles() const { return tiles_; }
+
+private:
+    int slots_;
+    std::vector<std::uint16_t> idx_;
+    std::vector<float> tiles_;
+};
+
 // The prefill shape's grouped rows (ARCH § 5.2): each picked slot's rows, ascending, in groups of at most
 // kMaxGroupRows (larger groups split: the GEMM's per-core M stays small), the groups in ascending slot order,
 // cut into passes greedily. A pass of n groups pads them to n' x Mg rows: Mg the power of two in [32, 128] that

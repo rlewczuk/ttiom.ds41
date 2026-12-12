@@ -123,7 +123,9 @@ public:
 
     void prepare(const dense::Context&) override;
     void begin(const dense::Step&) override;
-    void route(const dense::MoeInput&) override;
+    // The Hot tables' segment B_L variant (HotExpertFfn::variant) after a 32-row route of a layer with slots, else 0.
+    [[nodiscard]] int route(const dense::MoeInput&) override;
+    int variants(int layer) const override;  // HotExpertFfn::variants; std::logic_error before prepare()
     void hot(const dense::MoeDeviceInput&) override;
     void cold(const dense::MoeInput&) override;
     // A Prefill Sweep's chunk of the layer's Cold sum into the L3 staging (docs/architecture.md § 10.7);

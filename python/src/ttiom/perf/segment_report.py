@@ -46,6 +46,11 @@ class Segment:
     layer_kind: str
     trace_id: int
     selected: bool
+    base: str = ""  # a B_L variant capture's B_L (docs/architecture.md § 6.1); its own name otherwise
+    variant: int = 0
+
+    def __post_init__(self) -> None:
+        self.base = self.base or self.name
 
 
 @dataclass
@@ -80,14 +85,24 @@ def _num(text: str) -> float | None:
 def load_run(path: Path) -> Run:
     config = json.loads((path / "config.json").read_text())
     data = json.loads((path / "segments.json").read_text())
-    segments = {
-        s["name"]: Segment(s["name"], s["class"], s["layer"], s["layer_kind"], s["trace_id"], s["selected"])
-        for s in data["segments"]
-    }
+    segments: dict[str, Segment] = {}
+    variants = data.get("variants", [])
+    for s in data["segments"]:
+        seg = Segment(s["name"], s["class"], s["layer"], s["layer_kind"], s["trace_id"], s["selected"])
+        segments[seg.name] = seg
+        for v in (v for v in variants if v["segment"] == seg.name):  # right after its base, in step order
+            segments[v["name"]] = Segment(
+                v["name"], seg.cls, seg.layer, seg.layer_kind, v["trace_id"], seg.selected, seg.name, v["variant"]
+            )
     run = Run(path, config, segments, data["phases"])
     if config.get("profiler", True):
         run.instances = attribute(run, read_report(path / REPORT))
     return run
+
+
+def phase_segment(phase: dict) -> str:
+    """The segment a replay phase replays: B_L's variant capture when its `variant` is set (B_3v1), else its own."""
+    return f"{phase['segment']}v{phase['variant']}" if phase.get("variant") else phase["segment"]
 
 
 def read_report(path: Path) -> list[dict[str, str]]:
@@ -121,7 +136,7 @@ def attribute(run: Run, rows: list[dict[str, str]]) -> list[Instance]:
                     f" trace {trace or '-'} session {session or '-'}"
                 )
                 continue
-            if phase["mode"] == "replay" and by_trace[key[0]].name != phase["segment"]:
+            if phase["mode"] == "replay" and by_trace[key[0]].name != phase_segment(phase):
                 unmatched.append(f"row {i} ({phase['name']}): trace {trace} is {by_trace[key[0]].name}")
                 continue
             groups[key].append((i, row))
@@ -469,7 +484,7 @@ def _prefill_host(rows: list[OpRow], zones: HostZones) -> None:
 
 
 def replay_walls(run: Run) -> dict[str, list[float]]:
-    return {p["segment"]: p["wall_ms"] for p in run.phases if p["mode"] == "replay"}
+    return {phase_segment(p): p["wall_ms"] for p in run.phases if p["mode"] == "replay"}
 
 
 def step_walls(run: Run) -> list[float]:
@@ -641,9 +656,12 @@ def totals(run: Run, segs: list[SegRow]) -> Totals:
             by_kind[(s.cls, s.layer_kind)].append(t)
             by_class[s.cls].append(t)
         step_us = 0.0
+        measured = {run.segments[name].base: t for name, t in replay.items()}  # a step replays one capture of B_L
         for s in run.segments.values():
-            if s.name in replay:
-                step_us += replay[s.name]
+            if s.variant:
+                continue
+            if s.base in measured:
+                step_us += measured[s.base]
             elif by_kind.get((s.cls, s.layer_kind)):
                 step_us, scaled = step_us + statistics.mean(by_kind[(s.cls, s.layer_kind)]), True
             elif by_class.get(s.cls):

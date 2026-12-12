@@ -110,8 +110,8 @@ std::vector<float> DirectCalls::run_layer(
         .step = step, .layer = layer, .rows = c.rows, .k = k_, .picks = c.picks, .weights = c.weights, .x_host = [&c] {
             return std::span<const bfloat16>(c.x_bf16);
         }};
-    const ttiom::dense::MoeDeviceInput dev{.layer = layer, .x = t.x};
-    m.route(in);
+    const int variant = m.route(in);
+    const ttiom::dense::MoeDeviceInput dev{.layer = layer, .x = t.x, .variant = variant};
     m.hot(dev);
     m.cold(in);
     m.combine(dev, t.out);

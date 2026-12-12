@@ -48,7 +48,7 @@ public:
     void prepare(const ttiom::dense::Context&) override;
     void begin(const ttiom::dense::Step&) override;
     void end(const ttiom::dense::Step&) override;
-    void route(const ttiom::dense::MoeInput&) override;
+    int route(const ttiom::dense::MoeInput&) override;
     void hot(const ttiom::dense::MoeDeviceInput&) override;
     void cold(const ttiom::dense::MoeInput&) override;
     void cold_sum(const ttiom::dense::MoeInput&) override;

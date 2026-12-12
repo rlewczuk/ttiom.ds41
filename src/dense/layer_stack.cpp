@@ -280,7 +280,7 @@ void Runtime::capture() {
     s.env.points = nullptr;
     s.program->tables(std::span(&zero, 1));
     s.program->write_tables(0);
-    traces.capture([&](SegmentId id) { segment(s, id); });
+    traces.capture([&](SegmentId id) { segment(s, id); }, [&](int layer) { return moe.variants(layer); });
     // The rows argmax's compile, on the zero logits: sample enqueues it eagerly after a step.
     s.program->head().warm();
     tt::tt_metal::distributed::Finish(device.mesh_command_queue(0));
@@ -346,6 +346,7 @@ void Runtime::read_staging(Shape& s, int rows) {
 }
 
 void Runtime::segment(Shape& s, SegmentId id) {
+    s.env.variant = id.variant;
     switch (id.kind) {
         case SegmentId::Kind::A: s.program->segment_a(id.layer, s.hooks); break;
         case SegmentId::Kind::B: s.program->segment_b(id.layer, s.hooks); break;
@@ -424,8 +425,8 @@ void Runtime::run(const Step& step) {
             route_rows(s, layer, rows);
             perf::mark(bd, layer, perf::Event::picks);
             const MoeInput in = moe_input(step, s, layer, rows);
-            moe.route(in);
-            run_segment(s, {.kind = SegmentId::Kind::B, .layer = layer}, replay);
+            const int variant = moe.route(in);
+            run_segment(s, {.kind = SegmentId::Kind::B, .layer = layer, .variant = variant}, replay);
             perf::mark(bd, layer, perf::Event::b_enqueued);
             moe.cold(in);
         }
@@ -612,7 +613,9 @@ void Runtime::sweep(const Step& step, Shape& s, int call_session) {
             perf::landed(bd, layer);
             route_rows(s, layer, ch.rows);
             perf::mark(bd, layer, perf::Event::picks);
-            moe.route(chunk_input(layer, c, true));
+            if (moe.route(chunk_input(layer, c, true)) != 0) {
+                throw std::logic_error("LayerStack: the MoE hook chose a segment B variant at the chunk shape");
+            }
         }
         for (int c = 0; c < W; ++c) {
             bind(c);
@@ -860,7 +863,7 @@ void SegmentHooks::moe_combine(int layer, ttnn::Tensor& out) {
 
 void SegmentHooks::moe_hot(int layer) {
     ZoneScopedN("ttiom.stage.moe_hot");
-    moe_.hot(MoeDeviceInput{.layer = layer, .x = program_.moe_x(), .chunk = env_.chunk});
+    moe_.hot(MoeDeviceInput{.layer = layer, .x = program_.moe_x(), .chunk = env_.chunk, .variant = env_.variant});
 }
 
 const ttnn::Tensor* SegmentHooks::engram_rows(int layer) {
@@ -892,6 +895,7 @@ void warm_kv_io(LayerStack& stack) { Access::runtime(stack).state().warm(); }
 
 const TraceStats& trace_stats(const LayerStack& stack) { return Access::runtime(stack).traces.stats(); }
 const std::vector<ttnn::MeshTraceId>& trace_ids(const LayerStack& stack) { return Access::runtime(stack).traces.ids(); }
+ttnn::MeshTraceId trace_id(const LayerStack& stack, SegmentId id) { return Access::runtime(stack).traces.id(id); }
 
 }  // namespace testing
 

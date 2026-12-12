@@ -37,8 +37,11 @@ public:
     int write_picks(int layer, int R, std::span<const HotPick> picks, int set) override {
         return ffn_.write_picks(layer, R, picks, set);
     }
-    void enqueue(int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set) override {
-        ffn_.enqueue(layer, slots, x, out, set);
+    int variants(int layer) const override { return ffn_.variants(layer); }
+    int variant(int layer) const override { return ffn_.variant(layer); }
+    void enqueue(
+        int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set, int variant) override {
+        ffn_.enqueue(layer, slots, x, out, set, variant);
     }
 
 private:

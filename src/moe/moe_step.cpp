@@ -1126,7 +1126,8 @@ struct MoeStep::Impl {
 
     // Cold first (docs/architecture.md § 3.2): with overlap on, the Cold job starts here, before the L2 write and
     // B_L's enqueue, with the write gate still closed; cold() opens the gate, waits for it and closes the gate.
-    void route(const dense::MoeInput& in) {
+    // Returns segment B_L's variant: the Hot tables' (HotExpertFfn::variant) after a 32-row write, else 0.
+    int route(const dense::MoeInput& in) {
         // The buffers are sized from Backend::dims(); DENSE's k and layer come from the Device Pack.
         if (in.k != dims.picks || in.layer < 0 || in.layer >= dims.layers) {
             throw std::invalid_argument(
@@ -1137,12 +1138,21 @@ struct MoeStep::Impl {
         const perf::Scope routing(bd(), perf::Part::routing);
         if (in.chunks > 1) {
             route_chunk(in);
-            return;
+            return 0;
         }
         close_layer();
         layer_start = Clock::now();
         bind_layer(in.layer, false);
         route_body(in, false);
+        const bool decode_shape = shape_rows(in.rows) == decode_rows;
+        return decode_shape && placement.slots[in.layer] > 0 ? hot->variant(in.layer) : 0;
+    }
+
+    int variants(int layer) const {
+        if (!hot) {
+            throw std::logic_error("MoeStep::variants: before prepare()");
+        }
+        return hot->variants(layer);
     }
 
     // A Prefill Sweep's route(c) (§ 10.7): chunk c's picks and x into the union; at the last chunk the route body
@@ -1432,7 +1442,7 @@ struct MoeStep::Impl {
                 const HotPick none{.row = 0, .expert = 0, .slot = 0, .weight = 0.0f};
                 hot->write_picks(in.layer, R, std::span(&none, 1), in.chunk);
             }
-            hot->enqueue(in.layer, the_cache().slots(in.layer), in.x, work->hot_sum(R, in.chunk), in.chunk);
+            hot->enqueue(in.layer, the_cache().slots(in.layer), in.x, work->hot_sum(R, in.chunk), in.chunk, in.variant);
         } else if (any_slots) {
             // The Hot sum is shared by all layers: it still holds an earlier layer's sum.
             work->zero_hot(R, in.chunk);
@@ -1893,7 +1903,8 @@ void MoeStep::prepare(const dense::Context& ctx) {
 }
 
 void MoeStep::begin(const dense::Step& step) { impl_->begin(step); }
-void MoeStep::route(const dense::MoeInput& in) { impl_->route(in); }
+int MoeStep::route(const dense::MoeInput& in) { return impl_->route(in); }
+int MoeStep::variants(int layer) const { return impl_->variants(layer); }
 void MoeStep::hot(const dense::MoeDeviceInput& in) { impl_->hot_phase(in); }
 void MoeStep::cold(const dense::MoeInput& in) { impl_->cold_phase(in); }
 void MoeStep::cold_sum(const dense::MoeInput& in) { impl_->cold_sum(in); }

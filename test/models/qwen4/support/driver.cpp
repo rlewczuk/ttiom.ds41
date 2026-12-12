@@ -98,7 +98,7 @@ std::vector<std::pair<std::size_t, std::size_t>> held_runs(
 class GoldenMoe final : public ttiom::dense::MoeHook {
 public:
     explicit GoldenMoe(Driver& d) : d_(d) {}
-    void route(const ttiom::dense::MoeInput&) override {}
+    int route(const ttiom::dense::MoeInput&) override { return 0; }
     void hot(const ttiom::dense::MoeDeviceInput&) override {}
     void cold(const ttiom::dense::MoeInput&) override {}
     void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override {
@@ -115,7 +115,8 @@ class SwitchMoe final : public ttiom::dense::MoeHook {
 public:
     SwitchMoe(ttiom::dense::MoeHook* const& chosen, ttiom::dense::MoeHook& fallback) :
         chosen_(chosen), fallback_(fallback) {}
-    void route(const ttiom::dense::MoeInput& in) override { at().route(in); }
+    int route(const ttiom::dense::MoeInput& in) override { return at().route(in); }
+    int variants(int layer) const override { return at().variants(layer); }
     void hot(const ttiom::dense::MoeDeviceInput& in) override { at().hot(in); }
     void cold(const ttiom::dense::MoeInput& in) override { at().cold(in); }
     void cold_sum(const ttiom::dense::MoeInput& in) override { at().cold_sum(in); }

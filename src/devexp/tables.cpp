@@ -3,6 +3,7 @@
 #include "devexp/tables.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -84,6 +85,58 @@ ScanStage::Changed ScanStage::update(std::span<const HotPick> picks) {
         }
     }
     last_ = std::move(next);
+    return c;
+}
+
+int compact_groups(int distinct, int slots, bool dim_pages_aligned) {
+    return dim_pages_aligned && slots > kCompactGroups && distinct >= 1 && distinct <= kCompactGroups ? kCompactGroups
+                                                                                                      : 0;
+}
+
+int distinct_slots(std::span<const HotPick> picks) {
+    // No allocation and an early exit: it runs in route's host phase for every layer of every 32-row step, where
+    // 32 Sessions' 256 picks through a std::set cost ~12 us a layer.
+    std::array<std::int16_t, kCompactGroups + 1> seen{};
+    int n = 0;
+    for (const HotPick& p : picks) {
+        if (std::find(seen.begin(), seen.begin() + n, p.slot) == seen.begin() + n) {
+            seen[static_cast<std::size_t>(n++)] = p.slot;
+            if (n > kCompactGroups) {
+                return n;
+            }
+        }
+    }
+    return n;
+}
+
+CompactStage::CompactStage(int slots) :
+    slots_(slots), idx_(kCompactGroups, 0), tiles_(std::size_t{kCompactGroups} * kTileElems, 0.0F) {}
+
+CompactStage::Changed CompactStage::update(std::span<const HotPick> picks) {
+    check_picks(slots_, kScanRows, picks);
+    std::vector<std::uint16_t> used;
+    for (const HotPick& p : picks) {
+        used.push_back(static_cast<std::uint16_t>(p.slot));
+    }
+    std::sort(used.begin(), used.end());
+    used.erase(std::unique(used.begin(), used.end()), used.end());
+    if (used.empty() || used.size() > std::size_t{kCompactGroups}) {
+        throw std::invalid_argument(
+            "HotExpertFfn: the compact tables take 1 to " + std::to_string(kCompactGroups) + " picked slots, not " +
+            std::to_string(used.size()));
+    }
+    std::vector<std::uint16_t> idx(kCompactGroups, used.back());
+    std::copy(used.begin(), used.end(), idx.begin());
+    std::vector<float> tiles(tiles_.size(), 0.0F);
+    for (const HotPick& p : picks) {
+        const auto g = static_cast<std::size_t>(std::lower_bound(used.begin(), used.end(), p.slot) - used.begin());
+        const auto r = static_cast<std::size_t>(p.row);
+        // Rows 0-15 in face 0, 16-31 in face 2 (below it), 16 entries per face row.
+        tiles[(g * kTileElems) + (r < 16 ? 0 : 512) + ((r % 16) * 16)] = p.weight;
+    }
+    const Changed c{.idx = idx != idx_, .weights = !same_bits(tiles, tiles_)};
+    idx_ = std::move(idx);
+    tiles_ = std::move(tiles);
     return c;
 }
 

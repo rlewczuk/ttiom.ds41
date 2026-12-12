@@ -166,7 +166,8 @@ public:
     void prepare(const ttiom::dense::Context&) override;
     void begin(const ttiom::dense::Step&) override;
     void end(const ttiom::dense::Step&) override;
-    void route(const ttiom::dense::MoeInput&) override;
+    int route(const ttiom::dense::MoeInput&) override;
+    int variants(int layer) const override;  // the MoeStep's at every layer: its captures cover the layer under test
     void hot(const ttiom::dense::MoeDeviceInput&) override;
     void cold(const ttiom::dense::MoeInput&) override;
     void combine(const ttiom::dense::MoeDeviceInput&, ttnn::Tensor& out) override;

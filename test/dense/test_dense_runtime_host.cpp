@@ -190,7 +190,7 @@ namespace {
 
 // Hooks that override only what a chunk-step hook overrides.
 struct PlainMoe : ttiom::dense::MoeHook {
-    void route(const ttiom::dense::MoeInput&) override {}
+    int route(const ttiom::dense::MoeInput&) override { return 0; }
     void hot(const ttiom::dense::MoeDeviceInput&) override {}
     void cold(const ttiom::dense::MoeInput&) override {}
     void combine(const ttiom::dense::MoeDeviceInput&, ttnn::Tensor&) override {}

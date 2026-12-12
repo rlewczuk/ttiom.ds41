@@ -57,19 +57,27 @@ public:
         w_.write_picks.push_back({.layer = layer, .R = R, .picks = {hot.begin(), hot.end()}, .set = set});
         if (R == max_rows_) {
             prefill_layer_[static_cast<std::size_t>(set)] = layer;
+        } else {
+            written_32_.insert(layer);
         }
         return kPickWrites;
     }
-    void enqueue(int layer, const SlotTensors&, const ttnn::Tensor& x, ttnn::Tensor& out, int set) override {
+    int variants(int /*layer*/) const override { return w_.hot_variants; }
+    int variant(int layer) const override { return written_32_.contains(layer) ? w_.hot_variant : 0; }
+    void enqueue(
+        int layer, const SlotTensors&, const ttnn::Tensor& x, ttnn::Tensor& out, int set, int variant) override {
         const int R = static_cast<int>(x.logical_shape()[-2]);
         check_set(R, set);
+        if (variant < 0 || variant >= (R == max_rows_ ? 1 : w_.hot_variants)) {
+            throw std::out_of_range("FakeHot: variant " + std::to_string(variant) + " outside the shape's");
+        }
         if (R == max_rows_ && prefill_layer_[static_cast<std::size_t>(set)] != layer) {
             throw std::logic_error("FakeHot: the prefill tables hold another layer's picks: write_picks() first");
         }
         w_.add("enqueue " + std::to_string(layer) + set_suffix(set));
         const auto sum = w_.hot_sum_of.find(&out);
         const auto [sum_R, sum_chunk] = sum == w_.hot_sum_of.end() ? std::pair{-1, -1} : sum->second;
-        w_.enqueues.push_back({.layer = layer, .set = set, .sum_R = sum_R, .sum_chunk = sum_chunk});
+        w_.enqueues.push_back({.layer = layer, .set = set, .sum_R = sum_R, .sum_chunk = sum_chunk, .variant = variant});
     }
 
 private:
@@ -82,6 +90,7 @@ private:
     World& w_;
     int max_rows_;
     std::vector<int> prefill_layer_;  // per set
+    std::set<int> written_32_;        // layers with a 32-row write_picks
 };
 
 // HOSTEXP's contract: y = 0 for rows without picks, else cold_value of the row's picks in every column. start
@@ -974,6 +983,7 @@ float cold_value(const std::vector<std::pair<int, float>>& picks) {
 namespace {
 
 void drive(Driver& d, const dense::Step& s, std::span<const std::int64_t> pos) {
+    d.variants.clear();
     const int rows = static_cast<int>(s.tokens.size());
     const int R = rows <= kDecodeRows ? kDecodeRows : kChunk;
     const std::size_t n = static_cast<std::size_t>(rows) * kK;
@@ -1020,8 +1030,9 @@ void drive(Driver& d, const dense::Step& s, std::span<const std::int64_t> pos) {
             .x_host = [&x] { return std::span<const bfloat16>(x); },
             .alternates = alts,
             .alternate_weights = alt_w};
-        const dense::MoeDeviceInput dev{.layer = layer, .x = host_tensor(R)};
-        d.step.route(in);
+        const int variant = d.step.route(in);
+        d.variants.push_back(variant);
+        const dense::MoeDeviceInput dev{.layer = layer, .x = host_tensor(R), .variant = variant};
         if (d.after_route) {
             d.after_route(layer);
         }
@@ -1124,7 +1135,7 @@ void Driver::sweep(std::int64_t start_pos, int rows) {
                     x[(static_cast<std::size_t>(r) * kDim) + col] = bfloat16(this->x(first_row(c) + r, col));
                 }
             }
-            step.route(input(layer, c, true));
+            CHECK(step.route(input(layer, c, true)) == 0);  // the chunk shape has variant 0 only
             if (after_route) {
                 after_route(layer);
             }

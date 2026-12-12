@@ -17,6 +17,7 @@
 #include <tt-metalium/mesh_buffer.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
 #include <ttnn/operations/creation/creation.hpp>
+#include <ttnn/operations/data_movement/copy/copy.hpp>
 #include <ttnn/operations/data_movement/slice/slice.hpp>
 #include <ttnn/operations/data_movement/tilize_with_val_padding/tilize_with_val_padding.hpp>
 #include <ttnn/operations/data_movement/untilize/untilize.hpp>
@@ -148,6 +149,12 @@ struct LayerTables {
     ttnn::Tensor mask;           // [1, 1, 1, S] bf16 ROW_MAJOR
     ttnn::Tensor weights;        // [1, S, 32, 1] fp32 TILE
     devexp::ScanStage stage{0};  // what mask and weights hold; write_scan() is their only writer
+    // The compact variant's (devexp::kCompactGroups groups), where the layer has it: variants 2, else 1.
+    int variants = 1;
+    int variant = 0;                  // the last 32-row write's choice: 0 the scan, 1 the compact variant
+    ttnn::Tensor idx;                 // [1, 1, 1, G] u16 ROW_MAJOR
+    ttnn::Tensor group_weights;       // [1, G, 32, 1] fp32 TILE
+    devexp::CompactStage compact{0};  // what idx and group_weights hold; write_compact() is their only writer
 };
 
 // One prefill pass's tables and buffers (devexp::PrefillPass), seen at its n' x Mg rows.
@@ -175,6 +182,10 @@ struct HotExpertFfn::State {
     std::map<int, FfnViews> views;     // per distinct slot count
     std::vector<ttnn::Tensor> y_slot;  // [1, 1, 32, dim] views of y, per slot, when dim / 32 pages are whole bank rows
     ttnn::Tensor y_one;                // else: [1, 1, 32, dim], each slot's y copied there in turn
+    // The compact variant's x, copied into each of its G groups ([1, G, 32, dim] bf16), and its per-group views; its
+    // other buffers are make_views(G) of the scan's. Allocated where a layer has the variant.
+    ttnn::Tensor group_x_buf;
+    std::vector<ttnn::Tensor> group_x;
     std::vector<LayerTables> layers;
     // The cores of the 32-row scan's slot-sum adds (S + 1 a layer, in every traced MoE segment): binary_ng puts its
     // kernels and runtime args on every core of its grid, so a traced add's bytes grow with the grid (18.9 KB on the
@@ -515,10 +526,35 @@ struct HotExpertFfn::State {
         return t;
     }
 
-    // Writes only the tables whose bytes changed; a non-blocking write copies its payload at the call.
-    int write_scan(int layer, std::span<const HotPick> picks) {
+    // The 32-row write: the compact variant where devexp::compact_groups() takes it, else the scan. Only the chosen
+    // variant's tables are written; the other's keep what the device holds, so their stage still compares right.
+    int write_32(int layer, std::span<const HotPick> picks) {
         tables(layer);  // the checks
         LayerTables& t = layers[layer];
+        const bool compact = t.variants > 1 && devexp::compact_groups(devexp::distinct_slots(picks), t.slots, true) > 0;
+        const int writes = compact ? write_compact(t, picks) : write_scan(t, picks);
+        t.variant = compact ? 1 : 0;
+        return writes;
+    }
+
+    // Writes only the tables whose bytes changed; a non-blocking write copies its payload at the call.
+    int write_compact(LayerTables& t, std::span<const HotPick> picks) {
+        const devexp::CompactStage::Changed changed = t.compact.update(picks);
+        auto& queue = device.mesh_command_queue(0);
+        int writes = 0;
+        if (changed.idx) {
+            ttnn::copy_to_device(queue, reinterpret_cast<const std::byte*>(t.compact.idx().data()), t.idx);
+            ++writes;
+        }
+        if (changed.weights) {
+            ttnn::copy_to_device(
+                queue, reinterpret_cast<const std::byte*>(t.compact.weight_tiles().data()), t.group_weights);
+            ++writes;
+        }
+        return writes;
+    }
+
+    int write_scan(LayerTables& t, std::span<const HotPick> picks) {
         const devexp::ScanStage::Changed changed = t.stage.update(picks);
         auto& queue = device.mesh_command_queue(0);
         int writes = 0;
@@ -533,35 +569,57 @@ struct HotExpertFfn::State {
         return writes;
     }
 
-    // ARCH § 5.2's scan mode: every op on the same buffers whatever the picks.
-    void enqueue_scan(const LayerTables& t, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out) {
+    // Place s's y of v (a slot's, or a group's): its view, or (dim / 32 pages not whole bank rows) a copy into y_one;
+    // the same bits.
+    const ttnn::Tensor& slot_y(const FfnViews& v, int s) {
+        if (!y_slot.empty()) {
+            return y_slot[static_cast<std::size_t>(s)];
+        }
+        const auto at = static_cast<std::uint32_t>(s);
+        ttnn::slice(
+            v.y,
+            ttsl::SmallVector<std::uint32_t>{0, at, 0, 0},
+            ttsl::SmallVector<std::uint32_t>{1, at + 1, kTile, dim},
+            ttsl::SmallVector<std::uint32_t>{1, 1, 1, 1},
+            std::nullopt,
+            y_one);
+        return y_one;
+    }
+
+    // The fp32 sum of v's first n places in order from +0, as the prefill path adds (place 0 plus +0, then the others,
+    // one path for every n): out is never -0 after the first add, so a term of ±0 leaves it unchanged.
+    void slot_sum(const FfnViews& v, int n, ttnn::Tensor& out) {
+        ttnn::add(slot_y(v, 0), 0.0F, std::nullopt, std::nullopt, out, {}, {}, {}, std::nullopt, sum_cores);
+        for (int s = 1; s < n; ++s) {
+            ttnn::add(out, slot_y(v, s), std::nullopt, std::nullopt, out, {}, {}, {}, std::nullopt, sum_cores);
+        }
+    }
+
+    // The 32-row shape, both variants: every op on the same buffers whatever the picks. Variant 0, ARCH § 5.2's scan
+    // mode over all S slots (inactive slots add exactly 0); variant 1, the compact one over its G groups (ARCH § 5.4):
+    // the scan's non-zero terms in the scan's order, so the same bits.
+    void enqueue_32(const LayerTables& t, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int v) {
+        if (v < 0 || v >= t.variants) {
+            throw std::out_of_range(
+                std::string(kWho) + ": variant " + std::to_string(v) + " outside the layer's " +
+                std::to_string(t.variants));
+        }
         if (t.slots == 0) {
             ttnn::zeros_like(out, std::nullopt, std::nullopt, std::nullopt, std::nullopt, out);
             return;
         }
-        const FfnViews& v = views.at(t.slots);
-        ffn(v, slots, t.mask, x, t.weights, std::nullopt);
-        // Slot s's y: its view, or (dim / 32 pages not whole bank rows) a copy into y_one; the same bits.
-        const auto slot_y = [&](int s) -> const ttnn::Tensor& {
-            if (!y_slot.empty()) {
-                return y_slot[static_cast<std::size_t>(s)];
-            }
-            const auto at = static_cast<std::uint32_t>(s);
-            ttnn::slice(
-                v.y,
-                ttsl::SmallVector<std::uint32_t>{0, at, 0, 0},
-                ttsl::SmallVector<std::uint32_t>{1, at + 1, kTile, dim},
-                ttsl::SmallVector<std::uint32_t>{1, 1, 1, 1},
-                std::nullopt,
-                y_one);
-            return y_one;
-        };
-        // The fp32 sum over slots in ascending slot order from +0, as the prefill path adds (slot 0 plus +0, then
-        // the others, one path for every S); inactive slots add exactly 0.
-        ttnn::add(slot_y(0), 0.0F, std::nullopt, std::nullopt, out, {}, {}, {}, std::nullopt, sum_cores);
-        for (int s = 1; s < t.slots; ++s) {
-            ttnn::add(out, slot_y(s), std::nullopt, std::nullopt, out, {}, {}, {}, std::nullopt, sum_cores);
+        if (v == 0) {
+            const FfnViews& f = views.at(t.slots);
+            ffn(f, slots, t.mask, x, t.weights, std::nullopt);
+            slot_sum(f, t.slots, out);
+            return;
         }
+        for (const ttnn::Tensor& g : group_x) {
+            ttnn::copy(x, g);
+        }
+        const FfnViews& f = views.at(devexp::kCompactGroups);
+        ffn(f, slots, t.mask, group_x_buf, t.group_weights, t.idx);
+        slot_sum(f, devexp::kCompactGroups, out);
     }
 };
 
@@ -594,7 +652,8 @@ std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots) {
     // allocate_scan()'s buffers as State lays them out, at the p150a's 8 DRAM banks (docs/architecture.md § 4.3;
     // static: no device here), each in the budget's unit: its pages rounded up to whole bank rows, as bank_bytes counts
     // them. gate, up, h bf16 of S × inter / 32 pages; y fp32 of S × dim / 32 pages, or more where gate's and up's fp32
-    // copies need it (y_spec); y_one when dim / 32 is not whole bank rows.
+    // copies need it (y_spec); y_one when dim / 32 is not whole bank rows; the compact variant's G copies of x, bf16 of
+    // G × dim / 32 pages, where a layer of `slots` has the variant.
     constexpr std::uint64_t kBanks = 8, kBf16Page = std::uint64_t{kTile} * kTile * 2, kFp32Page = 2 * kBf16Page;
     const auto whole_rows = [](std::uint64_t pages) { return (pages + kBanks - 1) / kBanks * kBanks; };
     const auto S = static_cast<std::uint64_t>(slots);
@@ -604,6 +663,10 @@ std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots) {
     std::uint64_t bytes = (3 * whole_rows(inter_pages) * kBf16Page) + (whole_rows(y_pages) * kFp32Page);
     if (dim_pages % kBanks != 0) {
         bytes += whole_rows(dim_pages) * kFp32Page;
+    }
+    constexpr int G = devexp::kCompactGroups;
+    if (devexp::compact_groups(G, slots, dim_pages % kBanks == 0) > 0) {
+        bytes += std::uint64_t{G} * dim_pages * kBf16Page;
     }
     return bytes;
 }
@@ -641,19 +704,39 @@ void HotExpertFfn::allocate_scan(std::span<const std::uint16_t> slots, int prefi
             s.y_one = s.zeros(tile_spec(DataType::FLOAT32, {1, 1, kTile, s.dim}));
         }
     }
+    constexpr int G = devexp::kCompactGroups;
+    const bool aligned = (s.dim / kTile) % s.banks == 0;
+    const auto has_compact = [&](int count) { return devexp::compact_groups(G, count, aligned) > 0; };
+    if (has_compact(largest)) {
+        s.group_x_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, G, kTile, s.dim}));
+        for (std::uint32_t g = 0; g < G; ++g) {
+            s.group_x.push_back(view(
+                s.group_x_buf,
+                tile_spec(DataType::BFLOAT16, {1, 1, kTile, s.dim}),
+                std::uint64_t{g} * (s.dim / kTile)));
+        }
+        if (!s.views.contains(G)) {
+            s.views.emplace(G, s.make_views(G));
+        }
+    }
     for (const std::uint16_t count : slots) {
         LayerTables t;
         t.slots = count;
         t.stage = devexp::ScanStage(count);
         if (count > 0) {
             const std::uint32_t S = count;
-            t.mask = s.zeros(mt::TensorSpec(
-                ttnn::Shape({1, 1, 1, S}),
-                mt::TensorLayout(DataType::BFLOAT16, mt::PageConfig(ttnn::Layout::ROW_MAJOR), mt::MemoryConfig{})));
+            t.mask = s.zeros(row_major_spec(DataType::BFLOAT16, {1, 1, 1, S}));
             t.weights = s.zeros(tile_spec(DataType::FLOAT32, {1, S, kTile, 1}));
             if (!s.views.contains(count)) {
                 s.views.emplace(count, s.make_views(count));
             }
+        }
+        if (has_compact(count)) {
+            t.variants = 2;
+            t.compact = devexp::CompactStage(count);
+            t.idx = ttnn::Tensor::from_vector(
+                std::vector<std::uint16_t>(G, 0), row_major_spec(DataType::UINT16, {1, 1, 1, G}), &s.device);
+            t.group_weights = s.zeros(tile_spec(DataType::FLOAT32, {1, G, kTile, 1}));
         }
         s.layers.push_back(std::move(t));
     }
@@ -670,7 +753,7 @@ int HotExpertFfn::write_picks(int layer, int R, std::span<const HotPick> picks, 
         if (set != 0) {
             throw std::out_of_range(std::string(kWho) + ": the 32-row shape has table set 0 only");
         }
-        return state_->write_scan(layer, picks);
+        return state_->write_32(layer, picks);
     }
     if (R == state_->max_rows) {
         return state_->write_prefill(layer, picks, set);
@@ -678,7 +761,12 @@ int HotExpertFfn::write_picks(int layer, int R, std::span<const HotPick> picks, 
     throw std::invalid_argument(std::string(kWho) + ": R must be 32 or max_rows");
 }
 
-void HotExpertFfn::enqueue(int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set) {
+int HotExpertFfn::variants(int layer) const { return state_->tables(layer).variants; }
+
+int HotExpertFfn::variant(int layer) const { return state_->tables(layer).variant; }
+
+void HotExpertFfn::enqueue(
+    int layer, const SlotTensors& slots, const ttnn::Tensor& x, ttnn::Tensor& out, int set, int variant) {
     const State& s = *state_;
     const auto R = static_cast<std::uint32_t>(rows_of(x));
     check_tensor(x, DataType::BFLOAT16, ttnn::Shape({1, 1, R, s.dim}), "x");
@@ -691,16 +779,20 @@ void HotExpertFfn::enqueue(int layer, const SlotTensors& slots, const ttnn::Tens
         if (set != 0) {
             throw std::out_of_range(std::string(kWho) + ": the 32-row shape has table set 0 only");
         }
-        state_->enqueue_scan(t, slots, x, out);
+        state_->enqueue_32(t, slots, x, out, variant);
     } else {
+        if (variant != 0) {
+            throw std::out_of_range(std::string(kWho) + ": the prefill shape has variant 0 only");
+        }
         state_->enqueue_prefill(layer, t, slots, x, out, set);
     }
 }
 
 void HotExpertFfn::run(
     int layer, const SlotTensors& slots, const ttnn::Tensor& x, std::span<const HotPick> picks, ttnn::Tensor& out) {
-    write_picks(layer, rows_of(x), picks);
-    enqueue(layer, slots, x, out);
+    const int R = rows_of(x);
+    write_picks(layer, R, picks);
+    enqueue(layer, slots, x, out, 0, R == static_cast<int>(kTile) ? variant(layer) : 0);
 }
 
 }  // namespace ttiom

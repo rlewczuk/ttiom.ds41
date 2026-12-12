@@ -32,6 +32,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -481,11 +482,13 @@ public:
         ZoneTextV(zone, text.c_str(), text.size());
         ForwardingMoe::end(s);
     }
-    void route(const ttiom::dense::MoeInput& in) override {
+    int route(const ttiom::dense::MoeInput& in) override {
         ZoneNamedN(zone, "ttiom.hook.route", chunk_ >= 0);
         const std::string text = mark("route", in.layer);
         ZoneTextV(zone, text.c_str(), text.size());
-        ForwardingMoe::route(in);
+        const int variant = ForwardingMoe::route(in);
+        routed[in.layer] = variant;
+        return variant;
     }
     void cold(const ttiom::dense::MoeInput& in) override {
         ZoneNamedN(zone, "ttiom.hook.cold", chunk_ >= 0);
@@ -513,6 +516,7 @@ public:
     }
 
     bool reading = false;
+    std::map<int, int> routed;  // per layer, the variant of segment B_L its last route returned
 
 private:
     // The zone's text while recording; empty, and nothing noted, otherwise.
@@ -694,6 +698,18 @@ TEST_CASE("segment_profile") {
              {"trace_id", *ids[i]},
              {"selected", is_selected}});
     }
+    // B_L's variant captures (docs/architecture.md § 6.1): a step replays one of B_L's captures, the one route chose.
+    json variants = json::array();
+    for (const SegmentId id : order) {
+        for (int v = 1; id.kind == SegmentId::Kind::B && v < hook.variants(id.layer); ++v) {
+            const SegmentId at{.kind = id.kind, .layer = id.layer, .variant = v};
+            variants.push_back(
+                {{"name", ttiom::dense::name(at)},
+                 {"segment", ttiom::dense::name(id)},
+                 {"variant", v},
+                 {"trace_id", *ttiom::dense::testing::trace_id(stack, at)}});
+        }
+    }
 
     std::size_t rows = 0;
     json phases = json::array();
@@ -788,10 +804,17 @@ TEST_CASE("segment_profile") {
                     std::distance(order.begin(), std::find_if(order.begin(), order.end(), [&](SegmentId s) {
                                       return s.kind == id.kind && s.layer == id.layer;
                                   }));
+                // B_L at the variant the base step's route chose (its tables hold that step's picks).
+                const auto routed = hook.routed.find(id.layer);
+                const SegmentId at{
+                    .kind = id.kind,
+                    .layer = id.layer,
+                    .variant = id.kind == SegmentId::Kind::B && routed != hook.routed.end() ? routed->second : 0};
+                const ttnn::MeshTraceId trace = at.variant == 0 ? ids[i] : ttiom::dense::testing::trace_id(stack, at);
                 std::vector<double> walls;
                 for (int k = 0; k < replays; ++k) {
                     const auto start = clock_type::now();
-                    ttnn::operations::trace::execute_trace(&device, ids[i], ttnn::QueueId{0}, false);
+                    ttnn::operations::trace::execute_trace(&device, trace, ttnn::QueueId{0}, false);
                     tt::tt_metal::distributed::Finish(queue);
                     walls.push_back(ms_since(start));
                 }
@@ -799,6 +822,7 @@ TEST_CASE("segment_profile") {
                 q["name"] = "replay " + ttiom::dense::name(id);
                 q["mode"] = "replay";
                 q["segment"] = ttiom::dense::name(id);
+                q["variant"] = at.variant;
                 q["wall_ms"] = walls;
                 phases.push_back(q);
             }
@@ -858,7 +882,7 @@ TEST_CASE("segment_profile") {
     config["moe"] = target->moe_record();
     config["load_end"] = dense::machine_state();
     write_json(r.out / "config.json", config);
-    write_json(r.out / "segments.json", {{"segments", segments}, {"phases", phases}});
+    write_json(r.out / "segments.json", {{"segments", segments}, {"variants", variants}, {"phases", phases}});
     std::cout << "segment_profile: " << r.out.string() << " (" << rows << " profiled programs)\n";
 }
 

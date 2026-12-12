@@ -483,6 +483,35 @@ TEST_CASE("MOE: open's warm-up: hot and combine at both shapes before any begin 
     CHECK(rig.world.write_picks.size() == 2 + 2);
 }
 
+TEST_CASE("MOE: segment B's variant: route returns the Hot tables' after a 32-row write, and hot passes it on") {
+    CardPlacement p = uniform(0);
+    p.slots[2] = 4;
+    p.slots[3] = 4;
+    Rig rig({p});
+    rig.world.hot_variants = 2;
+    rig.world.hot_variant = 1;
+    CHECK(rig.step->variants(2) == 2);
+    Driver d = rig.driver();  // passes route's return to hot, as LayerStack::run does
+    d.run(Mode::Prefill, 0, 3);
+    std::vector<int> want(kLayers, 0);  // layers without slots: 0
+    want[2] = want[3] = 1;
+    CHECK(d.variants == want);
+    REQUIRE(rig.world.enqueues.size() == 2);
+    for (const Enqueue& e : rig.world.enqueues) {
+        CHECK(e.variant == 1);
+        CHECK(e.sum_R == kDecodeRows);
+    }
+    // The chunk shape: variant 0, whatever the 32-row tables chose.
+    rig.world.enqueues.clear();
+    d.run(Mode::Prefill, 3, 40);
+    CHECK(d.variants == std::vector<int>(kLayers, 0));
+    REQUIRE(rig.world.enqueues.size() == 2);
+    for (const Enqueue& e : rig.world.enqueues) {
+        CHECK(e.variant == 0);
+        CHECK(e.sum_R == kChunk);
+    }
+}
+
 TEST_CASE("MOE: forced") {
     const CardPlacement forced = uniform(2);
     SUBCASE("never calls the Policy") {
@@ -684,10 +713,10 @@ TEST_CASE("MOE: route refuses a k or layer outside Backend::dims()") {
             .x_host = [&x] { return std::span<const bfloat16>(x); }};
     };
     rig.step->begin(s);
-    CHECK_THROWS_AS(rig.step->route(input(0, kK + 1)), std::invalid_argument);
-    CHECK_THROWS_AS(rig.step->route(input(0, kK - 1)), std::invalid_argument);
-    CHECK_THROWS_AS(rig.step->route(input(kLayers, kK)), std::invalid_argument);
-    CHECK_THROWS_AS(rig.step->route(input(-1, kK)), std::invalid_argument);
+    CHECK_THROWS_AS((void)rig.step->route(input(0, kK + 1)), std::invalid_argument);
+    CHECK_THROWS_AS((void)rig.step->route(input(0, kK - 1)), std::invalid_argument);
+    CHECK_THROWS_AS((void)rig.step->route(input(kLayers, kK)), std::invalid_argument);
+    CHECK_THROWS_AS((void)rig.step->route(input(-1, kK)), std::invalid_argument);
 }
 
 TEST_CASE("MOE: usage counts") {

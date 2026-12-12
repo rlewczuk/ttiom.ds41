@@ -403,7 +403,7 @@ std::vector<float> sweep_direct(MoeStep& m, int layer, const Call& c) {
     tt::tt_metal::distributed::Finish(device().mesh_command_queue(0));
     m.begin(step);
     for (int ch = 0; ch < W; ++ch) {
-        m.route(chunk_in(ch, true));
+        CHECK(m.route(chunk_in(ch, true)) == 0);  // the chunk shape has variant 0 only
     }
     for (int ch = 0; ch < W; ++ch) {
         m.hot({.layer = layer, .x = sh.x_fp8[static_cast<std::size_t>(ch)], .chunk = ch});

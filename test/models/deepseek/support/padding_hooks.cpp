@@ -33,11 +33,11 @@ void PaddingMoeHook::prepare(const Context& ctx) {
     junk_ = per_shape(ctx, kDim);
 }
 
-void PaddingMoeHook::route(const MoeInput& in) {
+int PaddingMoeHook::route(const MoeInput& in) {
     if (on_route_) {
         on_route_(in);
     }
-    RecordingMoeHook::route(in);
+    return RecordingMoeHook::route(in);
 }
 
 void PaddingMoeHook::combine(const MoeDeviceInput& in, ttnn::Tensor& out) {

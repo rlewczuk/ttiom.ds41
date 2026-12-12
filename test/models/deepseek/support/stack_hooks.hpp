@@ -23,7 +23,7 @@ namespace ttiom::test::dense {
 class ZeroMoeHook : public ttiom::dense::MoeHook {
 public:
     void prepare(const ttiom::dense::Context& ctx) override { zeros_ = per_shape(ctx, kDim); }
-    void route(const ttiom::dense::MoeInput&) override {}
+    int route(const ttiom::dense::MoeInput&) override { return 0; }
     void hot(const ttiom::dense::MoeDeviceInput&) override {}
     void cold(const ttiom::dense::MoeInput&) override {}
     void combine(const ttiom::dense::MoeDeviceInput&, ttnn::Tensor& out) override {

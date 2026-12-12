@@ -32,14 +32,15 @@ public:
     void prepare(const ttiom::dense::Context& ctx) override { inner().prepare(ctx); }
     void begin(const ttiom::dense::Step& s) override { inner().begin(s); }
     void end(const ttiom::dense::Step& s) override { inner().end(s); }
-    void route(const ttiom::dense::MoeInput& in) override { inner().route(in); }
+    int route(const ttiom::dense::MoeInput& in) override { return inner().route(in); }
+    int variants(int layer) const override { return inner().variants(layer); }
     void hot(const ttiom::dense::MoeDeviceInput& in) override { inner().hot(in); }
     void cold(const ttiom::dense::MoeInput& in) override { inner().cold(in); }
     void cold_sum(const ttiom::dense::MoeInput& in) override { inner().cold_sum(in); }
     void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override { inner().combine(in, out); }
 
 private:
-    ttiom::dense::MoeHook& inner() {
+    ttiom::dense::MoeHook& inner() const {
         if (inner_ == nullptr) {
             throw std::logic_error("segment_profile: the MoE hook was used before the target wrapped its own");
         }

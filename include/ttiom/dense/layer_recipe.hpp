@@ -76,6 +76,7 @@ struct ShapeEnv {
     PointSink* points = nullptr;           // null in normal runs
     perf::Breakdown* breakdown = nullptr;  // Config::breakdown
     int chunk = 0, chunks = 1;             // a Prefill Sweep's bound chunk of `chunks` (1 outside a sweep)
+    int variant = 0;                       // the variant of the segment B_L being run or captured (SegmentId's)
 
     void point(std::string_view name, int layer, ttnn::Tensor& t, const PointMap* map = nullptr) const;
 };

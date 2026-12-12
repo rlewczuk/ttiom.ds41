@@ -22,7 +22,7 @@ public:
     PaddingMoeHook(CallLog&, ttiom::dense::MoeHook& inner);
     // Also a zero-filled fp32 TILE [1,1,R,5120] junk per shape (R = decode_rows, chunk_tokens).
     void prepare(const ttiom::dense::Context&) override;
-    void route(const ttiom::dense::MoeInput&) override;  // on_route's function, then recorded and inner's
+    int route(const ttiom::dense::MoeInput&) override;  // on_route's function, then recorded and inner's
     // inner.combine, then ttnn::add(out, junk(R), output = out): the same op at every call.
     void combine(const ttiom::dense::MoeDeviceInput&, ttnn::Tensor& out) override;
 

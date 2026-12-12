@@ -55,6 +55,7 @@ struct WritePicks {
 };
 struct Enqueue {
     int layer, set, sum_R, sum_chunk;
+    int variant = 0;
 };
 struct ColdRun {
     int layer, n_rows;
@@ -107,6 +108,8 @@ struct World {
     int wait_device_ms = 0;
     int cold_run_ms = 0;            // FakeCold's wait sleeps this long
     int throw_write_picks_at = -1;  // FakeHot's write_picks throws at this layer
+    int hot_variants = 1;           // FakeHot's variants, every layer
+    int hot_variant = 0;            // FakeHot's variant of a layer after a 32-row write_picks of it (0 before)
     int throw_observe_at = -1;      // RecordingPolicy's observe throws at this layer
     bool throw_apply = false;       // FakeCache's apply throws std::invalid_argument, after it logged "apply"
     int throw_cold_start_at = -1;   // FakeCold's start throws std::invalid_argument at this layer, before y is written
@@ -282,6 +285,7 @@ struct Driver {
     // MoeInput's alternates: alternates_n per row, alternate a's (expert, weight); none while alternates_n is 0.
     int alternates_n = 0;
     std::function<std::pair<int, float>(int layer, std::int64_t pos, int a)> alternate{};
+    std::vector<int> variants{};  // run and run_rows: route's return per layer, which hot gets
     void run(dense::Mode mode, std::int64_t start_pos, int rows);
     // A step with Step's per-row fields set from `rows`; row r's picks are picks(layer, rows[r].pos, j).
     void run_rows(const std::vector<Row>& rows);

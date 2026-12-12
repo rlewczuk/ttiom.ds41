@@ -536,7 +536,7 @@ public:
     }
     void begin(const Step&) override { ++c_.count["moe.begin"]; }
     void end(const Step&) override { ++c_.count["moe.end"]; }
-    void route(const MoeInput& in) override {
+    int route(const MoeInput& in) override {
         ++c_.count["moe.route"];
         if (c_.keep_x) {
             const auto x = in.x_host();
@@ -544,6 +544,7 @@ public:
             kept.resize(x.size());
             std::memcpy(kept.data(), x.data(), x.size_bytes());
         }
+        return 0;
     }
     void hot(const MoeDeviceInput&) override { ++c_.count["moe.hot"]; }
     void cold(const MoeInput&) override { ++c_.count["moe.cold"]; }

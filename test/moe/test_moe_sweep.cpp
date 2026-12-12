@@ -511,20 +511,20 @@ TEST_SUITE("sweep") {
                 .first_row = first_row};
         };
         rig.step->begin(s);
-        CHECK_THROWS_AS(rig.step->route(in(0, 0, 4, 0)), std::invalid_argument);  // more chunks than W_max
-        CHECK_THROWS_AS(rig.step->route(in(0, 1, 3, kChunk)), std::logic_error);  // chunk 1 first
-        rig.step->route(in(0, 0, 3, 0));
-        CHECK_THROWS_AS(rig.step->route(in(0, 1, 3, kChunk + 1)), std::logic_error);  // not contiguous
-        CHECK_THROWS_AS(rig.step->cold_sum(in(0, 0, 3, 0)), std::logic_error);        // before cold
-        CHECK_THROWS_AS(rig.step->cold(in(0, 2, 3, 2 * kChunk)), std::logic_error);   // before the last route
-        rig.step->route(in(0, 1, 3, kChunk));
-        rig.step->route(in(0, 2, 3, 2 * kChunk));
-        CHECK_THROWS_AS(rig.step->route(in(1, 0, 3, 0)), std::logic_error);  // layer 0 had no cold
+        CHECK_THROWS_AS((void)rig.step->route(in(0, 0, 4, 0)), std::invalid_argument);  // more chunks than W_max
+        CHECK_THROWS_AS((void)rig.step->route(in(0, 1, 3, kChunk)), std::logic_error);  // chunk 1 first
+        CHECK(rig.step->route(in(0, 0, 3, 0)) == 0);
+        CHECK_THROWS_AS((void)rig.step->route(in(0, 1, 3, kChunk + 1)), std::logic_error);  // not contiguous
+        CHECK_THROWS_AS(rig.step->cold_sum(in(0, 0, 3, 0)), std::logic_error);              // before cold
+        CHECK_THROWS_AS(rig.step->cold(in(0, 2, 3, 2 * kChunk)), std::logic_error);         // before the last route
+        CHECK(rig.step->route(in(0, 1, 3, kChunk)) == 0);
+        CHECK(rig.step->route(in(0, 2, 3, 2 * kChunk)) == 0);
+        CHECK_THROWS_AS((void)rig.step->route(in(1, 0, 3, 0)), std::logic_error);  // layer 0 had no cold
         rig.step->cold(in(0, 2, 3, 2 * kChunk));
         rig.step->cold_sum(in(0, 0, 3, 0));
         CHECK_THROWS_AS(rig.step->cold_sum(in(0, 1, 3, kChunk, 10)), std::logic_error);  // not its rows
         CHECK_THROWS_AS(rig.step->cold_sum(in(1, 1, 3, kChunk)), std::logic_error);      // layer 1 had no cold
-        rig.step->route(in(1, 0, 3, 0));
+        CHECK(rig.step->route(in(1, 0, 3, 0)) == 0);
         CHECK_THROWS_AS(rig.step->cold_sum(in(0, 0, 3, 0)), std::logic_error);  // layer 1's job may write y
         rig.step->cold_sum(in(0, 1, 3, kChunk));
     }

@@ -339,10 +339,9 @@ void PicksHook::begin(const ttiom::dense::Step& step) {
 
 void PicksHook::end(const ttiom::dense::Step& step) { inner_.end(step); }
 
-void PicksHook::route(const ttiom::dense::MoeInput& in) {
+int PicksHook::route(const ttiom::dense::MoeInput& in) {
     if (golden_ == nullptr || !layers_.contains(in.layer)) {
-        inner_.route(in);
-        return;
+        return inner_.route(in);
     }
     // The weights index the step's router.probs by the chunk's rows, and golden's rows by contiguous positions: a
     // Prefill Sweep chunk or a step with explicit positions would feed the wrong rows.
@@ -353,8 +352,7 @@ void PicksHook::route(const ttiom::dense::MoeInput& in) {
     own_[in.layer].assign(in.picks.begin(), in.picks.end());
     const std::int64_t first = in.step.start_pos + in.first_row;
     if (!golden_->holds(in.layer, "router.picks", first, in.rows)) {
-        inner_.route(in);
-        return;
+        return inner_.route(in);
     }
     const std::span<const float> probs = eager_.probed("router.probs", in.layer);
     const std::size_t width = probs.size() / static_cast<std::size_t>(in.rows);
@@ -374,7 +372,7 @@ void PicksHook::route(const ttiom::dense::MoeInput& in) {
     ttiom::dense::MoeInput with = in;
     with.picks = kept.picks;
     with.weights = kept.weights;
-    inner_.route(with);
+    return inner_.route(with);
 }
 
 void PicksHook::hot(const ttiom::dense::MoeDeviceInput& in) { inner_.hot(in); }

@@ -503,11 +503,13 @@ public:
             changing_in_load += in_load ? 1 : 0;
         }
     }
-    void route(const ttiom::dense::MoeInput& in) override {
+    int route(const ttiom::dense::MoeInput& in) override {
         check("before route");
-        moe_.route(in);
+        const int variant = moe_.route(in);
         check("after route");
+        return variant;
     }
+    int variants(int layer) const override { return moe_.variants(layer); }
     void hot(const ttiom::dense::MoeDeviceInput& in) override { moe_.hot(in); }
     void cold(const ttiom::dense::MoeInput& in) override {
         check("before cold");
