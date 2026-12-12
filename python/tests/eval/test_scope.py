@@ -2,6 +2,7 @@
 """The cgroup scope runner (RUNNER spec): cap and CPU rules, the sampler on fixture trees, OOM detection with
 fake_systemd, the scope argv and options, and Session's memory records end to end with stub engines."""
 
+import functools
 import json
 import os
 import resource
@@ -15,10 +16,10 @@ from pathlib import Path
 import pytest
 
 from ttiom.client import Engine, EngineError, build_command, scope_argv
-from ttiom.eval import cli, default_cap, host, report, scope
+from ttiom.eval import cli, default_cap, host, report, runs, scope
 from ttiom.eval.runs import Record, RunError, Session
 
-from .conftest import ENGINE, ROOT, SPEED, marker_head, write_stub
+from .conftest import ENGINE, ROOT, SPEED, STUB_HEAD, marker_head, write_stub
 
 GIB = 1 << 30
 REAL_DEFAULT_CAP = scope.default_cap_bytes
@@ -131,8 +132,80 @@ def test_verdict_leaves_the_prompt_cache_host_pool_out():
     low = [{**s, "VmRSS": 140e9} for s in samples]
     v = scope.verdict(low, cap, _pool_ledger(anonymous, pool), False)
     assert v["ledger_ratio"] == pytest.approx(1.088, abs=0.0005) and v["cap_honoured"] is False
+    # under-counted by less than the pool (15.8 GB of a 151.9 GB RSS, 0.104) can explain: null, not false
     v = scope.verdict(samples, cap, _pool_ledger(anonymous - 6 * GIB, pool), False)
-    assert v["ledger_ratio"] < 0.97 and v["cap_honoured"] is False
+    assert v["ledger_ratio"] < 0.97 and v["cap_honoured"] is None
+    assert v["pool_filled"] is None
+    v = scope.verdict(samples, cap, _pool_ledger(anonymous - 25 * GIB, pool), False)
+    assert v["ledger_ratio"] < 1 - pool / 151.9e9 - 0.03 and v["cap_honoured"] is False
+
+
+# LONG-CHECK's drift run 5: the auto pool (114.7 GB) beside 19.07 GB of the rest of the ledger; the multi-turn replay
+# fills the pool steadily, RSS 20 → 27.5 GiB over the run.
+RUN5_ANONYMOUS, RUN5_POOL = 133_790_404_608, 114_717_360_128
+RUN5_REST = RUN5_ANONYMOUS - RUN5_POOL
+
+
+def _run5_samples(with_fill: bool, fill_scale: float = 1.0) -> list[dict]:
+    rows = []
+    for i, gib in enumerate((20.0, 21.5, 23.0, 24.0, 25.0, 26.5, 27.5)):
+        rss = int(gib * GIB)
+        row = {"VmRSS": rss, "anon": rss, "after_fill": True}
+        if with_fill:  # the pool's used_bytes, within ±1 % of the RSS above the rest of the ledger
+            row["prompt_cache_host_used"] = int((rss - RUN5_REST) * fill_scale * (1 + 0.01 * (-1) ** i))
+        rows.append(row)
+    return rows
+
+
+def test_verdict_counts_the_filled_pool():
+    cap, ledger = 128 * GIB, _pool_ledger(RUN5_ANONYMOUS, RUN5_POOL)
+    filled = _run5_samples(with_fill=True)
+    v = scope.verdict(filled, cap, ledger, False)
+    assert v["ledger_ratio"] == pytest.approx(1.0, abs=0.01)
+    assert v["cap_honoured"] is True
+    assert v["pool_filled"] == max(s["prompt_cache_host_used"] for s in filled)
+    assert list(v) == list(scope.MEMORY_KEYS)
+    # OOM and a peak over the cap stay false; a ratio of 1.05 with fills too
+    assert scope.verdict(filled, cap, ledger, True)["cap_honoured"] is False
+    assert scope.verdict(filled, 27 * GIB, ledger, False)["cap_honoured"] is False
+    over = _pool_ledger(RUN5_ANONYMOUS + int(0.05 * 24 * GIB), RUN5_POOL)
+    v = scope.verdict(filled, cap, over, False)
+    assert v["ledger_ratio"] == pytest.approx(1.05, abs=0.01) and v["cap_honoured"] is False
+
+
+def test_verdict_without_a_fill_figure_reads_a_pool_fill_as_null():
+    # run 5's own files, which predate the fill column: the old ratio, below 1 by less than pool ÷ RSS
+    cap, ledger = 128 * GIB, _pool_ledger(RUN5_ANONYMOUS, RUN5_POOL)
+    v = scope.verdict(_run5_samples(with_fill=False), cap, ledger, False)
+    assert v["ledger_ratio"] == pytest.approx(RUN5_REST / (24 * GIB), abs=0.0005)
+    assert (v["cap_honoured"], v["pool_filled"]) == (None, None)
+    assert scope.verdict(_run5_samples(with_fill=False), cap, ledger, True)["cap_honoured"] is False
+    # a small pool (2 GiB of a 100 GiB RSS) explains a miss down to 1 - 0.02 - 0.03 = 0.95, no further
+    samples = _samples([100, 100, 100])
+    assert scope.verdict(samples, cap, _pool_ledger(102 * GIB, 2 * GIB), False)["cap_honoured"] is True
+    v = scope.verdict(samples, cap, _pool_ledger(98 * GIB, 2 * GIB), False)
+    assert v["ledger_ratio"] == pytest.approx(0.96) and v["cap_honoured"] is None
+    v = scope.verdict(samples, cap, _pool_ledger(96 * GIB, 2 * GIB), False)
+    assert v["ledger_ratio"] == pytest.approx(0.94) and v["cap_honoured"] is False
+    v = scope.verdict(samples, cap, _pool_ledger(107 * GIB, 2 * GIB), False)
+    assert v["ledger_ratio"] == pytest.approx(1.05) and v["cap_honoured"] is False
+    # no pool at all: a low ratio is false, as before
+    assert scope.verdict(samples, cap, {"anonymous": 96 * GIB}, False)["cap_honoured"] is False
+
+
+def test_verdict_with_an_untouched_pool_is_unchanged():
+    # the speed run of test_verdict_leaves_the_prompt_cache_host_pool_out, its poller reading 0 every second
+    cap, anonymous, pool = 171_798_691_840, 168_084_263_824, 15_782_117_376
+    rss = (151.8e9, 151.9e9, 152.0e9, 152.1e9)
+    old = [{"VmRSS": r, "anon": r, "after_fill": True} for r in rss]
+    new = [{**s, "prompt_cache_host_used": 0} for s in old]
+    v_old = scope.verdict(old, cap, _pool_ledger(anonymous, pool), False)
+    v_new = scope.verdict(new, cap, _pool_ledger(anonymous, pool), False)
+    assert v_new["ledger_ratio"] == pytest.approx(v_old["ledger_ratio"], rel=1e-6)
+    assert v_new["pool_filled"] == 0 and v_old["pool_filled"] is None
+    assert {k: v for k, v in v_new.items() if k not in ("ledger_ratio", "pool_filled")} == {
+        k: v for k, v in v_old.items() if k not in ("ledger_ratio", "pool_filled")
+    }
 
 
 def _trees(tmp_path: Path, unit: str) -> dict:
@@ -192,6 +265,7 @@ def test_sampler_rows(tmp_path, fake_systemd):
         "Cached": str(300 * 1024),
         "load1": "3.5",
         "io_full_avg10": "0.25",
+        "prompt_cache_host_used": "",
         "nvme0_temp": "44.85",
         "nvme1_temp": "51",
     }
@@ -236,6 +310,53 @@ def test_sampler_thread(tmp_path, fake_systemd):
     assert [s["t"] for s in sampler.samples][0] == 0
     assert 0.4 <= sampler.samples[1]["t"] <= 0.6
     assert not sampler._thread.is_alive()
+
+
+def _wait(condition, timeout_s: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def test_sampler_polls_the_pool(tmp_path, fake_systemd):
+    """poll_pool: each row carries the latest value read; memory.tsv has the column; stop() ends the poller."""
+    tsv = tmp_path / "memory.tsv"
+    sampler = scope.Sampler("ttiom-eval-1-1", tsv, 1, interval_s=0.05, **_trees(tmp_path, "x"))
+    assert sampler.sample()[scope.POOL_USED] is None  # before any poll
+    reads = []
+
+    def read() -> int:
+        reads.append(len(reads))
+        return 1000 * len(reads)
+
+    sampler.poll_pool(read)
+    _wait(lambda: len(reads) >= 3)
+    row = sampler.sample()
+    assert row[scope.POOL_USED] >= 3000 and row[scope.POOL_USED] % 1000 == 0
+    sampler.stop()
+    assert not _samplers()
+    rows = _tsv(tsv)
+    assert rows[0][scope.POOL_USED] == "" and rows[1][scope.POOL_USED] == str(row[scope.POOL_USED])
+
+
+def test_sampler_pool_poll_ends_at_an_error(tmp_path, fake_systemd):
+    """A read that raises (the engine closed, the command unsupported) ends polling and keeps the last value."""
+    sampler = scope.Sampler("ttiom-eval-1-1", tmp_path / "memory.tsv", 1, interval_s=0.05, **_trees(tmp_path, "x"))
+    values = iter([7, 9])
+
+    def read() -> int:
+        return next(values)  # StopIteration on the third read
+
+    sampler.poll_pool(read)
+    _wait(lambda: not [t for t in _samplers() if t.name.endswith("-pool")])
+    assert sampler.sample()[scope.POOL_USED] == 9
+    sampler.stop()
+    failing = scope.Sampler("ttiom-eval-1-2", tmp_path / "other.tsv", 1, interval_s=0.05, **_trees(tmp_path, "y"))
+    failing.poll_pool(lambda: 1 / 0)
+    _wait(lambda: not _samplers())
+    assert failing.sample()[scope.POOL_USED] is None
+    failing.stop()
 
 
 # --- OOM detection
@@ -516,6 +637,68 @@ def test_speed_with_a_cap_records_memory(tmp_path, monkeypatch, fake_systemd):
     calls = _calls(fake_systemd)
     assert any(c.startswith(f"systemd-run --user --scope --quiet --unit={unit} -p MemoryMax={GIB} --") for c in calls)
     assert calls[-1] == f"systemctl --user reset-failed {unit}.scope"
+
+
+# SPEED that logs each request line's type to TYPES, answers cache.stats with the host pool's used_bytes USED, and
+# takes 0.3 s per generate, so the sampler's rows see the poll's answer.
+POOL_SPEED = """
+import time
+types_log = open(TYPES, "a")
+stats = {"routed_picks": 2, "hot_picks": 1, "promotions": 0, "promotion_failures": 0, "evictions": 0}
+breakdown = {"prefill": {"total_ms": 10.0, "steps": 1}, "decode": {"total_ms": 256.0, "steps": 256}}
+for line in sys.stdin:
+    req = json.loads(line)
+    print(req["type"], req["id"], file=types_log, flush=True)
+    if req["type"] == "cache.stats":
+        result = {"enabled": True, "tiers": {"host": {"capacity_bytes": 1 << 30, "used_bytes": USED}}}
+        print(json.dumps({"type": "final", "id": req["id"], "finish_reason": "done", "prompt_tokens": 0,
+                          "result": result}), flush=True)
+        continue
+    time.sleep(0.3)
+    for i in range(257):
+        print(json.dumps({"type": "token", "id": req["id"], "token": 3, "text": "a", "ms": 1.0}), flush=True)
+    print(json.dumps({"type": "final", "id": req["id"], "finish_reason": "length", "prompt_tokens": len(req["tokens"]),
+                      "completion_tokens": 257, "timings": {"prefill_tok_s": 1.0, "breakdown": breakdown},
+                      "stats": stats}), flush=True)
+"""
+POOL_HEAD = STUB_HEAD.replace(
+    '"startup_ms": 0.0}', '"startup_ms": 0.0, "prompt_cache": {"host": {"bytes": 1073741824}}}'
+)
+assert POOL_HEAD != STUB_HEAD
+
+
+def _pool_stub(path: Path, head: str, types_log: Path, used: int) -> Path:
+    return write_stub(path, f"TYPES = {str(types_log)!r}\nUSED = {used}\n{POOL_SPEED}", head)
+
+
+def test_speed_with_a_cap_polls_the_prompt_cache_pool(tmp_path, monkeypatch, fake_systemd):
+    """ready.prompt_cache: the session polls cache.stats under one fixed id; memory.tsv and pool_filled carry the
+    pool's used_bytes, and no poller thread is left. Without it, no cache.stats line is ever sent."""
+    monkeypatch.setattr(scope, "Sampler", functools.partial(scope.Sampler, interval_s=0.05))
+    types_log, used = tmp_path / "types", 123_456_789
+    stub = _pool_stub(tmp_path / "speed", POOL_HEAD, types_log, used)
+    assert _speed(tmp_path, monkeypatch, stub, "--cap-gib", "1") == 0
+    assert not _samplers()
+    lines = types_log.read_text().splitlines()
+    polls = [x for x in lines if x.startswith("cache.stats ")]
+    assert polls and set(polls) == {f"cache.stats {runs.POOL_ID}"}
+    rows = _tsv(tmp_path / "out" / "default" / "memory.tsv")
+    assert str(used) in {r[scope.POOL_USED] for r in rows}
+    [c] = json.loads((tmp_path / "out" / "summary.json").read_text())["configs"]
+    assert c["memory"]["pool_filled"] == used and c["memory"]["per_run"][0]["pool_filled"] == used
+    md = (tmp_path / "out" / "summary.md").read_text()
+    assert "pool filled 0.1 GiB" in next(x for x in md.splitlines() if x.startswith("- memory default:"))
+
+    out = tmp_path / "plain"
+    types_log.unlink()
+    monkeypatch.setenv("TTIOM_DATA_DIR", str(tmp_path / "data"))
+    stub = _pool_stub(tmp_path / "plain-stub", STUB_HEAD, types_log, used)
+    args = ["speed", "--fake", "--engine", str(stub), "--out", str(out), "--timeout", "30", "--cap-gib", "1"]
+    assert cli.main(args) == 0
+    assert not [x for x in types_log.read_text().splitlines() if x.startswith("cache.stats")]
+    [c] = json.loads((out / "summary.json").read_text())["configs"]
+    assert c["memory"]["pool_filled"] is None
+    assert not _samplers()
 
 
 def test_speed_with_default_cap_records_memory(tmp_path, monkeypatch, fake_systemd):

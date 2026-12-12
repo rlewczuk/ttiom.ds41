@@ -27,6 +27,8 @@ FIXED = ("placement.profile.shipped_only", True)
 PROTOCOL_1_KINDS = frozenset({"speed", "quality", "batch-speed"})
 # The Model of a ready event without `model`: builds before ready.model served this Model only (plan Decision 3).
 UNNAMED_MODEL = "deepseek"
+# The request id of the sampler's cache.stats polls: one outstanding at a time, never one of a kind's own r<N> ids.
+POOL_ID = "ttiom-eval-pool"
 # The start state's hygiene keys of a run without --cold.
 NOT_COLD = {"cold": False, "gate_wait_s": None, "fadvised_files": None, "fadvised_bytes": None}
 
@@ -189,6 +191,9 @@ class Session:
             try:
                 ready = engine.wait_ready(run.left(), oldest=1 if self.kind in PROTOCOL_1_KINDS else PROTOCOL)
                 self.resolve_model(ready)
+                if sampler is not None and "prompt_cache" in ready:
+                    # No timeout: a timed-out command would be cancelled, which the engine answers unknown_cancel.
+                    sampler.poll_pool(lambda: engine.cache_stats(id=POOL_ID)["tiers"]["host"]["used_bytes"])
                 engine.wait_cache_loaded(run.left())
                 # A build before the Host Cache fill (no moe.host_fill key) never writes host_cache_loaded.
                 if "moe.host_fill" in engine.config.get("config", {}):

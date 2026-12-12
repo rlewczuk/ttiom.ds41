@@ -8,6 +8,7 @@ import statistics
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ttiom.client import EngineError
@@ -28,8 +29,10 @@ OOM_WAIT_S = 5  # how long check_oom waits for a scope still active or deactivat
 OOM_LINE = "killed by the OOM killer"  # journalctl --user -u <unit>.scope, when show fails
 TOLERANCE = 0.03  # cap_honoured: |ledger_ratio - 1|
 # The memory_ledger entry of the Prompt Cache host Tier (src/engine/memory_ledger.cpp). Under "auto" it takes the
-# Host Cache's slack and is only touched as Cache Blocks are stored, so ledger_ratio leaves it out.
+# Host Cache's slack and is only touched as Cache Blocks are stored, so ledger_ratio counts only its filled part
+# (memory.tsv's prompt_cache_host_used, the cache.stats poll), or leaves it out without that figure.
 PROMPT_CACHE_HOST = "prompt_cache_host"
+POOL_USED = "prompt_cache_host_used"  # memory.tsv's column: the pool's used_bytes, the last cache.stats answer
 CORES = 8
 # memory.tsv's columns, then <nvmeN>_temp per drive. Bytes, but t (s), procs, load1, io_full_avg10 and °C.
 COLUMNS = (
@@ -49,6 +52,7 @@ COLUMNS = (
     "Cached",
     "load1",
     "io_full_avg10",
+    POOL_USED,
 )
 # A run's memory object (verdict), and each config's in summary.json (report.memory) with per_run.
 MEMORY_KEYS = (
@@ -58,6 +62,7 @@ MEMORY_KEYS = (
     "peak_anon",
     "ledger_total",
     "ledger_ratio",
+    "pool_filled",
     "oom_killed",
     "cap_honoured",
 )
@@ -162,21 +167,43 @@ def cores8_cpus(sys: Path = Path("/sys")) -> str:
 
 def verdict(samples: list[dict], cap_bytes: int | None, ledger: dict | None, oom: bool, memory_max=None) -> dict:
     """One engine run's memory object from its samples (memory.tsv's keys plus after_fill), the memory_ledger event
-    (or None) and the OOM check. HugetlbPages is never added to the RSS. ledger_ratio is the ledger's anonymous less
-    its prompt_cache_host entry (an untouched pool is not in the RSS) over the median post-fill VmRSS."""
+    (or None) and the OOM check. HugetlbPages is never added to the RSS.
+
+    ledger_ratio: per post-fill sample with a pool figure (POOL_USED), (the ledger's anonymous less its
+    prompt_cache_host entry plus the pool's used bytes) over that sample's VmRSS, the median of these; without such a
+    sample, the ledger less the whole pool over the median post-fill VmRSS (an untouched pool is not in the RSS).
+    pool_filled: the largest pool figure, or None. cap_honoured: false on an OOM kill or a peak over the cap; else
+    null without a ratio; else |ratio - 1| <= TOLERANCE; else, without a pool figure, null when the ratio is low by no
+    more than a filled pool can explain (pool / median RSS), false otherwise."""
     rss = [s["VmRSS"] for s in samples if s.get("VmRSS") is not None]
     anon = [s["anon"] + (s.get("shmem") or 0) for s in samples if s.get("anon") is not None]
     filled = [s["VmRSS"] for s in samples if s.get("after_fill") and s.get("VmRSS") is not None]
     peak_rss = max(rss, default=None)
     ledger_total = None if ledger is None else ledger.get("anonymous")
     pool = 0 if ledger is None else sum(e["bytes"] for e in ledger.get("entries", ()) if e["name"] == PROMPT_CACHE_HOST)
-    ratio = None if ledger_total is None or not filled else (ledger_total - pool) / statistics.median(filled)
+    used = [s[POOL_USED] for s in samples if s.get(POOL_USED) is not None]
+    pool_filled = max(used, default=None)
+    paired = [
+        (s["VmRSS"], s[POOL_USED])
+        for s in samples
+        if s.get("after_fill") and s.get("VmRSS") and s.get(POOL_USED) is not None
+    ]
+    if ledger_total is None or not filled:
+        ratio = None
+    elif paired:
+        ratio = statistics.median((ledger_total - pool + u) / r for r, u in paired)
+    else:
+        ratio = (ledger_total - pool) / statistics.median(filled)
     if oom or (peak_rss is not None and cap_bytes is not None and peak_rss > cap_bytes):
         honoured = False
     elif ratio is None:
         honoured = None
+    elif abs(ratio - 1) <= TOLERANCE:
+        honoured = True
+    elif not paired and pool > 0 and 1 - pool / statistics.median(filled) - TOLERANCE <= ratio < 1 - TOLERANCE:
+        honoured = None  # a pool fill could explain the miss, and nothing says how much of it is filled
     else:
-        honoured = abs(ratio - 1) <= TOLERANCE
+        honoured = False
     return {
         "cap_bytes": cap_bytes,
         "memory_max": memory_max,
@@ -184,6 +211,7 @@ def verdict(samples: list[dict], cap_bytes: int | None, ledger: dict | None, oom
         "peak_anon": max(anon, default=None),
         "ledger_total": ledger_total,
         "ledger_ratio": ratio,
+        "pool_filled": pool_filled,
         "oom_killed": oom,
         "cap_honoured": honoured,
     }
@@ -254,7 +282,8 @@ def _field(value) -> str:
 
 class Sampler:
     """One engine run's 1 Hz sampler: a row per second into `path` (memory.tsv) and `samples`, from start() to
-    stop(). The scope's columns stay empty until `systemctl show` names a cgroup ending in /<unit>.scope."""
+    stop(). The scope's columns stay empty until `systemctl show` names a cgroup ending in /<unit>.scope; POOL_USED
+    until poll_pool's first answer."""
 
     def __init__(
         self,
@@ -281,10 +310,30 @@ class Sampler:
         self._columns: list[str] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._pool_used: int | None = None  # the last value poll_pool read
+        self._pool_thread: threading.Thread | None = None
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name=f"ttiom-eval-sampler-{self.unit}", daemon=True)
         self._thread.start()
+
+    def poll_pool(self, read: Callable[[], int]) -> None:
+        """Calls read() (the Prompt Cache host pool's used bytes) every interval_s on a thread of its own, until
+        stop() or read's first exception (the engine closed, or the command unsupported), and puts the latest value
+        in every row. A read may block (the engine answers commands on its stdin reader); rows keep the last value."""
+
+        def loop() -> None:
+            while not self._stop.is_set():
+                try:
+                    self._pool_used = read()
+                except Exception:  # noqa: BLE001 -- any failure ends polling; the last value stays
+                    return
+                if self._stop.wait(self.interval_s):
+                    return
+
+        name = f"ttiom-eval-sampler-{self.unit}-pool"
+        self._pool_thread = threading.Thread(target=loop, name=name, daemon=True)
+        self._pool_thread.start()
 
     def mark_fill(self) -> None:
         """The Host Cache fill has ended: later samples count for ledger_ratio."""
@@ -292,8 +341,9 @@ class Sampler:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
+        for thread in (self._thread, self._pool_thread):
+            if thread is not None:
+                thread.join(timeout=2)
 
     def _loop(self) -> None:
         t0 = time.monotonic()
@@ -324,6 +374,7 @@ class Sampler:
         row["Cached"] = mem.get("Cached")
         row["load1"] = host.load1(self.proc)
         row["io_full_avg10"] = host.io_full(self.proc)[0]
+        row[POOL_USED] = self._pool_used
         for drive, celsius in (host.nvme_temps(self.sys) or {}).items():
             row[f"{drive}_temp"] = celsius
         row["after_fill"] = self._after_fill

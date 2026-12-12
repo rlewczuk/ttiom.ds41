@@ -530,6 +530,22 @@ class Engine:
         self._check_final(event, deadline)
         return event
 
+    def cache_stats(self, id: str | None = None, timeout: float | None = None) -> dict:  # noqa: A002
+        """The cache.stats command's result (docs/ENGINE-JSONL.md § Prompt Cache, Commands): the store's Tiers,
+        counters and Entries; an error final is a RequestError. The engine answers it on its stdin reader, also while
+        requests run."""
+        deadline = _deadline(timeout)
+        request = self._register(id)
+        self._send(request, {"type": "cache.stats", "id": request.id})
+        try:
+            while (event := self._next_event(request, deadline)).get("type") != "final":
+                pass
+        except TimeoutError:
+            self._abandon(request)
+            raise
+        self._check_final(event, deadline)
+        return event["result"]
+
     def _abandon(self, request: _Request) -> None:
         """A request whose caller gave up: cancelled, and its later events go to events. It stays registered until
         its final, so its id is not reused while the engine holds it."""

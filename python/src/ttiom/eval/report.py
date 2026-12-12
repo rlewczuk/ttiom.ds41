@@ -73,7 +73,8 @@ def _machine_line(name: str, m: dict) -> str:
 
 def memory(session: Session, name: str) -> dict | None:
     """The memory objects of config `name`'s engine runs folded: the max peaks, the first run's ledger total, the
-    ledger ratio farthest from 1, any OOM kill, cap_honoured false if any is, else null if any is, else true."""
+    ledger ratio farthest from 1, the largest pool fill, any OOM kill, cap_honoured false if any is, else null if any
+    is, else true."""
     runs = [r.memory for r in session.records if r.name == name and r.memory is not None]
     if not runs:
         return None
@@ -90,6 +91,7 @@ def memory(session: Session, name: str) -> dict | None:
         "peak_anon": peak("peak_anon"),
         "ledger_total": runs[0]["ledger_total"],
         "ledger_ratio": max(ratios, key=lambda x: abs(x - 1), default=None),
+        "pool_filled": peak("pool_filled"),
         "oom_killed": any(r["oom_killed"] for r in runs),
         "cap_honoured": False if False in honoured else None if None in honoured else True,
         "per_run": runs,
@@ -106,7 +108,7 @@ def _memory_line(name: str, m: dict) -> str:
     return (
         f"- memory {name}: cap {gib(m['cap_bytes'])}, peak RSS {gib(m['peak_rss'])} ({share} of cap), "
         f"peak anon {gib(m['peak_anon'])}, ledger ratio {ratio}, OOM {str(m['oom_killed']).lower()}, "
-        f"cap honoured {honoured}"
+        f"cap honoured {honoured}, pool filled {gib(m['pool_filled'])}"
     )
 
 
