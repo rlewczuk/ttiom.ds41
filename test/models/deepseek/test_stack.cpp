@@ -33,9 +33,11 @@ constexpr std::int64_t kChunk = 150;  // the padded chunk of allocation and hook
 
 TEST_SUITE("stack") {
     // The entry's first open: the upload of stack_weights() (40 layers of dense weights, shared with the sessions
-    // cases), the embedding, the chunk warm-up and the 81 captures with every stage real (14.6 s quiet 2026-12-07;
-    // earlier 23.2 s quiet, and 243 s at io full avg60 40–48 during a 289 GB write to the Model Directory disk,
-    // 004-IQUANTS/QUICKCHECK-SLOW-UNDER-CODED-PACK-IO; the entry's recorded exception at its registration).
+    // cases), the embedding, the chunk warm-up and the 81 captures with every stage real. 15.3 s quiet, 12.1 s of it
+    // the upload (load 7.1-5.8, io full avg60 3.5-2.3, 2026-12-12); 43.0 s at load 9-15, io full avg60 1.2-5.9
+    // (2026-12-11), 37.9 s of it the upload's Model Directory read (007-QWEN4-35B/QUICKCHECK-DEVICE-325S-AT-LOAD-15).
+    // Earlier 243 s at io full avg60 40–48 during a 289 GB write to the Model Directory disk,
+    // 004-IQUANTS/QUICKCHECK-SLOW-UNDER-CODED-PACK-IO; the entry's recorded exception at its registration.
     TEST_CASE("STACK: open") {
         const auto start = std::chrono::steady_clock::now();
         StackCase c;

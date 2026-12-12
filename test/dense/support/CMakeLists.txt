@@ -12,6 +12,7 @@ add_library(ttiom_dense_test_support STATIC
         alloc_check.hpp
         device_fixture.cpp
         device_fixture.hpp
+        open_device_listener.hpp
         replay_compare.cpp
         replay_compare.hpp
         session_plan.cpp
