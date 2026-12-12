@@ -59,7 +59,7 @@ ttnn::Tensor constant_columns(StageEnv& env, int width, const std::vector<int>& 
 // A read's scratch, shared by the reads of one program: at R 2,048 under hc, xn and g are 64 MB each.
 struct GrScratch {
     ttnn::Tensor xn;       // [R, 4·hidden]: the normalized streams, fp32 under hc, else bf16
-    ttnn::Tensor di;       // [R, lowrank + 128] fp32: [down ‖ inject]
+    ttnn::Tensor di;       // [R, lowrank + 128] fp32: [down ‖ inject], padded as down_inject (WeightMatmul::width)
     ttnn::Tensor down;     // [R, lowrank] fp32
     ttnn::Tensor act;      // [R, lowrank]: silu(down / 4), fp32 under hc, else bf16
     ttnn::Tensor g;        // [R, 4·hidden] fp32: the gate, then g ⊙ xn
@@ -74,8 +74,8 @@ public:
         eps_(static_cast<float>(env.args.rms_norm_eps)),
         group_(static_cast<std::uint32_t>(env.args.hidden_size)),
         act_dtype_(env.precision.hc ? ttnn::DataType::FLOAT32 : ttnn::DataType::BFLOAT16),
-        compute_(dense::matmul_config(
-            env.precision.hc ? tt::tt_metal::MathFidelity::HiFi4 : tt::tt_metal::MathFidelity::HiFi2)) {
+        compute_(dense::matmul_config(fidelity(env))),
+        down_(env, down_name(), loaded_down(), fidelity(env), ttnn::DataType::FLOAT32, act_dtype_) {
         if (spec_.share != nullptr) {
             const auto* other = dynamic_cast<const GrRead*>(spec_.share);
             if (other == nullptr) {
@@ -90,7 +90,11 @@ public:
             }
             s_ = std::make_shared<GrScratch>(GrScratch{
                 .xn = zeros(env, streams, act_dtype_),
-                .di = zeros(env, lowrank + kInjectWidth, ttnn::DataType::FLOAT32),
+                .di = zeros(
+                    env,
+                    spec_.post != nullptr ? static_cast<int>(down_.width(lowrank + kInjectWidth))
+                                          : lowrank + kInjectWidth,
+                    ttnn::DataType::FLOAT32),
                 .down = zeros(env, lowrank, ttnn::DataType::FLOAT32),
                 .act = zeros(env, lowrank, act_dtype_),
                 .g = zeros(env, streams, ttnn::DataType::FLOAT32),
@@ -102,22 +106,22 @@ public:
         GrScratch& s = *s_;
         const std::string& p = spec_.points;
         const ttnn::Tensor& norm = weight(layer, "hc_norm.weight");
-        // The Pack's down_inject is input_mix_weight_down with block_inject_weight at columns lowrank + 32s.
-        const char* down_name = spec_.post != nullptr ? "down_inject.weight" : "input_mix_weight_down.weight";
-        const ttnn::Tensor& down_w = weight(layer, down_name);
+        const ttnn::Tensor& down_w = top_or_layer(layer, down_name());
         const ttnn::Tensor& up_w = weight(layer, "input_mix_weight_up.weight");
         const std::uint32_t lowrank = s.down.logical_shape()[-1];
-        const std::uint32_t want = lowrank + (spec_.post != nullptr ? kInjectWidth : 0);
-        if (down_w.logical_shape()[-1] != want) {
+        // The weight and the output padded alike when DRAM-sharded (the padding columns are never read).
+        const std::uint32_t want = down_.width(lowrank + (spec_.post != nullptr ? kInjectWidth : 0));
+        ttnn::Tensor& di = spec_.post != nullptr ? s.di : s.down;
+        if (down_w.logical_shape()[-1] != want || di.logical_shape()[-1] != want) {
             throw std::logic_error(
-                "qwen4 gr: " + spec_.weights + down_name + " has " + std::to_string(down_w.logical_shape()[-1]) +
-                " columns, the read takes " + std::to_string(want));
+                "qwen4 gr: " + down_name() + " has " + std::to_string(down_w.logical_shape()[-1]) +
+                " columns and its output " + std::to_string(di.logical_shape()[-1]) + ", the read takes " +
+                std::to_string(want));
         }
 
         ops::block_norm(spec_.in, norm, eps_, s.xn, group_, true);
         env_.point(p + ".gr.norm", layer, s.xn);
-        ttnn::Tensor& di = spec_.post != nullptr ? s.di : s.down;
-        matmul(s.xn, down_w, di);
+        down_.run(s.xn, down_w, di);
         if (spec_.post != nullptr) {
             const std::uint32_t R = env_.R;
             ttnn::slice(
@@ -160,10 +164,28 @@ public:
     }
 
 private:
-    const ttnn::Tensor& weight(int layer, const char* name) const {
-        const std::string full = spec_.weights + name;
+    static tt::tt_metal::MathFidelity fidelity(const StageEnv& env) {
+        return env.precision.hc ? tt::tt_metal::MathFidelity::HiFi4 : tt::tt_metal::MathFidelity::HiFi2;
+    }
+
+    // The Pack's down_inject is input_mix_weight_down with block_inject_weight at columns lowrank + 32s.
+    std::string down_name() const {
+        return spec_.weights + (spec_.post != nullptr ? "down_inject.weight" : "input_mix_weight_down.weight");
+    }
+
+    // The down weight WeightMatmul plans from: the top's, or the first loaded layer's; null when none is loaded.
+    const ttnn::Tensor* loaded_down() const {
+        if (spec_.top) {
+            return env_.options.top ? &env_.top(down_name()) : nullptr;
+        }
+        return env_.first_loaded(down_name());
+    }
+
+    const ttnn::Tensor& top_or_layer(int layer, const std::string& full) const {
         return spec_.top ? env_.top(full) : env_.weight(layer, full);
     }
+
+    const ttnn::Tensor& weight(int layer, const char* name) const { return top_or_layer(layer, spec_.weights + name); }
 
     void matmul(const ttnn::Tensor& a, const ttnn::Tensor& w, ttnn::Tensor& out) const {
         ttnn::matmul(
@@ -195,7 +217,8 @@ private:
     float eps_;
     std::uint32_t group_;
     ttnn::DataType act_dtype_;
-    ttnn::ComputeKernelConfig compute_;
+    ttnn::ComputeKernelConfig compute_;  // the up projection's
+    WeightMatmul down_;
     std::shared_ptr<GrScratch> s_;
 };
 

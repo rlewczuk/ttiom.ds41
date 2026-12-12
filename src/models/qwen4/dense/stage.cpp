@@ -12,6 +12,10 @@
 
 #include <ttnn/operations/creation/creation.hpp>
 #include <ttnn/operations/eltwise/binary/binary.hpp>
+#include <ttnn/operations/matmul/matmul.hpp>
+
+#include "dense/compute_config.hpp"
+#include "models/qwen4/dense/dram_sharded_table.hpp"
 
 namespace ttiom::models::qwen4 {
 
@@ -52,6 +56,59 @@ std::vector<bfloat16> bf16_values(
     return v;
 }
 
+WeightMatmul::WeightMatmul(
+    StageEnv& env,
+    std::string_view name,
+    const ttnn::Tensor* weight,
+    tt::tt_metal::MathFidelity fidelity,
+    ttnn::DataType out,
+    ttnn::DataType in0) :
+    compute_(dense::matmul_config(fidelity)), out_(out) {
+    if (weight != nullptr && weight->memory_config().is_sharded()) {
+        linear_.emplace(dense::ds::Linear::of(
+            env.device,
+            dram_sharded_table(weight->dtype()),
+            name,
+            *weight,
+            static_cast<std::uint32_t>(env.R),
+            fidelity,
+            out,
+            in0));
+    }
+}
+
+std::uint32_t WeightMatmul::width(std::uint32_t n) const { return linear_ ? linear_->plan().chunk_tiles * 32 : n; }
+
+void WeightMatmul::run(const ttnn::Tensor& x, const ttnn::Tensor& w, const ttnn::Tensor& out) const {
+    run(x, std::span(&w, 1), std::span(&out, 1));
+}
+
+void WeightMatmul::run(
+    const ttnn::Tensor& x, std::span<const ttnn::Tensor> ws, std::span<const ttnn::Tensor> outs) const {
+    if (linear_) {
+        linear_->run(x, ws, outs);
+        return;
+    }
+    if (ws.size() != outs.size()) {
+        throw std::invalid_argument("qwen4 WeightMatmul: weights and outputs differ in count");
+    }
+    for (std::size_t i = 0; i < ws.size(); ++i) {
+        ttnn::matmul(
+            x,
+            ws[i],
+            false,
+            false,
+            std::nullopt,
+            out_,
+            std::nullopt,
+            std::nullopt,
+            compute_,
+            std::nullopt,
+            std::nullopt,
+            outs[i]);
+    }
+}
+
 const ttnn::Tensor& StageEnv::weight(int layer, std::string_view name) const {
     if (options.layers && std::find(options.layers->begin(), options.layers->end(), layer) == options.layers->end()) {
         throw std::logic_error(
@@ -67,6 +124,26 @@ const ttnn::Tensor& StageEnv::top(std::string_view name) const {
             "qwen4: a stage asked for " + std::string(name) + " of the top, which RecipeOptions left out");
     }
     return weights.top(name);
+}
+
+const ttnn::Tensor* StageEnv::first_loaded(std::string_view name, std::span<const int> layers) const {
+    const auto loaded = [&](int L) {
+        return !options.layers || std::find(options.layers->begin(), options.layers->end(), L) != options.layers->end();
+    };
+    if (!layers.empty()) {
+        for (const int L : layers) {
+            if (loaded(L)) {
+                return &weights.at(L, name);
+            }
+        }
+        return nullptr;
+    }
+    for (int L = 0; L < args.num_hidden_layers; ++L) {
+        if (loaded(L)) {
+            return &weights.at(L, name);
+        }
+    }
+    return nullptr;
 }
 
 std::span<const ttnn::Tensor> StageEnv::top_chunks(std::string_view name) const {

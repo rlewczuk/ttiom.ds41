@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "dense/dram_sharded.hpp"
@@ -162,6 +163,98 @@ TEST_CASE(
     REQUIRE(ds::entry(kTable, "engram.wkv.weight") != nullptr);
     CHECK_THROWS_AS(ds::plan(*ds::entry(kTable, "engram.wkv.weight"), 6144, 25600, d12), std::invalid_argument);
     CHECK_THROWS_AS(ds::plan(*ds::entry(kTable, "attn.wo_b.weight"), 8192, 5120, d12), std::invalid_argument);
+}
+
+TEST_CASE("plan: DeepSeek's table plans as before the in0 dtype, at bf16 and bfp8_b weights") {
+    // Literals printed by main's code at f47d01b4, before in0 had a dtype (QWEN-PERF/FIXES/DENSE-DS-CONFIGS): a change
+    // here changes DeepSeek's programs and needs its A-B.
+    struct Expected {
+        const char* name;
+        std::uint32_t K, N;
+        DataType in1;
+        ds::Plan plan;
+    };
+    const DataType bf16 = DataType::BFLOAT16, bfp8 = DataType::BFLOAT8_B;
+    const std::vector<Expected> rows{
+        {"attn.wq_a.weight", 5120, 1280, bf16, {160, 40, 1, 40, 5, 8, 5, 5, 1, 204800}},
+        {"attn.wkv.weight", 5120, 512, bf16, {160, 16, 1, 16, 2, 8, 2, 5, 2, 57344}},
+        {"attn.wq_b.weight", 1280, 32768, bf16, {40, 1024, 1, 1024, 128, 8, 128, 1, 2, 790528}},
+        {"attn.wo_b.weight", 8192, 5120, bf16, {256, 160, 1, 160, 20, 8, 20, 8, 1, 1138688}},
+        {"ffn.gate.weight", 5120, 384, bf16, {160, 12, 1, 16, 2, 8, 2, 5, 2, 55296}},
+        {"ffn.shared_experts.w1.weight", 5120, 2304, bf16, {160, 72, 1, 72, 9, 8, 9, 5, 1, 352256}},
+        {"ffn.shared_experts.w3.weight", 5120, 2304, bf16, {160, 72, 1, 72, 9, 8, 9, 5, 1, 352256}},
+        {"ffn.shared_experts.w2.weight", 2304, 5120, bf16, {72, 160, 1, 160, 20, 8, 20, 1, 2, 126976}},
+        {"head.weight", 5120, 129280, bf16, {160, 4040, 8, 512, 64, 8, 64, 5, 2, 1134592}},
+        {"attn.compressor.wkv.weight", 5120, 512, bf16, {160, 16, 1, 16, 2, 8, 2, 5, 2, 55296}},
+        {"attn.compressor.wgate.weight", 5120, 512, bf16, {160, 16, 1, 16, 2, 8, 2, 5, 2, 55296}},
+        {"attn.indexer.weights_proj.weight", 5120, 32, bf16, {160, 1, 1, 16, 2, 8, 2, 5, 2, 57344}},
+        {"engram.wkv.weight", 6144, 25600, bf16, {192, 800, 2, 400, 50, 8, 50, 6, 2, 1099776}},
+        {"attn.wq_a.weight", 5120, 1280, bfp8, {160, 40, 1, 40, 5, 8, 5, 5, 1, 132800}},
+        {"attn.wkv.weight", 5120, 512, bfp8, {160, 16, 1, 16, 2, 8, 2, 5, 2, 42944}},
+        {"attn.wq_b.weight", 1280, 32768, bfp8, {40, 1024, 1, 1024, 128, 8, 128, 1, 2, 606208}},
+        {"attn.wo_b.weight", 8192, 5120, bfp8, {256, 160, 1, 160, 20, 8, 20, 8, 1, 677888}},
+        {"ffn.gate.weight", 5120, 384, bfp8, {160, 12, 1, 16, 2, 8, 2, 5, 2, 40896}},
+        {"ffn.shared_experts.w1.weight", 5120, 2304, bfp8, {160, 72, 1, 72, 9, 8, 9, 5, 1, 222656}},
+        {"ffn.shared_experts.w3.weight", 5120, 2304, bfp8, {160, 72, 1, 72, 9, 8, 9, 5, 1, 222656}},
+        {"ffn.shared_experts.w2.weight", 2304, 5120, bfp8, {72, 160, 1, 160, 20, 8, 20, 1, 2, 98176}},
+        {"head.weight", 5120, 129280, bfp8, {160, 4040, 8, 512, 64, 8, 64, 5, 2, 673792}},
+        {"attn.compressor.wkv.weight", 5120, 512, bfp8, {160, 16, 1, 16, 2, 8, 2, 5, 2, 40896}},
+        {"attn.compressor.wgate.weight", 5120, 512, bfp8, {160, 16, 1, 16, 2, 8, 2, 5, 2, 40896}},
+        {"attn.indexer.weights_proj.weight", 5120, 32, bfp8, {160, 1, 1, 16, 2, 8, 2, 5, 2, 42944}},
+        {"engram.wkv.weight", 6144, 25600, bfp8, {192, 800, 2, 400, 50, 8, 50, 6, 2, 667776}},
+    };
+    std::size_t width_sharded = 0;
+    for (const ds::Entry& e : kTable) {
+        width_sharded += e.readers > 0 ? 1 : 0;
+    }
+    CHECK(rows.size() == 2 * width_sharded);  // every width-sharded entry, at both weight dtypes
+    for (const Expected& r : rows) {
+        CAPTURE(r.name);
+        CAPTURE(r.in1);
+        const ds::Plan p = ds::plan(*ds::entry(kTable, r.name), r.K, r.N, kBlackhole, r.in1);
+        const ds::Plan& x = r.plan;
+        CHECK(p.k_tiles == x.k_tiles);
+        CHECK(p.n_tiles == x.n_tiles);
+        CHECK(p.chunks == x.chunks);
+        CHECK(p.chunk_tiles == x.chunk_tiles);
+        CHECK(p.shard_tiles == x.shard_tiles);
+        CHECK(p.in0_cores == x.in0_cores);
+        CHECK(p.per_core_n == x.per_core_n);
+        CHECK(p.in0_block_w == x.in0_block_w);
+        CHECK(p.readers == x.readers);
+        CHECK(p.cb_bytes == x.cb_bytes);
+    }
+    const ds::BatchedPlan b = ds::plan_batched(8, 4096, 1024, kBlackhole);  // wo_a
+    CHECK(b.groups_per_bank == 1);
+    CHECK(b.k_tiles == 128);
+    CHECK(b.n_tiles == 32);
+    CHECK(b.in0_block_w == 4);
+    CHECK(b.cb_bytes == 999424);
+}
+
+TEST_CASE("plan: an fp32 x counts in0's double buffer at 4,096-B tiles") {
+    const DataType bf16 = DataType::BFLOAT16, fp32 = DataType::FLOAT32, bfp8 = DataType::BFLOAT8_B;
+    // Qwen's GR read down [8192, 384] bf16 (in0_block_w 8) and k_proj [2048, 512] bfp8_b.
+    for (const auto& [K, N, in1, out] :
+         {std::tuple{8192U, 384U, bf16, fp32},
+          std::tuple{2048U, 512U, bfp8, fp32},
+          std::tuple{2048U, 512U, bfp8, bf16}}) {
+        CAPTURE(K);
+        CAPTURE(N);
+        const ds::Plan b = ds::plan(K, N, 1, 1, kBlackhole, out, in1);
+        CHECK(ds::plan(K, N, 1, 1, kBlackhole, out, in1, bf16).cb_bytes == b.cb_bytes);  // bf16 by default
+        const ds::Plan f = ds::plan(K, N, 1, 1, kBlackhole, out, in1, fp32);
+        CHECK(f.cb_bytes == b.cb_bytes + (2ULL * b.in0_block_w * 2048));
+        CHECK(f.chunk_tiles == b.chunk_tiles);  // the layout does not depend on in0
+        CHECK(f.in0_block_w == b.in0_block_w);
+    }
+    CHECK(ds::plan(8192, 384, 1, 1, kBlackhole, fp32, bf16, fp32).in0_block_w == 8);
+    CHECK_THROWS_AS(ds::plan(2048, 512, 1, 1, kBlackhole, fp32, bfp8, bfp8), std::invalid_argument);
+    // The entry overload passes it on.
+    const ds::Entry e{.name = "k.weight", .readers = 1, .chunks = 1, .out = fp32, .pads = false};
+    CHECK(
+        ds::plan(e, 2048, 512, kBlackhole, bfp8, fp32).cb_bytes ==
+        ds::plan(2048, 512, 1, 1, kBlackhole, fp32, bfp8, fp32).cb_bytes);
 }
 
 TEST_CASE("column_pages: a column range of every tile row, zero past the end") {

@@ -640,7 +640,9 @@ TEST_SUITE("stage") {
             MESSAGE(
                 "eager run: " << eager.buffer_allocations << " buffer allocations, L1 peak " << eager.l1_peak_bytes
                               << " B, DRAM peak " << eager.dram_peak_bytes << " B");
-            CHECK(eager.buffer_allocations <= 1);  // the gated norm's bf16 output, the stage's one transient
+            // The gated norm's bf16 output, and per DRAM-sharded matmul (in_proj_z, out_proj: ds::Linear) x's L1
+            // shard and the L1 output, all freed within the run.
+            CHECK(eager.buffer_allocations <= 5);
 
             restore(f, g, 0, 64);
             run();

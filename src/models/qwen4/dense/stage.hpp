@@ -17,6 +17,7 @@
 #include <ttnn/device.hpp>
 #include <ttnn/tensor/tensor.hpp>
 
+#include "dense/dram_sharded.hpp"
 #include "dense/points.hpp"
 #include "dense/weights.hpp"
 #include "models/qwen4/dense/args.hpp"
@@ -71,10 +72,38 @@ struct StageEnv {
     // A top weight, whole or in chunks; std::logic_error naming "top" when RecipeOptions left the top out.
     const ttnn::Tensor& top(std::string_view name) const;
     std::span<const ttnn::Tensor> top_chunks(std::string_view name) const;
+    // `name` of the first of `layers` RecipeOptions loaded (default: every layer); null when it loaded none.
+    const ttnn::Tensor* first_loaded(std::string_view name, std::span<const int> layers = {}) const;
 
     void point(std::string_view name, int layer, ttnn::Tensor& t, const dense::PointMap* map = nullptr) const {
         shape.point(name, layer, t, map);
     }
+};
+
+// A dense weight matmul with fp32 accumulation at `fidelity` into a preallocated `out`-dtype output: ds::Linear where
+// Weights loaded the weight DRAM-sharded (a dram_sharded_table entry: the output is the plan's padded width), else
+// ttnn::matmul on the interleaved weight. Made from one loaded weight of the name (every layer's has its shape and
+// dtype); none (no layer of the stage loaded): interleaved, and the stage's weight lookup names the layer.
+class WeightMatmul {
+public:
+    WeightMatmul(
+        StageEnv&,
+        std::string_view name,
+        const ttnn::Tensor* weight,
+        tt::tt_metal::MathFidelity,
+        ttnn::DataType out,
+        ttnn::DataType in0);
+
+    // The output's width for a weight of N columns: N, or the DRAM-sharded plan's padded N.
+    std::uint32_t width(std::uint32_t n) const;
+    void run(const ttnn::Tensor& x, const ttnn::Tensor& w, const ttnn::Tensor& out) const;
+    // Weights of one shape, dtype and memory (x resharded once when DRAM-sharded) into outs[i].
+    void run(const ttnn::Tensor& x, std::span<const ttnn::Tensor> ws, std::span<const ttnn::Tensor> outs) const;
+
+private:
+    std::optional<dense::ds::Linear> linear_;
+    ttnn::ComputeKernelConfig compute_;
+    ttnn::DataType out_;
 };
 
 // A stage's scratch: a zero-filled [1,1,R,width] TILE tensor of dtype on env's device (DRAM interleaved).

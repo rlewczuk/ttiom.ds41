@@ -434,6 +434,180 @@ void add_weight_matmuls(Table& t) {
          kChunk});
 }
 
+// ---- Qwen's dense weight matmuls (src/models/qwen4/dense/*.cpp) at the default Device Pack's weight dtypes ---------
+// and the stages' x, out and fidelity under the default qwen4.fp32 (QWEN-PERF/FIXES/DENSE-DS-CONFIGS).
+
+struct QwenMatmul {
+    std::uint32_t K, N;
+    DataType w;  // the Pack's weight dtype
+    DataType x, out;
+    MathFidelity fidelity;
+    std::uint32_t weights = 1;  // weights of one plan per call, x resharded once (the Shared Expert's gate and up)
+};
+
+double weight_bytes(const QwenMatmul& m) { return (m.w == DataType::BFLOAT8_B ? 1.0625 : 2.0) * m.K * m.N * m.weights; }
+
+// The stage's call today: ttnn::matmul (as ttnn::linear) per weight on the interleaved weight, into its output.
+Case qwen_today(ttnn::MeshDevice& dev, const QwenMatmul& m, std::uint32_t rows) {
+    const Tensor x = rnd(dev, {rows, m.K}, m.x);
+    std::vector<Tensor> ws, outs;
+    for (std::uint32_t i = 0; i < m.weights; ++i) {
+        ws.push_back(zeros(dev, {m.K, m.N}, m.w));
+        outs.push_back(zeros(dev, {rows, m.N}, m.out));
+    }
+    return {.run = [=] {
+        for (std::size_t i = 0; i < ws.size(); ++i) {
+            linear(x, ws[i], m.fidelity, m.out, outs[i]);
+        }
+    }};
+}
+
+// ds::Linear on the weight as Weights loads a table entry at `readers` (in0 counted at x's dtype); `in0_block_w`,
+// when set, overrides the plan's (measure-only).
+Case qwen_ds(
+    ttnn::MeshDevice& dev,
+    const QwenMatmul& m,
+    std::uint32_t readers,
+    std::uint32_t rows,
+    std::optional<std::uint32_t> in0_block_w = std::nullopt) {
+    ds::Plan p = ds::plan(m.K, m.N, readers, 1, ds::device_facts(dev), m.out, m.w, m.x);
+    if (in0_block_w) {
+        p.in0_block_w = *in0_block_w;
+    }
+    const auto lin = std::make_shared<ds::Linear>(dev, p, rows, m.fidelity, m.out);
+    const Tensor x = rnd(dev, {rows, m.K}, m.x);
+    // Random weights (N padded with zero columns), so the check against today's call on the same values means
+    // something: ≈ 1e-7 is fp32 summation order, ≈ 1e-3 a lost x precision.
+    const std::uint32_t W = p.chunk_tiles * 32;
+    const std::vector<float> wv = normal(std::size_t{m.K} * m.N, 0.02f, 7);
+    std::vector<float> padded(std::size_t{m.K} * W, 0.0f);
+    for (std::size_t k = 0; k < m.K; ++k) {
+        std::copy_n(
+            wv.begin() + static_cast<std::ptrdiff_t>(k * m.N),
+            m.N,
+            padded.begin() + static_cast<std::ptrdiff_t>(k * W));
+    }
+    const Tensor w_today = upload(dev, wv, {m.K, m.N}, m.w);
+    const Tensor w_ds = ttnn::to_memory_config(upload(dev, padded, {m.K, W}, m.w), ds::weight_memory_config(p, dev));
+    std::vector<Tensor> ws, outs;
+    for (std::uint32_t i = 0; i < m.weights; ++i) {
+        ws.push_back(w_ds);
+        outs.push_back(zeros(dev, {rows, W}, m.out));
+    }
+    return {
+        .run = [=] { lin->run(x, ws, outs); },
+        .check =
+            [=] {
+                const Tensor today = linear(x, w_today, m.fidelity, m.out);
+                return rel_l2(slice(outs[0], {0, 0, 0, 0}, {1, 1, rows, m.N}), today);
+            }};
+}
+
+// Qwen's lm_head [2048, 248320] bfp8_b in `chunks` DRAM-sharded weights at `readers`, as head.cpp runs it: each
+// chunk's output copied back into its page view of one padded fp32 logits tensor, allocated per call (no untilize:
+// the tail after the matmul is NARROW-OPS's).
+Case qwen_head(
+    ttnn::MeshDevice& d,
+    std::uint32_t chunks,
+    std::uint32_t readers,
+    std::optional<std::uint32_t> in0_block_w = std::nullopt) {
+    constexpr std::uint32_t K = 2048, vocab = 248320;
+    ds::Plan p = ds::plan(K, vocab, readers, chunks, ds::device_facts(d), DataType::FLOAT32, DataType::BFLOAT8_B);
+    if (in0_block_w) {
+        p.in0_block_w = *in0_block_w;
+    }
+    const auto lin = std::make_shared<ds::Linear>(d, p, R, MathFidelity::HiFi4, DataType::FLOAT32);
+    const Tensor x = rnd(d, {R, K}, DataType::BFLOAT16);
+    std::vector<Tensor> ws;
+    for (std::uint32_t c = 0; c < p.chunks; ++c) {
+        ws.push_back(
+            zeros(d, {K, p.chunk_tiles * 32}, DataType::BFLOAT8_B, Layout::TILE, ds::weight_memory_config(p, d)));
+    }
+    return {.run = [=, &d] {
+        const Tensor logits = ttnn::create_device_tensor(
+            tt::tt_metal::TensorSpec(
+                shape({R, p.chunks * p.chunk_tiles * 32}),
+                tt::tt_metal::TensorLayout(DataType::FLOAT32, tt::tt_metal::PageConfig(Layout::TILE), MemoryConfig{})),
+            &d);
+        std::vector<Tensor> outs;
+        outs.reserve(p.chunks);
+        for (std::uint32_t c = 0; c < p.chunks; ++c) {
+            outs.push_back(
+                ttiom::dense::page_view(logits, shape({R, p.chunk_tiles * 32}), std::uint64_t{c} * p.chunk_tiles));
+        }
+        lin->run(x, ws, outs);
+    }};
+}
+
+// Per family: today and ds-w1/w2-reshard at R = 32; prefill-today and prefill-unshard-w1/w2 (ds::Linear's R > 32
+// path: an interleaved copy of the weight per call) at 2,048 rows. A plan ds::plan refuses prints FAILED eager.
+void add_qwen_matmuls(Table& t) {
+    const auto hifi2 = MathFidelity::HiFi2, hifi4 = MathFidelity::HiFi4;
+    const auto fp32 = DataType::FLOAT32, bf16 = DataType::BFLOAT16, bfp8 = DataType::BFLOAT8_B;
+    const std::pair<const char*, QwenMatmul> all[] = {
+        // gr.cpp: down_inject [8192, 256 + 128] (N 12 tiles: pads), the final mix's input_mix_weight_down.
+        {"qwen_gr_down", {8192, 384, bf16, fp32, fp32, hifi4}},
+        {"qwen_gr_final", {8192, 256, bf16, fp32, fp32, hifi4}},
+        // gdn.cpp: out_proj, in_proj_z.
+        {"qwen_gdn_out", {4096, 2048, bf16, bf16, fp32, hifi4}},
+        {"qwen_gdn_z", {2048, 4096, bfp8, bf16, bf16, hifi4}},
+        // qsa.cpp: o_proj (gated_ fp32), k_proj (fp32 out), v_proj (bf16 out), the indexer's index_qk_proj (N 20
+        // tiles).
+        {"qwen_qsa_o", {4096, 2048, bf16, fp32, fp32, hifi4}},
+        {"qwen_qsa_k", {2048, 512, bfp8, fp32, fp32, hifi4}},
+        {"qwen_qsa_v", {2048, 512, bfp8, fp32, bf16, hifi4}},
+        {"qwen_qsa_index_qk", {2048, 640, bfp8, fp32, fp32, hifi4}},
+        // shared_expert.cpp: gate_proj and up_proj (two weights of one plan), down_proj.
+        {"qwen_se_gate_up", {2048, 512, bfp8, bf16, bf16, hifi2, 2}},
+        {"qwen_se_down", {512, 2048, bfp8, bf16, bf16, hifi2}},
+    };
+    for (const auto& [name, m] : all) {
+        const std::string f = name;
+        const double bytes = weight_bytes(m);
+        t.push_back({f + "/today", 20, bytes, [m](ttnn::MeshDevice& d) { return qwen_today(d, m, R); }});
+        for (const std::uint32_t r : {1U, 2U}) {
+            t.push_back({f + "/ds-w" + std::to_string(r) + "-reshard", 20, bytes, [m, r](ttnn::MeshDevice& d) {
+                             return qwen_ds(d, m, r, R);
+                         }});
+        }
+        t.push_back(
+            {f + "/prefill-today", 2, bytes, [m](ttnn::MeshDevice& d) { return qwen_today(d, m, kChunk); }, kChunk});
+        for (const std::uint32_t r : {1U, 2U}) {
+            t.push_back(
+                {f + "/prefill-unshard-w" + std::to_string(r),
+                 2,
+                 bytes,
+                 [m, r](ttnn::MeshDevice& d) { return qwen_ds(d, m, r, kChunk); },
+                 kChunk});
+        }
+    }
+    // Measure-only: in0_block_w other than ds::plan's (8 for GR down; 2 for the head).
+    const QwenMatmul gr_down = all[0].second;
+    for (const std::uint32_t bw : {4U, 16U}) {
+        t.push_back(
+            {"qwen_gr_down/ds-w1-reshard-bw" + std::to_string(bw),
+             20,
+             weight_bytes(gr_down),
+             [gr_down, bw](ttnn::MeshDevice& d) { return qwen_ds(d, gr_down, 1, R, bw); }});
+    }
+    const double head_bytes = 1.0625 * 2048 * 248320;
+    t.push_back({"qwen_head/today", 4, head_bytes, [](ttnn::MeshDevice& d) { return qwen_head(d, 5, 2); }});
+    for (const std::uint32_t chunks : {4U, 5U, 6U, 7U}) {
+        for (const std::uint32_t r : {1U, 2U}) {
+            t.push_back(
+                {"qwen_head/ds-" + std::to_string(chunks) + "chunks-w" + std::to_string(r),
+                 4,
+                 head_bytes,
+                 [chunks, r](ttnn::MeshDevice& d) { return qwen_head(d, chunks, r); }});
+        }
+    }
+    for (const std::uint32_t bw : {1U, 4U, 8U}) {
+        t.push_back({"qwen_head/ds-5chunks-w2-bw" + std::to_string(bw), 4, head_bytes, [bw](ttnn::MeshDevice& d) {
+                         return qwen_head(d, 5, 2, bw);
+                     }});
+    }
+}
+
 // ---- wo_a: the grouped [1,8,R,4096] · [1,8,4096,1024] (attention.cpp) ---------------------------------------------
 
 Case wo_a_today(ttnn::MeshDevice& d, std::uint32_t rows) {
@@ -2180,6 +2354,7 @@ void add_gdn_step(Table& t) {
 Table benches() {
     Table t;
     add_weight_matmuls(t);
+    add_qwen_matmuls(t);
     add_wo_a(t);
     add_head(t);
     add_hc_mixes(t);

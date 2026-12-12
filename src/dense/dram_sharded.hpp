@@ -48,8 +48,8 @@ Device device_facts(ttnn::MeshDevice&);
 // at 1, the head unchunked, batched wo_a at in0_block_w 8).
 inline constexpr std::uint64_t kCbBudget = std::uint64_t{1280} << 10;
 
-// A width-sharded weight [K, N] (bf16 x, a bf16 or bfp8_b weight, `out` dtype out, fp32 accumulation): all counts
-// in tiles.
+// A width-sharded weight [K, N] (bf16 or fp32 x, a bf16 or bfp8_b weight, `out` dtype out, fp32 accumulation): all
+// counts in tiles.
 struct Plan {
     std::uint32_t k_tiles;
     std::uint32_t n_tiles;      // the weight's N
@@ -74,7 +74,8 @@ struct BatchedPlan {
 // in0 cores: the first of {8, 16, 10, 4, 5, 2, 20, 40} dividing K's tiles and a chunk's, at most the device's cores;
 // in0_block_w: the largest divisor of K tiles / in0 cores that is ≤ max(1, that / 4). std::invalid_argument when
 // no core count fits, a dimension is not whole tiles, the weight's dtype `in1` is neither bf16 nor bfp8_b (its
-// circular buffer counted at its own tile size: 2,048 B, 1,088 B), or the circular buffers exceed kCbBudget.
+// circular buffer counted at its own tile size: 2,048 B, 1,088 B), x's dtype `in0` is neither bf16 nor fp32 (2,048 B,
+// 4,096 B; only cb_bytes depends on it), or the circular buffers exceed kCbBudget.
 Plan plan(
     std::uint32_t K,
     std::uint32_t N,
@@ -82,11 +83,18 @@ Plan plan(
     std::uint32_t chunks,
     const Device&,
     ttnn::DataType out,
-    ttnn::DataType in1 = ttnn::DataType::BFLOAT16);
+    ttnn::DataType in1 = ttnn::DataType::BFLOAT16,
+    ttnn::DataType in0 = ttnn::DataType::BFLOAT16);
 // A table entry's weight [K, N] of dtype `in1`: plan() at the entry's readers and chunks, and std::invalid_argument
 // naming the weight and the bank count when an entry that may not pad would (its stage's output is sized from the
 // model's N).
-Plan plan(const Entry&, std::uint32_t K, std::uint32_t N, const Device&, ttnn::DataType in1 = ttnn::DataType::BFLOAT16);
+Plan plan(
+    const Entry&,
+    std::uint32_t K,
+    std::uint32_t N,
+    const Device&,
+    ttnn::DataType in1 = ttnn::DataType::BFLOAT16,
+    ttnn::DataType in0 = ttnn::DataType::BFLOAT16);
 // in0_block_w 4. std::invalid_argument when G is not a multiple of the banks or the buffers exceed kCbBudget.
 BatchedPlan plan_batched(std::uint32_t G, std::uint32_t K, std::uint32_t N, const Device&);
 
@@ -105,13 +113,13 @@ std::vector<std::byte> column_pages(
 tt::tt_metal::MemoryConfig weight_memory_config(const Plan&, ttnn::MeshDevice&);
 tt::tt_metal::MemoryConfig batched_weight_memory_config(const BatchedPlan&, ttnn::MeshDevice&);
 
-// x [1,1,R,K] bf16 TILE interleaved · one chunk of a width-sharded weight into a preallocated interleaved TILE
+// x [1,1,R,K] bf16 or fp32 TILE interleaved · one chunk of a width-sharded weight into a preallocated interleaved TILE
 // `out` [1,1,R,chunk_tiles·32]. The same ops at every call.
 class Linear {
 public:
     Linear(ttnn::MeshDevice&, const Plan&, std::uint32_t rows, tt::tt_metal::MathFidelity, ttnn::DataType out);
     // Weights loaded by Weights for `name` (one tensor; its shape gives K and the padded N); `out` defaults to the
-    // entry's.
+    // entry's; `in0` is x's dtype.
     static Linear of(
         ttnn::MeshDevice&,
         std::span<const Entry> table,
@@ -119,7 +127,8 @@ public:
         const ttnn::Tensor& weight,
         std::uint32_t rows,
         tt::tt_metal::MathFidelity,
-        std::optional<ttnn::DataType> out = std::nullopt);
+        std::optional<ttnn::DataType> out = std::nullopt,
+        ttnn::DataType in0 = ttnn::DataType::BFLOAT16);
 
     void run(const ttnn::Tensor& x, const ttnn::Tensor& weight, const ttnn::Tensor& out) const;
     // x resharded once, then one matmul per weight (a weight's chunks, or weights of one plan) into outs[c];

@@ -286,6 +286,56 @@ TEST_SUITE("host") {
         }
     }
 
+    TEST_CASE(
+        "dram_sharded_table: every Entry plans at both Pack dtypes and both x dtypes; only GR down and the "
+        "indexer pad") {
+        namespace ds = ttiom::dense::ds;
+        constexpr ds::Device kBlackhole{.banks = 8, .cores = 110};
+        const auto bf16 = ttnn::DataType::BFLOAT16, bfp8 = ttnn::DataType::BFLOAT8_B;
+        struct Weight {
+            const char* name;
+            std::uint32_t K, N;
+            ttnn::DataType pack;   // the default Device Pack's dtype; --dense-bf16's is bf16
+            std::uint32_t padded;  // N's tiles as planned on 8 banks
+        };
+        const std::vector<Weight> weights{
+            {"attn_hyper_connection.down_inject.weight", 8192, 384, bf16, 16},
+            {"mlp_hyper_connection.down_inject.weight", 8192, 384, bf16, 16},
+            {"hyper_connection_mixer.input_mix_weight_down.weight", 8192, 256, bf16, 8},
+            {"linear_attn.out_proj.weight", 4096, 2048, bf16, 64},
+            {"linear_attn.in_proj_z.weight", 2048, 4096, bfp8, 128},
+            {"self_attn.o_proj.weight", 4096, 2048, bf16, 64},
+            {"self_attn.k_proj.weight", 2048, 512, bfp8, 16},
+            {"self_attn.v_proj.weight", 2048, 512, bfp8, 16},
+            {"self_attn.indexer.index_qk_proj.weight", 2048, 640, bfp8, 32},
+            {"mlp.shared_expert.gate_proj.weight", 2048, 512, bfp8, 16},
+            {"mlp.shared_expert.up_proj.weight", 2048, 512, bfp8, 16},
+            {"mlp.shared_expert.down_proj.weight", 512, 2048, bfp8, 64},
+        };
+        const auto table = ttiom::models::qwen4::dram_sharded_table(bfp8);
+        CHECK(table.size() == weights.size() + 1);  // and lm_head
+        for (const ds::Entry& e : table) {
+            CAPTURE(e.name);
+            const bool padding = e.name == "lm_head.weight" || e.name.ends_with("down_inject.weight") ||
+                                 e.name == "self_attn.indexer.index_qk_proj.weight";
+            CHECK(e.pads == padding);
+        }
+        for (const Weight& w : weights) {
+            CAPTURE(w.name);
+            const ds::Entry* e = ds::entry(table, w.name);
+            REQUIRE(e != nullptr);
+            for (const auto in1 : {w.pack, bf16}) {
+                for (const auto in0 : {ttnn::DataType::FLOAT32, bf16}) {
+                    CAPTURE(in1);
+                    CAPTURE(in0);
+                    const ds::Plan p = ds::plan(*e, w.K, w.N, kBlackhole, in1, in0);  // throws when it cannot
+                    CHECK(p.chunk_tiles == w.padded);
+                    CHECK(p.chunks == 1);
+                }
+            }
+        }
+    }
+
     TEST_CASE("Precision: every subset round-trips") {
         const char* names[] = {"hc", "qsa", "indexer", "router"};
         for (int mask = 0; mask < 16; ++mask) {

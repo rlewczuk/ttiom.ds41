@@ -317,7 +317,11 @@ public:
             .dst_full_sync_en = false},
         rope_(rope_holder(env.device, env.args, state.S(), qsa32_ || ix32_)),
         angles_(env.device, R_, qsa32_ || ix32_),
-        pool_angles_(env.device, R_, ix32_) {
+        pool_angles_(env.device, R_, ix32_),
+        k_mm_(weight_matmul(env, "self_attn.k_proj.weight", ttnn::DataType::FLOAT32, att_in())),
+        v_mm_(weight_matmul(env, "self_attn.v_proj.weight", ttnn::DataType::BFLOAT16, att_in())),
+        o_mm_(weight_matmul(env, "self_attn.o_proj.weight", ttnn::DataType::FLOAT32, att_dt_)),
+        qk_mm_(weight_matmul(env, "self_attn.indexer.index_qk_proj.weight", ix_dt_, ix_dt_)) {
         if (env.R % 32 != 0 || env.R < 32) {
             throw std::invalid_argument("qwen4 qsa: R " + std::to_string(env.R) + " is not a multiple of 32");
         }
@@ -347,7 +351,15 @@ public:
         if (qsa32_) {
             k16_ = heads(d, kKvHeads, R_, kDim, bf16);
         }
-        qk_ = scratch(env, kIxQK, ix_dt_);
+        // index_qk_proj's output padded when its weight is (WeightMatmul::width): qk_ is its first 640 columns, a page
+        // view at R 32 (one tile row), else a slice after the matmul.
+        if (const std::uint32_t w = qk_mm_.width(kIxQK); w == kIxQK) {
+            qk_ = scratch(env, kIxQK, ix_dt_);
+        } else {
+            qk_padded_ = true;
+            qk_pad_ = scratch(env, static_cast<int>(w), ix_dt_);
+            qk_ = R_ == 32 ? dense::page_view(qk_pad_, ttnn::Shape({1, 1, R_, kIxQK})) : scratch(env, kIxQK, ix_dt_);
+        }
         if (!ix32_) {
             qk32_ = scratch(env, kIxQK, f32);
         }
@@ -441,10 +453,10 @@ public:
         env_.point("qsa.gate", layer, gate_);
         ops::block_norm(q_, c.q_norm, eps_, q_normed_, kDim, true);
         env_.point("qsa.q_normed", layer, q_normed_);
-        matmul(x, env_.weight(layer, w + "k_proj.weight"), k_);
+        k_mm_.run(x, env_.weight(layer, w + "k_proj.weight"), k_);
         ops::block_norm(k_, c.k_norm, eps_, k_normed_, kDim, true);
         env_.point("qsa.k_normed", layer, k_normed_);
-        matmul(x, env_.weight(layer, w + "v_proj.weight"), v_);
+        v_mm_.run(x, env_.weight(layer, w + "v_proj.weight"), v_);
         if (R_ != 32) {
             split_heads(q_normed_, kHeads, qh_);
             split_heads(k_normed_, kKvHeads, kh_);
@@ -464,7 +476,15 @@ public:
         write_kv(vh_, state_.v(i));
 
         // The indexer: q (norm, RoPE), the raw key, pooling and the tails.
-        matmul(xi, env_.weight(layer, w + "indexer.index_qk_proj.weight"), qk_);
+        const ttnn::Tensor& qk_w = env_.weight(layer, w + "indexer.index_qk_proj.weight");
+        if (qk_padded_) {
+            qk_mm_.run(xi, qk_w, qk_pad_);
+            if (R_ != 32) {
+                columns(qk_pad_, 0, kIxQK, qk_);
+            }
+        } else {
+            qk_mm_.run(xi, qk_w, qk_);
+        }
         env_.point("indexer.qk", layer, qk_);
         const ttnn::Tensor& qk = ix32_ ? qk_ : qk32_;
         if (!ix32_) {
@@ -499,7 +519,7 @@ public:
             gate_);
         mul(attn_, gate_, gated_);
         env_.point("qsa.gated", layer, gated_);
-        matmul(gated_, env_.weight(layer, w + "o_proj.weight"), b.attn_y);
+        o_mm_.run(gated_, env_.weight(layer, w + "o_proj.weight"), b.attn_y);
     }
 
     void tables(const dense::Step& step, int chunk, StepTables& t) override {
@@ -560,6 +580,14 @@ private:
             .k_norm = replicated("k_norm.weight", kDim, kKvHeads),
             .ix_q = replicated("indexer.q_layernorm.weight", kIxDim, kIxHeads),
             .ix_k = replicated("indexer.k_layernorm.weight", kIxDim, 1)};
+    }
+
+    // x's dtype for q, k and v.
+    ttnn::DataType att_in() const { return qsa32_ ? ttnn::DataType::FLOAT32 : ttnn::DataType::BFLOAT16; }
+
+    // A HiFi4 weight matmul planned on the first loaded QSA layer's weight.
+    static WeightMatmul weight_matmul(StageEnv& env, std::string_view name, ttnn::DataType out, ttnn::DataType in0) {
+        return {env, name, env.first_loaded(name, env.args.qsa_layers), tt::tt_metal::MathFidelity::HiFi4, out, in0};
     }
 
     // HiFi4, fp32 accumulation, for either Pack dtype of the weight; the output's dtype is out's.
@@ -744,6 +772,8 @@ private:
     // The indexer: index_qk_proj's out [R, 640] (its dtype; qk32_ its fp32 copy otherwise), q [R, 512] fp32, normed
     // q, head-major [1,4,R,128] (a page view at R 32; ix_q16_ its bf16 copy, the scorer's), the raw key [R, 128] fp32.
     ttnn::Tensor qk_, qk32_, ix_q_, ix_q_normed_, ix_qh_, ix_q16_, raw_;
+    ttnn::Tensor qk_pad_;  // index_qk_proj's padded output when its weight is padded
+    bool qk_padded_ = false;
     ttnn::Tensor pool_;               // [1,1,4R,128] fp32 ROW_MAJOR: the 4 slabs of the raw keys pooled
     ttnn::Tensor pool_sum_, pool16_;  // [R, 128] fp32, bf16
     ttnn::Tensor pooled_, pooled16_;  // the pooled keys normed and rotated (the indexer's dtype), bf16
@@ -754,6 +784,7 @@ private:
     std::optional<Rope32Scratch> rope32_;
     std::map<int, LayerConsts> consts_;                           // by loaded QSA layer
     std::vector<std::pair<std::uint32_t, std::uint32_t>> spans_;  // by chunk: (kv_start, kv_len), the probe's
+    WeightMatmul k_mm_, v_mm_, o_mm_, qk_mm_;
 };
 
 }  // namespace

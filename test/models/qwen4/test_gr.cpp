@@ -129,24 +129,41 @@ TEST_CASE("load: layers {0, 3} but their Engram projections, the mixer and lm_he
     const ttiom::DevicePack& pack = g.dir.device_pack();
     const dense::ds::Device facts = dense::ds::device_facts(device());
     std::size_t uploaded = 0, bytes = 0;
+    const auto table = qwen4::dram_sharded_table(ttnn::DataType::BFLOAT8_B);
+    // A table weight's bytes as loaded: N padded to the plan's (one chunk); it is width-sharded in DRAM.
+    const auto loaded_bytes = [&](const ttiom::PackTensor& t, std::string_view key, const ttnn::Tensor& d) {
+        const dense::ds::Entry* e = dense::ds::entry(table, key);
+        if (e == nullptr) {
+            CHECK_FALSE(d.memory_config().is_sharded());
+            return std::size_t{t.bytes.size};
+        }
+        const dense::ds::Plan p = dense::ds::plan(*e, t.shape[1], t.shape[2], facts, ttiom::to_data_type(t.format));
+        CHECK(d.memory_config().memory_layout() == tt::tt_metal::TensorMemoryLayout::WIDTH_SHARDED);
+        CHECK(d.memory_config().buffer_type() == tt::tt_metal::BufferType::DRAM);
+        CHECK(d.logical_shape()[-1] == p.chunk_tiles * 32);
+        return std::size_t{t.bytes.size} / p.n_tiles * (std::size_t{p.chunk_tiles} * p.chunks);
+    };
+    std::size_t sharded = 0;
     for (const ttiom::PackTensor& t : pack.tensors()) {
         CAPTURE(t.name);
         if (const auto layer = dense::pack_layer(t.name)) {
             const bool want = (layer->first == 0 || layer->first == 3) && !layer->second.starts_with("ple.");
             if (want) {
-                CHECK_NOTHROW((void)w.at(layer->first, layer->second));
+                REQUIRE_NOTHROW((void)w.at(layer->first, layer->second));
                 ++uploaded;
-                bytes += t.bytes.size;
+                bytes += loaded_bytes(t, layer->second, w.at(layer->first, layer->second));
+                sharded += dense::ds::entry(table, layer->second) != nullptr ? 1 : 0;
             } else {
                 CHECK_THROWS_AS((void)w.at(layer->first, layer->second), std::out_of_range);
             }
         } else if (t.name.starts_with("hyper_connection_mixer.")) {
-            CHECK_NOTHROW((void)w.top(t.name));
+            REQUIRE_NOTHROW((void)w.top(t.name));
             ++uploaded;
-            bytes += t.bytes.size;
+            bytes += loaded_bytes(t, t.name, w.top(t.name));
+            sharded += dense::ds::entry(table, t.name) != nullptr ? 1 : 0;
         } else if (t.name == "lm_head.weight") {
-            const auto table = qwen4::dram_sharded_table(ttiom::to_data_type(t.format));
-            const dense::ds::Entry* e = dense::ds::entry(table, t.name);
+            const auto head = qwen4::dram_sharded_table(ttiom::to_data_type(t.format));
+            const dense::ds::Entry* e = dense::ds::entry(head, t.name);
             REQUIRE(e != nullptr);
             const dense::ds::Plan p = dense::ds::plan(*e, t.shape[1], t.shape[2], facts, ttiom::to_data_type(t.format));
             const auto chunks = w.top_chunks(t.name);
@@ -165,6 +182,9 @@ TEST_CASE("load: layers {0, 3} but their Engram projections, the mixer and lm_he
         }
     }
     CHECK(w.size() == uploaded);
+    // Layer 0 (GDN): GR down ×2, out_proj, in_proj_z, the Shared Expert's 3; layer 3 (QSA): GR down ×2, o, k, v, the
+    // indexer, the Shared Expert's 3; the mixer's down. Every table Entry but lm_head.
+    CHECK(sharded == 7 + 9 + 1);
     CHECK(w.has_layer(0));
     CHECK(w.has_layer(3));
     CHECK_FALSE(w.has_layer(kMissingLayer));

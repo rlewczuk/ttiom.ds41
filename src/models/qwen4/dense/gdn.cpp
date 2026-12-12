@@ -59,6 +59,17 @@ std::vector<float> values(StageEnv& env, int layer, const std::string& name, std
     return {v.begin(), v.end()};
 }
 
+// The model's GDN layers.
+std::vector<int> gdn_layers(const Qwen4Args& a) {
+    std::vector<int> out;
+    for (std::size_t L = 0; L < a.layer_types.size(); ++L) {
+        if (a.layer_types[L] == "linear_attention") {
+            out.push_back(static_cast<int>(L));
+        }
+    }
+    return out;
+}
+
 // A layer's load-time constants.
 struct LayerConsts {
     ttnn::Tensor neg_a, dt_bias;  // −exp(A_log) and dt_bias: [1,1,1,32] fp32 TILE
@@ -88,7 +99,9 @@ public:
         b_(scratch(env, kHeads, ttnn::DataType::FLOAT32)),
         g_(scratch(env, kHeads, ttnn::DataType::FLOAT32)),
         beta_(scratch(env, kHeads, ttnn::DataType::FLOAT32)),
-        z3_(ttnn::experimental::view(z_, ttnn::Shape({1, static_cast<std::uint32_t>(env.R), kValue}))) {
+        z3_(ttnn::experimental::view(z_, ttnn::Shape({1, static_cast<std::uint32_t>(env.R), kValue}))),
+        z_mm_(weight_matmul(env, "linear_attn.in_proj_z.weight", ttnn::DataType::BFLOAT16)),
+        out_mm_(weight_matmul(env, "linear_attn.out_proj.weight", ttnn::DataType::FLOAT32)) {
         const Qwen4Args& a = env.args;
         if (a.linear_num_key_heads != static_cast<int>(kKeyHeads) ||
             a.linear_num_value_heads != static_cast<int>(kHeads) || a.linear_key_head_dim != static_cast<int>(kDim) ||
@@ -140,7 +153,7 @@ public:
         matmul(
             variant_ == GdnVariant::A ? x : env_.buffers.attn_x32, env_.weight(layer, w + "in_proj_qkv.weight"), qkv_);
         env_.point("gdn.qkv", layer, qkv_);
-        matmul(x, env_.weight(layer, w + "in_proj_z.weight"), z_);
+        z_mm_.run(x, env_.weight(layer, w + "in_proj_z.weight"), z_);
         env_.point("gdn.z", layer, z_);
         matmul(x, env_.weight(layer, w + "in_proj_a.weight"), a_);
         env_.point("gdn.a", layer, a_);
@@ -167,10 +180,21 @@ public:
         ttnn::Tensor flat =
             ttnn::experimental::view(normed, ttnn::Shape({1, 1, static_cast<std::uint32_t>(env_.R), kValue}));
         env_.point("gdn.normed", layer, flat);
-        matmul(flat, env_.weight(layer, "linear_attn.out_proj.weight"), env_.buffers.attn_y);
+        out_mm_.run(flat, env_.weight(layer, "linear_attn.out_proj.weight"), env_.buffers.attn_y);
     }
 
 private:
+    // A bf16-x HiFi4 weight matmul (z, out_proj) planned on the first loaded GDN layer's weight.
+    static WeightMatmul weight_matmul(StageEnv& env, std::string_view name, ttnn::DataType out) {
+        return {
+            env,
+            name,
+            env.first_loaded(name, gdn_layers(env.args)),
+            tt::tt_metal::MathFidelity::HiFi4,
+            out,
+            ttnn::DataType::BFLOAT16};
+    }
+
     LayerConsts load(int layer) {
         LayerConsts k;
         std::vector<float> a_log = values(env_, layer, "A_log", kHeads);
@@ -224,6 +248,7 @@ private:
     // [1,1,R,·] TILE: qkv [R, 8192] in qkv's dtype; z [R, 4096] bf16; a, b, g, beta [R, 32] fp32.
     ttnn::Tensor qkv_, z_, a_, b_, g_, beta_;
     ttnn::Tensor z3_;                    // z_ as [1, R, 4096], the gated norm's gate
+    WeightMatmul z_mm_, out_mm_;         // in_proj_z, out_proj
     std::map<int, LayerConsts> consts_;  // by loaded GDN layer
 };
 

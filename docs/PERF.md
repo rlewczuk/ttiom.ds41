@@ -1070,6 +1070,32 @@ TTIOM_OPBENCH_ARGS='w1/* wo_a/*' scripts/device-run --device --ram --timeout 135
 - ‡ Joined the table later (`002-ENGINE/PERF-EXTRAS/ENGRAM-WKV-DRAM-SHARDED`, below): 2026-11-13, ttiom (the branch squashed into `9fe2595`), 6 benches, load 9.8, io full avg60 1.0. 2 calls per Decode step (layers 1 and 14) and 2 per prefill chunk; one chunk overflows the circular buffers (`ds-w2-1chunks` FAILED in `ds::plan`), 4 chunks 697.4. Uploaded by Engram's hook (`Context::upload_sharded`).
 - Measured only (decode, today → ds-w2-reshard, calls per step): `indexer_wq_b` 28.8 → 28.6 (8), `indexer_wk` 8.7 → 8.7 (4). Neither saves 0.5 ms per step.
 
+### Qwen dense (`007-QWEN4-35B/QWEN-PERF/FIXES/DENSE-DS-CONFIGS`)
+
+The `qwen_*` families: Qwen's dense weight matmuls at the default Device Pack's weight dtypes (BF16 or BFP8_b) and the stages' x, out and fidelity under the default `qwen4.fp32` (`today`: the stage's `ttnn::matmul` on the interleaved weight; `ds-w<r>-reshard`: `ds::Linear` with in0 planned at x's dtype; `prefill-today`, `prefill-unshard-w<r>` at 2,048 rows). `qwen_se_gate_up` is gate_proj and up_proj in one call (x resharded once). `qwen_head/ds-<c>chunks-w<r>` is `lm_head` [2,048, 248,320] BFP8_b, fp32 out, as `head.cpp` runs it: each chunk's output copied back into its page view of one logits tensor (`today` = 5 chunks, 2 readers). `-bw<n>` variants override `ds::plan`'s `in0_block_w` (measure-only).
+
+2026-12-12, ttiom `d9435e8d`, 74 benches in 50 s, load 13.3 → 12.1, io full avg60 17.5 → 17.8 (io above the quiet threshold: another job's reads; every `today` within 1 % of PROFILE's job 2). µs per call (median); calls per Decode step and per prefill chunk; **bold**: the table's readers.
+
+| family (K × N, weight; x → out; fidelity) | calls | today | ds-w1-reshard | ds-w2-reshard | prefill-today | prefill-unshard (table's) |
+|---|---|---|---|---|---|---|
+| `qwen_gr_down` 8192 × 384 (→ 512) BF16; fp32 → fp32; HiFi4 | 80 | 122.4 | **43.6** | 66.6 | 671.8 | 718.5 |
+| `qwen_gr_final` 8192 × 256 BF16; fp32 → fp32; HiFi4 | 1 | 109.4 | **44.0** | 66.6 (pads 8 → 16 tiles) | 622.4 | 650.4 |
+| `qwen_gdn_out` 4096 × 2048 BF16; bf16 → fp32; HiFi4 | 30 | 74.9 | 68.7 | **44.1** | 398.9 | 485.0 |
+| `qwen_gdn_z` 2048 × 4096 BFP8_b; bf16 → bf16; HiFi4 | 30 | 40.5 | 69.2 | **34.5** | 377.0 | 417.9 |
+| `qwen_qsa_o` 4096 × 2048 BF16; fp32 → fp32; HiFi4 | 10 | 80.8 | 69.3 | **52.7** | 460.7 | 545.9 |
+| `qwen_qsa_k` 2048 × 512 BFP8_b; fp32 → fp32; HiFi4 | 10 | 33.2 | 30.4 | **16.7** | 176.6 | 180.9 |
+| `qwen_qsa_v` 2048 × 512 BFP8_b; fp32 → bf16; HiFi4 | 10 | 33.4 | 30.0 | **16.6** | 164.3 | 171.5 |
+| `qwen_qsa_index_qk` 2048 × 640 (→ 1024) BFP8_b; fp32 → fp32; HiFi4 | 10 | 33.4 | 30.7 (→ 768) | **18.6** | 177.5 | 215.6 |
+| `qwen_se_gate_up` 2 × 2048 × 512 BFP8_b; bf16 → bf16; HiFi2 | 40 | 58.9 | 53.2 | **24.8** | 208.7 | 224.0 |
+| `qwen_se_down` 512 × 2048 BFP8_b; bf16 → bf16; HiFi2 | 40 | 12.6 | 17.4 | **10.4** | 84.9 | 90.8 |
+
+- fp32 x runs in tt-metal's DRAM-sharded program (GR, k, v, the indexer, `o`); its in0 buffer is counted at 4,096-B tiles.
+- `lm_head`: 5, 6 and 7 chunks at 2 readers all take 1,945–1,963 µs (≈ 277 GB/s, the copy-back included); 4 chunks at 2 readers is refused by tt-metal's circular buffers (`ds::plan` let it through), every 1-reader config by `ds::plan`. `in0_block_w` 1 is 1,946.0 µs, 4 and 8 refused. Nothing to gain from chunks, readers or `in0_block_w`: the head keeps 5 chunks at 2 readers.
+- GR down at `in0_block_w` 16 (the plan's 8): 38.4 µs against 43.6, ≈ 0.4 ms per step; 4: 63.2. It needs a per-Entry `in0_block_w` in the shared helper, so DeepSeek's A-B; not taken here.
+- Prefill: the kept weights' unshard copies cost Σ (prefill-unshard − prefill-today) × calls ≈ 9.8 ms per 2,048-row chunk (GR down 3.7, `out_proj` 2.6, `in_proj_z` 1.2, `o` 0.9, SE gate/up 0.6, the indexer 0.4, SE down 0.2, the rest < 0.1). Measured (`segment_profile_qwen4 --mode prefill`, profiler off, the P = 0 chunk): 2,078.7 ms on main f47d01b4, 2,097.5 ms with the table, +18.8 ms (0.9 %), under the 1 % rule; `ttiom-eval speed` prefill 982.0 → 977.1 tok/s.
+- In place (`segment_profile_qwen4 --segments all`, step mode, device + gap per call, reshard and copy-back included; main f47d01b4 → the leaf): GR down 121.2 → 43.9 µs (80 calls), final mix 107.1 → 42.9, `out_proj` 73.9 → 43.7, `in_proj_z` 39.4 → 34.4, `o` 81.5 → 52.7, `k` 32.0 → 17.2, `v` 32.2 → 17.1, `index_qk_proj` 32.9 → 19.2, SE gate + up 58.0 → 29.0 per layer, SE down 11.6 → 11.1; 17.77 → 8.56 ms per step. Step wall (profiler off) 60.95 → 51.12 ms; `ttiom-eval speed` decode 16.22 → 19.30 tok/s.
+- Accuracy (user decision, 2026-12-12): the fp32 summation order is the only numeric change. Teacher-set `default` KL is 0.10760 against main's 0.10142, above the +0.002 bound. Multi-turn drift's mean KL is 0.006984 against the 0.00693 bound, with every depth within its own bound. Both misses were accepted. The Teacher-set KL reference for later leaves **stays 0.10142** (main at f47d01b4), not 0.10760, so that small rises cannot add up unnoticed. `o` at 52.7 µs (bound 50) was accepted as kept.
+
 ### Attention glue (`002-ENGINE/PERF/DECODE-OPS/ATTN-GLUE`)
 
 _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
