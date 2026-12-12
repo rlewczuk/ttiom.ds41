@@ -13,8 +13,12 @@ API (for the scripts here and HARNESSES):
 - `Run(name, extra={...}, budget_s=1800, fake=False, fake_keys={...}, root="server-acceptance", scope_gib=None)`:
   makes the directory (`run.dir`, under `$TTIOM_DATA_DIR/<root>/`); files the config names (a TLS pair) may be put
   there and `run.extra` changed before `run.start()`. `scope_gib` N (device runs): the engine runs in a systemd user
-  scope of `MemoryMax=N G` inside device-run's job, with `memory.cap_mib` N × 1024 (`engine_command`). `engine_set`:
-  more `engine.set` entries, after the fake keys.
+  scope of `MemoryMax=N G` in `ttiom-jobs.slice` inside device-run's job, with `memory.cap_mib` N × 1024
+  (`engine_command`). `engine_set`: more `engine.set` entries, after the fake keys.
+- `add_run_args(parser)`: every script's repeatable `--set KEY=VALUE` (the Model: `model_dir=…` or `fake.model=…`),
+  appended to `run.engine_set`. `run.served_model()`: `/v1/models`' first id once ready; per-Model expectations come
+  from docs/SERVER.md (`effort_table()`, `sampling_table()`, `client_entry(section, served)`), never from a name in
+  the scripts.
 - `run.start()`, `run.wait_ready()` (polls `/health`; waits out a busy device lock; prints progress lines at least
   every 60 s), `run.health()`.
 - Accessors: `run.http_base` (`http://127.0.0.1:8080`), `run.base_url` (`…/v1`), `run.api_key` (give it to clients
@@ -64,6 +68,7 @@ REPO = Path(__file__).resolve().parents[2]
 SERVER = REPO / "build" / "ttiom-server"
 ENGINE = REPO / "build" / "ttiom"
 DOC = REPO / "docs" / "SERVER.md"
+JOB_SLICE = "ttiom-jobs.slice"  # every large job of this machine runs in it (its memory cap)
 
 
 class RunError(Exception):
@@ -125,15 +130,135 @@ def get_key(config: dict[str, Any], dotted: str, default: Any = None) -> Any:
     return node
 
 
+def doc_tables(text: str) -> list[list[list[str]]]:
+    """Each Markdown table of a text: its rows (the header first, the `|:--|` line left out) as stripped cells."""
+    tables: list[list[list[str]]] = []
+    current: list[list[str]] | None = None
+    for line in text.splitlines():
+        if line.startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if all(re.fullmatch(r":?-+:?", c) for c in cells):
+                continue
+            if current is None:
+                current = []
+                tables.append(current)
+            current.append(cells)
+        else:
+            current = None
+    return tables
+
+
+def _table(section: str, first_header: str) -> list[list[str]]:
+    return next(t for t in doc_tables(doc_section(section)) if t[0][0] == first_header)
+
+
+def _unquote(cell: str) -> str:
+    return cell.strip().removeprefix("`").removesuffix("`")
+
+
+NO_EFFORT_LINE = "(no line)"
+
+
+def effort_table() -> dict[str, dict[str, tuple[str | None, bool]]]:
+    """docs/SERVER.md § Generation's effort table: {row: {served name: (effort line or None, reasoning)}}. A row is
+    a server effort (`none` … `ultra`) or `none given`; a cell is the line in backticks or `(no line)`, then
+    `; reasoning` or `; no reasoning`."""
+    header, *rows = _table("## Generation", "Effort")
+    served = [_unquote(h) for h in header[1:]]
+    out: dict[str, dict[str, tuple[str | None, bool]]] = {}
+    for row in rows:
+        cells: dict[str, tuple[str | None, bool]] = {}
+        for name, cell in zip(served, row[1:], strict=True):
+            line, _, reasoning = cell.rpartition(";")
+            line = line.strip()
+            cells[name] = (None if line == NO_EFFORT_LINE else _unquote(line), reasoning.strip() == "reasoning")
+        out[_unquote(row[0])] = cells
+    return out
+
+
+def effort_prefix(lines: list[str]) -> str:
+    """The text every effort line of a Model starts with (its lines' common prefix, up to the last space): what an
+    effort line of that Model looks like, to tell that a prompt has none."""
+    prefix = os.path.commonprefix(lines)
+    return prefix[: prefix.rfind(" ") + 1] if " " in prefix else prefix
+
+
+def sampling_table() -> dict[str, dict[str, dict[str, float | None]]]:
+    """docs/SERVER.md § Generation's sampling table: {served name: {mode: {temperature, top_p, top_k,
+    presence_penalty}}}, the values a Request with no sampling fields is sent (`–`: none sent)."""
+    header, *rows = _table("## Generation", "Served name")
+    keys = [_unquote(h) for h in header[2:]]
+    out: dict[str, dict[str, dict[str, float | None]]] = {}
+    for row in rows:
+        values = {k: (None if v in ("–", "-") else float(v)) for k, v in zip(keys, row[2:], strict=True)}
+        out.setdefault(_unquote(row[0]), {})[row[1]] = values
+    return out
+
+
+def client_entry(section: str, served: str) -> str:
+    """The model entry of `served` in a client section's config block (`### opencode`: the JSON `models` key's
+    value as JSON; `### omp`: the YAML list item, from `- id:` to the next item or the block's end)."""
+    blocks = code_blocks(doc_section(section))
+    if section == "### opencode":
+        _, body = next(b for b in blocks if b[0] == "json")
+        return json.dumps(json.loads(body)["provider"]["ttiom"]["models"][served])
+    _, body = next(b for b in blocks if b[0] == "yaml")
+    m = re.search(rf"^( *)- id: {re.escape(served)}\n(?:\1  .*\n?)*", body, re.M)
+    if m is None:
+        raise KeyError(f"{section}: no model entry {served}")
+    return m.group(0).rstrip("\n") + "\n"
+
+
+def engine_events(lines: list[dict[str, Any]], engine_id: str, direction: str) -> list[dict[str, Any]]:
+    """The engine's JSONL lines of one request id from the server log's `engine_traffic` lines (`log.traffic` `all`):
+    `in` (requests to its stdin) or `out` (its stdout events), parsed, in order."""
+    out = []
+    for line in lines:
+        if line.get("type") != "engine_traffic" or line.get("dir") != direction:
+            continue
+        with contextlib.suppress(ValueError, TypeError):
+            event = json.loads(line["line"])
+            if isinstance(event, dict) and event.get("id") == engine_id:
+                out.append(event)
+    return out
+
+
+def generate_line(lines: list[dict[str, Any]], engine_id: str) -> dict[str, Any] | None:
+    """The `generate` request the server sent for an engine id (the last one: a grammar fallback resends it)."""
+    gens = [e for e in engine_events(lines, engine_id, "in") if e.get("type") == "generate"]
+    return gens[-1] if gens else None
+
+
+def prompt_text(generate: dict[str, Any]) -> str:
+    """A `generate`'s prompt text: `text`, or the string parts of `parts` joined (specials left out)."""
+    if "text" in generate:
+        return generate["text"]
+    return "".join(p for p in generate.get("parts") or [] if isinstance(p, str))
+
+
+def effort_line_check(prompt: str, line: str | None, prefix: str) -> bool:
+    """The prompt holds the effort table's line; for `(no line)` (None), no line of the Model's (`prefix`) at all."""
+    return line in prompt if line is not None else prefix not in prompt
+
+
 def engine_command(command: list[str], budget_s: int, scope_gib: int | None) -> list[str]:
     """The sample `engine.command` with device-run's `--timeout` set to the budget and, with `scope_gib`, the engine
-    put in a systemd user scope of that MemoryMax right after device-run's `--` (systemd-run execs in place, so
-    device-run's signals reach the engine; docs/PERF.md § the scope)."""
+    put in a systemd user scope of that MemoryMax in the machine's job slice right after device-run's `--`
+    (systemd-run execs in place, so device-run's signals reach the engine; docs/PERF.md § the scope)."""
     out = list(command)
     out[out.index("--timeout") + 1] = str(budget_s)
     if scope_gib is not None:
         i = out.index("--") + 1
-        out[i:i] = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={scope_gib}G", "--"]
+        out[i:i] = [
+            "systemd-run",
+            "--user",
+            "--scope",
+            "--quiet",
+            f"--slice={JOB_SLICE}",
+            "-p",
+            f"MemoryMax={scope_gib}G",
+            "--",
+        ]
     return out
 
 
@@ -312,6 +437,26 @@ def health(http_base: str, timeout: float = 5) -> dict[str, Any] | None:
     return None
 
 
+def served_model(base_url: str, api_key: str, timeout: float = 30) -> str:
+    """GET {base_url}/models: the first model's id, the served name (`model.id`, else the engine's `ready.model`)."""
+    req = urllib.request.Request(base_url + "/models", headers={"Authorization": f"Bearer {api_key}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())["data"][0]["id"]
+
+
+def add_run_args(parser: argparse.ArgumentParser) -> None:
+    """The Model choice of every script: a repeatable `--set KEY=VALUE`, an `engine.set` entry of the run
+    (`model_dir=DIR` on the device, `fake.model=qwen4` in a dry run)."""
+    parser.add_argument(
+        "--set",
+        dest="engine_set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="an engine.set entry (repeatable), e.g. model_dir=$TTIOM_QWEN4_MODEL_DIR or fake.model=qwen4",
+    )
+
+
 @dataclass
 class Stop:
     status: int | None
@@ -356,6 +501,7 @@ class Run:
         self.io_samples: list[dict[str, Any]] = []
         self._io_stop: threading.Event | None = None
         self._ready_from = 0  # the log lines before this start (a restart appends)
+        self._served: str | None = None
 
     # -- output ------------------------------------------------------------------------------------------------
     def say(self, line: str) -> None:
@@ -478,6 +624,12 @@ class Run:
                 self.say(f"serverrun: {time.monotonic() - t0:.0f} s: /health {status}, attempt {attempt}, {where}")
             time.sleep(1)
 
+    def served_model(self) -> str:
+        """The served name from `/v1/models`, read once the server is ready."""
+        if self._served is None:
+            self._served = served_model(self.base_url, self.api_key)
+        return self._served
+
     # -- processes ---------------------------------------------------------------------------------------------
     def engine_child_pid(self) -> int | None:
         starts = self.log_lines("engine_start")
@@ -570,6 +722,16 @@ class Run:
 
     def access_lines(self) -> list[dict[str, Any]]:
         return self.log_lines("access")
+
+    def engine_id_after(self, before: int, path: str, wait_s: float = 10) -> str | None:
+        """The engine id of the Request to `path` just answered: the last `access` line of `path` after the first
+        `before` ones (an access line is written at the Request's end)."""
+        deadline = time.monotonic() + wait_s
+        while True:
+            new = [a for a in self.access_lines()[before:] if a.get("path") == path and a.get("id")]
+            if new or time.monotonic() >= deadline:
+                return new[-1]["id"] if new else None
+            time.sleep(0.1)
 
     def traffic_lines(self) -> list[dict[str, Any]]:
         return self.log_lines("traffic")

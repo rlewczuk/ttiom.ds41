@@ -4,6 +4,9 @@
     sdk_check.py [--fake] [--only NAME]          starts its own run (queue.max 1; HTTPS on 127.0.0.1:8443 for curl)
     sdk_check.py --base-url URL --api-key KEY [--only NAME]   a running server (no curl stage)
 
+`--set KEY=VALUE` (repeatable): an `engine.set` entry, the Model (`model_dir=DIR`; `fake.model=qwen4` with `--fake`).
+The efforts checks take their expectations from docs/SERVER.md § Generation's effort table, for the served name.
+
 One PASS / FAIL / SKIP (fake) line per check; exit 0 only when none failed. The SDK keeps its default timeout and
 retries, except `max_retries=0` for the 429 Request. With `--fake` the checks that depend on the model's content are
 `SKIP (fake)`.
@@ -330,6 +333,81 @@ def check_responses_reasoning(c: Ctx) -> None:
     c.report.check("responses-reasoning-history", True, f"200, status {r2.status}")
 
 
+# -- efforts ----------------------------------------------------------------------------------------------------
+EFFORT_PROMPT = "What is 17 * 23?"
+NONE_GIVEN = "none given"
+
+
+def _effort_checks(c: Ctx, api: str, send: Callable[[str], tuple[str, int | None]]) -> None:
+    """One Request per row of docs/SERVER.md's effort table: the prompt's effort line (from the engine's `generate`
+    line, `log.traffic` `all`) and whether reasoning came back, as the table says for the served name."""
+    table = serverrun.effort_table()
+    lines_of_model = [cells[c.model][0] for cells in table.values() if cells[c.model][0]]
+    prefix = serverrun.effort_prefix(lines_of_model)
+    path = "/v1/chat/completions" if api == "chat" else "/v1/responses"
+    per_row = {}
+    for row, cells in table.items():
+        line, reasons = cells[c.model]
+        before = len(c.run.access_lines()) if c.run else 0
+        reasoning, reasoning_tokens = send(row)
+        name = f"{api}-efforts/{row.replace(' ', '-')}"
+        per_row[row] = reasoning_tokens
+        if c.run is None:
+            c.report.add("SKIP (no log)", f"{name}/line", "a running server's log is not read")
+        else:
+            eid = c.run.engine_id_after(before, path)
+            gen = serverrun.generate_line(c.run.log_lines(), eid) if eid else None
+            text = serverrun.prompt_text(gen) if gen else ""
+            found = [ln for ln in lines_of_model + [prefix] if ln in text]
+            c.report.check(
+                f"{name}/line",
+                gen is not None and serverrun.effort_line_check(text, line, prefix),
+                f"engine id {eid}, want {line or 'no effort line'!r}, found {found[:1]}",
+            )
+        c.content(
+            f"{name}/reasoning",
+            bool(reasoning.strip()) == reasons,
+            f"reasoning {len(reasoning)} chars (table: {'reasoning' if reasons else 'none'}), "
+            f"reasoning_tokens {reasoning_tokens}",
+        )
+    c.report.say(f"sdk_check: {api}-efforts reasoning_tokens {json.dumps(per_row)}")
+    if c.run is not None:
+        with (c.run.dir / "efforts.jsonl").open("a") as f:
+            f.write(json.dumps({"api": api, "model": c.model, "reasoning_tokens": per_row}) + "\n")
+
+
+def check_chat_efforts(c: Ctx) -> None:
+    def send(row: str) -> tuple[str, int | None]:
+        extra = {} if row == NONE_GIVEN else {"reasoning_effort": row}
+        r = c.client.chat.completions.create(
+            model=c.model,
+            messages=[{"role": "user", "content": EFFORT_PROMPT}],
+            max_tokens=c.tokens(4096),
+            **extra,
+        )
+        msg = r.choices[0].message
+        reasoning = getattr(msg, "reasoning_content", None) or (msg.model_extra or {}).get("reasoning_content") or ""
+        details = r.usage.completion_tokens_details if r.usage else None
+        return reasoning, details.reasoning_tokens if details else None
+
+    _effort_checks(c, "chat", send)
+
+
+def check_responses_efforts(c: Ctx) -> None:
+    def send(row: str) -> tuple[str, int | None]:
+        extra = {} if row == NONE_GIVEN else {"reasoning": {"effort": row}}
+        body = c.client.responses.with_raw_response.create(
+            model=c.model, input=EFFORT_PROMPT, max_output_tokens=c.tokens(4096), **extra
+        ).http_response.json()
+        reasoning = "".join(
+            p.get("text", "") for i in body["output"] if i["type"] == "reasoning" for p in i.get("content") or []
+        )
+        details = (body.get("usage") or {}).get("output_tokens_details") or {}
+        return reasoning, details.get("reasoning_tokens")
+
+    _effort_checks(c, "responses", send)
+
+
 # -- errors ------------------------------------------------------------------------------------------------------
 def _context_case(c: Ctx, name: str, call: Callable[[str], Any]) -> None:
     words = 140_000
@@ -434,15 +512,18 @@ def check_429(c: Ctx) -> None:
 
 
 # -- curl --------------------------------------------------------------------------------------------------------
-def curl_examples() -> list[tuple[str, tuple[str, str] | None]]:
-    """(command, (language, expected output) or None) of each docs/SERVER.md § curl example."""
+def curl_examples(served: str) -> list[tuple[str, tuple[str, str] | None]]:
+    """(command, (language, expected output) or None) of each docs/SERVER.md § curl example. The examples are
+    written for one Model: its name (the `/v1/models` example's id) becomes the served name in every command; another
+    `model` (the unknown-model example's) stays."""
     blocks = serverrun.code_blocks(serverrun.doc_section("### curl"))
     out: list[tuple[str, tuple[str, str] | None]] = []
     for i, (lang, body) in enumerate(blocks):
         if lang == "sh":
             nxt = blocks[i + 1] if i + 1 < len(blocks) and blocks[i + 1][0] != "sh" else None
             out.append((body.strip(), nxt))
-    return out
+    doc_model = next(json.loads(r[1])["data"][0]["id"] for c, r in out if r and "/v1/models -H" in c)
+    return [(c.replace(f'"model":"{doc_model}"', f'"model":"{served}"'), r) for c, r in out]
 
 
 def shape_diff(exp: Any, act: Any, path: str = "$", free: frozenset[str] = frozenset({"delta"})) -> list[str]:
@@ -528,7 +609,7 @@ def check_curl(c: Ctx) -> None:
     version = subprocess.run(["curl", "--version"], capture_output=True, text=True).stdout.splitlines()[0]
     run.say(f"curl: {version}")
     env = dict(os.environ, TTIOM_API_KEY=run.api_key)
-    for n, (cmd, result) in enumerate(curl_examples(), 1):
+    for n, (cmd, result) in enumerate(curl_examples(c.model), 1):
         expected = int(re.search(r"#\s*(\d{3})", cmd).group(1))
         before = len(run.access_lines())
         p = subprocess.run(["bash", "-c", cmd], cwd=run.dir, env=env, capture_output=True, text=True, timeout=600)
@@ -567,6 +648,8 @@ CHECKS: dict[str, Callable[[Ctx], None]] = {
     "responses-tools": check_responses_tools,
     "chat-reasoning": check_chat_reasoning,
     "responses-reasoning": check_responses_reasoning,
+    "chat-efforts": check_chat_efforts,
+    "responses-efforts": check_responses_efforts,
     "chat-context-length": check_chat_context,
     "responses-context-length": check_responses_context,
     "model-not-found": check_model_not_found,
@@ -609,6 +692,7 @@ def main() -> int:
     parser.add_argument("--only", choices=list(CHECKS))
     parser.add_argument("--base-url")
     parser.add_argument("--api-key", default=os.environ.get("TTIOM_API_KEY", "none"))
+    serverrun.add_run_args(parser)
     args = parser.parse_args()
     if args.base_url:
         report = Report()
@@ -617,10 +701,11 @@ def main() -> int:
 
     run = Run(
         "sdk-fake" if args.fake else "sdk",
-        extra={"queue.max": 1},
-        budget_s=1800,
+        extra={"queue.max": 1, "log.traffic": "all"},  # the efforts checks read the engine's generate lines
+        budget_s=3600,
         fake=args.fake,
         fake_keys={"step_ms": 20, "eos_after": -1},
+        engine_set=args.engine_set,
     )
     if args.only in (None, "curl"):
         make_tls_pair(run)

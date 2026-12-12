@@ -431,7 +431,11 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const cha
     }
     g.temperature = temperature;
     g.top_p = top_p;
-    g.top_k = (thinking ? defaults.thinking : defaults.chat).top_k;
+    // A greedy Request gets no top_k: it changes nothing there, and the engine would count it as asking for
+    // sampling (in Reproducible Mode, sampling_overridden).
+    if (temperature != 0) {
+        g.top_k = (thinking ? defaults.thinking : defaults.chat).top_k;
+    }
     // Penalties: the client's, else presence by mode (never replaced by thinking_overrides: R7); sent when nonzero.
     const double presence = r.presence_penalty.value_or(
         thinking ? pick("defaults.presence_penalty.thinking", defaults.thinking.presence_penalty)

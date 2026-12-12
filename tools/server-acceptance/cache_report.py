@@ -10,9 +10,13 @@ end) and `harness.json`.
 - Requests: `access` ⋈ `cache` by engine id; the body from the `traffic` exchange (agent_task.exchanges).
 - Class: `main` (system prompt and tools equal the first Request's; a system-prompt-only difference with a
   `system_edited` break still counts), `side` (anything else; `/v1/responses/compact` always), `fork` (a `main` in a
-  fork prompt), and the first `main` after a pause, restart or compaction: `post-pause`, `post-restart`,
-  `post-compaction` (also a `main` whose break is `history_compacted` with under half its prompt cached).
-- Hit ratio: Σ cached / Σ prompt over the `main`, `post-pause` and `post-restart` Requests after the first one.
+  fork prompt), and the first `main` after a pause, restart, the script's side Request or compaction: `post-pause`,
+  `post-restart`, `post-side`, `post-compaction` (also a `main` whose break is `history_compacted` with under half its
+  prompt cached).
+- Hit ratio: Σ cached / Σ prompt over the `main`, `post-pause`, `post-restart` and `post-side` Requests after the
+  first one.
+- Tiers: per `cache_tier` (`miss` for none), the Requests, the counted ones, Σ cached and the median `restore_ms`;
+  `tier_checks`: the tier and cached tokens of the `post-side`, the fork's first and the `post-restart` Request.
 - Recomputed = matched − cached; its cause: the Request's `cache_break`, else the previous Request's (same Entry)
   `render_mismatch`, else an odd cut (one token at an odd match below the previous Request's end of generation where
   the Entry lists no point: the point rule's), else a Restore Point missing from or evicted out of the Entry (the
@@ -33,7 +37,7 @@ import agent_task
 
 BLOCK_TOKENS = 512
 GEN_PATHS = ("/v1/chat/completions", "/v1/responses", "/v1/responses/compact")
-COUNTED = ("main", "post-pause", "post-restart")
+COUNTED = ("main", "post-pause", "post-restart", "post-side")
 HIT_RATIO_MIN = 0.90
 PAUSE_MIN_S = 7200
 COMPACTED_MAX_SHARE = 0.5
@@ -209,6 +213,8 @@ def classify(reqs: list[Request], events: list[dict[str, Any]]) -> None:
             marks.append((e["t"], "post-pause"))
         elif e["event"] == "restart_end":
             marks.append((e["t"], "post-restart"))
+        elif e["event"] == "side_end":
+            marks.append((e["t"], "post-side"))
         elif e["event"] in ("compact_end", "compaction_auto_end"):
             marks.append((e["t"], "post-compaction"))
     for t, cls in sorted(marks):
@@ -426,6 +432,40 @@ def gap_check(reqs: list[Request], events: list[dict[str, Any]], start: str, cls
     return out
 
 
+def tiers(reqs: list[Request]) -> dict[str, dict[str, Any]]:
+    """Per `cache_tier` (`miss`: none): Requests, counted Requests, Σ cached, median `restore_ms`."""
+    counted_ids = {id(r) for r in counted(reqs)}
+    out: dict[str, dict[str, Any]] = {}
+    for r in reqs:
+        t = out.setdefault(r.cache_tier or "miss", {"requests": 0, "counted": 0, "cached": 0, "restore_ms": []})
+        t["requests"] += 1
+        t["counted"] += id(r) in counted_ids
+        t["cached"] += r.cached_tokens
+        if r.restore_ms is not None:
+            t["restore_ms"].append(r.restore_ms)
+    for t in out.values():
+        ms = sorted(t["restore_ms"])
+        n = len(ms)
+        t["restore_ms_median"] = None if not n else ms[n // 2] if n % 2 else (ms[n // 2 - 1] + ms[n // 2]) / 2
+        del t["restore_ms"]
+    return dict(sorted(out.items()))
+
+
+def tier_checks(reqs: list[Request], fork_first: Request | None) -> list[dict[str, Any]]:
+    """The Requests whose Tier the runs check: the first `post-side` (host), the fork's first (device or host) and the
+    first `post-restart` (ssd)."""
+    picks = [
+        ("post-side", next((r for r in reqs if r.cls == "post-side"), None)),
+        ("fork-first", fork_first),
+        ("post-restart", next((r for r in reqs if r.cls == "post-restart"), None)),
+    ]
+    return [
+        {"check": name, "n": r.n, "id": r.id, "tier": r.cache_tier, "cached_tokens": r.cached_tokens}
+        for name, r in picks
+        if r is not None
+    ]
+
+
 def analyze(
     lines: list[dict[str, Any]],
     events: list[dict[str, Any]],
@@ -458,7 +498,9 @@ def analyze(
     restart = gap_check(reqs, events, "restart_start", "post-restart")
     if restart is not None:
         out["restart"] = restart
+    out["tiers"] = tiers(reqs)
     fork = next((e for e in events if e["event"] == "fork"), None)
+    first = None
     if fork is not None:
         expect = fork_expectation(reqs, fork["parent_prompt"], lines, gets)
         first = next((r for r in reqs if r.cls == "fork" or (is_fork_prompt(r.prompt) and r.cls != "side")), None)
@@ -466,6 +508,7 @@ def analyze(
         after = next((g for g in gets if first is not None and g.get("id") == first.id), None)
         out["fork"] = expect | {"first": first and first.n, "entry": first and first.entry}
         out["fork"] |= fork_checks(first, expect["P"], before, after, out["block_bytes"])
+    out["tier_checks"] = tier_checks(reqs, first)
     out["compaction"] = [
         {k: r_[k] for k in ("n", "id", "path", "prompt", "cls", "prompt_tokens", "cached_tokens", "break")}
         for r_ in out["requests"]
@@ -537,6 +580,12 @@ def render_report(result: dict[str, Any], meta: dict[str, Any]) -> str:
             f"  - #{c['n']} {c['cls']} {c['path']} prompt {c['prompt_tokens']} cached {c['cached_tokens']} "
             f"break {b.get('kind')}:{b.get('cause')}"
         )
+    out += ["", "## Tiers", "", "| tier | requests | counted | cached | median restore_ms |", "|:--|:--|:--|:--|:--|"]
+    for tier, t in result.get("tiers", {}).items():
+        out.append(f"| {tier} | {t['requests']} | {t['counted']} | {t['cached']} | {_fmt(t['restore_ms_median'])} |")
+    out.append("")
+    for c in result.get("tier_checks", []):
+        out.append(f"- {c['check']}: #{c['n']} `{c['id']}` tier {c['tier']}, cached {c['cached_tokens']}")
     out += ["", "## Requests", ""]
     cols = [
         "n",

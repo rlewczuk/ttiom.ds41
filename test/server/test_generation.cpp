@@ -747,6 +747,25 @@ TEST_SUITE("generation") {
             CHECK(g.top_k == 30);
             CHECK(g.presence_penalty == -0.5);
         }
+        SUBCASE("a greedy Request (temperature 0 after the defaults, top_p 0 included) gets no top_k") {
+            const Unit u;
+            r.thinking = false;
+            r.temperature = 0.0;
+            p::Generate g = u.ok(r, f).generate;
+            CHECK(g.temperature == 0.0);
+            CHECK(!g.top_k);
+            r.temperature.reset();
+            r.top_p = 0.0;
+            g = u.ok(r, f).generate;
+            CHECK(g.temperature == 0.0);
+            CHECK(!g.top_k);
+            r.top_p.reset();
+            r.temperature = 0.0;
+            r.thinking = true;  // sampling.thinking_overrides replaces the temperature: not greedy
+            g = u.ok(r, f).generate;
+            CHECK(g.temperature == 0.6);
+            CHECK(g.top_k == 30);
+        }
         SUBCASE("DeepSeek's format: no top_k in either mode") {
             const Unit u;
             for (const bool thinking : {false, true}) {

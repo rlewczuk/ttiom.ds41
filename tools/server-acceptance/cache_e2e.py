@@ -12,14 +12,20 @@ HOME (agent_task's), under `env -i` (PATH, TERM, TTIOM_API_KEY, HOME). The parts
 
 - `omp-chat`: `p1-10,pause,p11-20,fork` (fork: omp RPC `fork` at prompt 16's user entry, then the 2 fork prompts);
 - `omp-responses`: `p1-10,restart,p11-14,compact,p15-20` (restart: a clean server stop and start, omp stays up);
-- `opencode`: `p1-20,fork` (fork: `run --session <id> --fork`, at the session's end).
+- `opencode`: `p1-20,fork` (fork: `run --session <id> --fork`, at the session's end);
+- allowed beyond the defaults: `side` (every run: one Chat Completions Request from the script with its own
+  `prompt_cache_key` and system prompt, ≈ 2,000 tokens, which takes the Session at `sessions` 1) and `restart` for
+  `omp-chat` and `opencode` too.
+
+`--set KEY=VALUE` (repeatable): an `engine.set` entry, the Model (`model_dir=DIR`; `fake.model=qwen4` with `--fake`);
+the harness config holds only the served name's model entry (`/v1/models`), written once the server is ready.
 
 omp runs as one `--mode rpc` process per run (every frame in `omp-rpc.jsonl`), opencode as one `--standalone run
 --format json` process per prompt. A watcher thread GETs each Request's Entry and `/v1/ttiom/cache` right after its
 `cache` log line (`cache-gets.jsonl`); `events.jsonl` has the prompt windows and the pause, restart, compact and fork
-times. A device run first waits for a quiet machine (MemAvailable ≥ 168 GiB, no build or test process; up to
-`--gate-wait`, else exit 75), and puts the engine in a 150 GiB scope. `report` (also run at the end of `run`) writes
-`report.md` and the `cache` key of `summary.json` (cache_report.py).
+times. A device run first waits for a quiet machine (MemAvailable ≥ 144 GiB, no build or test process; up to
+`--gate-wait`, else exit 75), and puts the engine in a 128 GiB scope in `ttiom-jobs.slice`. `report` (also run at
+the end of `run`) writes `report.md` and the `cache` key of `summary.json` (cache_report.py).
 """
 
 from __future__ import annotations
@@ -47,11 +53,11 @@ import cache_report
 import serverrun
 from serverrun import Report, Run, RunError
 
-MODEL = agent_task.MODEL
-PROMPT_LIMIT_S = 1200
+# a tool safety bound: multi-tool prompts with long reasoning at ≈ 8 tokens/s can pass 20 minutes
+PROMPT_LIMIT_S = 2400
 STOP_MARGIN_S = agent_task.STOP_MARGIN_S
-SCOPE_GIB = 150
-GATE_MEM_GIB = 168
+SCOPE_GIB = 128
+GATE_MEM_GIB = SCOPE_GIB + 16  # the engine's scope and the harness, the script and the OS beside it
 GATE_PATTERN = "cc1plus|ninja|ctest|test_"
 SSD_MAX_GIB = 32
 FORK_STABLE_S = 40
@@ -105,6 +111,11 @@ DEFAULT_PARTS = {
     "omp-responses": "p1-10,restart,p11-14,compact,p15-20",
     "opencode": "p1-20,fork",
 }
+# parts a run may be given beyond its defaults' (`side`: a side Request from the script; `restart` for opencode too)
+EXTRA_PARTS = {"omp-chat": {"side", "restart"}, "omp-responses": {"side"}, "opencode": {"side", "restart"}}
+SIDE_SYSTEM = "You summarize text."
+SIDE_LINES = 150  # ≈ 2,000 tokens of agent_task.long_text() (340 lines are 4,551)
+SIDE_MAX_TOKENS = 64
 BUDGETS = {"omp-chat": 18000, "omp-responses": 12600, "opencode": 12600}
 OMP_FLAGS = [
     "--mode",
@@ -118,7 +129,7 @@ OMP_FLAGS = [
     "--provider",
     "ttiom",
     "--model",
-    MODEL,
+    "{served}",
     "--tools",
     "read,bash,edit,write,glob,grep",
 ]
@@ -144,19 +155,6 @@ OMP_CONFIG_CACHE = """\
 providers:
   cacheWarming: "off"
 """
-# omp 19.0.1 refreshes the model catalog of every built-in provider at startup (their hosted /models endpoints),
-# whatever models.offline and --offline say; a disabled provider is not refreshed (the dry run's connect trace).
-OMP_BUILTIN_PROVIDERS = (
-    "llama.cpp, lm-studio, ollama, factory-droid, commandcode, charm-hyper, github-copilot, google, google-vertex, "
-    "groq, huggingface, qwen-portal, mistral, moonshot, deepseek, nanogpt, nvidia, ollama-cloud, openai, together, "
-    "xai, xiaomi, xiaomi-token-plan-ams, xiaomi-token-plan-cn, xiaomi-token-plan-sgp, cerebras, zai, amazon-bedrock, "
-    "minimax-code, minimax-code-cn, azure, minimax, minimax-cn, modular, cloudflare-ai-gateway, anthropic, venice, "
-    "kilo, zenmux, alibaba-coding-plan"
-)
-# ... and fetches registry.npmjs.org/@openai/codex/latest unless this file is under 6 h old
-OMP_CODEX_VERSION_FILE = ".omp/agent/codex-client-version.json"
-# opencode 2.3.2 --standalone fetches models.opencode.ai's catalog; only this variable switches it off
-OPENCODE_NO_FETCH = "OPENCODE_DISABLE_MODELS_FETCH=1"
 # --no-pruning (untested: the device runs kept omp's default pruning, docs/PROMPT-CACHE.md § Harness settings): lines
 # merged into OMP_CONFIG's one `compaction:` mapping (a second mapping would be refused or override the first)
 OMP_COMPACTION_NO_PRUNING = """\
@@ -177,7 +175,7 @@ def prompt_text(label: str) -> str:
 
 def parse_parts(run_name: str, parts: str) -> list[tuple[str, list[str]]]:
     """[(part, prompt labels)]: `pN-M` gives pN … pM, `fork` the fork prompts, the others none."""
-    allowed = set(DEFAULT_PARTS[run_name].split(","))
+    allowed = set(DEFAULT_PARTS[run_name].split(",")) | EXTRA_PARTS[run_name]
     out = []
     for part in [p for p in parts.split(",") if p]:
         m = re.fullmatch(r"p(\d+)-(\d+)", part)
@@ -189,7 +187,7 @@ def parse_parts(run_name: str, parts: str) -> list[tuple[str, list[str]]]:
         elif part in allowed:
             out.append((part, [f"f{i}" for i in range(1, len(FORK_PROMPTS) + 1)] if part == "fork" else []))
         else:
-            raise ValueError(f"--parts: {part} (for {run_name}: {DEFAULT_PARTS[run_name]} or pN-M)")
+            raise ValueError(f"--parts: {part} (for {run_name}: {', '.join(sorted(allowed))} or pN-M)")
     return out
 
 
@@ -504,18 +502,17 @@ class OmpRpc:
 # -- harness setup -----------------------------------------------------------------------------------------------
 
 
-def omp_models_yml(base_url: str, responses: bool) -> str:
-    text = agent_task.omp_models_yml(base_url, "local")
+def omp_models_yml(base_url: str, responses: bool, served: str) -> str:
+    text = agent_task.omp_models_yml(base_url, "local", served)
     if responses:
         text = text.replace("api: openai-completions", "api: openai-responses", 1)
-    m = re.search(r"^( *)maxTokens: .*$", text, re.M)
-    return text[: m.end()] + f"\n{m.group(1)}{OMP_CACHE_COMPAT}" + text[m.end() :]
+    return agent_task.merge_compat(text, OMP_CACHE_COMPAT)
 
 
-def harness_setup(name: str, base_url: str, home: Path, no_pruning: bool) -> tuple[Path, dict, list[str]]:
-    """(executable, scratch HOME files, settings) of the run's harness."""
+def harness_setup(name: str, base_url: str, home: Path, no_pruning: bool, served: str) -> tuple[Path, dict, list[str]]:
+    """(executable, scratch HOME files, settings) of the run's harness for the served name."""
     if name == "opencode":
-        config = agent_task.opencode_config(base_url)
+        config = agent_task.opencode_config(base_url, served)
         config["provider"]["ttiom"]["options"]["setCacheKey"] = True
         files = {".config/opencode/opencode.json": json.dumps(config, indent=2) + "\n"}
         settings = [
@@ -523,25 +520,26 @@ def harness_setup(name: str, base_url: str, home: Path, no_pruning: bool) -> tup
             "opencode.json autoupdate: false (no update check or notice)",
             'opencode.json share: "disabled"',
             f"opencode.json permission: {json.dumps(agent_task.OPENCODE_PERMISSION)} (tools run without prompts)",
-            f"opencode.json model and small_model: ttiom/{MODEL}",
+            f"opencode.json model entry: docs/SERVER.md § opencode's {served} entry only",
+            f"opencode.json model and small_model: ttiom/{served}",
             "--standalone on every command (a private server, not the user's background service)",
             "--title cache-e2e on the first prompt (no title Request)",
             "telemetry: no config setting in opencode 2.3.2 (absent)",
-            f"env -i also {OPENCODE_NO_FETCH} (no catalog fetch from models.opencode.ai)",
+            f"env -i also {agent_task.OPENCODE_NO_FETCH} (no catalog fetch from models.opencode.ai)",
             "opencode.json compaction.background: false (automatic compaction on, no background summaries before it)",
         ]
         return agent_task.OPENCODE, files, settings
-    config = agent_task.OMP_CONFIG + OMP_CONFIG_CACHE
+    config = agent_task.omp_config(served) + OMP_CONFIG_CACHE
     if no_pruning:
         config = config.replace("\ncompaction:\n", "\ncompaction:\n" + OMP_COMPACTION_NO_PRUNING, 1)
-    config = re.sub(r"^disabledProviders: .*$", f"disabledProviders: [{OMP_BUILTIN_PROVIDERS}]", config, flags=re.M)
     files = {
-        ".omp/agent/models.yml": omp_models_yml(base_url, name == "omp-responses"),
+        ".omp/agent/models.yml": omp_models_yml(base_url, name == "omp-responses", served),
         ".omp/agent/config.yml": config,
-        OMP_CODEX_VERSION_FILE: json.dumps({"version": "0.172.0", "checkedAt": int(time.time() * 1000)}) + "\n",
+        agent_task.OMP_CODEX_VERSION_FILE: agent_task.omp_codex_version(),
     }
     settings = [
-        f"models.yml model {OMP_CACHE_COMPAT} (docs/SERVER.md § omp)",
+        f"models.yml model entry: docs/SERVER.md § omp's {served} entry only, its compat merged with "
+        f"{OMP_CACHE_COMPAT} (docs/SERVER.md § omp)",
         "models.yml api: " + ("openai-responses" if name == "omp-responses" else "openai-completions"),
         "config.yml update.auto: false, startup.checkUpdate: false, marketplace.autoUpdate: off",
         "config.yml telemetry.otlpExportEnabled: false",
@@ -550,7 +548,7 @@ def harness_setup(name: str, base_url: str, home: Path, no_pruning: bool) -> tup
         "config.yml tools.approvalMode: yolo and --approval-mode yolo (tools run without prompts)",
         "config.yml disabledProviders: every built-in provider (no probes of the local ports, no catalog refresh "
         "from hosted providers)",
-        f"{OMP_CODEX_VERSION_FILE}: checkedAt the run's start (no registry.npmjs.org version check)",
+        f"{agent_task.OMP_CODEX_VERSION_FILE}: checkedAt the run's start (no registry.npmjs.org version check)",
         'config.yml providers.cacheWarming: "off" and RPC set_cache_warming {mode: off} (no idle replays)',
         "compaction.supersedeReads, compaction.dropUseless: "
         + ("false (pruning off)" if no_pruning else "defaults (true: per-turn tool-result pruning on)"),
@@ -561,33 +559,7 @@ def harness_setup(name: str, base_url: str, home: Path, no_pruning: bool) -> tup
     return agent_task.OMP, files, settings
 
 
-def traced(argv: list[str], trace: Path) -> list[str]:
-    """argv under `strace -f -e trace=connect` (outside `env -i`): the record of every address the harness dials."""
-    return ["strace", "-f", "-qq", "-e", "trace=connect", "-o", str(trace), *argv]
-
-
-def external_connects(trace: str) -> list[str]:
-    """The addresses a connect trace dialled other than loopback and Unix sockets (127.0.0.53, the local resolver,
-    is loopback)."""
-    out = []
-    for m in re.finditer(r'inet_addr\("([0-9.]+)"\)|inet_pton\(AF_INET6, "([^"]+)"', trace):
-        addr = m.group(1) or m.group(2)
-        if not (addr.startswith("127.") or addr in ("::1", "::ffff:127.0.0.1")) and addr not in out:
-            out.append(addr)
-    return out
-
-
-def connect_check(report: Report, run_dir: Path) -> None:
-    traces = sorted(run_dir.glob("*.connect.strace"))
-    seen: dict[str, list[str]] = {}
-    for t in traces:
-        for a in external_connects(t.read_text(errors="replace")):
-            seen.setdefault(a, []).append(t.name)
-    report.check(
-        "no-external-connect",
-        bool(traces) and not seen,
-        f"{len(traces)} traces" + (f"; dialled: {json.dumps(seen)}" if seen else ", only loopback"),
-    )
+traced = agent_task.traced
 
 
 def free_port() -> int:
@@ -659,19 +631,18 @@ def run_main(args: argparse.Namespace) -> int:
         fake_keys=FAKE_KEYS,
         root="cache-e2e",
         scope_gib=None if args.fake else SCOPE_GIB,
+        engine_set=args.engine_set,
     )
-    run.engine_set = [
+    run.engine_set += [
         f"prompt_cache.log.dir={run.dir}",
         "prompt_cache.ssd.dirs=" + json.dumps([{"path": str(ssd), "max_gib": SSD_MAX_GIB}]),
     ]
-    exe, home_files, settings = harness_setup(name, run.base_url, home, args.no_pruning)
+    exe = agent_task.OMP if tag == "omp" else agent_task.OPENCODE
     agent_task.make_clone(clone, state["commit"])
-    agent_task.make_home(home, home_files)
-    (home / "sessions").mkdir(parents=True, exist_ok=True)
     env = agent_task.env_part(run.api_key, home)
     if tag == "opencode":
         # the one variable beyond the four (spec § Harness exception): no models.opencode.ai catalog fetch
-        env.append(OPENCODE_NO_FETCH)
+        env.append(agent_task.OPENCODE_NO_FETCH)
     events = Events(run.dir / "events.jsonl", run.say)
     record: dict[str, Any] = {
         "run": name,
@@ -686,8 +657,6 @@ def run_main(args: argparse.Namespace) -> int:
         "clone": str(clone),
         "home": str(home),
         "ssd_dir": str(ssd),
-        "home_files": home_files,
-        "settings": settings,
         "env_only_not_set": [
             v
             for v in agent_task.ENV_ONLY_NOT_SET["omp" if tag == "omp" else "opencode"]
@@ -702,6 +671,12 @@ def run_main(args: argparse.Namespace) -> int:
     def body(run: Run, report: Report) -> None:
         before = agent_task.harness_pids(str(exe))
         deadline = time.monotonic() + run.budget_s - STOP_MARGIN_S
+        # the harness files name the served name, known once the server is ready
+        served = run.served_model()
+        _, home_files, settings = harness_setup(name, run.base_url, home, args.no_pruning, served)
+        agent_task.make_home(home, home_files)
+        (home / "sessions").mkdir(parents=True, exist_ok=True)
+        record.update({"served_model": served, "home_files": home_files, "settings": settings})
         watcher = Watcher(run, run.dir / "cache-gets.jsonl")
         watcher.start()
         argv = ["env", "-i", *env, str(exe), "--version"]
@@ -732,6 +707,7 @@ def run_main(args: argparse.Namespace) -> int:
                 "parts": parts,
                 "args": args,
                 "deadline": deadline,
+                "served": served,
             }
             if tag == "omp":
                 drive_omp(**ctx, home=home)
@@ -742,7 +718,7 @@ def run_main(args: argparse.Namespace) -> int:
             watcher.stop_.set()
             watcher.join(timeout=60)
             agent_task.harness_left_check(report, str(exe), before, clone)
-            connect_check(report, run.dir)
+            agent_task.connect_check(report, run.dir)
 
     try:
         code = serverrun.run_script(run, body)
@@ -775,8 +751,42 @@ def time_left(deadline: float) -> float:
     return left
 
 
-def drive_omp(*, run, report, record, events, watcher, exe, env, clone, home, parts, args, deadline) -> None:
-    argv = ["env", "-i", *env, str(exe), *OMP_FLAGS[:2], "--session-dir", str(home / "sessions"), *OMP_FLAGS[2:]]
+def side_request(run: Run, served: str, events: Events, deadline: float) -> None:
+    """The `side` part: one Chat Completions Request from the script, beside the harness's Conversation (its own
+    `prompt_cache_key` and system prompt, ≈ 2,000 tokens of text). At `sessions` 1 it takes the Session, so the next
+    main Request restores its Entry from the host Tier."""
+    text = "".join(agent_task.long_text().splitlines(keepends=True)[:SIDE_LINES])
+    body = {
+        "model": served,
+        "messages": [
+            {"role": "system", "content": SIDE_SYSTEM},
+            {"role": "user", "content": "Summarize this text in two sentences:\n\n" + text},
+        ],
+        "thinking": {"type": "disabled"},
+        "max_tokens": SIDE_MAX_TOKENS,
+        "prompt_cache_key": f"side-{run.name}",
+    }
+    req = urllib.request.Request(
+        run.base_url + "/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {run.api_key}", "Content-Type": "application/json"},
+    )
+    events.add("side_start")
+    t0 = time.monotonic()
+    with urllib.request.urlopen(req, timeout=min(PROMPT_LIMIT_S, time_left(deadline))) as r:
+        usage = json.loads(r.read()).get("usage")
+    events.add("side_end", seconds=round(time.monotonic() - t0, 1), usage=usage)
+
+
+def restart_part(run: Run, events: Events) -> None:
+    events.add("restart_start")
+    stop = run.restart()
+    events.add("restart_end", stop={"status": stop.status, "seconds": stop.seconds})
+
+
+def drive_omp(*, run, report, record, events, watcher, exe, env, clone, home, parts, args, deadline, served) -> None:
+    flags = agent_task.omp_flags(served, OMP_FLAGS)
+    argv = ["env", "-i", *env, str(exe), *flags[:2], "--session-dir", str(home / "sessions"), *flags[2:]]
     shown = agent_task.shown(argv, run.api_key, None).removesuffix(" < /dev/null") + " (stdin, stdout: RPC pipes)"
     record["commands"].append({"command": shown, "t": time.time()})
     run.say(f"cache_e2e: omp: {shown}")
@@ -796,9 +806,10 @@ def drive_omp(*, run, report, record, events, watcher, exe, env, clone, home, pa
                 events.add("pause_end")
                 continue
             if part == "restart":
-                events.add("restart_start")
-                stop = run.restart()
-                events.add("restart_end", stop={"status": stop.status, "seconds": stop.seconds})
+                restart_part(run, events)
+                continue
+            if part == "side":
+                side_request(run, served, events, deadline)
                 continue
             if part == "compact":
                 events.add("compact_start")
@@ -848,9 +859,15 @@ def drive_omp(*, run, report, record, events, watcher, exe, env, clone, home, pa
         record["omp_exit"] = omp.close()
 
 
-def drive_opencode(*, run, report, record, events, watcher, exe, env, clone, parts, args, deadline) -> None:
+def drive_opencode(*, run, report, record, events, watcher, exe, env, clone, parts, args, deadline, served) -> None:
     session: str | None = None
     for part, labels in parts:
+        if part == "restart":  # opencode runs one process per prompt: nothing of it stays up
+            restart_part(run, events)
+            continue
+        if part == "side":
+            side_request(run, served, events, deadline)
+            continue
         fork = part == "fork"
         if fork:
             if session is None:
@@ -862,7 +879,7 @@ def drive_opencode(*, run, report, record, events, watcher, exe, env, clone, par
             )
             events.add("fork_before", stats=stats)
         for i, label in enumerate(labels):
-            hargv = [str(exe), "--standalone", "run", "--format", "json", "--model", f"ttiom/{MODEL}"]
+            hargv = [str(exe), "--standalone", "run", "--format", "json", "--model", f"ttiom/{served}"]
             if session is None:
                 hargv += ["--title", "cache-e2e"]
             else:
@@ -917,6 +934,7 @@ def main() -> int:
         help="omp: turn off its per-turn tool-result pruning (default: omp's, as the device runs had it)",
     )
     p.add_argument("--gate-wait", type=float, default=3600, help="the quiet gate's wait before exit 75")
+    serverrun.add_run_args(p)
     p = sub.add_parser("report")
     p.add_argument("dir", type=Path)
     args = parser.parse_args()

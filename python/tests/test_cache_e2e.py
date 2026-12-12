@@ -12,10 +12,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "server-acceptance"))
 
+import agent_task  # noqa: E402
 import cache_e2e  # noqa: E402
 import cache_report as cr  # noqa: E402
 import serverrun  # noqa: E402
 
+SERVED = "qwen4-35b-a3b"
 SYSTEM = {"role": "system", "content": "You are a coding agent."}
 TOOLS = [{"type": "function", "function": {"name": "read"}}]
 
@@ -312,6 +314,7 @@ def test_engine_command_scope_and_timeout():
         "--user",
         "--scope",
         "--quiet",
+        "--slice=ttiom-jobs.slice",
         "-p",
         "MemoryMax=150G",
         "--",
@@ -397,9 +400,19 @@ def test_parse_parts():
         ("fork", ["f1", "f2"]),
     ]
     with pytest.raises(ValueError):
-        cache_e2e.parse_parts("opencode", "restart")
+        cache_e2e.parse_parts("opencode", "pause")
     with pytest.raises(ValueError):
         cache_e2e.parse_parts("opencode", "p0-3")
+
+
+@pytest.mark.parametrize("run", ["omp-chat", "omp-responses", "opencode"])
+def test_side_is_allowed_for_every_run(run):
+    assert ("side", []) in cache_e2e.parse_parts(run, "p1-2,side,p3-3")
+
+
+@pytest.mark.parametrize("run", ["omp-chat", "opencode"])
+def test_restart_is_allowed_for_omp_chat_and_opencode(run):
+    assert cache_e2e.parse_parts(run, "p1-10,side,p11-14,restart,p15-20,fork")[3] == ("restart", [])
 
 
 def test_external_connects_ignore_loopback():
@@ -411,7 +424,7 @@ def test_external_connects_ignore_loopback():
         '3 connect(5, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1\n'
         '4 connect(7, {sa_family=AF_INET, sin_port=htons(41000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n'
     )
-    assert cache_e2e.external_connects(trace) == ["104.18.10.66", "2606:4700::6812:a42"]
+    assert agent_task.external_connects(trace) == ["104.18.10.66", "2606:4700::6812:a42"]
 
 
 def test_an_odd_cut_costs_one_token():
@@ -493,10 +506,12 @@ def test_omp_rpc_records_compaction_frames_whatever_it_waits_for(tmp_path):
 
 def test_omp_keeps_its_default_pruning_unless_asked(tmp_path):
     """The device runs had omp's default pruning, which docs/PROMPT-CACHE.md describes; `--no-pruning` is opt-in."""
-    _, files, settings = cache_e2e.harness_setup("omp-chat", "http://127.0.0.1:1/v1", tmp_path, no_pruning=False)
+    _, files, settings = cache_e2e.harness_setup(
+        "omp-chat", "http://127.0.0.1:1/v1", tmp_path, served=SERVED, no_pruning=False
+    )
     assert "supersedeReads" not in files[".omp/agent/config.yml"]
     assert any("pruning on" in s for s in settings)
-    _, files, _ = cache_e2e.harness_setup("omp-chat", "http://127.0.0.1:1/v1", tmp_path, no_pruning=True)
+    _, files, _ = cache_e2e.harness_setup("omp-chat", "http://127.0.0.1:1/v1", tmp_path, served=SERVED, no_pruning=True)
     assert "supersedeReads: false" in files[".omp/agent/config.yml"]
 
 
@@ -519,7 +534,9 @@ def top_level_block(yaml_text: str, key: str) -> list[list[str]]:
 def test_omp_compacts_without_speculative_summaries(tmp_path, no_pruning):
     """One `compaction:` mapping (a second would be refused or override the first) holds asyncEnabled: false, and
     --no-pruning's keys go under it too."""
-    _, files, settings = cache_e2e.harness_setup("omp-chat", "http://127.0.0.1:1/v1", tmp_path, no_pruning=no_pruning)
+    _, files, settings = cache_e2e.harness_setup(
+        "omp-chat", "http://127.0.0.1:1/v1", tmp_path, served=SERVED, no_pruning=no_pruning
+    )
     blocks = top_level_block(files[".omp/agent/config.yml"], "compaction")
     assert len(blocks) == 1
     assert "asyncEnabled: false" in blocks[0]
@@ -528,7 +545,9 @@ def test_omp_compacts_without_speculative_summaries(tmp_path, no_pruning):
 
 
 def test_opencode_compacts_without_background_summaries(tmp_path):
-    _, files, settings = cache_e2e.harness_setup("opencode", "http://127.0.0.1:1/v1", tmp_path, no_pruning=False)
+    _, files, settings = cache_e2e.harness_setup(
+        "opencode", "http://127.0.0.1:1/v1", tmp_path, served=SERVED, no_pruning=False
+    )
     assert json.loads(files[".config/opencode/opencode.json"])["compaction"] == {"background": False}
     assert any("compaction.background: false" in s for s in settings)
 

@@ -135,6 +135,11 @@ On top come the new tokens: 20–24 s for a 64-token suffix at 100K context, MXF
 - **Server overhead** (`efb497a`, 2026-11-22): decode through `ttiom-server` 10.55 tok/s against 10.57 direct (0.998×); TTFT + ≈ 90 ms, mostly prefill variance between phases.
 - **Grammar-constrained decoding** (`c7c6216`, 2026-11-23): 0.975× for JSON Schema output (mask 3.5 ms per token), 1.0× for tool calls; at 32 Sessions 27.3 → 25.0 tok/s aggregate.
 
+Qwen4-35B-A3B (2026-12-11, at SERVING's branch commit `6d1b5d8`, squashed into its merge (Issue 007-QWEN4-35B/QWEN-RUNS/SERVING); with its shipped Usage Profile; `ttiom-eval server-speed --runs 5` and `constrained-speed --runs 3`, Qwen's default sampling, presence 1.5 in chat mode):
+
+- **Server overhead:** decode through `ttiom-server` 7.856 tok/s against 7.843 direct (1.002×); TTFT + 9 ms on a 1,021-token prompt (≈ 5.0 s).
+- **Grammar-constrained decoding:** 0.986× for JSON Schema output, 0.959× for tool calls (reasoning, then the calls block, 6 of 6); mask 2.9 ms per row with one Session, 3.9–4.1 ms at 8 and 32. Aggregate decode, unconstrained → constrained: 44.0 → 33.6 tok/s at 8 Sessions, 94.7 → 64.3 at 32.
+
 ## Running benchmarks
 
 `ttiom-eval` runs the engine on the Model Directory and writes a report. The Model is the one the Model Directory holds (the engine's `ready.model`): each kind takes that Model's speed prompts, Teacher set and Request names (`docs/MODELS.md` § 6.14), so the commands are the same for both Models; give `--model-dir $TTIOM_QWEN4_MODEL_DIR` for Qwen. Build the engine from a clean tree first, so the report's `ttiom_dirty` is false; run on a quiet machine:

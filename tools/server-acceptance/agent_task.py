@@ -7,15 +7,19 @@
     agent_task.py check-long-write <repo> <server log> [--harness-exit N]
     agent_task.py check-long-prefill <server log> [--harness-exit N] [--answer FILE]
     agent_task.py run <opencode|omp> [--case local|responses|dns] [--fake] [--parts task,long-write,long-prefill]
+                      [--set KEY=VALUE]...
 
 The checkers read a server log with `log.traffic` `http` (one harness session's lines; `run` writes one slice per
 part, `<run dir>/<part>.server.log`) and print one PASS / FAIL line per item; exit 0 only when none failed.
 
 `run` is one server run (serverrun.Run): a `git clone --local` of HEAD as the harness's working directory and a
 scratch HOME holding only the client config of docs/SERVER.md § Clients, both under
-`$TTIOM_TMP_DIR/<checkout dir name>/server-acceptance/` (scripts/clean-tmp removes them); then each part as a fresh
-harness session under `env -i` (PATH, TERM, TTIOM_API_KEY, HOME only), recorded in `<run dir>/<part>.harness.json`,
-and the part's checker. `--case responses|dns`: omp at the machine's host name (the doc's two non-local cases).
+`$TTIOM_TMP_DIR/<checkout dir name>/server-acceptance/` (scripts/clean-tmp removes them); the config holds only the
+served name's model entry (`/v1/models`, so the HOME is written once the server is ready). Then each part as a fresh
+harness session under `env -i` (PATH, TERM, TTIOM_API_KEY, HOME only; opencode also OPENCODE_DISABLE_MODELS_FETCH)
+and `strace -e connect` (`no-external-connect`), recorded in `<run dir>/<part>.harness.json`, and the part's
+checker. `--set` (repeatable): an `engine.set` entry, the Model (`model_dir=DIR`; `fake.model=qwen4` with
+`--fake`). `--case responses|dns`: omp at the machine's host name (the doc's two non-local cases).
 """
 
 from __future__ import annotations
@@ -88,9 +92,12 @@ LONG_WRITE_PROMPT = (
     "split it into several calls, and leave out any line-number prefixes the read tool shows.\n"
     "3. Reply with the word done."
 )
+# plan.md Decision 9 (SERVING): docs/architecture.md grew past Qwen's 131,072-token context (139,611 tokens);
+# docs/formats.md is 52,497, inside 003-SERVER/ACCEPTANCE's 50k-70k
+DEFAULT_PREFILL_FILE = "docs/formats.md"
 LONG_PREFILL_QUESTION = (
-    "The whole text of docs/architecture.md is in this message. Answer from that text only, without using any "
-    "tools: what is the title of its section 5? Reply in one short line."
+    "The whole text of {file} is in this message. Answer from that text only, without using any "
+    "tools: what is the title of its fifth `##` section? Reply in one short line."
 )
 
 READ_TOOLS = {"read"}
@@ -123,8 +130,9 @@ def setup(repo: Path) -> Path:
     return d
 
 
-def prompt(kind: str = "task") -> str:
-    return {"task": TASK_PROMPT, "long-write": LONG_WRITE_PROMPT, "long-prefill": LONG_PREFILL_QUESTION}[kind]
+def prompt(kind: str = "task", prefill_file: str = DEFAULT_PREFILL_FILE) -> str:
+    question = LONG_PREFILL_QUESTION.format(file=prefill_file)
+    return {"task": TASK_PROMPT, "long-write": LONG_WRITE_PROMPT, "long-prefill": question}[kind]
 
 
 # -- the server log --------------------------------------------------------------------------------------------
@@ -343,8 +351,8 @@ def is_keepalive(ev: Any, piece: str) -> bool:
     return False
 
 
-def max_gap_after_first_output(ex: Exchange) -> float | None:
-    first = None
+def first_output(ex: Exchange) -> int | None:
+    """The index in `ex.data` of the first piece that is not a keep-alive (None: there is none)."""
     for i, (_, piece) in enumerate(ex.data):
         ev = None
         if piece.startswith("data: "):
@@ -353,8 +361,12 @@ def max_gap_after_first_output(ex: Exchange) -> float | None:
             except ValueError:
                 ev = piece
         if not is_keepalive(ev, piece):
-            first = i
-            break
+            return i
+    return None
+
+
+def max_gap_after_first_output(ex: Exchange) -> float | None:
+    first = first_output(ex)
     if first is None:
         return None
     ts = [t for t, _ in ex.data[first:]]
@@ -413,15 +425,23 @@ def check_long_prefill(log: Path, harness_exit: int | None, answer: Path | None,
     else:
         ex = max(reqs, key=lambda e: e.access.get("prompt_tokens") or 0)
         acc = ex.access
+        # plan.md Decision 9 (SERVING): no prefill_ms bound (Qwen's prefill of the largest prompt that fits is far
+        # under 300 s); prefill_ms is reported, and the keep-alive check shows the silent wait
         report.check(
             "prefill-request",
-            (acc.get("prompt_tokens") or 0) > 45000
-            and (acc.get("prefill_ms") or 0) > 300000
-            and acc.get("status") == 200
-            and bool(acc.get("finish_reason")),
+            (acc.get("prompt_tokens") or 0) > 45000 and acc.get("status") == 200 and bool(acc.get("finish_reason")),
             json.dumps(
                 {k: acc.get(k) for k in ("status", "prompt_tokens", "prefill_ms", "queue_ms", "finish_reason", "id")}
             ),
+        )
+        first = first_output(ex)
+        before = len(ex.data) if first is None else first
+        report.check(
+            "prefill-keepalive",
+            first is not None and before >= 1,
+            f"{before} keep-alive piece(s) before the first output"
+            + (f", the first at {ex.data[0][0] - ex.t:.1f} s" if before else "")
+            + ("" if first is not None else ", no output"),
         )
         n = sum(1 for e in api_requests(exs) if e.sha256 == ex.sha256)
         report.check("no-retry", n == 1, f"its body sent {n} time(s)")
@@ -435,7 +455,6 @@ def check_long_prefill(log: Path, harness_exit: int | None, answer: Path | None,
 
 OPENCODE = Path.home() / ".opencode" / "bin" / "opencode"
 OMP = Path.home() / ".local" / "bin" / "omp"
-MODEL = "deepseek-v4.1-flash"
 # The harness is run by its absolute path; its own directory stays off PATH (~/.local/bin also holds other agent
 # CLIs, which the harness's shell tool must not find).
 HARNESS_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -443,7 +462,22 @@ PARTS = ("task", "long-write", "long-prefill")
 STOP_MARGIN_S = 120
 
 OPENCODE_PERMISSION = {"*": "deny", "read": "allow", "edit": "allow", "bash": "allow"}
-OMP_CONFIG = f"""\
+# opencode 2.3.2 --standalone fetches models.opencode.ai's catalog; only this variable switches it off (the one
+# variable beyond env_part's four, 006-CACHE/E2E spec § Harness exception)
+OPENCODE_NO_FETCH = "OPENCODE_DISABLE_MODELS_FETCH=1"
+# omp 19.0.1 refreshes the model catalog of every built-in provider at startup (their hosted /models endpoints),
+# whatever models.offline and --offline say; a disabled provider is not refreshed (the dry run's connect trace).
+# llama.cpp's discovery also probes 127.0.0.1:8080 (GET /models, /props, no key).
+OMP_BUILTIN_PROVIDERS = (
+    "llama.cpp, lm-studio, ollama, factory-droid, commandcode, charm-hyper, github-copilot, google, google-vertex, "
+    "groq, huggingface, qwen-portal, mistral, moonshot, deepseek, nanogpt, nvidia, ollama-cloud, openai, together, "
+    "xai, xiaomi, xiaomi-token-plan-ams, xiaomi-token-plan-cn, xiaomi-token-plan-sgp, cerebras, zai, amazon-bedrock, "
+    "minimax-code, minimax-code-cn, azure, minimax, minimax-cn, modular, cloudflare-ai-gateway, anthropic, venice, "
+    "kilo, zenmux, alibaba-coding-plan"
+)
+# ... and fetches registry.npmjs.org/@openai/codex/latest unless this file is under 6 h old
+OMP_CODEX_VERSION_FILE = ".omp/agent/codex-client-version.json"
+OMP_CONFIG = """\
 # Written by tools/server-acceptance/agent_task.py run: updates, telemetry, judge and spotlight off.
 update:
   auto: false
@@ -460,9 +494,9 @@ models:
 tools:
   approvalMode: yolo
 modelRoles:
-  default: ttiom/{MODEL}
-# omp's built-in local providers: llama.cpp's discovery probes 127.0.0.1:8080 (GET /models, /props, no key).
-disabledProviders: [llama.cpp, lm-studio, ollama]
+  default: ttiom/{served}
+# every built-in provider (OMP_BUILTIN_PROVIDERS): no probes of the local ports, no hosted catalog refresh
+disabledProviders: [{providers}]
 # One synchronous summary at the compaction threshold, no speculative ones before it (docs/SERVER.md § omp).
 compaction:
   asyncEnabled: false
@@ -478,11 +512,26 @@ OMP_FLAGS = [
     "--provider",
     "ttiom",
     "--model",
-    MODEL,
+    "{served}",
     # no web_search, eval, task or other networked tools
     "--tools",
     "read,bash,edit,write,glob,grep",
 ]
+
+
+def omp_config(served: str) -> str:
+    return OMP_CONFIG.format(served=served, providers=OMP_BUILTIN_PROVIDERS)
+
+
+def omp_flags(served: str, flags: list[str] = OMP_FLAGS) -> list[str]:
+    return [f.replace("{served}", served) for f in flags]
+
+
+def omp_codex_version() -> str:
+    """The codex version file, checked now (no registry.npmjs.org version check for 6 h)."""
+    return json.dumps({"version": "0.172.0", "checkedAt": int(time.time() * 1000)}) + "\n"
+
+
 ENV_ONLY_NOT_SET = {
     "opencode": [
         "OPENCODE_DISABLE_AUTOUPDATE",
@@ -530,14 +579,16 @@ def non_local_address() -> tuple[str, str]:
     return name, addr
 
 
-def opencode_config(base_url: str) -> dict[str, Any]:
+def opencode_config(base_url: str, served: str) -> dict[str, Any]:
+    """docs/SERVER.md § opencode's config with only the served name's model entry."""
     _, body = next(b for b in serverrun.code_blocks(serverrun.doc_section("### opencode")) if b[0] == "json")
     config = json.loads(body)
     config["provider"]["ttiom"]["options"]["baseURL"] = base_url
+    config["provider"]["ttiom"]["models"] = {served: json.loads(serverrun.client_entry("### opencode", served))}
     config.update(
         {
-            "model": f"ttiom/{MODEL}",
-            "small_model": f"ttiom/{MODEL}",
+            "model": f"ttiom/{served}",
+            "small_model": f"ttiom/{served}",
             "autoupdate": False,
             "share": "disabled",
             "permission": OPENCODE_PERMISSION,
@@ -548,16 +599,27 @@ def opencode_config(base_url: str) -> dict[str, Any]:
     return config
 
 
-def omp_models_yml(base_url: str, case: str) -> str:
+def merge_compat(text: str, compat: str) -> str:
+    """A models.yml with one model entry, `compat: { … }` merged into the entry's own `compat` (omp reads one per
+    model), or added after its `maxTokens` line when it has none."""
+    keys = compat.strip().removeprefix("compat:").strip().removeprefix("{").removesuffix("}").strip()
+    m = re.search(r"^( *)compat: \{(.*)\}$", text, re.M)
+    if m:
+        return text[: m.start()] + f"{m.group(1)}compat: {{ {m.group(2).strip()}, {keys} }}" + text[m.end() :]
+    m = re.search(r"^( *)maxTokens: .*$", text, re.M)
+    return text[: m.end()] + f"\n{m.group(1)}compat: {{ {keys} }}" + text[m.end() :]
+
+
+def omp_models_yml(base_url: str, case: str, served: str) -> str:
+    """docs/SERVER.md § omp's models.yml with only the served name's model entry."""
     section = serverrun.doc_section("### omp")
     _, body = next(b for b in serverrun.code_blocks(section) if b[0] == "yaml")
-    text = body.replace("http://127.0.0.1:8080/v1", base_url, 1)
+    head = body[: re.search(r"^ *- id: ", body, re.M).start()]
+    text = (head + serverrun.client_entry("### omp", served)).replace("http://127.0.0.1:8080/v1", base_url, 1)
     if case == "responses":
         text = text.replace("api: openai-completions", "api: openai-responses", 1)
     if case != "local":
-        compat = re.search(r"compat: \{[^}]*\}", section).group(0)
-        m = re.search(r"^( *)maxTokens: .*$", text, re.M)
-        text = text[: m.end()] + f"\n{m.group(1)}{compat}" + text[m.end() :]
+        text = merge_compat(text, re.search(r"compat: \{ streamFirstEventTimeoutMs[^}]*\}", section).group(0))
     return text
 
 
@@ -565,46 +627,94 @@ def omp_models_yml(base_url: str, case: str) -> str:
 class Harness:
     name: str
     exe: Path
+    served: str
     home_files: dict[str, str]
     settings: list[str]
+    env: list[str] = field(default_factory=list)  # beyond env_part's four
 
     def argv(self, part: str, prefill_file: str) -> tuple[list[str], str | None]:
-        """The harness's argv for a part and the file given as its stdin (None: /dev/null)."""
-        text = prompt(part)
+        """The harness's argv for a part and the file given as its stdin (None: /dev/null; no harness uses one now)."""
+        text = prompt(part, prefill_file)
         if self.name == "opencode":
-            argv = [str(self.exe), "run", "--title", f"acceptance {part}", "--model", f"ttiom/{MODEL}", text]
-            return argv, prefill_file if part == "long-prefill" else None
+            # opencode 2.3.2 ignores stdin when the message is an argument: the file goes in by --file
+            argv = [str(self.exe), "--standalone", "run", "--title", f"acceptance {part}"]
+            argv += ["--file", prefill_file] if part == "long-prefill" else []
+            argv += ["--model", f"ttiom/{self.served}", text]
+            return argv, None
         files = [f"@{prefill_file}"] if part == "long-prefill" else []
-        return [str(self.exe), *OMP_FLAGS, *files, text], None
+        return [str(self.exe), *omp_flags(self.served), *files, text], None
 
 
-def make_harness(name: str, case: str, base_url: str) -> Harness:
+def make_harness(name: str, case: str, base_url: str, served: str) -> Harness:
+    """The harness's scratch HOME files and settings for the served name (known once the server is ready)."""
     if name == "opencode":
-        files = {".config/opencode/opencode.json": json.dumps(opencode_config(base_url), indent=2) + "\n"}
+        files = {".config/opencode/opencode.json": json.dumps(opencode_config(base_url, served), indent=2) + "\n"}
         settings = [
+            f"opencode.json model entry: docs/SERVER.md § opencode's {served} entry only",
             "opencode.json autoupdate: false (no update check or notice)",
             'opencode.json share: "disabled"',
             f"opencode.json permission: {json.dumps(OPENCODE_PERMISSION)} (tools run without prompts)",
-            f"opencode.json model and small_model: ttiom/{MODEL}",
+            f"opencode.json model and small_model: ttiom/{served}",
+            "--standalone on every command (a private server, not the user's background service)",
             "--title on every run (no title Request)",
             "opencode.json compaction.background: false (no background summaries before automatic compaction)",
-            "telemetry: no config setting found in opencode 1.19.6 (absent)",
+            "telemetry: no config setting in opencode 2.3.2 (absent)",
+            f"env -i also {OPENCODE_NO_FETCH} (no catalog fetch from models.opencode.ai)",
         ]
-        return Harness(name, OPENCODE, files, settings)
-    files = {".omp/agent/models.yml": omp_models_yml(base_url, case), ".omp/agent/config.yml": OMP_CONFIG}
+        return Harness(name, OPENCODE, served, files, settings, [OPENCODE_NO_FETCH])
+    files = {
+        ".omp/agent/models.yml": omp_models_yml(base_url, case, served),
+        ".omp/agent/config.yml": omp_config(served),
+        OMP_CODEX_VERSION_FILE: omp_codex_version(),
+    }
     settings = [
+        f"models.yml model entry: docs/SERVER.md § omp's {served} entry only",
         "config.yml update.auto: false, startup.checkUpdate: false, marketplace.autoUpdate: off",
         "config.yml telemetry.otlpExportEnabled: false",
         "config.yml models.offline, models.noJudge, models.noSpotlight: true",
         "config.yml tools.approvalMode: yolo and --approval-mode yolo (tools run without prompts)",
-        f"config.yml modelRoles.default: ttiom/{MODEL}; flags --provider ttiom --model {MODEL}",
+        f"config.yml modelRoles.default: ttiom/{served}; flags --provider ttiom --model {served}",
         "flags --no-session --no-title --no-spotlight --no-judge --tools read,bash,edit,write,glob,grep",
-        "config.yml disabledProviders: llama.cpp, lm-studio, ollama (no discovery probes of the local ports)",
+        "config.yml disabledProviders: every built-in provider (no probes of the local ports, no catalog refresh "
+        "from hosted providers)",
+        f"{OMP_CODEX_VERSION_FILE}: checkedAt the run's start (no registry.npmjs.org version check)",
         "config.yml compaction.asyncEnabled: false (no speculative summaries before the compaction threshold)",
     ]
     if case != "local":
         settings.append("models.yml compat: the doc's streamFirstEventTimeoutMs/streamIdleTimeoutMs (non-local case)")
-    return Harness(name, OMP, files, settings)
+    return Harness(name, OMP, served, files, settings)
+
+
+def traced(argv: list[str], trace: Path) -> list[str]:
+    """argv under `strace -f -e trace=connect` (outside `env -i`): the record of every address the harness dials."""
+    return ["strace", "-f", "-qq", "-e", "trace=connect", "-o", str(trace), *argv]
+
+
+def external_connects(trace: str) -> list[str]:
+    """The addresses a connect trace dialled other than loopback and Unix sockets (127.0.0.53, the local resolver,
+    is loopback)."""
+    out = []
+    for m in re.finditer(r'inet_addr\("([0-9.]+)"\)|inet_pton\(AF_INET6, "([^"]+)"', trace):
+        addr = m.group(1) or m.group(2)
+        if not (addr.startswith("127.") or addr in ("::1", "::ffff:127.0.0.1")) and addr not in out:
+            out.append(addr)
+    return out
+
+
+def connect_check(report: Report, run_dir: Path, allowed: tuple[str, ...] = ()) -> None:
+    """no-external-connect over the run dir's `*.connect.strace`; `allowed`: addresses the run itself serves on (a
+    non-local case's own address)."""
+    traces = sorted(run_dir.glob("*.connect.strace"))
+    seen: dict[str, list[str]] = {}
+    for t in traces:
+        for a in external_connects(t.read_text(errors="replace")):
+            if a not in allowed:
+                seen.setdefault(a, []).append(t.name)
+    report.check(
+        "no-external-connect",
+        bool(traces) and not seen,
+        f"{len(traces)} traces" + (f"; dialled: {json.dumps(seen)}" if seen else ", only loopback"),
+    )
 
 
 def scratch_root() -> Path:
@@ -701,15 +811,41 @@ def log_slice(src: Path, dest: Path, t0: float, t1: float) -> None:
                 o.write(raw)
 
 
-class PartReport(Report):
-    """A part's checker lines, named `<part>/<check>` in the run's report."""
+# the dry run's engine: `</think>` likely (else the reasoning runs to the Request's 32,768 tokens and its log to
+# ~100 MB), the tool-call markup never (a call opened in random bytes never closes)
+FAKE_KEYS = {"special_logit": 10, "markup_logit": -30}
+# the checks that depend on the model's output (a fake engine's random text calls no tool, ends no answer and runs
+# turns to their limit, which the harnesses end with a non-zero exit)
+CONTENT_CHECKS = {
+    "result-sum",
+    "check-ran",
+    "tool-read",
+    "tool-edit",
+    "tool-shell",
+    "harness-exit",
+    "write-call",
+    "write-response",
+    "sse-gap",
+    "copy-length",
+    "prefill-request",
+    "prefill-keepalive",
+    "answer",
+}
 
-    def __init__(self, main: Report, part: str):
+
+class PartReport(Report):
+    """A part's checker lines, named `<part>/<check>` in the run's report; with `fake`, a failed content check is
+    `SKIP (fake)`."""
+
+    def __init__(self, main: Report, part: str, fake: bool = False):
         super().__init__(main.say)
         self.main = main
         self.part = part
+        self.fake = fake
 
     def add(self, verdict: str, name: str, detail: str = "") -> None:
+        if self.fake and verdict == "FAIL" and name in CONTENT_CHECKS:
+            verdict = "SKIP (fake)"
         self.results.append({"check": name, "result": verdict, "detail": detail})
         self.main.add(verdict, f"{self.part}/{name}", detail)
 
@@ -761,7 +897,7 @@ def run_main(args: argparse.Namespace) -> int:
     state = serverrun.git_state()
     if state["dirty"] and not args.fake:
         raise SystemExit("the tracked tree is dirty: a device run tests a commit (commit first)")
-    prefill_file = args.prefill_file or ("docs/ENGINE-JSONL.md" if args.fake else "docs/architecture.md")
+    prefill_file = args.prefill_file or ("docs/ENGINE-JSONL.md" if args.fake else DEFAULT_PREFILL_FILE)
     extra: dict[str, Any] = {"log.traffic": "http"}
     host_name = host_addr = None
     if case != "local":
@@ -769,15 +905,13 @@ def run_main(args: argparse.Namespace) -> int:
         extra["listen.http"] = f"{host_addr}:8080"
     name = harness_name + ("" if case == "local" else f"-{case}") + ("-fake" if args.fake else "")
     budget = 7200 if case == "local" else 1800
-    run = Run(name, extra=extra, budget_s=budget, fake=args.fake)
+    run = Run(name, extra=extra, budget_s=budget, fake=args.fake, fake_keys=FAKE_KEYS, engine_set=args.engine_set)
     base_url = run.base_url if case == "local" else f"http://{host_name}:8080/v1"
-    harness = make_harness(harness_name, case, base_url)
+    exe = OPENCODE if harness_name == "opencode" else OMP
     root = scratch_root()
     clone, home = root / harness_name, root / f"{harness_name}-home"
     make_clone(clone, state["commit"])
-    make_home(home, harness.home_files)
     setup(clone)
-    env = env_part(run.api_key, home)
     record: dict[str, Any] = {
         "harness": harness_name,
         "case": case,
@@ -787,20 +921,36 @@ def run_main(args: argparse.Namespace) -> int:
         "commit": state["commit"],
         "clone": str(clone),
         "home": str(home),
-        "home_files": harness.home_files,
-        "settings": harness.settings,
-        "env_only_not_set": ENV_ONLY_NOT_SET[harness_name],
-        "env": [e.replace(run.api_key, "[redacted]") for e in env],
         "prefill_file": prefill_file,
         "parts": {},
     }
 
     def body(run: Run, report: Report) -> None:
-        before = harness_pids(str(harness.exe))  # a harness the user already runs is not the run's leftover
+        before = harness_pids(str(exe))  # a harness the user already runs is not the run's leftover
         deadline = time.monotonic() + run.budget_s - STOP_MARGIN_S
+        # the harness files name the served name, known once the server is ready
+        harness = make_harness(harness_name, case, base_url, run.served_model())
+        make_home(home, harness.home_files)
+        env = env_part(run.api_key, home) + harness.env
+        record.update(
+            {
+                "served_model": harness.served,
+                "home_files": harness.home_files,
+                "settings": harness.settings,
+                "env_only_not_set": [
+                    v for v in ENV_ONLY_NOT_SET[harness_name] if not any(e.startswith(v + "=") for e in env)
+                ],
+                "env": [e.replace(run.api_key, "[redacted]") for e in env],
+            }
+        )
         argv = ["env", "-i", *env, str(harness.exe), "--version"]
         status, seconds, _, _ = run_harness(
-            argv, clone, None, run.dir / "version.stdout", run.dir / "version.stderr", 60
+            traced(argv, run.dir / "version.connect.strace"),
+            clone,
+            None,
+            run.dir / "version.stdout",
+            run.dir / "version.stderr",
+            60,
         )
         record["version"] = {
             "command": shown(argv, run.api_key, None),
@@ -816,7 +966,12 @@ def run_main(args: argparse.Namespace) -> int:
             t0 = time.time()
             out, err = run.dir / f"{part}.stdout", run.dir / f"{part}.stderr"
             status, seconds, timed_out, left = run_harness(
-                argv, clone, clone / stdin if stdin else None, out, err, deadline - time.monotonic()
+                traced(argv, run.dir / f"{part}.connect.strace"),
+                clone,
+                clone / stdin if stdin else None,
+                out,
+                err,
+                deadline - time.monotonic(),
             )
             time.sleep(1)  # the access line of the last Response
             t1 = time.time()
@@ -839,7 +994,7 @@ def run_main(args: argparse.Namespace) -> int:
             run.say(f"agent_task: {part}: exit {status} after {seconds} s" + (" (timeout)" if timed_out else ""))
             if left:
                 run.say(f"agent_task: {part}: processes left, sent SIGTERM: {json.dumps(left)}")
-            sub = PartReport(report, part)
+            sub = PartReport(report, part, run.fake)
             if part == "task":
                 check_task(clone, part_log, status, sub)
             elif part == "long-write":
@@ -849,6 +1004,7 @@ def run_main(args: argparse.Namespace) -> int:
             rec["results"] = sub.results
             (run.dir / f"{part}.harness.json").write_text(json.dumps(rec, indent=2) + "\n")
         harness_left_check(report, str(harness.exe), before)
+        connect_check(report, run.dir, (host_addr,) if host_addr else ())
 
     try:
         return serverrun.run_script(run, body)
@@ -882,6 +1038,7 @@ def main() -> int:
     p.add_argument("--fake", action="store_true", help="build/ttiom --fake-backend (host dry run)")
     p.add_argument("--parts", default=",".join(PARTS))
     p.add_argument("--prefill-file", help="the long prefill's file, relative to the clone")
+    serverrun.add_run_args(p)
     args = parser.parse_args()
 
     if args.cmd == "setup":

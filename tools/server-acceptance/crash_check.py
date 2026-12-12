@@ -204,6 +204,7 @@ def body(run: Run, report: Report) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--fake", action="store_true")
+    serverrun.add_run_args(parser)
     args = parser.parse_args()
     run = Run(
         "crash-fake" if args.fake else "crash",
@@ -211,6 +212,7 @@ def main() -> int:
         budget_s=1800,
         fake=args.fake,
         fake_keys={"step_ms": 50, "eos_after": -1},
+        engine_set=args.engine_set,
     )
     return serverrun.run_script(run, body)
 

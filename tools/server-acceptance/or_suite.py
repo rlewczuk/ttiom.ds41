@@ -149,6 +149,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--fake", action="store_true")
     parser.add_argument("--tests-file", type=Path)
+    serverrun.add_run_args(parser)
     args = parser.parse_args()
     env = serverrun.machine_env()
     bun = env.get("TTIOM_BUN", "")
@@ -169,6 +170,7 @@ def main() -> int:
         extra={"responses.dialect": "openresponses", "defaults.thinking": False},
         budget_s=1800,
         fake=args.fake,
+        engine_set=args.engine_set,
     )
     or_dir = run.dir / "openresponses"  # never install into the source tree
     shutil.copytree(SUITE, or_dir)
@@ -179,7 +181,7 @@ def main() -> int:
 
     def body(run: Run, report: Report) -> None:
         commit = suite_commit()[:8]
-        model = serverrun.get_key(run.config, "model.id", "deepseek-v4.1-flash")
+        model = run.served_model()
         run.say(f"or_suite: openresponses {commit}, bun {bun}, model {model}")
         if not run.fake:
             warm_up(run, model)

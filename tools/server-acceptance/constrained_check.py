@@ -391,6 +391,7 @@ def main() -> int:
     parser.add_argument("--only", choices=[n for n in CHECKS if n != "no-grammar-fallback"])
     parser.add_argument("--base-url")
     parser.add_argument("--api-key", default=os.environ.get("TTIOM_API_KEY", "none"))
+    serverrun.add_run_args(parser)
     args = parser.parse_args()
     if args.base_url:
         report = Report()
@@ -402,6 +403,7 @@ def main() -> int:
         budget_s=1800,
         fake=args.fake,
         fake_keys={"step_ms": 20, "eos_after": -1},
+        engine_set=args.engine_set,
     )
 
     def body(run: Run, report: Report) -> None:
