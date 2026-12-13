@@ -228,15 +228,12 @@ TEST_SUITE("seam") {
 
     TEST_CASE("ByteCodec: join_start by the description's pre-tokenizer, joins_strings as described") {
         ttiom::engine::FakeCodec fake{
-            .specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}}, .pre = "qwen4", .joins_strings = false};
-        const ByteCodec qwen(fake);
-        CHECK(qwen.join_start("x 12345") == 6);  // qwen4: each digit a pre-token
-        CHECK_FALSE(qwen.joins_strings());
-        fake.pre = "joyai-llm";
-        fake.joins_strings = true;
+            .specials = {{"<a>", 0}, {"<b>", 1}, {"<c>", 2}}, .pre = "joyai-llm", .joins_strings = true};
         const ByteCodec joyai(fake);
         CHECK(joyai.join_start("x 12345") == 5);  // JoyAI: digits in threes, "123" "45"
         CHECK(joyai.joins_strings());
+        fake.joins_strings = false;
+        CHECK_FALSE(ByteCodec(fake).joins_strings());
         fake.pre = "llama3";
         try {
             (void)ByteCodec(fake);
@@ -245,7 +242,6 @@ TEST_SUITE("seam") {
             const std::string what = e.what();
             CHECK(what.find("llama3") != std::string::npos);
             CHECK(what.find("joyai-llm") != std::string::npos);
-            CHECK(what.find("qwen4") != std::string::npos);
         }
     }
 

@@ -139,46 +139,4 @@ inline TinyGguf tiny_vocab() {
     return g;
 }
 
-// A tiny qwen4 vocabulary (rank = id, no merges): IDs 0-255 the GPT-2 byte tokens in byte
-// order; then "aaa" (ranked before "aa"), "aa", "xyz" (no "xy" or "yz"), "Ġt", "he",
-// "Ġthe", "<|", "|>"; then the specials <|endoftext|> (BOS, CONTROL), <|im_end|> (EOS,
-// CONTROL) and <||> (USER_DEFINED, the text of "<|" + "|>").
-namespace tiny_qwen4 {
-inline constexpr TokenId aaa = 256;
-inline constexpr TokenId aa = 257;
-inline constexpr TokenId xyz = 258;
-inline constexpr TokenId space_the = 261;
-inline constexpr TokenId lt_bar = 262;
-inline constexpr TokenId bar_gt = 263;
-inline constexpr TokenId bos = 264;
-inline constexpr TokenId eos = 265;
-inline constexpr TokenId bars = 266;
-inline constexpr TokenId size = 267;
-}  // namespace tiny_qwen4
-
-inline TinyGguf tiny_qwen4_vocab() {
-    std::vector<std::string> tokens;
-    std::vector<std::int32_t> types;
-    for (int b = 0; b < 256; ++b) {
-        tokens.push_back(ttiom::tokenizer_detail::unicode_byte_to_utf8(static_cast<std::uint8_t>(b)));
-        types.push_back(1);
-    }
-    for (const char* t : {"aaa", "aa", "xyz", "Ġt", "he", "Ġthe", "<|", "|>"}) {
-        tokens.emplace_back(t);
-        types.push_back(1);
-    }
-    for (const auto& [t, type] : {std::pair{"<|endoftext|>", 3}, {"<|im_end|>", 3}, {"<||>", 4}}) {
-        tokens.emplace_back(t);
-        types.push_back(type);
-    }
-    TinyGguf g;
-    g.values["tokenizer.ggml.model"] = std::string("gpt2");
-    g.values["tokenizer.ggml.pre"] = std::string("qwen4");
-    g.values["tokenizer.ggml.tokens"] = tokens;
-    g.values["tokenizer.ggml.token_type"] = types;
-    g.values["tokenizer.ggml.bos_token_id"] = std::uint32_t{tiny_qwen4::bos};
-    g.values["tokenizer.ggml.eos_token_id"] = std::uint32_t{tiny_qwen4::eos};
-    return g;
-}
-
 }  // namespace ttiom::test::tokenizer

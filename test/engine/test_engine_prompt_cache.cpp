@@ -505,18 +505,6 @@ TEST_SUITE("prompt_cache") {
             pre_token_point(ttiom::protocol::Tokens{some}, some, std::vector<std::int64_t>{0, 1, 2, 3}, codec, 3));
         CHECK_FALSE(pre_token_point(ttiom::protocol::Text{"ab"}, some, {}, codec, 0));
 
-        // Qwen4's codec: a digit is a pre-token, so Q is at the last digit ("12345", JoyAI: "45").
-        const ttiom::engine::TokenizerCodec qwen(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer(), false);
-        const Parts digits{{Special{"<|im_end|>"}, std::string("x 12345")}};
-        const Ids qwen_ids = [&] {
-            Ids ids{*qwen.special("<|im_end|>")};
-            const Ids r = qwen.encode_plain("x 12345");
-            ids.insert(ids.end(), r.begin(), r.end());
-            return ids;
-        }();
-        REQUIRE(qwen_ids.size() == 8);
-        const std::vector<std::int64_t> qwen_pos = boundary_positions(digits, qwen_ids, qwen);
-        CHECK(pre_token_point(digits, qwen_ids, qwen_pos, qwen, 2) == 7);
         const Parts joyai_digits{{Special{"<think>"}, std::string("x 12345")}};
         CHECK(q_of(joyai_digits, 2) == 6);
     }
@@ -527,38 +515,46 @@ TEST_SUITE("prompt_cache") {
         using ttiom::engine::detail::pre_token_point;
         using ttiom::protocol::Parts;
         using ttiom::protocol::Special;
-        namespace q = ttiom::test::tokenizer::tiny_qwen4;
-        const ttiom::engine::TokenizerCodec apart(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer(), false);
-        const ttiom::engine::TokenizerCodec joined(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer(), true);
+        namespace tiny = ttiom::test::tokenizer::tiny;
+        const ttiom::engine::TokenizerCodec apart(ttiom::test::tokenizer::tiny_vocab().tokenizer(), false);
+        const ttiom::engine::TokenizerCodec joined(ttiom::test::tokenizer::tiny_vocab().tokenizer(), true);
         ttiom::engine::ModelInfo info{};
-        info.vocab = q::size;
-        // "aa" + "a": alone "aa" and byte a; joined "aaa" (ranked before "aa").
-        const Parts parts{{Special{"<|im_end|>"}, std::string("aa"), std::string("a")}};
+        info.vocab = tiny::size;
+        // "ab" + "c": alone "ab" and byte 'c'; joined "abc".
+        const Parts parts{{Special{"<think>"}, std::string("ab"), std::string("c")}};
         const Ids ids_apart = check_prompt(parts, apart, info, 100).ids;
         const Ids ids_joined = check_prompt(parts, joined, info, 100).ids;
-        CHECK(ids_apart == Ids{q::eos, q::aa, 'a'});
-        CHECK(ids_joined == Ids{q::eos, q::aaa});
+        CHECK(ids_apart == Ids{tiny::think, tiny::ab, tiny::byte('c')});
+        CHECK(ids_joined == Ids{tiny::think, tiny::abc});
         const std::vector<std::int64_t> pos_apart = boundary_positions(parts, ids_apart, apart);
         const std::vector<std::int64_t> pos_joined = boundary_positions(parts, ids_joined, joined);
         CHECK(pos_apart == std::vector<std::int64_t>{0, 1, 2, 3});
         CHECK(pos_joined == std::vector<std::int64_t>{0, 1, 1, 2});
-        // Q before H = 3: the run is "a" alone (at position 2), or "aaa" from position 1.
+        // Q before H = 3: the run is "c" alone (at position 2), or "abc" from position 1.
         CHECK(pre_token_point(parts, ids_apart, pos_apart, apart, 3) == 2);
         CHECK(pre_token_point(parts, ids_joined, pos_joined, joined, 3) == 1);
         CHECK(pre_token_point(parts, ids_apart, pos_apart, apart, 2) == 1);
     }
 
     TEST_CASE("Parts runs: count and generate take the Codec's run rule") {
+        struct CodecBackend final : ttiom::test::engine::Forwarding {
+            using Forwarding::Forwarding;
+            ttiom::engine::ModelInfo info() const override {
+                ttiom::engine::ModelInfo i = Forwarding::info();
+                i.vocab = codec().vocab();
+                return i;
+            }
+        };
         for (const bool joins : {false, true}) {
             CAPTURE(joins);
-            const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer(), joins);
+            const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer(), joins);
             EngineHarness h;
-            ttiom::test::engine::Forwarding backend(h);
+            CodecBackend backend(h);
             backend.codec_override = &codec;
-            backend.info_end_ids = Ids{ttiom::test::tokenizer::tiny_qwen4::eos};  // a special of the codec
+            backend.info_end_ids = Ids{ttiom::test::tokenizer::tiny::eos};  // a special of the codec
             h.start(&backend);
             REQUIRE(h.err().wait_for([](const Lines& l) { return !of(l, "ready").empty(); }));
-            const json parts{{"parts", json::array({"aa", "a"})}};
+            const json parts{{"parts", json::array({"ab", "c"})}};
             json count{{"type", "count"}, {"id", "c"}};
             count.update(parts);
             json g = parts;

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The tokenizer, part of libttiom: llama.cpp's BPE and Unicode code plus the
-# JoyAI (DeepSeek) and Qwen4 splitters.
+# JoyAI (DeepSeek) splitter.
 target_sources(libttiom
     PRIVATE
         bpe.cpp
@@ -13,6 +13,5 @@ target_sources(libttiom
         unicode-data.cpp
         unicode-data.h
         unicode-overrides.inc
-        unicode-overrides-qwen4.inc
         utf8.hpp
 )

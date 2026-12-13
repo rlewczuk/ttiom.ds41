@@ -138,10 +138,6 @@ else()
                  "pytest_model_profile_resume, pytest_model_profile_ref and pytest_long are not registered")
 endif()
 
-# Qwen4's tokenizer as a header-only GGUF, written by test/tokenizer's qwen4_tokenizer_fixture; read by the tokenizer's
-# and the Models' tests.
-set(TTIOM_QWEN4_TOKENIZER_GGUF ${CMAKE_CURRENT_BINARY_DIR}/tokenizer/qwen4/tokenizer.gguf)
-
 add_subdirectory(cache)
 add_subdirectory(chat)
 add_subdirectory(convert)

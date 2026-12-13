@@ -81,36 +81,7 @@ std::vector<TokenId> bytes(std::string_view s) {
 }  // namespace
 
 TEST_SUITE("host") {
-    TEST_CASE("tokenizer: qwen4 needs no merges and ranks pairs by token id, as tiktoken") {
-        namespace q = ttiom::test::tokenizer::tiny_qwen4;
-        auto g = ttiom::test::tokenizer::tiny_qwen4_vocab();
-        const auto t = g.tokenizer();
-        CHECK(t.vocab_size() == q::size);
-        CHECK(t.bos() == q::bos);
-        CHECK(t.eos() == q::eos);
-        // A merges key, even a wrong one, is not read.
-        g.values["tokenizer.ggml.merges"] = std::vector<std::string>{"not a merge"};
-        CHECK_NOTHROW(g.tokenizer());
-        // Expected ids from tiktoken 0.14.0 with the same ranks and Qwen4's pat_str.
-        // "aaaa": aa+aa ties, the leftmost merges, then aa+a = "aaa" (rank 256) beats a+a (257): [aaa][a]. A merges
-        // list "a a", "aa a" would give [aa][aa].
-        CHECK(t.encode_plain("aaaa") == std::vector<TokenId>{q::aaa, 'a'});
-        // "aaaaa": of the two splits [aaa][aa] and [aa][aaa], the leftmost tie gives the first.
-        CHECK(t.encode_plain("aaaaa") == std::vector<TokenId>{q::aaa, q::aa});
-        // A pre-token that is a base token stays whole, though no merge reaches it.
-        CHECK(t.encode_plain("xyz") == std::vector<TokenId>{q::xyz});
-        CHECK(t.encode_plain("xy") == std::vector<TokenId>{'x', 'y'});
-        CHECK(t.encode_plain(" the") == std::vector<TokenId>{q::space_the});
-        // A special's text never comes out of BPE: "<|" + "|>" is <||>'s text but not a base token.
-        CHECK(t.encode_plain("a<||>b") == std::vector<TokenId>{'a', q::lt_bar, q::bar_gt, 'b'});
-        CHECK(t.encode("a<||>b") == std::vector<TokenId>{'a', q::bars, 'b'});
-        CHECK(t.encode("x<|im_end|>") == std::vector<TokenId>{'x', q::eos});
-        CHECK(t.encode_plain("12345") == std::vector<TokenId>{'1', '2', '3', '4', '5'});
-        CHECK(t.decode(t.encode("a<||>b x<|im_end|>")) == "a<||>b x<|im_end|>");
-    }
-
     TEST_CASE("tokenizer: join_start follows the pre-tokenizer") {
-        CHECK(ttiom::test::tokenizer::tiny_qwen4_vocab().tokenizer().join_start("12345") == 4);
         CHECK(tiny_vocab().tokenizer().join_start("12345") == 3);
     }
 
@@ -119,7 +90,7 @@ TEST_SUITE("host") {
         CHECK_NOTHROW(g.tokenizer());
         g.values["tokenizer.ggml.pre"] = std::string("deepseek-v3");
         CHECK_THROWS_WITH_AS(
-            g.tokenizer(), doctest::Contains("only gpt2 with joyai-llm or qwen4 is supported"), std::runtime_error);
+            g.tokenizer(), doctest::Contains("only gpt2 with joyai-llm is supported"), std::runtime_error);
         g = tiny_vocab();
         g.values["tokenizer.ggml.model"] = std::string("llama");
         CHECK_THROWS_AS(g.tokenizer(), std::runtime_error);
@@ -479,140 +450,5 @@ TEST_SUITE("vocab") {
             th.join();
         }
         CHECK(mismatches == std::vector<std::size_t>(8, 0));
-    }
-}
-
-TEST_SUITE("qwen4") {
-    using ttiom::test::tokenizer::qwen4_cases;
-    using ttiom::test::tokenizer::qwen4_tokenizer;
-
-    TEST_CASE("qwen4: the vocabulary, its types, BOS and EOS") {
-        using Type = ttiom::Tokenizer::TokenType;
-        const auto& t = qwen4_tokenizer();
-        CHECK(t.vocab_size() == 248'320);
-        CHECK(t.bos() == 248'044);
-        CHECK(t.eos() == 248'046);
-        CHECK(t.token_text(t.eos()) == "<|im_end|>");
-        std::size_t normal = 0;
-        std::vector<TokenId> user_defined;
-        for (TokenId id = 0; id < static_cast<TokenId>(t.vocab_size()); ++id) {
-            switch (t.token_type(id)) {
-                case Type::normal: ++normal; break;
-                case Type::control: break;
-                case Type::user_defined: user_defined.push_back(id); break;
-            }
-        }
-        CHECK(normal == 248'044);
-        CHECK(user_defined == std::vector<TokenId>{248'060, 248'061, 248'062, 248'063, 248'064, 248'065});
-        CHECK(t.token_text(248'319) == "<|reserved_token_248319|>");
-    }
-
-    TEST_CASE("qwen4: every case's encode and encode_plain equal tiktoken's ids") {
-        const auto& t = qwen4_tokenizer();
-        REQUIRE(qwen4_cases().encode.size() >= 5000);
-        int failed = 0;
-        for (const auto& c : qwen4_cases().encode) {
-            const auto ids = t.encode(c.text);
-            const auto plain = t.encode_plain(c.text);
-            if (ids == c.ids && plain == c.plain) {
-                continue;
-            }
-            const auto& [got, want] = ids != c.ids ? std::pair(ids, c.ids) : std::pair(plain, c.plain);
-            std::size_t i = 0;
-            while (i < got.size() && i < want.size() && got[i] == want[i]) {
-                ++i;
-            }
-            FAIL_CHECK(
-                c.name << (ids != c.ids ? " encode" : " encode_plain") << ": " << got.size() << " ids, tiktoken "
-                       << want.size() << "; first difference at " << i << ": "
-                       << (i < got.size() ? std::to_string(got[i]) : "none") << " vs "
-                       << (i < want.size() ? std::to_string(want[i]) : "none") << " in \"" << escape(c.text, 60)
-                       << '"');
-            if (++failed == 20) {
-                break;
-            }
-        }
-    }
-
-    TEST_CASE("qwen4: every case and decode-only sequence decodes to tiktoken's text, streamed too") {
-        const auto& t = qwen4_tokenizer();
-        int failed = 0;
-        auto check_one = [&](const std::string& name, const std::vector<TokenId>& ids, const std::string& expected) {
-            bool ok = false;
-            const auto whole = t.decode(ids);
-            const auto streamed = stream(t, ids, ok);
-            if (whole != expected || streamed != expected || !ok) {
-                FAIL_CHECK(
-                    name << ": decode " << (whole == expected ? "matches" : "differs") << ", streamed "
-                         << (streamed == expected ? "matches" : "differs") << ", pieces "
-                         << (ok ? "valid" : "invalid or held back too long"));
-                ++failed;
-            }
-        };
-        for (const auto& c : qwen4_cases().encode) {
-            if (failed < 20) {
-                check_one(c.name, c.ids, c.decoded);
-                check_one(c.name + " (plain)", c.plain, c.decoded);
-            }
-        }
-        REQUIRE(qwen4_cases().decode.size() >= 2000);
-        for (const auto& c : qwen4_cases().decode) {
-            if (failed < 20) {
-                check_one(c.name, c.ids, c.decoded);
-            }
-        }
-    }
-
-    TEST_CASE("qwen4: README-tokenizer.md's anchors") {
-        // Qwen4-35B-A3B's README-tokenizer.md, the first example's ids.
-        const auto& t = qwen4_tokenizer();
-        CHECK(
-            t.encode_plain("system\nReasoning effort is set to high.") ==
-            std::vector<TokenId>{8678, 198, 24342, 286, 4879, 369, 716, 310, 1496, 13});
-        CHECK(t.encode_plain(" <think>") == std::vector<TokenId>{361, 26003, 29});
-        CHECK(t.encode(" <think>") == std::vector<TokenId>{220, 248'068});
-        CHECK(
-            t.encode("<|im_start|>user\nWrite a Python function to merge two sorted linked lists. <think><|im_end|>") ==
-            std::vector<TokenId>{
-                248'045,
-                846,
-                198,
-                7734,
-                264,
-                12654,
-                709,
-                310,
-                10562,
-                1330,
-                10300,
-                10278,
-                11140,
-                13,
-                220,
-                248'068,
-                248'046});
-    }
-
-    TEST_CASE("qwen4: each of the 276 specials is its id under encode and plain text under encode_plain") {
-        const auto& t = qwen4_tokenizer();
-        int checked = 0;
-        for (TokenId id = 248'044; id < 248'320; ++id) {
-            const std::string text(t.token_text(id));
-            CAPTURE(text);
-            CHECK(t.is_added(id));
-            CHECK(t.encode(text) == std::vector<TokenId>{id});
-            const auto plain = t.encode_plain(text);
-            CHECK(std::none_of(plain.begin(), plain.end(), [&](TokenId p) { return t.is_added(p); }));
-            CHECK(t.decode(plain) == text);
-            ++checked;
-        }
-        CHECK(checked == 276);
-    }
-
-    TEST_CASE("qwen4: join_start of the full tokenizer") {
-        const auto& t = qwen4_tokenizer();
-        CHECK(t.join_start("x 12345") == 6);
-        CHECK(t.join_start("Read what it stores.") == 19);
-        CHECK(t.join_start("word.\n\n") == 4);
     }
 }

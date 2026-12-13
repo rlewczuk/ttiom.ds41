@@ -20,18 +20,17 @@ class Reader;
 using TokenId = std::int32_t;
 
 // A byte-level BPE tokenizer, by its pre-tokenizer (tokenizer.ggml.pre):
-// "joyai-llm", DeepSeek-V4.1's, matching HF `tokenizers` token for token, or
-// "qwen4", Qwen4's, matching its shipped tiktoken tokenizer (ranks are token
-// ids, no merges list). Immutable after construction: encode, decode and the
-// lookups may run from several threads at once. Movable, not copyable.
+// "joyai-llm", DeepSeek-V4.1's, matching HF `tokenizers` token for token.
+// Immutable after construction: encode, decode and the lookups may run from
+// several threads at once. Movable, not copyable.
 class Tokenizer {
 public:
     // GGUF token types 1, 3 and 4; added tokens are the last two.
     enum class TokenType : std::uint8_t { normal, control, user_defined };
 
-    // Reads tokenizer.ggml.{model,pre,tokens,token_type,bos_token_id,eos_token_id}, and
-    // tokenizer.ggml.merges under joyai-llm. Throws std::runtime_error unless model ==
-    // "gpt2" and pre is "joyai-llm" or "qwen4", and for inconsistent tables.
+    // Reads tokenizer.ggml.{model,pre,tokens,token_type,merges,bos_token_id,eos_token_id}.
+    // Throws std::runtime_error unless model == "gpt2" and pre == "joyai-llm", and for
+    // inconsistent tables.
     explicit Tokenizer(const gguf::Reader& shard);
     ~Tokenizer();
     Tokenizer(Tokenizer&&) noexcept;
@@ -45,7 +44,7 @@ public:
     // The whole text pre-tokenized and BPE-merged: no added token is matched, so its
     // text stays plain. Adds no BOS/EOS. Throws std::invalid_argument on invalid UTF-8.
     std::vector<TokenId> encode_plain(std::string_view text) const;
-    // Equals HF decode(ids, skip_special_tokens=False) (tiktoken's decode, errors="replace").
+    // Equals HF decode(ids, skip_special_tokens=False) (errors="replace").
     // Throws std::out_of_range on a bad ID.
     std::string decode(std::span<const TokenId> ids) const;
 

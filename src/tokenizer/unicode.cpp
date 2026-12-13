@@ -7,9 +7,8 @@
 // longer sets the case and NFD flags; unicode_cpt_to_byte_map has a fixed size. Removed: every custom splitter,
 // unicode_regex_split, the UTF-16 helpers, NFD/NFC, unicode_tolower,
 // unicode_cpt_is_han, unicode_cpts_from_utf8 and unicode_utf8_to_byte. New:
-// split_joyai and split_qwen4 (in the style of
-// unicode_regex_split_custom_qwen35), their join_start, and
-// unicode_byte_encode. See THIRD_PARTY_NOTICES.md.
+// split_joyai (in the style of unicode_regex_split_custom_qwen35),
+// joyai_join_start, and unicode_byte_encode. See THIRD_PARTY_NOTICES.md.
 
 #include "tokenizer/unicode.h"
 
@@ -292,30 +291,6 @@ std::vector<size_t> split_isolated(const std::vector<size_t>& pieces, Match matc
     return out;
 }
 
-// The join bound of `text` cut into `pieces` (byte lengths): the start of the last piece, or of the first of the
-// whitespace-only pieces that end the text. Only a match that reads to the text's end can change when text is
-// appended: the last piece, and every piece of a trailing whitespace run (\s*[\r\n]+ backtracks over it,
-// \s+(?!\S) looks past it).
-template <class IsSpace>
-size_t join_start_of(std::string_view text, const std::vector<size_t>& pieces, IsSpace is_space) {
-    size_t start = text.size();
-    for (auto piece = pieces.rbegin(); piece != pieces.rend(); ++piece) {
-        const size_t begin = start - *piece;
-        bool space = true;
-        for (size_t offset = begin; space && offset < start;) {
-            space = is_space(unicode_cpt_from_utf8(text, offset));
-        }
-        if (!space && piece != pieces.rbegin()) {
-            break;  // the piece before the trailing whitespace pieces
-        }
-        start = begin;
-        if (!space) {
-            break;  // the last piece, not whitespace-only
-        }
-    }
-    return start;
-}
-
 // The codepoints of `text` and the byte offset of each, then text.size().
 void decode_cpts(std::string_view text, std::vector<uint32_t>& cpts, std::vector<size_t>& starts) {
     cpts.reserve(text.size());
@@ -325,52 +300,6 @@ void decode_cpts(std::string_view text, std::vector<uint32_t>& cpts, std::vector
         cpts.push_back(unicode_cpt_from_utf8(text, offset));
     }
     starts.push_back(text.size());
-}
-
-// What Qwen4's pattern asks of a codepoint, with tiktoken's (fancy-regex's) answers.
-enum Qwen4Class : uint8_t {
-    Q_NUMBER = 1 << 0,  // \p{N}
-    Q_LETTER = 1 << 1,  // \p{L}
-    Q_MARK = 1 << 2,    // \p{M}
-    Q_SPACE = 1 << 3,   // \s
-    Q_CR_LF = 1 << 4,   // [\r\n]
-};
-
-struct Fold {
-    char letter;
-    uint32_t cpt;
-};
-#include "tokenizer/unicode-overrides-qwen4.inc"
-
-struct Qwen4Tables {
-    std::vector<uint8_t> classes;    // Qwen4Class bits per codepoint
-    std::array<char, 0x180> fold{};  // the contraction letter a codepoint folds to, or 0 (every fold is below U+0180)
-};
-
-const Qwen4Tables& qwen4_tables() {
-    static const Qwen4Tables tables = [] {
-        Qwen4Tables t;
-        t.classes.resize(MAX_CODEPOINTS);
-        auto from_flags = [](const unicode_cpt_flags& f) -> uint8_t {
-            return (f.is_number ? Q_NUMBER : 0) | (f.is_letter ? Q_LETTER : 0) | (f.is_accent_mark ? Q_MARK : 0) |
-                   (f.is_whitespace ? Q_SPACE : 0);
-        };
-        for (uint32_t cpt = 0; cpt < MAX_CODEPOINTS; ++cpt) {
-            t.classes[cpt] = from_flags(unicode_cpt_flags_from_cpt(cpt));
-        }
-        for (const auto& o : qwen4_class_overrides) {
-            for (uint32_t cpt = o.first; cpt <= o.last; ++cpt) {
-                t.classes[cpt] = from_flags(unicode_cpt_flags(o.flags));
-            }
-        }
-        t.classes['\r'] |= Q_CR_LF;
-        t.classes['\n'] |= Q_CR_LF;
-        for (const auto& f : qwen4_folds) {
-            t.fold.at(f.cpt) = f.letter;
-        }
-        return t;
-    }();
-    return tables;
 }
 
 }  // namespace
@@ -484,112 +413,25 @@ std::vector<size_t> split_joyai(std::string_view text) {
 
 size_t joyai_join_start(std::string_view text) {
     static const std::vector<uint8_t> classes = joyai_class_table();
-    return join_start_of(text, split_joyai(text), [&](uint32_t cpt) { return (classes[cpt] & SPACE) != 0; });
-}
-
-std::vector<size_t> split_qwen4(std::string_view text) {
-    const Qwen4Tables& tables = qwen4_tables();
-    std::vector<uint32_t> cpts;
-    std::vector<size_t> starts;
-    decode_cpts(text, cpts, starts);
-    const size_t n = cpts.size();
-
-    auto c = [&](size_t i) -> uint8_t { return i < n ? tables.classes[cpts[i]] : 0; };
-    auto fold = [&](size_t i) -> char { return i < n && cpts[i] < tables.fold.size() ? tables.fold[cpts[i]] : 0; };
-    auto other = [&](size_t i) {  // [^\s\p{L}\p{M}\p{N}]
-        return i < n && !(c(i) & (Q_SPACE | Q_LETTER | Q_MARK | Q_NUMBER));
-    };
-    auto letters_marks_end = [&](size_t i) {
-        while (c(i) & (Q_LETTER | Q_MARK)) {
-            ++i;
+    const std::vector<size_t> pieces = split_joyai(text);
+    // Only a match that reads to the text's end can change when text is appended: the last piece, and every piece of
+    // a trailing whitespace run (\s*[\r\n]+ backtracks over it, \s+(?!\S) looks past it).
+    size_t start = text.size();
+    for (auto piece = pieces.rbegin(); piece != pieces.rend(); ++piece) {
+        const size_t begin = start - *piece;
+        bool space = true;
+        for (size_t offset = begin; space && offset < start;) {
+            space = (classes[unicode_cpt_from_utf8(text, offset)] & SPACE) != 0;
         }
-        return i;
-    };
-
-    // The end of the match at pos; every codepoint starts one.
-    auto match = [&](size_t pos) -> size_t {
-        const uint8_t first = c(pos);
-
-        // (?i:'s|'t|'re|'ve|'m|'ll|'d)
-        if (cpts[pos] == '\'') {
-            switch (fold(pos + 1)) {
-                case 's':
-                case 't':
-                case 'm':
-                case 'd': return pos + 2;
-                case 'r':
-                case 'v':
-                    if (fold(pos + 2) == 'e') {
-                        return pos + 3;
-                    }
-                    break;
-                case 'l':
-                    if (fold(pos + 2) == 'l') {
-                        return pos + 3;
-                    }
-                    break;
-                default: break;
-            }
+        if (!space && piece != pieces.rbegin()) {
+            break;  // the piece before the trailing whitespace pieces
         }
-
-        // [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+: a mark as the optional first codepoint ends where the run from it does.
-        if (first & (Q_LETTER | Q_MARK)) {
-            return letters_marks_end(pos);
+        start = begin;
+        if (!space) {
+            break;  // the last piece, not whitespace-only
         }
-        if (!(first & (Q_CR_LF | Q_NUMBER)) && (c(pos + 1) & (Q_LETTER | Q_MARK))) {
-            return letters_marks_end(pos + 1);
-        }
-
-        // \p{N}
-        if (first & Q_NUMBER) {
-            return pos + 1;
-        }
-
-        //  ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*
-        size_t i = pos + ((cpts[pos] == ' ' && other(pos + 1)) ? 1 : 0);
-        if (other(i)) {
-            while (other(i)) {
-                ++i;
-            }
-            while (c(i) & Q_CR_LF) {
-                ++i;
-            }
-            return i;
-        }
-
-        // Whitespace (the only class left).
-        size_t run_end = pos;
-        size_t last_cr_lf_end = 0;
-        while (c(run_end) & Q_SPACE) {
-            if (c(run_end) & Q_CR_LF) {
-                last_cr_lf_end = run_end + 1;
-            }
-            ++run_end;
-        }
-        // \s*[\r\n]+: \s* backtracks to the last \r or \n of the run.
-        if (last_cr_lf_end > 0) {
-            return last_cr_lf_end;
-        }
-        // \s+(?!\S): the whole run at the text end, else all but its last codepoint; \s+ takes a single space
-        // before a non-space.
-        if (run_end == n || run_end - pos == 1) {
-            return run_end;
-        }
-        return run_end - 1;
-    };
-
-    std::vector<size_t> bytes;
-    for (size_t pos = 0; pos < n;) {
-        const size_t end = match(pos);
-        bytes.push_back(starts[end] - starts[pos]);
-        pos = end;
     }
-    return bytes;
-}
-
-size_t qwen4_join_start(std::string_view text) {
-    const Qwen4Tables& tables = qwen4_tables();
-    return join_start_of(text, split_qwen4(text), [&](uint32_t cpt) { return (tables.classes[cpt] & Q_SPACE) != 0; });
+    return start;
 }
 
 }  // namespace ttiom::tokenizer_detail

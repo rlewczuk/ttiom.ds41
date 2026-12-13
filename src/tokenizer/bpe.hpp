@@ -5,11 +5,10 @@
 // authors: llm_symbol, llm_bigram_bpe, llama_priority_queue (L242-280),
 // llm_tokenizer_bpe_session (L603-853) and tokenizer_st_partition
 // (L3632-3749). Changed: a small Vocab struct replaces llama_vocab; the session
-// tokenizes one raw fragment with the pre-tokenizer and BPE rule of a
-// PreTokenizer entry (token_ids: llama.cpp's ignore_merges with tiktoken's
-// ranks; no BOS/EOS or byte fallback); the partition has no
-// LSTRIP/RSTRIP or parse_special and works on offsets into one string_view;
-// namespace ttiom::tokenizer_detail. See THIRD_PARTY_NOTICES.md.
+// tokenizes one raw fragment with the pre-tokenizer of a PreTokenizer entry
+// (no BOS/EOS or byte fallback); the partition has no LSTRIP/RSTRIP or
+// parse_special and works on offsets into one string_view; namespace
+// ttiom::tokenizer_detail. See THIRD_PARTY_NOTICES.md.
 
 #pragma once
 
@@ -28,19 +27,12 @@ namespace ttiom::tokenizer_detail {
 using token_id = std::int32_t;
 inline constexpr token_id TOKEN_NULL = -1;
 
-// How BPE ranks a pair of adjacent symbols.
-enum class BpeRule {
-    merges,     // the rank of "left right" in tokenizer.ggml.merges (HF tokenizers)
-    token_ids,  // the id of the concatenation when it is a base token, and a piece that is one stays whole (tiktoken)
-};
-
-// A pre-tokenizer, by its tokenizer.ggml.pre value: the split (UTF-8 byte lengths of the pieces), the safe join
-// bound (Tokenizer::join_start) and the BPE rule.
+// A pre-tokenizer, by its tokenizer.ggml.pre value: the split (UTF-8 byte lengths of the pieces) and the safe join
+// bound (Tokenizer::join_start).
 struct PreTokenizer {
     std::string_view name;
     std::vector<size_t> (*split)(std::string_view text);
     size_t (*join_start)(std::string_view text);
-    BpeRule rule;
 };
 
 // The entry for tokenizer.ggml.pre, or nullptr; pre_tokenizer_names() lists them.
@@ -57,12 +49,10 @@ struct Vocab {
 
     std::vector<std::string> id_to_text;
     Map text_to_id;
-    Map bpe_ranks;                      // "left right" -> rank (BpeRule::merges)
-    std::vector<bool> is_base;          // NORMAL (type 1): may come out of a merge (BpeRule::token_ids)
+    Map bpe_ranks;                      // "left right" -> rank
     std::vector<token_id> special_ids;  // CONTROL and USER_DEFINED, longest text first
 
     token_id text_to_token(std::string_view text) const;
-    token_id text_to_base_token(std::string_view text) const;  // TOKEN_NULL unless a base token
     int find_bpe_rank(std::string_view left, std::string_view right) const;
 };
 
