@@ -48,7 +48,7 @@ Machine paths are CMake cache options and environment variables of the same name
 | `TTIOM_TMP_DIR` | temp files of the tests and tools (`docs/TESTING_MANUAL.md` § Test temp files); the scripts make `$TTIOM_TMP_DIR/<checkout dir name>` the `TMPDIR` | environment only |
 | `TTIOM_TEST_TMP_DIR` | tmpfs temp files of the ctest `pytest_host*` entries and `test_loader`'s scratch only | environment only |
 
-The machine's values live in `.cswd/machine.env` (git-ignored), as `NAME=value` lines; `TTIOM_ENV=<file>` names another file. `scripts/quickcheck`, `scripts/fullcheck` and `scripts/device-run` load it, and variables already in the environment win. For your own shell: `set -a; . .cswd/machine.env; set +a`.
+The remote host's machine values live in `~/.cswtmp/remote-run/env.sh` on the target host (`beha` for `ttiom.ds41`, `ttb1` for `ttiom.qw4`), sourced automatically by `cswremote` (skill `remote-run`). For local or standalone invocations, `TTIOM_ENV=<file>` or `.cswd/machine.env` can also be used; variables already in the environment win.
 
 A git-ignored `CMakeUserPresets.json` can set the cache options, e.g. for an IDE; configure it with `cmake --preset local`:
 
@@ -106,10 +106,10 @@ Usage: `scripts/device-run [--device] [--ram] [--timeout S] [--wait S] -- CMD [A
 
 ## tt-metal changes
 
-Every tt-metal change (a fix, a missing op or header, an upstream update) is an Issue of its own. Agents work in worktrees `$TT_METAL_SRC/../tt-metal.worktrees/<name>`, never switch the checkout of `$TT_METAL_SRC`, and never build or install the packages or push.
+Every tt-metal change (a fix, a missing op or header, an upstream update) is an Issue of its own. In the multirepo workspace, `tt-metal` is checked out locally at `src/tt-metal` (kept on `ttiom/main`). Agents work in change-specific worktrees `src/tt-metal.worktrees/<name>` (and `$TT_METAL_SRC/../tt-metal.worktrees/<name>` when building on a remote host), never switch `src/tt-metal` off `ttiom/main`, and never build or install the packages or push.
 
-- `ttiom/main`, the integration branch: upstream plus every fix, each merged in. The packages are built from it.
-- `ttiom/<slug>`, one per fix: only that fix, so it can be submitted upstream on its own. Cut it from `git -C $TT_METAL_SRC merge-base ttiom/main origin/main`, never from `ttiom/main`; a fix that needs another is cut from that fix's branch, and its Issue says so. Keep it until upstream has merged the fix; never squash, rebase or cherry-pick it into `ttiom/main`.
+- `ttiom/main`, the integration branch: upstream plus every fix, each merged in. The `.deb` packages installed on `ttb1` and `beha` are built from it.
+- `ttiom/<slug>`, one per fix: only that fix, so it can be submitted upstream on its own. Cut it from `git -C src/tt-metal merge-base ttiom/main origin/main`, never from `ttiom/main`; a fix that needs another is cut from that fix's branch, and its Issue says so. Keep it until upstream has merged the fix; never squash, rebase or cherry-pick it into `ttiom/main`.
 - `candidate/<slug>`, short-lived: `ttiom/main` plus one change merged with `--no-ff` (an upstream update: `origin/main` merged in, as `candidate/update-<date>`). Conflicts are resolved here. The user builds and installs the packages from it, and `scripts/fullcheck full` runs. On a pass, fast-forward `ttiom/main` to it (`merge --ff-only`); on a failure `ttiom/main` stays and the packages are reinstalled from it. Delete the candidate either way.
 
 Upstream submission is the user's, one fix at a time: the fix branch is rebased onto upstream of that time.
