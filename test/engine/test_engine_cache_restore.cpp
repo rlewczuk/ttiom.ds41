@@ -333,27 +333,6 @@ TEST_SUITE("cache_restore") {
         CHECK(std::abs(t.at("prefill_tok_s").get<double>() - want) <= 1e-9 * want);
     }
 
-    TEST_CASE("Fake Qwen: a hit at an odd mark restores from host and gives the miss's tokens; no in-place cut") {
-        const std::vector<std::string> sets = with({"fake.model=qwen4", "fake.kv_logits=true"});
-        Live live(sets);
-        live.run(gen("a", A, 16, {{"cache", {{"history_end", 1500}, {"marks", {701}}}}}));
-        // B shares A's first 1,400 ids: Session 0 is at 1,515, and the cut 1,400 below it is not readable there.
-        const Ids below = cat(Ids(A.begin(), A.begin() + 1400), prompt_of(50, 9));
-        const json fb = live.run(gen("below", below, 4));
-        CHECK(fb.at("cached_tokens") == 701);
-        check_cache(admission_of(live.h->out().lines(), "below"), 1400, 701, "host");
-        // C shares only the mark's 701 ids and more: the same point.
-        const Ids C = cat(Ids(A.begin(), A.begin() + 701), prompt_of(300, 8));
-        const json fc = live.run(gen("c", C, 8));
-        CHECK(fc.at("cached_tokens") == 701);
-        live.close();
-        for (const auto& r : live.h->fake().record().restore_log) {
-            CHECK_FALSE(r.in_place);
-        }
-        CHECK(live.ids("below") == cold(sets, gen("below", below, 4)));
-        CHECK(live.ids("c") == cold(sets, gen("c", C, 8)));
-    }
-
     TEST_CASE("From host: an unrelated F between, B restores A's rows into Session 0 from the host Tier") {
         Live live(base);
         const Ids B = run_a(live);

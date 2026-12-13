@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -67,20 +66,6 @@ const ttiom::engine::KvPolicy& policy() {
         ttiom::engine::model_by_id("deepseek").fake_kv_policy();
     return *p;
 }
-
-// A Model whose state cannot be cut back (Qwen's rule, docs/MODELS.md § 6.6): R readable only at the position.
-class PositionOnly final : public ttiom::engine::KvPolicy {
-public:
-    std::uint32_t format() const override { return 99; }
-    std::int64_t row_align() const override { return 32; }
-    std::size_t rows_bytes(std::int64_t, std::int64_t) const override { return 0; }
-    std::vector<std::byte> slice_rows(
-        std::int64_t, std::int64_t, std::int64_t, std::span<const std::byte>) const override {
-        return {};
-    }
-    std::size_t point_bytes(std::int64_t) const override { return 0; }
-    bool readable(std::int64_t R, std::int64_t position) const override { return R >= 0 && R == position; }
-};
 
 struct Fixture {
     double now = 1;
@@ -292,32 +277,5 @@ TEST_SUITE("cache_restore") {
             r.busy = true;
         }
         CHECK(choose_session(m, rs) == -1);
-    }
-
-    TEST_CASE("lookup: a position-only policy cuts in place only at the position, uploads from its alignment") {
-        Fixture f;
-        const PositionOnly position_only;
-        const Ids T = seq(2200, 13);
-        // (a) the exact continuation stays; (b) no cut below the position.
-        CHECK(
-            lookup(T, f.store, position_only, std::vector<Resident>{resident(head(T, 1001), 900)}, LookupMode::count)
-                .in_place[0]
-                .R == 1001);
-        const Ids diverging = cat(head(T, 801), seq(199, 4));  // m = 801, position 1,000
-        CHECK(
-            lookup(T, f.store, position_only, std::vector<Resident>{resident(diverging, 0)}, LookupMode::count)
-                .in_place[0]
-                .R == 0);
-        CHECK(
-            lookup(T, f.store, policy(), std::vector<Resident>{resident(diverging, 0)}, LookupMode::count)
-                .in_place[0]
-                .R == 800);
-        f.commit("a", T, {512, 1024, 1536, 2048}, {2100});
-        const Ids tokens = cat(head(T, 1301), seq(100, 6));  // m = 1,301: e = 1,280 at row_align 32
-        const CacheMatch m =
-            lookup(T, f.store, position_only, std::vector<Resident>{resident(tokens, 5000)}, LookupMode::admission);
-        CHECK(m.source == MatchSource::rows);
-        CHECK(m.upload.from == 1280);
-        CHECK(positions(m.upload.hold) == std::vector<std::int32_t>{1536, 2048, 2100});
     }
 }

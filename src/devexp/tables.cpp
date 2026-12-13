@@ -176,7 +176,7 @@ int group_cap(int slots, int R, int group_rows) { return std::min(slots, 2 * R /
 // The tail rule's costs (device µs): a padded row through a pass's 11 programs (the gather, the three grouped GEMMs,
 // the typecasts and multiplies, y's untilize and row write), and a pass's fixed cost. A least-squares fit of the pass
 // device time against its rows, dev = 65.6 + 0.672 · rows, over the 1,520 passes of the base's (c30cd186) profiled
-// Qwen chunks at P = 0 (segment_profile_qwen4 --mode prefill --chunks 4; Mg 32 to 128, 32 to 4,096 rows a pass).
+// chunks at P = 0 (--mode prefill --chunks 4; Mg 32 to 128, 32 to 4,096 rows a pass).
 constexpr double kRowUs = 0.672;
 constexpr double kPassUs = 65.6;
 

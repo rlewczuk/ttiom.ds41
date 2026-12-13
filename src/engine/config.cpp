@@ -35,7 +35,6 @@ namespace {
 // depth_list: reader.depth, checked by reader::parse_depth. path_list: a JSON array of non-empty strings.
 // number: a JSON number in [num_min, num_max]. layer_values: moe.skip.layer_thresholds, parse_layer_thresholds.
 // ssd_dirs: prompt_cache.ssd.dirs, a JSON array of {"path": non-empty string, "max_gib": number in (0, 1048576]}.
-// subset: a comma list of distinct `choices`, any order, stored in `choices`' order; "" the empty set.
 enum class Kind : std::uint8_t {
     boolean,
     integer,
@@ -49,7 +48,6 @@ enum class Kind : std::uint8_t {
     depth_list,
     layer_values,
     ssd_dirs,
-    subset,
     placement
 };
 
@@ -64,7 +62,7 @@ struct Config::KeyDef {
     json def;  // null: computed by the constructor (CPU rule, model_dir), or off (fake.markup_logit)
     std::int64_t min = 0;
     std::int64_t max = int32_max;
-    std::vector<std::string_view> choices = {};    // enumeration, subset
+    std::vector<std::string_view> choices = {};    // enumeration
     bool non_empty = false;                        // cpulist
     const char* (*check)(std::int64_t) = nullptr;  // an integer's extra rule: the reason it fails, or nullptr
     double num_min = 0.0, num_max = 1.0;           // number
@@ -101,22 +99,6 @@ const std::vector<KeyDef>& engine_keys() {
         {"prefill.sweep_tokens", Kind::budget, "auto", 32},
         // 005-SSD-STREAMING/LAYER-SKIP; docs/engine.md. Needs DeepSeek's ratio-1 KV source.
         {"prefill.layer_skip", Kind::boolean, false, 0, int32_max, {}, false, nullptr, 0.0, 1.0, "deepseek"},
-        // QSA's K/V dtype and the Prompt Cache format (models::qwen4::kv_format); the default from QUANT-FORMATS (KV
-        // stays BFP8_b), docs/MODELS.md § 6.9.
-        {"qwen4.kv_format", Kind::enumeration, "bfp8_b", 0, 0, {"bfp8_b", "bf16"}, false, nullptr, 0.0, 1.0, "qwen4"},
-        // The stage parts run in fp32 (models::qwen4::fp32); the default is 007-QWEN4-35B/CEILING/findings.md § Ceiling
-        // precision, docs/MODELS.md § 6.9.
-        {"qwen4.fp32",
-         Kind::subset,
-         "hc,qsa,indexer,router",
-         0,
-         0,
-         {"hc", "qsa", "indexer", "router"},
-         false,
-         nullptr,
-         0.0,
-         1.0,
-         "qwen4"},
         {"threads.step_cpu", Kind::integer, nullptr, 0, 1023},
         {"threads.aux_cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
         {"host.cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
@@ -458,39 +440,6 @@ std::string check_value(const KeyDef& def, json& raw) {
                     }
                 }
             }
-            return "";
-        }
-        case Kind::subset: {
-            std::string list;
-            for (const auto c : def.choices) {
-                list += (list.empty() ? "" : ", ") + std::string(c);
-            }
-            const std::string why = "must be a comma list of distinct parts of " + list;
-            if (!raw.is_string()) {
-                return why;
-            }
-            const auto text = raw.get<std::string>();
-            std::vector<bool> seen(def.choices.size(), false);
-            for (std::size_t at = 0; !text.empty();) {
-                const std::size_t comma = std::min(text.find(',', at), text.size());
-                const std::string_view part = std::string_view(text).substr(at, comma - at);
-                const auto it = std::find(def.choices.begin(), def.choices.end(), part);
-                if (it == def.choices.end() || seen[it - def.choices.begin()]) {
-                    return why;
-                }
-                seen[it - def.choices.begin()] = true;
-                if (comma == text.size()) {
-                    break;
-                }
-                at = comma + 1;
-            }
-            std::string canonical;
-            for (std::size_t i = 0; i < def.choices.size(); ++i) {
-                if (seen[i]) {
-                    canonical += (canonical.empty() ? "" : ",") + std::string(def.choices[i]);
-                }
-            }
-            raw = canonical;
             return "";
         }
         case Kind::placement: return "";  // parse_config checks it

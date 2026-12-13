@@ -309,39 +309,6 @@ TEST_SUITE("seam") {
         CHECK(l.markup_ids == std::vector<std::int32_t>{63, 50, 37, 265});
     }
 
-    TEST_CASE("fake Qwen: 263 ids, end ids {1, 0}, its kv_identity, layout and logit rule") {
-        const Fake f({"fake.model=qwen4", "fake.special_logit=5", "fake.markup_logit=7", "fake.eos_after=-1"});
-        const auto info = f->info();
-        CHECK(info.vocab == 263);
-        CHECK(info.end_ids == std::vector<std::int32_t>{1, 0});
-        CHECK(info.restore_ids == 2);
-        CHECK(info.model == "qwen4-35b-a3b");
-        CHECK(info.kv_identity.find("\nfake.model=qwen4\n") != std::string::npos);
-        CHECK_FALSE(f->codec().joins_strings());
-        CHECK(f->codec().special("<|im_start|>") == 2);
-        CHECK_FALSE(f->codec().special("<｜User｜>"));
-        const ttiom::engine::FakeLogitLayout l = ttiom::engine::fake_logit_layout(ttiom::engine::model_by_id("qwen4"));
-        CHECK(l.vocab == 263);
-        CHECK(l.end == 1);
-        CHECK(l.held_ids == std::vector<std::int32_t>{0});
-        CHECK(l.markup_ids == std::vector<std::int32_t>{63, 50, 37, 261, 262});
-        // One window row: <|im_end|> by fake.eos_after (never here), <|endoftext|> held, the markup at its value.
-        Row row(263);
-        const std::int32_t x = 3 + 'a';
-        f->window(std::span(&x, 1), row);
-        CHECK(row[1] == -30.0f);
-        CHECK(row[0] == -30.0f);
-        CHECK(row[2] == 5.0f);
-        CHECK(row[259] == 5.0f);
-        CHECK(row[260] == 5.0f);
-        for (const std::size_t id : {3 + '<', 3 + '/', 3 + '"', 261, 262}) {
-            CAPTURE(id);
-            CHECK(row[id] == 7.0f);
-        }
-        const Fake eos({"fake.model=qwen4", "fake.eos_after=0"});
-        CHECK(generate(*eos, prompt(5), 1) == Ids{1});
-    }
-
     TEST_CASE("fake logits are deterministic and salted") {
         const Ids ids = prompt(20);
         const Fake a({"fake.salt=1"});

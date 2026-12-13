@@ -327,9 +327,8 @@ std::unique_ptr<tp::ProfileTarget> make_target(const std::filesystem::path& dir)
     const std::string name = json::parse(std::ifstream(dir / "manifest.json")).at("model").get<std::string>();
     const std::string_view id = ttiom::engine::model_for_manifest(name).id();
     using Factory = std::unique_ptr<tp::ProfileTarget> (*)(const std::filesystem::path&, const tp::TargetOptions&);
-    constexpr std::array<std::pair<std::string_view, Factory>, 2> kTargets = {{
+    constexpr std::array<std::pair<std::string_view, Factory>, 1> kTargets = {{
         {"deepseek", &tp::make_deepseek_target},
-        {"qwen4", &tp::make_qwen4_target},
     }};
     for (const auto& [model, make] : kTargets) {
         if (model == id) {

@@ -658,32 +658,6 @@ TEST_SUITE("device") {
         CHECK(ttiom::engine::detail::prompt_cache_ns(iq2, "", 2) != base);  // kv_format
     }
 
-    TEST_CASE("kv_identity: Qwen's at mxfp4 and at bfp8_b differ, each naming its Coded Pack; device_params' form") {
-        const ModelDir dir = open_qwen_fixture("qwen4-model");
-        const ttiom::engine::Model& qwen = ttiom::engine::model_by_id("qwen4");
-        const auto identity = [&](const std::string& form) {
-            return ttiom::engine::kv_identity(dir.manifest(), qwen.kv_files(form), form);
-        };
-        const std::string mx = identity("mxfp4"), b8 = identity("bfp8_b");
-        CAPTURE(mx);
-        CAPTURE(b8);
-        CHECK(mx != b8);
-        CHECK(mx.find("coded-pack.gguf:") != std::string::npos);
-        CHECK(mx.find("coded-pack-bfp8.gguf:") == std::string::npos);
-        CHECK(b8.find("coded-pack-bfp8.gguf:") != std::string::npos);
-        CHECK(b8.ends_with("host.form=bfp8_b"));
-        static const std::vector<ttiom::engine::HardwareRow> no_rows;
-        ConfigOptions o;
-        o.topology = smt16();
-        o.model_dir_env = "/env/model";
-        o.model = &qwen;
-        o.hardware_rows = &no_rows;
-        Config c(o);
-        c.apply_set("host.form=bfp8_b");
-        c.finish();
-        CHECK(device_params(c).host_form == ttiom::host::FormKind::bfp8_b);
-    }
-
     TEST_CASE("make_host_form bfp8_b: the BFP8_b pack's regions, one 24,576-B slot size, coded slots, its scratch") {
         const ModelDir dir = open_qwen_fixture("qwen4-model");
         const auto form = ttiom::engine::open_host_form(dir, ttiom::host::FormKind::bfp8_b, kMiniQwen);

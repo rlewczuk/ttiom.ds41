@@ -28,7 +28,8 @@ using ttiom::engine::model_by_id;
 using ttiom::engine::model_for_manifest;
 namespace deepseek = ttiom::models::deepseek;
 
-std::string error_of(void (*f)()) {
+template <class F>
+std::string error_of(F f) {
     try {
         f();
     } catch (const std::invalid_argument& e) {
@@ -45,19 +46,23 @@ TEST_CASE("registry: both lookups find DeepSeek") {
 }
 
 TEST_CASE("registry: an unknown name or id throws naming it and the known ones") {
-    const std::string name = error_of([] { (void)model_for_manifest("Llama-9"); });
-    CHECK(name.find("Llama-9") != std::string::npos);
-    CHECK(name.find("DeepSeek-V4.1-Flash-1017") != std::string::npos);
-    CHECK(name.find("Qwen4-35B-A3B") != std::string::npos);
-    const std::string id = error_of([] { (void)model_by_id("llama"); });
-    CHECK(id.find("llama") != std::string::npos);
-    CHECK(id.find("deepseek") != std::string::npos);
-    CHECK(id.find("qwen4") != std::string::npos);
+    for (const std::string_view unknown : {"Llama-9", "Qwen4-35B-A3B"}) {
+        CAPTURE(unknown);
+        const std::string what = error_of([&] { (void)model_for_manifest(unknown); });
+        CHECK(what.find(unknown) != std::string::npos);
+        CHECK(what.find("(known: DeepSeek-V4.1-Flash-1017)") != std::string::npos);
+    }
+    for (const std::string_view unknown : {"llama", "qwen4"}) {
+        CAPTURE(unknown);
+        const std::string what = error_of([&] { (void)model_by_id(unknown); });
+        CHECK(what.find(unknown) != std::string::npos);
+        CHECK(what.find("(known: deepseek)") != std::string::npos);
+    }
 }
 
 // docs/MODELS.md § 6.1 item 3. Here, not in test_server: the server never links libttiom.
 TEST_CASE("registry: every Model's served name has a chat format") {
-    for (const char* id : {"deepseek", "qwen4"}) {
+    for (const char* id : {"deepseek"}) {
         CAPTURE(id);
         CHECK(ttiom::chat::format_for(model_by_id(id).served_name()) != nullptr);
     }

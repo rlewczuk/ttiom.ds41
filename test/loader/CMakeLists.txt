@@ -112,12 +112,6 @@ ttiom_add_test(NAME model_loader_modeldir
 ttiom_add_test(NAME model_loader_host_pack
                COMMAND test_loader --test-suite=model --test-case=hostpack:model*
                LABEL model NEEDS TTIOM_MODEL_DIR)
-# Qwen's real Model Directory with model_by_id("qwen4").files(): open, both Coded Packs' forms and versions, and 64
-# random tensors of the Pack and 64 matrices of each Coded Pack verified, ≤ 10 s, writes nothing; exits 77 while it has
-# no manifest.json (built by python/tests/qwen4/convert/test_model.py's commands).
-ttiom_add_test(NAME model_loader_qwen4dir
-               COMMAND test_loader --test-suite=model --test-case=qwen4dir:*
-               LABEL model NEEDS TTIOM_QWEN4_MODEL_DIR)
 ttiom_add_test(NAME model_loader_modeldir_full
                COMMAND test_loader --test-suite=model --test-case=modeldir:*[full]
                LABEL model TIMEOUT 10800 NEEDS TTIOM_MODEL_DIR)

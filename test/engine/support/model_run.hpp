@@ -32,7 +32,7 @@
 
 namespace ttiom::test::engine {
 
-// $<var> (TTIOM_MODEL_DIR, or Qwen's TTIOM_QWEN4_MODEL_DIR); std::exit(77) (ctest's skip) without its manifest.json.
+// $<var> (TTIOM_MODEL_DIR by default); std::exit(77) (ctest's skip) without its manifest.json.
 inline std::filesystem::path model_dir_or_skip(const char* var = "TTIOM_MODEL_DIR") {
     const std::filesystem::path dir = ttiom::test::require_path(var);
     if (!std::filesystem::exists(dir / "manifest.json")) {

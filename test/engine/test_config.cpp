@@ -495,6 +495,7 @@ TEST_SUITE("config") {
         CHECK(e["source"]["host.form"] == "default");
         CHECK(with_sets({"host.form=mxfp4"}).get_string("host.form") == "mxfp4");
         CHECK(with_sets({"host.form=iq2_xs"}).get_string("host.form") == "iq2_xs");
+        check_names(set_error("host.form=bfp8_b"), "host.form");
         TempDir dir;
         Config f(options());
         f.load_file(dir.write("c.json", R"({"host": {"form": "mxfp4"}})"));
@@ -643,11 +644,17 @@ TEST_SUITE("config") {
     TEST_CASE("bad_config names the key: unknown, wrong type, out of range") {
         TempDir dir;
         check_names(set_error("cache.nope=1"), "cache.nope");
-        // Retired by PROMOTION-READS (docs/architecture.md § 10.9).
-        for (const char* retired :
-             {"cache.io_threads", "cache.io_cpus", "cache.direct_io", "cache.staging_mib", "cache.staging_buffers"}) {
+        // Retired by PROMOTION-READS (docs/architecture.md § 10.9) and QWEN4-MODEL.
+        for (const auto& [retired, value] : std::vector<std::pair<const char*, const char*>>{
+                 {"cache.io_threads", "1"},
+                 {"cache.io_cpus", "1"},
+                 {"cache.direct_io", "1"},
+                 {"cache.staging_mib", "1"},
+                 {"cache.staging_buffers", "1"},
+                 {"qwen4.kv_format", "bf16"},
+                 {"qwen4.fp32", "hc"}}) {
             CAPTURE(retired);
-            const ConfigError e = set_error((std::string(retired) + "=1").c_str());
+            const ConfigError e = set_error((std::string(retired) + "=" + value).c_str());
             check_names(e, retired);
             CHECK(std::string(e.what()).find("unknown key") != std::string::npos);
             CHECK_FALSE(event_of(with_sets({}))["config"].contains(retired));
@@ -857,26 +864,8 @@ TEST_SUITE("config") {
     }
 
     TEST_CASE("model_keys reach the dense config: the run's Model's own keys only") {
-        const TempDir dir;
-        dir.write("manifest.json", R"({"model": "Qwen4-35B-A3B"})");
-        const auto qwen_keys = [&](std::initializer_list<const char*> sets) {
-            ConfigOptions o = options();
-            o.model = nullptr;  // from the manifest
-            Config c(o);
-            c.apply_model_dir(dir.path);
-            for (const char* s : sets) {
-                c.apply_set(s);
-            }
-            c.finish();
-            return ttiom::engine::device_params(c).dense.model_keys;
-        };
-        CHECK(qwen_keys({}).at("qwen4.kv_format") == "bfp8_b");
-        CHECK(qwen_keys({"qwen4.kv_format=bf16"}).at("qwen4.kv_format") == "bf16");
-
         const auto deepseek = ttiom::engine::device_params(with_sets({"model_dir=/m"})).dense.model_keys;
-        for (const auto& [key, value] : deepseek) {
-            CHECK_FALSE(key.starts_with("qwen4."));
-        }
+        CHECK(deepseek.size() == 1);
         CHECK(deepseek.at("prefill.layer_skip") == "false");  // DeepSeek's own key, as its JSON text
         CHECK(ttiom::engine::device_params(other_with_sets({"model_dir=/m"})).dense.model_keys.empty());
     }
@@ -1143,37 +1132,6 @@ TEST_SUITE("config") {
         CHECK(e.key().empty());
     }
 
-    TEST_CASE("Qwen from a manifest-only Model Directory: its context, Host Forms, owners, k and hardware.model") {
-        const TempDir dir;
-        dir.write("manifest.json", R"({"model": "Qwen4-35B-A3B"})");
-        const auto qwen = [&](std::initializer_list<const char*> sets) {
-            ConfigOptions o = options();
-            o.model = nullptr;  // from the manifest
-            Config c(o);
-            c.apply_model_dir(dir.path);
-            for (const char* s : sets) {
-                c.apply_set(s);
-            }
-            c.finish();
-            return c;
-        };
-        const Config q = qwen({});
-        CHECK(q.model().id() == "qwen4");
-        CHECK(q.get_string("host.form") == "mxfp4");
-        CHECK(event_of(q)["hardware"]["model"] == "qwen4");
-        CHECK(qwen({"context_length=1048576"}).get_int("context_length") == 1'048'576);
-        check_names(error_of([&] { (void)qwen({"context_length=1048577"}); }), "context_length");
-        CHECK(qwen({"host.form=bfp8_b"}).get_string("host.form") == "bfp8_b");
-        check_names(error_of([&] { (void)qwen({"host.form=iq2_xs"}); }), "host.form");
-        const ConfigError owned = error_of([&] { (void)qwen({"prefill.layer_skip=true"}); });
-        check_names(owned, "prefill.layer_skip");
-        CHECK(std::string(owned.what()) == "prefill.layer_skip: a deepseek key; the Model Directory holds qwen4");
-        CHECK(qwen({"moe.skip.substitute_top=256"}).get_int("moe.skip.substitute_top") == 256);
-        check_names(error_of([&] { (void)qwen({"moe.skip.substitute_top=257"}); }), "moe.skip.substitute_top");
-        // DeepSeek refuses the new form.
-        check_names(set_error("host.form=bfp8_b"), "host.form");
-    }
-
     TEST_CASE("another Model: its key owners, ranges and Host Forms; DeepSeek's keys left out of its event") {
         const Config d = other_with_sets({});
         CHECK(d.model().id() == "other");
@@ -1201,62 +1159,6 @@ TEST_SUITE("config") {
         CHECK(other_with_sets({"prefill.chunk_tokens=448"}).get_int("prefill.chunk_tokens") == 448);
         const ConfigError form = error_of([] { (void)other_with_sets({"host.form=iq2_xs"}); });
         CHECK(std::string(form.what()) == "host.form: iq2_xs is not a Host Form of other");
-    }
-
-    TEST_CASE("qwen4.kv_format: Qwen's key; bfp8_b by default or bf16; an error under DeepSeek; in Qwen's event only") {
-        const TempDir dir;
-        dir.write("manifest.json", R"({"model": "Qwen4-35B-A3B"})");
-        const auto qwen = [&](std::initializer_list<const char*> sets) {
-            ConfigOptions o = options();
-            o.model = nullptr;  // from the manifest
-            Config c(o);
-            c.apply_model_dir(dir.path);
-            for (const char* s : sets) {
-                c.apply_set(s);
-            }
-            c.finish();
-            return c;
-        };
-        const auto fake_qwen = [](std::initializer_list<const char*> sets) {
-            ConfigOptions o = options(true);
-            o.model = nullptr;  // from fake.model
-            Config c(o);
-            c.apply_set("fake.model=qwen4");
-            for (const char* s : sets) {
-                c.apply_set(s);
-            }
-            c.finish();
-            return c;
-        };
-        using Make = std::function<Config(std::initializer_list<const char*>)>;
-        for (const Make& make : {Make(qwen), Make(fake_qwen)}) {
-            const Config d = make({});
-            CHECK(d.model().id() == "qwen4");
-            CHECK(d.get_string("qwen4.kv_format") == "bfp8_b");
-            CHECK(d.source("qwen4.kv_format") == Source::default_value);
-            const Config b = make({"qwen4.kv_format=bf16"});
-            CHECK(b.get_string("qwen4.kv_format") == "bf16");
-            CHECK(b.source("qwen4.kv_format") == Source::set);
-            CHECK(make({"qwen4.kv_format=bfp8_b"}).get_string("qwen4.kv_format") == "bfp8_b");
-            check_names(error_of([&] { (void)make({"qwen4.kv_format=fp8"}); }), "qwen4.kv_format");
-
-            const json de = event_of(d);
-            CHECK(de["config"]["qwen4.kv_format"] == "bfp8_b");
-            CHECK(de["source"]["qwen4.kv_format"] == "default");
-            const json be = event_of(b);
-            CHECK(be["config"]["qwen4.kv_format"] == "bf16");
-            CHECK(be["source"]["qwen4.kv_format"] == "set");
-        }
-
-        // DeepSeek: the owner check's texts, a ConfigError (bad_config, exit 2); left out of its event.
-        const ConfigError dir_owned = set_error("qwen4.kv_format=bf16");
-        check_names(dir_owned, "qwen4.kv_format");
-        CHECK(std::string(dir_owned.what()) == "qwen4.kv_format: a qwen4 key; the Model Directory holds deepseek");
-        const ConfigError fake_owned = set_error("qwen4.kv_format=bf16", true);
-        CHECK(std::string(fake_owned.what()) == "qwen4.kv_format: a qwen4 key; fake.model is deepseek");
-        const json e = event_of(with_sets({}));
-        CHECK_FALSE(e["config"].contains("qwen4.kv_format"));
-        CHECK_FALSE(e["source"].contains("qwen4.kv_format"));
     }
 
     TEST_CASE("DeepSeek's range errors keep their texts") {
@@ -1295,8 +1197,11 @@ TEST_SUITE("config") {
         check_manifest_error("\"model\"");
         dir.write("manifest.json", R"({"model": 7})");
         check_manifest_error("\"model\"");
-        dir.write("manifest.json", R"({"model": "Llama-9"})");
-        check_manifest_error("Llama-9");
+        for (const char* unknown : {"Llama-9", "Qwen4-35B-A3B"}) {
+            CAPTURE(unknown);
+            dir.write("manifest.json", json{{"model", unknown}}.dump());
+            check_manifest_error(unknown);
+        }
         dir.write("manifest.json", R"({"model": "DeepSeek-V4.1-Flash-1017", "files": {}})");
         const Config c = finish_in();
         CHECK(c.model().id() == "deepseek");
@@ -1312,11 +1217,15 @@ TEST_SUITE("config") {
         CHECK(d.source("fake.model") == Source::default_value);
         CHECK(d.model().id() == "deepseek");
         CHECK(event_of(d)["hardware"]["model"] == "deepseek");
-        Config bad(o);
-        bad.apply_set("fake.model=llama");
-        const ConfigError e = error_of([&] { bad.finish(); });
-        check_names(e, "fake.model");
-        CHECK(std::string(e.what()).find("llama") != std::string::npos);
+        for (const std::string& id : {"llama", "qwen4"}) {
+            CAPTURE(id);
+            Config bad(o);
+            bad.apply_set("fake.model=" + id);
+            const ConfigError e = error_of([&] { bad.finish(); });
+            check_names(e, "fake.model");
+            CHECK(std::string(e.what()).find(id) != std::string::npos);
+            CHECK(std::string(e.what()).find("(known: deepseek)") != std::string::npos);
+        }
         check_names(set_error("fake.model=deepseek"), "fake.model");  // only with --fake-backend
     }
 

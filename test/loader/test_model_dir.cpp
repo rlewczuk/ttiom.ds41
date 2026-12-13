@@ -1350,67 +1350,6 @@ TEST_SUITE("host") {
         std::filesystem::remove_all(dir);
     }
 
-    TEST_CASE("modeldir: qwen4 Qwen's files require the Usage Profile: none, or one of another shape, is refused") {
-        // Qwen's own roles (models::qwen4's files()) at the mini shape; symlinks to the fixture's files.
-        ModelFiles files = ttiom::engine::model_by_id("qwen4").files();
-        files.shape = qwen4_coded_shape();
-        const auto from = fixture(record()["qwen4_coded"]["dir"].get<std::string>());
-        const auto dir = scratch_dir() / "qwen4-profile";
-        const auto linked = [&](bool with_profile) {
-            std::filesystem::remove_all(dir);
-            std::filesystem::create_directories(dir);
-            json manifest;
-            for (const auto& file : std::filesystem::directory_iterator(from)) {
-                if (file.path().filename() == "manifest.json") {
-                    std::ifstream f(file.path());
-                    manifest = json::parse(f);
-                } else if (file.path().filename() != profile_name) {
-                    std::filesystem::create_symlink(file.path(), dir / file.path().filename());
-                }
-            }
-            json kept = json::array();
-            for (const json& e : manifest["files"]) {
-                if (e["name"] != profile_name || with_profile) {
-                    kept.push_back(e);
-                }
-            }
-            manifest["files"] = kept;
-            std::ofstream(dir / "manifest.json") << manifest.dump(2) << "\n";
-        };
-        CHECK_NOTHROW((void)ModelDir::open(from, files));
-
-        linked(false);
-        require_throws_naming(
-            [&] { (void)ModelDir::open(dir, files); }, {"manifest.json", "no entry for " + profile_name});
-
-        // A profile of 8 experts a layer where the shape has 4: its entry's size matches, the shape does not.
-        linked(true);
-        const ModelShape shape = qwen4_coded_shape();
-        std::vector<char> bytes(128 + 8 * static_cast<std::size_t>(shape.layers) * 8, 0);
-        std::memcpy(bytes.data(), "TTIOM-UP", 8);
-        const auto put32 = [&](std::size_t at, std::uint32_t v) { std::memcpy(bytes.data() + at, &v, 4); };
-        put32(8, 1);  // major 1, minor 0
-        put32(12, 128);
-        put32(16, static_cast<std::uint32_t>(shape.layers));
-        put32(20, 8);
-        put32(24, 1);  // u64 counts
-        std::ofstream(dir / profile_name, std::ios::binary)
-            .write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        json manifest;
-        {
-            std::ifstream f(dir / "manifest.json");
-            manifest = json::parse(f);
-        }
-        for (json& e : manifest["files"]) {
-            if (e["name"] == profile_name) {
-                e["size"] = bytes.size();
-            }
-        }
-        std::ofstream(dir / "manifest.json") << manifest.dump(2) << "\n";
-        require_throws_naming([&] { (void)ModelDir::open(dir, files); }, {profile_name, "experts 8, expected 4"});
-        std::filesystem::remove_all(dir);
-    }
-
     // Last host case of the last test_loader file: no case wrote under the fixture.
     TEST_CASE("modeldir: the shared fixture is unchanged") {
         ttiom::io::AlignedBuffer buf;
@@ -1531,45 +1470,5 @@ TEST_SUITE("model") {
             listed.push_back(f["name"].get<std::string>());
         }
         check_progress(calls, listed);
-    }
-}
-
-// On Qwen's real Model Directory ($TTIOM_QWEN4_MODEL_DIR, ttiom-convert build of $TTIOM_QWEN4_CHECKPOINT_DIR).
-TEST_SUITE("model") {
-    TEST_CASE("qwen4dir: the real Qwen directory opens with its rules' roles, and 64 matrices of each pack verify") {
-        const auto dir = ttiom::test::require_path("TTIOM_QWEN4_MODEL_DIR");
-        if (!std::filesystem::exists(dir / "manifest.json")) {
-            std::cerr << "skipped: no " << (dir / "manifest.json").string()
-                      << "; ttiom-convert build writes it (python/tests/qwen4/convert/test_model.py)\n";
-            std::exit(77);
-        }
-        const ModelDir model = ModelDir::open(dir, ttiom::engine::model_by_id("qwen4").files());
-        CHECK(model.engram().version() == 2);
-        const auto& pack = model.device_pack();
-        CHECK(pack.version_major() == 3);
-        const auto tensors = pack.tensors();
-        std::mt19937_64 rng(0x7177656E);
-        std::uniform_int_distribution<std::size_t> tensor_of(0, tensors.size() - 1);
-        for (int i = 0; i < 64; ++i) {
-            const auto& t = tensors[tensor_of(rng)];
-            CAPTURE(t.name);
-            CHECK(pack.verify(t));
-        }
-        REQUIRE(model.has_coded_pack_bfp8());
-        for (const auto& [coded, form] :
-             {std::pair{&model.coded_pack(), ttiom::CodedForm::mxfp4},
-              std::pair{&model.coded_pack_bfp8(), ttiom::CodedForm::bfp8_b}}) {
-            CAPTURE(coded->metadata().path());
-            CHECK(coded->form() == form);
-            CHECK(coded->metadata().get<std::uint32_t>("ttiom-coded.version_major") == 2);
-            const auto matrices = coded->tensors();
-            CHECK(matrices.size() == 40 * 256 * 3);
-            std::uniform_int_distribution<std::size_t> matrix_of(0, matrices.size() - 1);
-            for (int i = 0; i < 64; ++i) {
-                const auto& t = matrices[matrix_of(rng)];
-                CAPTURE(t.name);
-                CHECK(coded->verify(t));
-            }
-        }
     }
 }

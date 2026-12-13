@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <span>
 #include <cstdint>
 #include <cstdlib>
 #include <numeric>
@@ -51,20 +50,6 @@ const ttiom::engine::KvPolicy& policy() {
         ttiom::engine::model_by_id("deepseek").fake_kv_policy();
     return *p;
 }
-
-// A Model whose state cannot be cut back (Qwen's rule, docs/MODELS.md § 6.6): R readable only at the position.
-class PositionOnly final : public ttiom::engine::KvPolicy {
-public:
-    std::uint32_t format() const override { return 99; }
-    std::int64_t row_align() const override { return 32; }
-    std::size_t rows_bytes(std::int64_t, std::int64_t) const override { return 0; }
-    std::vector<std::byte> slice_rows(
-        std::int64_t, std::int64_t, std::int64_t, std::span<const std::byte>) const override {
-        return {};
-    }
-    std::size_t point_bytes(std::int64_t) const override { return 0; }
-    bool readable(std::int64_t R, std::int64_t position) const override { return R >= 0 && R == position; }
-};
 
 }  // namespace
 
@@ -1200,35 +1185,5 @@ TEST_SUITE("sessions") {
         CHECK_FALSE(final_point(on, 9000, 9001));
         CHECK_FALSE(final_point(on, 4000, 0));
         CHECK_FALSE(final_point(CacheTargets{}, 9000, 8557));
-    }
-
-    // The cut rule asks only the policy (spec § The cut rule through readable): under a position-only policy H, Q and
-    // a kept segment end at even R cut their call, and a plain segment end inside a call gives no point.
-    TEST_CASE("points, a position-only policy: every exact target cuts, a segment end inside a call is none") {
-        static const PositionOnly position_only;
-        const auto with = [](const ttiom::engine::KvPolicy& p) {
-            return CacheTargets{.on = true, .policy = &p, .prompt_end = 3000, .segments = {1500}};
-        };
-        CHECK(cache_feed(with(policy()), 0, 5000, 4096, 1).rows == 4096);  // DeepSeek: the even H is read inside
-        CHECK(cache_feed(with(position_only), 0, 5000, 4096, 1).rows == 3000);
-        CHECK(
-            call_points(with(policy()), 0, 4096, 5000, 0, 0) ==
-            std::vector<PlannedPoint>{{1500, PointKind::segment}, {3000, PointKind::prompt_end}});
-        CHECK(
-            call_points(with(position_only), 0, 3000, 5000, 0, 0) ==
-            std::vector<PlannedPoint>{{3000, PointKind::prompt_end}});
-        CacheTargets q{.on = true, .policy = &position_only, .pre_token = 2000};
-        CHECK(cache_feed(q, 0, 5000, 4096, 1).rows == 2000);
-        q.policy = &policy();
-        CHECK(cache_feed(q, 0, 5000, 4096, 1).rows == 4096);
-        CacheTargets keep{.on = true, .policy = &position_only, .keep = {2500}};
-        CHECK(cache_feed(keep, 0, 5000, 4096, 1).rows == 2500);
-        CHECK(call_points(keep, 0, 2500, 5000, 0, 0) == std::vector<PlannedPoint>{{2500, PointKind::segment}});
-        keep.policy = &policy();
-        CHECK(cache_feed(keep, 0, 5000, 4096, 1).rows == 4096);
-        // A segment end at the call's end is readable there.
-        CHECK(
-            call_points(with(position_only), 0, 1500, 5000, 0, 0) ==
-            std::vector<PlannedPoint>{{1500, PointKind::segment}});
     }
 }

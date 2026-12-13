@@ -613,27 +613,6 @@ TEST_SUITE("prompt_cache") {
         CHECK(points == Points{{700, "mark"}, {1501, "prompt_end"}, {1601, "generation_end"}});
     }
 
-    TEST_CASE("Cuts, fake Qwen: an odd mark and an even history_end end their calls; points there, reach at the end") {
-        EngineHarness h({"fake.model=qwen4", "fake.eos_after=-1"});
-        h.start();
-        REQUIRE(h.err().wait_for([](const Lines& l) { return !of(l, "ready").empty(); }));
-        const json cache{{"history_end", 1500}, {"marks", {701}}};
-        h.send(gen("r", {{"tokens", token_prompt(1600)}, {"max_tokens", 2}, {"cache", cache}}));
-        REQUIRE(h.out().wait_for([](const Lines& l) { return !of(l, "final", "r").empty(); }));
-        h.close();
-        CHECK(h.join() == 0);
-        std::vector<std::size_t> got;
-        for (const auto& c : h.fake().record().chunks) {
-            got.push_back(c.length);
-        }
-        CHECK(got == std::vector<std::size_t>{701, 799, 100});
-        CHECK(h.fake().point_reach(0) == h.fake().position(0));
-        const std::string entry = final_of(h.out().lines(), "r").at("cache").at("entry").get<std::string>();
-        REQUIRE(h.engine().prompt_cache());
-        const Points points = entry_points(*h.engine().prompt_cache(), entry);
-        CHECK(points == Points{{701, "mark"}, {1500, "prompt_end"}, {1601, "generation_end"}});
-    }
-
     TEST_CASE("Cuts: two marks and an odd history_end end their calls; their points at their own positions") {
         const Ids prompt = token_prompt(6000);
         const json cache{{"history_end", 5991}, {"marks", {1500, 4100}}};

@@ -101,6 +101,5 @@ public:
 
 // The Model Directory's target (the factories below); std::invalid_argument for a Model without one.
 std::unique_ptr<ProfileTarget> make_deepseek_target(const std::filesystem::path& model_dir, const TargetOptions&);
-std::unique_ptr<ProfileTarget> make_qwen4_target(const std::filesystem::path& model_dir, const TargetOptions&);
 
 }  // namespace ttiom::test::perf

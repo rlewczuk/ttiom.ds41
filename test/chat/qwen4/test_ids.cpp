@@ -8,19 +8,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <vector>
 
 #include "cases.hpp"
 #include "chat/qwen4/format.hpp"
 #include "engine/prompt_check.hpp"
-#include "models/qwen4/model.hpp"
 #include "ttiom/engine/backend.hpp"
+#include "ttiom/engine/codec.hpp"
 #include "ttiom/loader/gguf.hpp"
+#include "ttiom/tokenizer.hpp"
 
 TEST_SUITE("qwen4_ids") {
     TEST_CASE("every encoding case's render tokenizes to the encoder's ids") {
         const ttiom::gguf::Reader header(std::filesystem::path(TTIOM_QWEN4_TOKENIZER_GGUF));
-        const auto codec = ttiom::models::qwen4::codec_of(header);
+        const auto codec = std::make_unique<ttiom::engine::TokenizerCodec>(ttiom::Tokenizer(header), false);
         ttiom::engine::ModelInfo info{};
         info.vocab = codec->vocab();
         int checked = 0;
