@@ -205,12 +205,16 @@ TEST_SUITE("config") {
         const std::string prefix = std::string("ttiom-server ") + TTIOM_PROJECT_VERSION + " ";
         REQUIRE(v.out[0].rfind(prefix, 0) == 0);
         std::string commit = v.out[0].substr(prefix.size());
-        if (const auto space = commit.find(' '); space != std::string::npos) {
-            CHECK(commit.substr(space) == " dirty");
-            commit.resize(space);
+        if (std::filesystem::exists(std::filesystem::path(TTIOM_SOURCE_DIR) / ".git")) {
+            if (const auto space = commit.find(' '); space != std::string::npos) {
+                CHECK(commit.substr(space) == " dirty");
+                commit.resize(space);
+            }
+            CHECK(commit.size() == 40);
+            CHECK(commit.find_first_not_of("0123456789abcdef") == std::string::npos);
+        } else {
+            CHECK(commit == "unknown");
         }
-        CHECK(commit.size() == 40);
-        CHECK(commit.find_first_not_of("0123456789abcdef") == std::string::npos);
 
         const Run h = run_server({"--help"});
         CHECK(h.exit_code == 0);

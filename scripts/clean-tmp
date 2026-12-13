@@ -33,8 +33,18 @@ die() { say "$*"; exit 64; }
 
 self=$(realpath "$0")
 here=${self%/*}
-top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || die "$here is not in a git checkout"
-main=$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")
+script_top=$(dirname "$here")
+in_git=0
+top=$script_top
+main=$script_top
+if [ -e "$script_top/.git" ] &&
+    git_top=$(git -C "$script_top" rev-parse --show-toplevel 2>/dev/null) &&
+    [ "$git_top" = "$script_top" ] &&
+    git_common=$(git -C "$script_top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    in_git=1
+    top=$git_top
+    main=$(dirname "$git_common")
+fi
 # Our own processes must not count as users of the directory.
 cd / || die "cannot cd /"
 
@@ -46,8 +56,17 @@ case $# in
        die "usage: scripts/clean-tmp (no arguments; it removes only this checkout's directory)" ;;
     *) die "usage: scripts/clean-tmp" ;;
 esac
-name=${top##*/}
-[ "$name" != "${main##*/}" ] || die "refused: $name is the main checkout's name; its temp files are the user's"
+checkout_name() {
+    local p=$1 rel
+    case $p in
+        */.cswtmp/*/*) rel=${p#*/.cswtmp/*/}; printf '%s' "${rel//\//--}" ;;
+        */.cswd/work/*) rel=${p#*/.cswd/work/}; printf '%s' "${rel//\//--}" ;;
+        *) printf '%s' "${p##*/}" ;;
+    esac
+}
+name=$(checkout_name "$top")
+[ "$in_git" = 0 ] || [ "$name" != "$(checkout_name "$main")" ] ||
+    die "refused: $name is the main checkout's name; its temp files are the user's"
 
 # Machine values: the environment wins over the machine env file.
 env_file=${TTIOM_ENV:-$main/.cswd/machine.env}

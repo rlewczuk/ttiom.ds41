@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from ttiom import paths
+
 pytest_plugins = ["pytester"]
 
 TESTS = Path(__file__).parent
@@ -496,7 +498,7 @@ def tmpfs_tmp_path(disk_tmp_path):
     base = os.environ.get("TTIOM_TEST_TMP_DIR")
     if not base:
         pytest.skip("TTIOM_TEST_TMP_DIR is not set: no tmpfs temp dir")
-    checkout = Path(base) / ROOT.name
+    checkout = Path(base) / paths.checkout_name(ROOT)
     checkout.mkdir(parents=True, exist_ok=True)
     path = Path(tempfile.mkdtemp(prefix="tmpfs-writes-", dir=checkout))
     try:

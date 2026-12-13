@@ -94,20 +94,26 @@ class Plan:
     excluded: tuple[str, ...]
 
 
+_REPO = Path(__file__).resolve().parents[4]
+
+
 def converter() -> str:
-    """`ttiom-convert <version>+g<commit>` of this checkout."""
+    """`ttiom-convert <version>+g<commit>` of this checkout (or `+unknown` outside git)."""
     try:
         version = importlib.metadata.version("ttiom")
     except importlib.metadata.PackageNotFoundError as e:
         raise PlanError(f"converter: the ttiom package is not installed: {e}") from e
-    here = Path(__file__).resolve().parent
+    if not (_REPO / ".git").exists():
+        return f"ttiom-convert {version}+unknown"
     try:
-        git = subprocess.run(["git", "-C", str(here), "rev-parse", "--short=7", "HEAD"], capture_output=True, text=True)
+        git = subprocess.run(
+            ["git", "-C", str(_REPO), "rev-parse", "--short=7", "HEAD"], capture_output=True, text=True
+        )
     except FileNotFoundError as e:
-        raise PlanError(f"converter: no git to name the commit of {here}: {e}") from e
+        raise PlanError(f"converter: no git to name the commit of {_REPO}: {e}") from e
     commit = git.stdout.strip()
     if git.returncode or not commit:
-        raise PlanError(f"converter: git finds no commit for {here}: {git.stderr.strip()}")
+        raise PlanError(f"converter: git finds no commit for {_REPO}: {git.stderr.strip()}")
     return f"ttiom-convert {version}+g{commit}"
 
 

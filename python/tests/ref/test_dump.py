@@ -3,6 +3,7 @@ import dataclasses
 import json
 import re
 import struct
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,8 @@ from ttiom.ref.weights import CheckpointSource
 from . import ref_dump_sample
 from .conftest import CONFIG, CachedSource
 
-SAMPLE = Path(__file__).resolve().parents[3] / "test" / "data" / "ref_dump_sample.safetensors"
+REPO = Path(__file__).resolve().parents[3]
+SAMPLE = REPO / "test" / "data" / "ref_dump_sample.safetensors"
 
 # --- module helpers
 
@@ -56,9 +58,31 @@ def test_rounding_name_is_official_none_or_the_enabled_fields():
 
 
 def test_commit_is_the_checkout_head_or_unknown_outside_git(monkeypatch, tmp_path):
-    assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", dump.commit())
-    monkeypatch.setattr(dump, "_PACKAGE_DIR", tmp_path)
+    if (REPO / ".git").exists():
+        assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", dump.commit())
+    else:
+        assert dump.commit() == "unknown"
+
+    # Enclosing git repo at tmp_path must never hijack a git-less Mirror inside it.
+    outer = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    (tmp_path / "outer.txt").write_text("outer\n")
+    for args in (["init", "-q"], ["add", "outer.txt"], ["commit", "-qm", "outer"]):
+        subprocess.run([*outer, *args], check=True, capture_output=True)
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    monkeypatch.setattr(dump, "_REPO", mirror)
     assert dump.commit() == "unknown"
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    (repo / "f.txt").write_text("clean\n")
+    for args in (["init", "-q"], ["add", "f.txt"], ["commit", "-qm", "init"]):
+        subprocess.run([*git, *args], check=True, capture_output=True)
+    monkeypatch.setattr(dump, "_REPO", repo)
+    assert re.fullmatch(r"[0-9a-f]{40}", dump.commit())
+    (repo / "f.txt").write_text("dirty\n")
+    assert re.fullmatch(r"[0-9a-f]{40}-dirty", dump.commit())
 
 
 def _header(path: Path) -> tuple[dict, bytes]:

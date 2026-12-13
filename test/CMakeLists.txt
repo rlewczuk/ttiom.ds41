@@ -4,9 +4,9 @@
 # test_<area>.cpp, linked with ttiom_test_main and registered once as
 # <label>_<area>.
 
-# This checkout's directory name, as ttiom.paths.apply_tmp_dir and scripts/clean-tmp name it, for
+# This checkout's directory name, as ttiom.paths.checkout_name and scripts/clean-tmp name it, for
 # test/loader/loader_test.hpp's scratch_base, which the test areas that read the loader fixtures include.
-cmake_path(GET PROJECT_SOURCE_DIR FILENAME checkout_name)
+ttiom_checkout_name("${PROJECT_SOURCE_DIR}" checkout_name)
 add_compile_definitions(TTIOM_CHECKOUT_NAME="${checkout_name}")
 
 add_executable(test_add

@@ -42,7 +42,7 @@ POINT_SETS: dict[str, frozenset[str]] = {
     ),
 }
 
-_PACKAGE_DIR = Path(__file__).resolve().parents[1]  # ttiom/; tests point it elsewhere
+_REPO = Path(__file__).resolve().parents[4]
 
 
 def point_names(points: str | Iterable[str]) -> frozenset[str]:
@@ -70,10 +70,12 @@ def rounding_name(r: Rounding) -> str:
 def commit() -> str:
     """HEAD of the checkout holding ttiom, with `-dirty` for uncommitted changes to tracked files; `unknown` outside
     git."""
+    if not (_REPO / ".git").exists():
+        return "unknown"
 
     def git(*args: str) -> str:
         return subprocess.run(
-            ["git", *args], cwd=_PACKAGE_DIR, capture_output=True, text=True, check=True
+            ["git", "-C", str(_REPO), *args], capture_output=True, text=True, check=True
         ).stdout.strip()
 
     try:

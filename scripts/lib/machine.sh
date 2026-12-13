@@ -3,12 +3,28 @@
 # Sourced by scripts/quickcheck, scripts/fullcheck, scripts/golden and scripts/qwen4-teacher: finds the
 # checkout, loads the machine values and provides the build helpers, load1, io_full60 and tool_run. Locks
 # and resets are scripts/device-run's.
-# Sets: top (this checkout), main (the main checkout).
+# Sets: top (this checkout), main (the main checkout, or top outside git), checkout_name, _ttiom_in_git.
 
 die() { echo "${0##*/}: $*" >&2; exit 64; }
 
-top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside the ttiom repository"
-main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+_ttiom_script_top=$(dirname "$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]:-$0}")")")")
+_ttiom_in_git=0
+top=$_ttiom_script_top
+main=$_ttiom_script_top
+if [ -e "$_ttiom_script_top/.git" ] &&
+    _ttiom_git_top=$(git -C "$_ttiom_script_top" rev-parse --show-toplevel 2>/dev/null) &&
+    [ "$_ttiom_git_top" = "$_ttiom_script_top" ] &&
+    _ttiom_git_common=$(git -C "$_ttiom_script_top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    _ttiom_in_git=1
+    top=$_ttiom_git_top
+    main=$(dirname "$_ttiom_git_common")
+fi
+case $top in
+    */.cswtmp/*/*) _ttiom_rel=${top#*/.cswtmp/*/}; checkout_name=${_ttiom_rel//\//--} ;;
+    */.cswd/work/*) _ttiom_rel=${top#*/.cswd/work/}; checkout_name=${_ttiom_rel//\//--} ;;
+    *) checkout_name=${top##*/} ;;
+esac
+unset _ttiom_script_top _ttiom_git_top _ttiom_git_common _ttiom_rel
 
 # Machine values: the environment wins over the machine env file.
 env_file=${TTIOM_ENV:-$main/.cswd/machine.env}
@@ -21,8 +37,8 @@ fi
 # when it is set, which scripts/clean-tmp removes (docs/TESTING_MANUAL.md § Test temp files).
 # OpenMPI (initialised by tt-metal) puts its shared-memory segments there too, not in /dev/shm.
 if [ -n "${TTIOM_TMP_DIR:-}" ]; then
-    mkdir -p "$TTIOM_TMP_DIR/${top##*/}" 2>/dev/null || die "cannot create the temp directory $TTIOM_TMP_DIR/${top##*/} (TTIOM_TMP_DIR)"
-    export TMPDIR=$TTIOM_TMP_DIR/${top##*/}
+    mkdir -p "$TTIOM_TMP_DIR/$checkout_name" 2>/dev/null || die "cannot create the temp directory $TTIOM_TMP_DIR/$checkout_name (TTIOM_TMP_DIR)"
+    export TMPDIR=$TTIOM_TMP_DIR/$checkout_name
     export OMPI_MCA_btl_sm_backing_directory=${OMPI_MCA_btl_sm_backing_directory:-$TMPDIR}
 fi
 
@@ -123,17 +139,21 @@ tool_run() {
         shift; [ $# -gt 0 ] || die "run needs a command"
         cmd=("$@")
     fi
-    local project=$top/tools/$tool shared=$main/.cswd/venv/$tool sync=--locked why
-    if [ "$top" = "$main" ]; then
+    local project=$top/tools/$tool shared=$main/.cswd/venv/$tool sync=--locked why=
+    if [ "$_ttiom_in_git" = 1 ] && [ "$top" = "$main" ]; then
         export UV_PROJECT_ENVIRONMENT=$shared
-    elif [ -d "$shared" ] && why=$(UV_PROJECT_ENVIRONMENT=$shared \
+    elif [ "$_ttiom_in_git" = 1 ] && [ -d "$shared" ] && why=$(UV_PROJECT_ENVIRONMENT=$shared \
             uv sync --project "$project" --locked --inexact --no-install-project --check 2>&1); then
         export UV_PROJECT_ENVIRONMENT=$shared PYTHONPATH=$project/src${PYTHONPATH:+:$PYTHONPATH}
         sync=--no-sync
     else
-        [ -d "$shared" ] || why="no shared venv $shared"
+        if [ "$_ttiom_in_git" = 0 ]; then
+            why="git-less checkout (no shared venv)"
+        elif [ ! -d "$shared" ]; then
+            why="no shared venv $shared"
+        fi
         [ -n "${TTIOM_TMP_DIR:-}" ] || die "the shared venv $shared lacks this tree's locked packages, and TTIOM_TMP_DIR is unset for this tree's own venv; uv sync --check said:"$'\n'"$why"
-        export UV_PROJECT_ENVIRONMENT=$TTIOM_TMP_DIR/${top##*/}/$tool-venv
+        export UV_PROJECT_ENVIRONMENT=$TTIOM_TMP_DIR/$checkout_name/$tool-venv
         echo "${0##*/}: the shared venv lacks this tree's locked packages; using this tree's own $UV_PROJECT_ENVIRONMENT. uv sync --check said:" >&2
         echo "$why" >&2
     fi

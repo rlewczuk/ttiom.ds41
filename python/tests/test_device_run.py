@@ -8,6 +8,7 @@ test_timeout_stops_the_job_with_124 runs without it, so the real second stays ch
 
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -17,8 +18,11 @@ from pathlib import Path
 
 import pytest
 
+from ttiom import paths
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "device-run"
+CHECKOUT = paths.checkout_name(ROOT)
 SECOND_MS = 200
 
 FAKE_RESET = """#!/bin/sh
@@ -236,21 +240,21 @@ def test_env_tmp_dir_of_the_checkout_is_created_and_becomes_the_jobs_tmpdir(mach
     with_tmp_dir(machine, tmp_dir)
     result = machine.run(*PRINT_TMPDIR)
     assert result.returncode == 0
-    assert result.stdout == str(tmp_dir / ROOT.name)
-    assert (tmp_dir / ROOT.name).is_dir()
+    assert result.stdout == str(tmp_dir / CHECKOUT)
+    assert (tmp_dir / CHECKOUT).is_dir()
 
 
 def test_env_tmp_dir_wins_over_an_inherited_tmpdir(machine):
     with_tmp_dir(machine, machine.tmp / "big")
     result = machine.run(*PRINT_TMPDIR, env=machine.env | {"TMPDIR": str(machine.tmp / "inherited")})
-    assert result.stdout == str(machine.tmp / "big" / ROOT.name)
+    assert result.stdout == str(machine.tmp / "big" / CHECKOUT)
 
 
 def test_env_tmp_dir_is_the_same_for_a_nested_device_run(machine):
     with_tmp_dir(machine, machine.tmp / "big")
     result = machine.run("--", str(SCRIPT), *PRINT_TMPDIR)
     assert result.returncode == 0, result.stderr
-    assert result.stdout == str(machine.tmp / "big" / ROOT.name)
+    assert result.stdout == str(machine.tmp / "big" / CHECKOUT)
 
 
 @pytest.mark.parametrize("inherited", [None, "/elsewhere"])
@@ -260,7 +264,27 @@ def test_env_tmp_dir_holds_openmpis_shared_memory_segments_unless_set(machine, i
     if inherited:
         env["OMPI_MCA_btl_sm_backing_directory"] = inherited
     result = machine.run("--", "sh", "-c", 'printf %s "$OMPI_MCA_btl_sm_backing_directory"', env=env)
-    assert result.stdout == (inherited or str(machine.tmp / "big" / ROOT.name))
+    assert result.stdout == (inherited or str(machine.tmp / "big" / CHECKOUT))
+
+
+@pytest.mark.parametrize(
+    ("rel", "expected"),
+    [
+        (".cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
+        (".cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
+        (".cswd/work/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
+    ],
+)
+def test_env_tmp_dir_uses_per_mirror_or_worktree_checkout_name(machine, rel, expected):
+    copy = machine.tmp / rel / "scripts" / "device-run"
+    copy.parent.mkdir(parents=True)
+    shutil.copy2(SCRIPT, copy)
+    tmp_dir = machine.tmp / "big"
+    with_tmp_dir(machine, tmp_dir)
+    result = machine.run(*PRINT_TMPDIR, script=copy)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == str(tmp_dir / expected)
+    assert (tmp_dir / expected).is_dir()
 
 
 def test_env_tmp_dir_unset_leaves_an_inherited_tmpdir(machine):

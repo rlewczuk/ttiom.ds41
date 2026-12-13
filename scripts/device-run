@@ -101,7 +101,13 @@ if [ -n "$device$ram" ]; then
     mkdir -p "$TTIOM_LOCK_DIR" 2>/dev/null || die "cannot create the lock directory $TTIOM_LOCK_DIR"
 fi
 if [ -n "${TTIOM_TMP_DIR:-}" ]; then
-    tmp_dir=$TTIOM_TMP_DIR/$(basename "$(dirname "$(dirname "$(realpath "$0")")")")
+    top=$(dirname "$(dirname "$(realpath "$0")")")
+    case $top in
+        */.cswtmp/*/*) rel=${top#*/.cswtmp/*/}; checkout_name=${rel//\//--} ;;
+        */.cswd/work/*) rel=${top#*/.cswd/work/}; checkout_name=${rel//\//--} ;;
+        *) checkout_name=${top##*/} ;;
+    esac
+    tmp_dir=$TTIOM_TMP_DIR/$checkout_name
     mkdir -p "$tmp_dir" 2>/dev/null || die "cannot create the temp directory $tmp_dir (TTIOM_TMP_DIR)"
     export TMPDIR=$tmp_dir
     export OMPI_MCA_btl_sm_backing_directory=${OMPI_MCA_btl_sm_backing_directory:-$TMPDIR}

@@ -539,7 +539,7 @@ def disk_tmp_path(tmp_path):
         yield tmp_path
         return
     base = os.environ.get("TTIOM_TMP_DIR")
-    disk = Path(base).expanduser() / ROOT.name if base else None
+    disk = Path(base).expanduser() / paths.checkout_name() if base else None
     if disk is None or (disk.mkdir(parents=True, exist_ok=True) or _on_tmpfs(disk)):
         pytest.skip(f"{tmp_path} is on tmpfs, whose writes are not counted, and TTIOM_TMP_DIR is not on a disk")
     path = Path(tempfile.mkdtemp(prefix="disk-tmp-", dir=disk))

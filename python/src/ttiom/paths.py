@@ -63,6 +63,20 @@ def ista_dir() -> Path:
     return require("TTIOM_ISTA_DIR")
 
 
+def checkout_name(root: Path | str | None = None) -> str:
+    """Per-checkout temp directory name under TTIOM_TMP_DIR and TTIOM_TEST_TMP_DIR: in a CSW Mirror
+    (*/.cswtmp/<project>/<rel>) or Worktree (*/.cswd/work/<rel>), `<rel>` with `/` replaced by `--`; otherwise the
+    directory basename."""
+    path = (Path(__file__).resolve().parents[3] if root is None else Path(root)).resolve()
+    parts = path.parts
+    for i in range(len(parts) - 1, -1, -1):
+        if parts[i] == ".cswtmp" and i + 2 < len(parts):
+            return "--".join(parts[i + 2 :])
+        if parts[i] == ".cswd" and i + 2 < len(parts) and parts[i + 1] == "work":
+            return "--".join(parts[i + 2 :])
+    return path.name
+
+
 def apply_tmp_dir() -> None:
     """Make this checkout's directory under TTIOM_TMP_DIR (when set and non-empty) this process's temp directory
     (TMPDIR, tempfile), creating it: TTIOM_TMP_DIR/<checkout dir name>, as the scripts do, so that scripts/clean-tmp
@@ -80,7 +94,7 @@ def apply_tmp_dir() -> None:
         value = os.environ["TTIOM_TEST_TMP_DIR"]
     if not value:
         return
-    path = Path(value).expanduser() / Path(__file__).resolve().parents[3].name
+    path = Path(value).expanduser() / checkout_name()
     path.mkdir(parents=True, exist_ok=True)
     if fast:
         _sweep_dead_sessions(path / f"pytest-of-{getpass.getuser()}")

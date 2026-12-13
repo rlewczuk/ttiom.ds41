@@ -7,30 +7,43 @@ io_full60 is the I/O pressure it prints, the `full` line's avg60 of TTIOM_PRESSU
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from ttiom import paths
+
 ROOT = Path(__file__).resolve().parents[2]
+CHECKOUT = paths.checkout_name(ROOT)
 
 
-def source(tmp_path, env_line, tmpdir=None, then='printf %s "${TMPDIR-unset}"', extra_env=None):
+def source(
+    tmp_path,
+    env_line,
+    tmpdir=None,
+    then='printf %s "${TMPDIR-unset}"',
+    extra_env=None,
+    root=ROOT,
+    cwd=None,
+):
     env_file = tmp_path / "machine.env"
     env_file.write_text(env_line)
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("TTIOM_", "CCACHE_"))
+        if not k.startswith(("TTIOM_", "CCACHE_", "GIT_"))
         and k not in ("TMPDIR", "OMPI_MCA_btl_sm_backing_directory", "CMAKE_BUILD_PARALLEL_LEVEL")
     }
     env["TTIOM_ENV"] = str(env_file)
     if tmpdir is not None:
         env["TMPDIR"] = str(tmpdir)
     env.update(extra_env or {})
+    script = root / "scripts" / "lib" / "machine.sh"
     return subprocess.run(
-        ["bash", "-c", f". scripts/lib/machine.sh; {then}"],
-        cwd=ROOT,
+        ["bash", "-c", f'. "{script}"; {then}'],
+        cwd=root if cwd is None else cwd,
         env=env,
         capture_output=True,
         text=True,
@@ -43,21 +56,90 @@ def test_tmp_dir_of_the_checkout_is_created_and_exported_as_tmpdir_over_an_inher
     tmp_dir = tmp_path / "big" / "tmp"
     result = source(tmp_path, f"TTIOM_TMP_DIR={tmp_dir}\n", inherited)
     assert result.returncode == 0, result.stderr
-    assert result.stdout == str(tmp_dir / ROOT.name)
-    assert (tmp_dir / ROOT.name).is_dir()
+    assert result.stdout == str(tmp_dir / CHECKOUT)
+    assert (tmp_dir / CHECKOUT).is_dir()
 
 
 def test_tmp_dir_of_the_checkout_holds_openmpis_shared_memory_segments(tmp_path):
     tmp_dir = tmp_path / "big"
     result = source(tmp_path, f"TTIOM_TMP_DIR={tmp_dir}\n", then='printf %s "$OMPI_MCA_btl_sm_backing_directory"')
-    assert result.stdout == str(tmp_dir / ROOT.name)
+    assert result.stdout == str(tmp_dir / CHECKOUT)
 
 
 def test_device_run_under_machine_sh_keeps_the_checkouts_tmpdir(tmp_path):
     tmp_dir = tmp_path / "big"
     result = source(tmp_path, f"TTIOM_TMP_DIR={tmp_dir}\n", then="scripts/device-run -- sh -c 'printf %s \"$TMPDIR\"'")
     assert result.returncode == 0, result.stderr
-    assert result.stdout == str(tmp_dir / ROOT.name)
+    assert result.stdout == str(tmp_dir / CHECKOUT)
+
+
+def _copy_machine_sh(root: Path) -> None:
+    dst = root / "scripts" / "lib" / "machine.sh"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "scripts" / "lib" / "machine.sh", dst)
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("rel", "expected"),
+    [
+        (".cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
+        (".cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
+    ],
+)
+def test_gitless_mirror_uses_per_mirror_tmpdir_and_ignores_enclosing_git(tmp_path, rel, expected):
+    _git(tmp_path, "init", "-q")  # enclosing outer git repo (like ~/.git) must never hijack a Mirror
+    mirror = tmp_path / rel
+    _copy_machine_sh(mirror)
+    tmp_dir = tmp_path / "big"
+    result = source(
+        tmp_path,
+        f"TTIOM_TMP_DIR={tmp_dir}\n",
+        then='printf "%s|%s|%s|%s" "$top" "$main" "$_ttiom_in_git" "$TMPDIR"',
+        root=mirror,
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{mirror}|{mirror}|0|{tmp_dir / expected}"
+
+
+def test_local_csw_worktree_uses_per_worktree_tmpdir_and_finds_main(tmp_path):
+    main = tmp_path / "src" / "ttiom.qw4"
+    main.mkdir(parents=True)
+    _git(main, "init", "-q", "-b", "main")
+    _git(main, "commit", "-q", "--allow-empty", "-m", "start")
+    wt = tmp_path / ".cswd" / "work" / "007-QWEN4-35B" / "SUB" / "ttiom.qw4"
+    _git(main, "worktree", "add", "-q", "--detach", str(wt))
+    _copy_machine_sh(main)
+    _copy_machine_sh(wt)
+    tmp_dir = tmp_path / "big"
+
+    res_main = source(
+        tmp_path,
+        f"TTIOM_TMP_DIR={tmp_dir}\n",
+        then='printf "%s|%s|%s|%s" "$top" "$main" "$_ttiom_in_git" "$TMPDIR"',
+        root=main,
+    )
+    assert res_main.returncode == 0, res_main.stderr
+    assert res_main.stdout == f"{main}|{main}|1|{tmp_dir / 'ttiom.qw4'}"
+
+    res_wt = source(
+        tmp_path,
+        f"TTIOM_TMP_DIR={tmp_dir}\n",
+        then='printf "%s|%s|%s|%s" "$top" "$main" "$_ttiom_in_git" "$TMPDIR"',
+        root=wt,
+        cwd=tmp_path,
+    )
+    assert res_wt.returncode == 0, res_wt.stderr
+    assert res_wt.stdout == f"{wt}|{main}|1|{tmp_dir / '007-QWEN4-35B--SUB--ttiom.qw4'}"
 
 
 @pytest.mark.parametrize("inherited", [None, "/inherited/tmp"])
@@ -135,15 +217,19 @@ def test_io_full60_reads_proc_pressure_io_by_default(tmp_path):
 # It links with mold when TTIOM_MOLD (default: `command -v mold`) names one, and the launcher carries max_size when
 # the machine value TTIOM_CCACHE_SIZE is set. A build dir configured by hand without a build type (-O0) gets the
 # default preset's type once. It builds with an explicit job count, CMAKE_BUILD_PARALLEL_LEVEL or else nproc.
-MAIN = Path(
-    subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-).parent
+MAIN = (
+    Path(
+        subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    ).parent
+    if (ROOT / ".git").exists()
+    else ROOT
+)
 LAUNCHER = f"-DCMAKE_CXX_COMPILER_LAUNCHER=ccache;base_dir={MAIN};hash_dir=false"
 SIZED_LAUNCHER = f"{LAUNCHER};max_size=30G"
 MOLD = "-DCMAKE_LINKER_TYPE=MOLD"

@@ -8,14 +8,16 @@
 
 set(ttiom_commit unknown)
 set(ttiom_dirty false)
-execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${SOURCE_DIR}"
-                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(rc EQUAL 0 AND out MATCHES "^[0-9a-f]+$")
-    set(ttiom_commit "${out}")
-    execute_process(COMMAND git status --porcelain --untracked-files=no WORKING_DIRECTORY "${SOURCE_DIR}"
+if(EXISTS "${SOURCE_DIR}/.git")
+    execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${SOURCE_DIR}"
                     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if(rc EQUAL 0 AND NOT out STREQUAL "")
-        set(ttiom_dirty true)
+    if(rc EQUAL 0 AND out MATCHES "^[0-9a-f]+$")
+        set(ttiom_commit "${out}")
+        execute_process(COMMAND git status --porcelain --untracked-files=no WORKING_DIRECTORY "${SOURCE_DIR}"
+                        RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(rc EQUAL 0 AND NOT out STREQUAL "")
+            set(ttiom_dirty true)
+        endif()
     endif()
 endif()
 

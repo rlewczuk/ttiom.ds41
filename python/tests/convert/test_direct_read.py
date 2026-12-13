@@ -15,9 +15,10 @@ from pathlib import Path
 import pytest
 import xxhash
 
+from ttiom import paths
 from ttiom.convert import verify
 
-CHECKOUT = Path(__file__).resolve().parents[3].name
+CHECKOUT = paths.checkout_name()
 
 
 @pytest.fixture

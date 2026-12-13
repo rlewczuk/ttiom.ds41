@@ -13,8 +13,13 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
+from ttiom import paths
+
 TESTS = Path(__file__).parent
 ROOT = TESTS.parent.parent
+CHECKOUT = paths.checkout_name(ROOT)
 
 PRINT_TMP_PATH = """
 def test_prints_tmp_path(tmp_path):
@@ -58,13 +63,13 @@ def test_tmp_dir_of_the_checkout_holds_tmp_path_over_an_inherited_tmpdir(tmp_pat
     inherited = tmp_path / "inherited"
     inherited.mkdir()
     path = inner_tmp_path(tmp_path / "session", TTIOM_TMP_DIR=str(tmp_dir), TMPDIR=str(inherited))
-    assert_numbered_under(path, tmp_dir / ROOT.name)
+    assert_numbered_under(path, tmp_dir / CHECKOUT)
 
 
 def test_tmp_dir_of_the_checkout_stays_for_a_session_under_the_scripts(tmp_path):
     tmp_dir = tmp_path / "big"
-    path = inner_tmp_path(tmp_path / "session", TTIOM_TMP_DIR=str(tmp_dir), TMPDIR=str(tmp_dir / ROOT.name))
-    assert_numbered_under(path, tmp_dir / ROOT.name)
+    path = inner_tmp_path(tmp_path / "session", TTIOM_TMP_DIR=str(tmp_dir), TMPDIR=str(tmp_dir / CHECKOUT))
+    assert_numbered_under(path, tmp_dir / CHECKOUT)
 
 
 def test_tmp_dir_unset_leaves_tmp_path_under_tmpdir(tmp_path):
@@ -81,7 +86,7 @@ def test_fast_flag_and_test_tmp_dir_put_tmp_path_under_the_test_tmp_dir(tmp_path
     path = inner_tmp_path(
         tmp_path / "session", TTIOM_TMP_DIR=str(tmp_path / "big"), TTIOM_TEST_TMP_DIR=str(fast), TTIOM_TMP_FAST="1"
     )
-    assert_numbered_under(path, fast / ROOT.name)
+    assert_numbered_under(path, fast / CHECKOUT)
 
 
 def test_fast_flag_without_test_tmp_dir_keeps_the_tmp_dir(tmp_path):
@@ -89,29 +94,27 @@ def test_fast_flag_without_test_tmp_dir_keeps_the_tmp_dir(tmp_path):
     for env in ({}, {"TTIOM_TEST_TMP_DIR": ""}):
         session = tmp_path / f"session{len(env)}"
         path = inner_tmp_path(session, TTIOM_TMP_DIR=str(tmp_dir), TTIOM_TMP_FAST="1", **env)
-        assert_numbered_under(path, tmp_dir / ROOT.name)
+        assert_numbered_under(path, tmp_dir / CHECKOUT)
 
 
 def test_test_tmp_dir_without_the_fast_flag_keeps_the_tmp_dir(tmp_path):
     tmp_dir = tmp_path / "big"
     fast = tmp_path / "shm"
     path = inner_tmp_path(tmp_path / "session", TTIOM_TMP_DIR=str(tmp_dir), TTIOM_TEST_TMP_DIR=str(fast))
-    assert_numbered_under(path, tmp_dir / ROOT.name)
+    assert_numbered_under(path, tmp_dir / CHECKOUT)
     assert not fast.exists()
 
 
 def sessions(base):
-    root = base / ROOT.name / f"pytest-of-{getpass.getuser()}"
+    root = base / CHECKOUT / f"pytest-of-{getpass.getuser()}"
     return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
 
 
 def test_fast_flag_sweeps_the_dead_sessions_of_the_checkout_and_keeps_the_live_ones(tmp_path, monkeypatch):
     """A ctest TIMEOUT or a kill leaves its session with a .lock that pytest itself keeps for 3 days, and a failed
     session outlives later passing ones: on tmpfs (RAM) the next session removes both."""
-    from ttiom import paths
-
     fast = tmp_path / "shm"
-    root = fast / ROOT.name / f"pytest-of-{getpass.getuser()}"
+    root = fast / CHECKOUT / f"pytest-of-{getpass.getuser()}"
     dead = subprocess.Popen(["true"])
     dead.wait()
     for name, lock in (("pytest-1", None), ("pytest-2", dead.pid), ("pytest-3", os.getpid()), ("pytest-4", "junk")):
@@ -136,13 +139,54 @@ def test_fast_flag_sweeps_the_dead_sessions_of_the_checkout_and_keeps_the_live_o
 
 
 def test_without_the_fast_flag_no_session_is_swept(tmp_path, monkeypatch):
-    from ttiom import paths
-
     disk = tmp_path / "big"
-    (disk / ROOT.name / f"pytest-of-{getpass.getuser()}" / "pytest-1").mkdir(parents=True)
+    (disk / CHECKOUT / f"pytest-of-{getpass.getuser()}" / "pytest-1").mkdir(parents=True)
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
     monkeypatch.setenv("TMPDIR", os.environ.get("TMPDIR", "/tmp"))
     monkeypatch.delenv("TTIOM_TMP_FAST", raising=False)
     monkeypatch.setenv("TTIOM_TMP_DIR", str(disk))
     paths.apply_tmp_dir()
     assert sessions(disk) == ["pytest-1"]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/home/u/.cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
+        ("/home/u/.cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
+        ("/home/u/proj/.cswd/work/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
+        ("/home/u/proj/.cswd/work/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
+        ("/home/u/proj/src/ttiom.qw4", "ttiom.qw4"),
+        ("/home/u/.cswtmp/ttiom", "ttiom"),
+        ("/home/u/.cswd/work", "work"),
+    ],
+)
+def test_checkout_name_flattens_csw_mirrors_and_worktrees(path, expected):
+    assert paths.checkout_name(path) == expected
+
+
+def test_checkout_name_matches_machine_sh_and_device_run(tmp_path):
+    env_file = tmp_path / "machine.env"
+    tmp_dir = tmp_path / "tmp"
+    env_file.write_text(f"TTIOM_TMP_DIR={tmp_dir}\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TTIOM_", "GIT_"))}
+    env["TTIOM_ENV"] = str(env_file)
+
+    sh_res = subprocess.run(
+        ["bash", "-c", '. scripts/lib/machine.sh; printf %s "$checkout_name"'],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    dr_res = subprocess.run(
+        [str(ROOT / "scripts" / "device-run"), "--", "sh", "-c", 'printf %s "$TMPDIR"'],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert paths.checkout_name() == CHECKOUT == sh_res.stdout
+    assert Path(dr_res.stdout) == tmp_dir / CHECKOUT

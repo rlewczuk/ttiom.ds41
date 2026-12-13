@@ -194,7 +194,7 @@ Planners budget the bytes a change adds next to its time, verifiers report the c
 
 ## Test temp files
 
-Every checkout's test runs keep their temp files in a directory of its own, `$TTIOM_TMP_DIR/<checkout dir name>/`, so that one command removes them all and nothing else:
+Every checkout's test runs keep their temp files in a directory of its own, `$TTIOM_TMP_DIR/<checkout dir name>/` (`<Issue ID>--<repo>` in Worktrees and Mirrors, `/` flattened to `--`; `<dir>` otherwise), so that one command removes them all and nothing else:
 
 - `scripts/lib/machine.sh`, `scripts/device-run` and the pytest conftests (`ttiom.paths.apply_tmp_dir()`) create it and make it `TMPDIR`: pytest's base temp directories (`pytest.ini`: a passing run's are removed, and of failing runs the last 3 keep their failed tests' directories), Python's `tempfile`, `mktemp`, the C++ tests' `temp_directory_path()`, uv's locks, and OpenMPI's session directory (`OMPI_MCA_btl_sm_backing_directory` too, so its shared-memory segments stay out of `/dev/shm`).
 - **tmpfs for the `pytest_host*` entries:** they set `TTIOM_TMP_FAST=1`, and with `TTIOM_TEST_TMP_DIR` set use `$TTIOM_TEST_TMP_DIR/<checkout dir name>/` instead, so that a job on the shared disk does not slow their syncs and O_DIRECT reads. Everything else stays on `TTIOM_TMP_DIR`. tmpfs accepts O_DIRECT but not its alignment rule: `python/tests/convert/test_direct_read.py` keeps that covered on disk.

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Style check: the dev group's clang-format (with .clang-format) on the tracked
-# C++ files, then ruff check and ruff format on python/, tools/golden/, tools/qwen4-teacher/, tools/server-acceptance/,
+# C++ files (or all non-ignored C++ files outside third_party/ in a git-less Mirror),
+# then ruff check and ruff format on python/, tools/golden/, tools/qwen4-teacher/, tools/server-acceptance/,
 # test/loader/, test/ops/, test/placement/, test/tokenizer/ and test/chat/. Runs every check
 # and names each failing tool on stderr. Works from any directory.
 #
@@ -28,7 +29,17 @@ failed=0
 fail() { echo "check-style: FAIL $1" >&2; failed=1; }
 tool() { uv run --project python --frozen "$@"; }
 
-mapfile -d '' listed < <(git ls-files -z -- '*.cpp' '*.cc' '*.hpp' '*.h' ':!:third_party/**')
+if [ -e .git ] && [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$PWD" ]; then
+    mapfile -d '' listed < <(git ls-files -z -- '*.cpp' '*.cc' '*.hpp' '*.h' ':!:third_party/**')
+else
+    mapfile -d '' listed < <(
+        find . -type d \( -name third_party -o -name 'build*' -o -name 'cmake-build-*' \
+            -o -name .git -o -name .cswd -o -name .cache -o -name generated \
+            -o -name .venv -o -name __pycache__ \) -prune -o \
+            -type f \( -name '*.cpp' -o -name '*.cc' -o -name '*.hpp' -o -name '*.h' \) \
+            -printf '%P\0' | LC_ALL=C sort -z
+    )
+fi
 wait $! || fail clang-format
 cpp=()
 for f in "${listed[@]}"; do

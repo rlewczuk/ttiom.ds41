@@ -17,21 +17,57 @@ Q = gguf.GGMLQuantizationType
 V = gguf.GGUFValueType
 
 
-def test_converter_string():
-    got = plan_mod.converter()
-    m = re.fullmatch(r"ttiom-convert (\S+)\+g([0-9a-f]{7,40})", got)
-    assert m, got
-    assert m.group(1) == importlib.metadata.version("ttiom")
-    head = subprocess.run(
-        ["git", "-C", str(Path(plan_mod.__file__).parent), "rev-parse", "HEAD"],
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
         capture_output=True,
         text=True,
         check=True,
     ).stdout.strip()
-    assert head.startswith(m.group(2))
 
 
-def test_converter_without_git(monkeypatch):
+def test_converter_string():
+    got = plan_mod.converter()
+    version = importlib.metadata.version("ttiom")
+    if (plan_mod._REPO / ".git").exists():
+        m = re.fullmatch(r"ttiom-convert (\S+)\+g([0-9a-f]{7,40})", got)
+        assert m, got
+        assert m.group(1) == version
+        head = _git(plan_mod._REPO, "rev-parse", "HEAD")
+        assert head.startswith(m.group(2))
+    else:
+        assert got == f"ttiom-convert {version}+unknown"
+
+
+def test_converter_in_git_repo_and_gitless_mirror(tmp_path, monkeypatch):
+    version = importlib.metadata.version("ttiom")
+    # Enclosing git repo at tmp_path must never hijack a git-less Mirror inside it.
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "outer.txt").write_text("outer\n")
+    _git(tmp_path, "add", "outer.txt")
+    _git(tmp_path, "commit", "-qm", "outer")
+
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    monkeypatch.setattr(plan_mod, "_REPO", mirror)
+    assert plan_mod.converter() == f"ttiom-convert {version}+unknown"
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "f.txt").write_text("x\n")
+    _git(repo, "add", "f.txt")
+    _git(repo, "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "--short=7", "HEAD")
+    monkeypatch.setattr(plan_mod, "_REPO", repo)
+    assert plan_mod.converter() == f"ttiom-convert {version}+g{head}"
+
+
+def test_converter_without_git(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(plan_mod, "_REPO", tmp_path)
+
     def no_git(*args, **kwargs):
         raise FileNotFoundError("git")
 

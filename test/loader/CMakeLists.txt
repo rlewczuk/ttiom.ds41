@@ -89,6 +89,7 @@ target_link_libraries(test_loader
 target_compile_definitions(test_loader
     PRIVATE
         TTIOM_LOADER_FIXTURES="${fixtures}"
+        TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
 
 # ~2 s quiet, ~8 s under a bulk write to /v/data2: its many-read cases read /dev/shm copies (shm_copy, loader_test.hpp),

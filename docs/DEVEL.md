@@ -45,7 +45,7 @@ Machine paths are CMake cache options and environment variables of the same name
 | `TTIOM_QWEN4_MODEL_DIR` | Qwen4-35B-A3B's Model Directory, built by `ttiom-convert build` from `TTIOM_QWEN4_CHECKPOINT_DIR` | PATH |
 | `TTIOM_QWEN4_EXPERT_STATS_DIR` | Qwen4-35B-A3B's expert statistics (`manifest.json`, `layer-LL.safetensors`), which `ttiom-convert build` reads for its MXFP4 Coded Pack (`--expert-stats-dir` overrides it) | environment only |
 | `TTIOM_BUN` | bun, for the opt-in OR compliance test (`server_or_compliance`, which runs the vendored `third_party/openresponses`) | FILEPATH |
-| `TTIOM_TMP_DIR` | temp files of the tests and tools (`docs/TESTING_MANUAL.md` § Test temp files); the scripts make `$TTIOM_TMP_DIR/<checkout dir name>` the `TMPDIR` | environment only |
+| `TTIOM_TMP_DIR` | temp files of the tests and tools (`docs/TESTING_MANUAL.md` § Test temp files); the scripts make `$TTIOM_TMP_DIR/<checkout dir name>` (`<Issue ID>--<repo>` in Worktrees and Mirrors, `<dir>` otherwise) the `TMPDIR` | environment only |
 | `TTIOM_TEST_TMP_DIR` | tmpfs temp files of the ctest `pytest_host*` entries and `test_loader`'s scratch only | environment only |
 
 The remote host's machine values live in `~/.cswtmp/remote-run/env.sh` on the target host (`beha` for `ttiom.ds41`, `ttb1` for `ttiom.qw4`), sourced automatically by `cswremote` (skill `remote-run`). For local or standalone invocations, `TTIOM_ENV=<file>` or `.cswd/machine.env` can also be used; variables already in the environment win.

@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from ttiom import paths
+
 TESTS = Path(__file__).parent
 ROOT = TESTS.parent.parent
 # ctest's line for a finished test, e.g. "1/3 Test #1: needs_model ......***Skipped   0.00 sec".
@@ -1695,3 +1697,29 @@ def test_a_cold_compile_in_a_device_child_has_a_compile_line_without_the_childs_
     assert (logged, rewritten) == (2 * MiB, 256 * 1024)
     assert MiB <= compiled < MiB + 256 * 1024 + 64 * 1024
     assert own < 64 * 1024
+
+
+@pytest.mark.parametrize(
+    ("rel_parts", "expected"),
+    [
+        ((".cswtmp", "ttiom", "REMOTE-RUN-SCRIPTS", "ttiom.qw4"), "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
+        ((".cswtmp", "ttiom", "007-QWEN4-35B", "SUB", "ttiom.qw4"), "007-QWEN4-35B--SUB--ttiom.qw4"),
+        ((".cswd", "work", "REMOTE-RUN-SCRIPTS", "ttiom.qw4"), "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
+        ((".cswd", "work", "007-QWEN4-35B", "SUB", "ttiom.qw4"), "007-QWEN4-35B--SUB--ttiom.qw4"),
+        (("src", "ttiom.qw4"), "ttiom.qw4"),
+        ((".cswtmp", "ttiom"), "ttiom"),
+        ((".cswd", "work"), "work"),
+    ],
+)
+def test_ttiom_checkout_name_matches_paths_checkout_name(scratch, tmp_path, rel_parts, expected):
+    target = tmp_path.joinpath(*rel_parts)
+    target.mkdir(parents=True)
+    out = scratch.build / "checkout_names.txt"
+    scratch.configure(
+        f'ttiom_checkout_name("{target}" sim_name)\n'
+        f'ttiom_checkout_name("{ROOT}" root_name)\n'
+        f'file(WRITE "{out}" "${{sim_name}}\\n${{root_name}}\\n")\n'
+    )
+    sim_name, root_name = out.read_text().splitlines()
+    assert sim_name == expected == paths.checkout_name(target)
+    assert root_name == paths.checkout_name(ROOT)

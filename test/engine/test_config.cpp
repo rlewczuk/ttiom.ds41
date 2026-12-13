@@ -1635,19 +1635,24 @@ TEST_SUITE("config") {
         REQUIRE(e["build"]["tt_metal_commit"].is_string());
         CHECK_FALSE(e["build"]["tt_metal_commit"].get<std::string>().empty());
         CHECK(e["build"]["ttiom_dirty"].is_boolean());
-        // The build's commit is this source tree's HEAD (the build info is regenerated at every build, so a commit
-        // or rebase after the build, e.g. while scripts/fullcheck runs the tests, leaves it stale). Compared as two
-        // std::strings: doctest prints a std::string compared with a json as nothing, which once read as "git
-        // printed nothing".
-        const RunResult head = run("git -C '" TTIOM_SOURCE_DIR "' rev-parse HEAD");
-        REQUIRE_MESSAGE(head.status == 0, "git rev-parse HEAD: status ", head.status, ", stderr: ", head.err);
-        const std::string built = e["build"]["ttiom_commit"].get<std::string>();
-        std::string why;
-        if (built != head.out) {
-            why = run("git -C '" TTIOM_SOURCE_DIR "' cat-file -e '" + built + "^{commit}'").status == 0
-                      ? "the build recorded an older commit of this tree: HEAD moved after the build; rebuild"
-                      : "the build's commit is not a commit of this repository";
+        if (std::filesystem::exists(std::filesystem::path(TTIOM_SOURCE_DIR) / ".git")) {
+            // The build's commit is this source tree's HEAD (the build info is regenerated at every build, so a commit
+            // or rebase after the build, e.g. while scripts/fullcheck runs the tests, leaves it stale). Compared as
+            // two std::strings: doctest prints a std::string compared with a json as nothing, which once read as "git
+            // printed nothing".
+            const RunResult head = run("git -C '" TTIOM_SOURCE_DIR "' rev-parse HEAD");
+            REQUIRE_MESSAGE(head.status == 0, "git rev-parse HEAD: status ", head.status, ", stderr: ", head.err);
+            const std::string built = e["build"]["ttiom_commit"].get<std::string>();
+            std::string why;
+            if (built != head.out) {
+                why = run("git -C '" TTIOM_SOURCE_DIR "' cat-file -e '" + built + "^{commit}'").status == 0
+                          ? "the build recorded an older commit of this tree: HEAD moved after the build; rebuild"
+                          : "the build's commit is not a commit of this repository";
+            }
+            CHECK_MESSAGE(built == head.out, why);
+        } else {
+            CHECK(e["build"]["ttiom_commit"] == "unknown");
+            CHECK(e["build"]["ttiom_dirty"] == false);
         }
-        CHECK_MESSAGE(built == head.out, why);
     }
 }

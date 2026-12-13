@@ -447,11 +447,32 @@ void sparse_host_pack(const ModelCopy& copy, const bool with_records) {
 
 TEST_SUITE("host") {
     TEST_CASE("loader scratch: on TTIOM_TEST_TMP_DIR when set") {
+        const std::string src = std::filesystem::canonical(TTIOM_SOURCE_DIR).generic_string();
+        std::string expected = std::filesystem::path(src).filename().string();
+        const auto cswtmp = src.rfind("/.cswtmp/");
+        const auto work = src.rfind("/.cswd/work/");
+        std::string_view rest;
+        if (cswtmp != std::string::npos && (work == std::string::npos || cswtmp > work)) {
+            const auto after_proj = src.find('/', cswtmp + std::string_view("/.cswtmp/").size());
+            if (after_proj != std::string::npos) {
+                rest = std::string_view(src).substr(after_proj + 1);
+            }
+        } else if (work != std::string::npos) {
+            rest = std::string_view(src).substr(work + std::string_view("/.cswd/work/").size());
+        }
+        if (!rest.empty()) {
+            expected.assign(rest);
+            for (size_t i = 0; (i = expected.find('/', i)) != std::string::npos; i += 2) {
+                expected.replace(i, 1, "--");
+            }
+        }
+        CHECK(std::string(TTIOM_CHECKOUT_NAME) == expected);
+
         const std::string pid = std::to_string(::getpid());
         const std::filesystem::path old = std::filesystem::path(TTIOM_LOADER_FIXTURES "-scratch") / pid;
         CHECK(scratch_base(nullptr) == old);
         CHECK(scratch_base("") == old);
-        CHECK(scratch_base("/fast") == std::filesystem::path("/fast") / TTIOM_CHECKOUT_NAME / ("loader-" + pid));
+        CHECK(scratch_base("/fast") == std::filesystem::path("/fast") / expected / ("loader-" + pid));
 
         const char* fast = std::getenv("TTIOM_TEST_TMP_DIR");
         CHECK(scratch_dir() == scratch_base(fast));

@@ -162,3 +162,15 @@ function(_ttiom_require_one_of where keyword value)
         message(FATAL_ERROR "${where}: ${keyword} ${value} is not one of ${allowed}")
     endif()
 endfunction()
+
+# Per-checkout temp directory name under TTIOM_TMP_DIR and TTIOM_TEST_TMP_DIR, matching ttiom.paths.checkout_name() and
+# scripts/clean-tmp: <rel> with / replaced by -- inside a CSW Mirror or Worktree, else the directory basename.
+function(ttiom_checkout_name source_dir out_var)
+    file(REAL_PATH "${source_dir}" _ttiom_source_real)
+    if(_ttiom_source_real MATCHES "^.*/(\\.cswtmp/[^/]+|\\.cswd/work)/(.+)$")
+        string(REPLACE "/" "--" _ttiom_checkout_name "${CMAKE_MATCH_2}")
+    else()
+        cmake_path(GET _ttiom_source_real FILENAME _ttiom_checkout_name)
+    endif()
+    set(${out_var} "${_ttiom_checkout_name}" PARENT_SCOPE)
+endfunction()

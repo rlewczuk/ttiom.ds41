@@ -17,6 +17,10 @@ here=$(dirname "$(realpath "$0")")
 . "$here/lib/machine.sh"
 
 export TTIOM_GOLDEN_TREE=$top           # ttiom_golden refuses to import from another tree
-export TILELANG_CACHE_DIR=$main/.cswd/venv/golden-cache
+if [ "$_ttiom_in_git" = 1 ]; then
+    export TILELANG_CACHE_DIR=$main/.cswd/venv/golden-cache
+else
+    export TILELANG_CACHE_DIR=${TMPDIR:-/tmp}/golden-cache
+fi
 export CUDA_HOME=${CUDA_HOME:-/usr/local/cuda}    # tilelang compiles with this nvcc
 tool_run golden ttiom-golden "$@"
