@@ -58,6 +58,7 @@
 
 #include "dense/testing.hpp"
 #include "dense/trace.hpp"
+#include "git_commit.hpp"
 #include "model_stack.hpp"
 #include "profile_target.hpp"
 #include "test_paths.hpp"
@@ -336,30 +337,6 @@ std::unique_ptr<tp::ProfileTarget> make_target(const std::filesystem::path& dir)
         }
     }
     throw std::invalid_argument("segment_profile: no target for the Model " + std::string(id));
-}
-
-std::string command_output(const std::string& command) {
-    std::string out;
-    if (FILE* pipe = ::popen(command.c_str(), "r")) {  // NOLINT(cert-env33-c): fixed commands, no user input
-        std::array<char, 256> buffer{};
-        while (std::fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-            out += buffer.data();
-        }
-        ::pclose(pipe);
-    }
-    while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) {
-        out.pop_back();
-    }
-    return out;
-}
-
-std::string ttiom_commit() {
-    const std::string git = "git -C '" TTIOM_SOURCE_DIR "' ";
-    std::string commit = command_output(git + "rev-parse HEAD 2>/dev/null");
-    if (!command_output(git + "status --porcelain --untracked-files=no 2>/dev/null").empty()) {
-        commit += "-dirty";
-    }
-    return commit;
 }
 
 // The profiler's environment: set (on) or unset (off), before the first tt-metal call.
@@ -1119,8 +1096,8 @@ int main(int argc, char** argv) {
             run_fill_child(args, r.out);
         }
         r.config = {
-            {"ttiom_commit", ttiom_commit()},
-            {"tt_metal_version", command_output("dpkg-query -W -f '${Version}' tt-metalium 2>/dev/null")},
+            {"ttiom_commit", tp::ttiom_commit(TTIOM_SOURCE_DIR, false)},
+            {"tt_metal_version", tp::command_output("dpkg-query -W -f '${Version}' tt-metalium 2>/dev/null")},
             {"build_type", TTIOM_BUILD_TYPE},
             {"args", args_seen},
             {"model", target->model()},

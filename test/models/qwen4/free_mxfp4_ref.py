@@ -29,6 +29,20 @@ from ttiom_qwen4_teacher.teacher import Teacher
 PRECISION = "bf16+fp32:hc,qsa,indexer,router"  # the ceiling's (ceiling report manifests)
 # REAL-BUILD's mx-set-ceil spec: the Device Pack's dense, KV and Engram mix (docs/MODELS.md § the Device Pack)
 DEVICE_QUANT = "dense=bfp8,qsa_o=bf16,gdn_qkv=bf16,gdn_out=bf16,hc_mix_down=bf16,kv=bfp8tc,index_keys=bfp8tc,engram=q8_0"
+_REPO = Path(__file__).resolve().parents[3]
+
+
+def _commit() -> str:
+    """HEAD of the checkout holding this script, or `unknown` outside git."""
+    if not (_REPO / ".git").exists():
+        return "unknown"
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(_REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return head or "unknown"
 
 
 def free_logits(teacher, resolved, set_dir: Path) -> dict:
@@ -71,7 +85,7 @@ def main() -> None:
         "checkpoint": str(args.checkpoint),
         "decoded": json.loads(decoded.read_text()) if decoded.exists() else None,
         "precision": PRECISION,
-        "commit": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
+        "commit": _commit(),
         "configs": {},
     }
     for label in args.quant or ["none"]:

@@ -111,3 +111,19 @@ target_compile_definitions(opbench
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^opbench$' -V
 #   TTIOM_OPBENCH_ARGS='w1/*' scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^opbench$' -V
 ttiom_add_test(NAME opbench COMMAND opbench LABEL model TIMEOUT 1350 LOCKS device ram)
+
+add_executable(test_perf
+        test_perf.cpp
+)
+
+target_link_libraries(test_perf
+    PRIVATE
+        ttiom_test_main
+)
+
+target_compile_definitions(test_perf
+    PRIVATE
+        TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+)
+
+ttiom_add_test(NAME host_perf COMMAND test_perf LABEL host)

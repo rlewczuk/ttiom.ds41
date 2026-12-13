@@ -4,6 +4,9 @@ import gzip
 import hashlib
 import io
 import json
+import re
+import subprocess
+from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
@@ -15,7 +18,38 @@ from tokenizers import decoders, models, pre_tokenizers
 from ttiom.ref import calibration, cli, prompts, tokenizer
 from ttiom.ref.calibration import adapters, render, sample, sources
 
+REPO = Path(__file__).resolve().parents[3]
 REV = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_git_commit_is_the_checkout_head_or_unknown_outside_git(monkeypatch, tmp_path):
+    if (REPO / ".git").exists():
+        head, dirty = sample.git_commit()
+        assert re.fullmatch(r"[0-9a-f]{40}", head) and isinstance(dirty, bool)
+    else:
+        assert sample.git_commit() == ("unknown", True)
+
+    # Enclosing git repo at tmp_path must never hijack a git-less Mirror inside it.
+    outer = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    (tmp_path / "outer.txt").write_text("outer\n")
+    for args in (["init", "-q"], ["add", "outer.txt"], ["commit", "-qm", "outer"]):
+        subprocess.run([*outer, *args], check=True, capture_output=True)
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    monkeypatch.setattr(sample, "_REPO", mirror)
+    assert sample.git_commit() == ("unknown", True)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    (repo / "f.txt").write_text("clean\n")
+    for args in (["init", "-q"], ["add", "f.txt"], ["commit", "-qm", "init"]):
+        subprocess.run([*git, *args], check=True, capture_output=True)
+    monkeypatch.setattr(sample, "_REPO", repo)
+    head, dirty = sample.git_commit()
+    assert re.fullmatch(r"[0-9a-f]{40}", head) and dirty is False
+    (repo / "f.txt").write_text("dirty\n")
+    assert sample.git_commit() == (head, True)
 
 
 def _file_entry(tmp_path, repo, path, data: bytes, **extra):

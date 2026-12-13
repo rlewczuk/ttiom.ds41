@@ -21,14 +21,16 @@ from ttiom.ref.calibration.render import NO_LINE, SPECIAL
 DUPLICATE, OVERLAP = "duplicate", "overlap"
 DROPS = (adapters.FILTER, SPECIAL, NO_LINE, DUPLICATE, OVERLAP)  # then the rule's extra_drops
 LONG = "long"
-_PACKAGE_DIR = Path(__file__).resolve().parent
+_REPO = Path(__file__).resolve().parents[5]
 
 
 def git_commit() -> tuple[str, bool]:
     """HEAD of the checkout that holds this package, and whether tracked files have uncommitted changes."""
+    if not (_REPO / ".git").exists():
+        return "unknown", True
 
     def git(*args: str) -> str:
-        return subprocess.run(["git", *args], cwd=_PACKAGE_DIR, capture_output=True, text=True, check=True).stdout
+        return subprocess.run(["git", "-C", str(_REPO), *args], capture_output=True, text=True, check=True).stdout
 
     try:
         return git("rev-parse", "HEAD").strip(), bool(git("status", "--porcelain", "--untracked-files=no").strip())

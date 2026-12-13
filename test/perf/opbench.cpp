@@ -83,6 +83,7 @@
 #include "bfp8.hpp"
 #include "coded.hpp"
 #include "gdn_reference.hpp"
+#include "git_commit.hpp"
 #include "hc_reference.hpp"
 #include "qsa_attention_reference.hpp"
 #include "qsa_index_list_reference.hpp"
@@ -3051,30 +3052,6 @@ void time_bench(ttnn::MeshDevice& dev, const Bench& b, int reps) {
     checks();
 }
 
-std::string command_output(const std::string& command) {
-    std::string out;
-    if (FILE* pipe = ::popen(command.c_str(), "r")) {  // NOLINT(cert-env33-c): fixed commands, no user input
-        std::array<char, 256> buffer{};
-        while (std::fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-            out += buffer.data();
-        }
-        ::pclose(pipe);
-    }
-    while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) {
-        out.pop_back();
-    }
-    return out;
-}
-
-std::string ttiom_commit() {
-    const std::string git = "git -C '" TTIOM_SOURCE_DIR "' ";
-    std::string commit = command_output(git + "rev-parse --short=10 HEAD 2>/dev/null");
-    if (!command_output(git + "status --porcelain --untracked-files=no 2>/dev/null").empty()) {
-        commit += "-dirty";
-    }
-    return commit;
-}
-
 // "1-min load <l>, io full avg60 <p>", as the model benchmarks' machine_state()
 // (test/models/deepseek/support/model_stack.hpp), whose library brings doctest's main.
 std::string machine_state() {
@@ -3176,8 +3153,8 @@ int opbench_main(int argc, char** argv) {
 
     std::printf(
         "opbench: ttiom %s, tt-metal %s\n",
-        ttiom_commit().c_str(),
-        command_output("dpkg-query -W -f '${Version}' tt-metalium 2>/dev/null").c_str());
+        ttiom::test::perf::ttiom_commit(TTIOM_SOURCE_DIR, true).c_str(),
+        ttiom::test::perf::command_output("dpkg-query -W -f '${Version}' tt-metalium 2>/dev/null").c_str());
     std::printf("opbench: start: %s\n", machine_state().c_str());
     std::fflush(stdout);
     {
