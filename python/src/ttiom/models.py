@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 __all__ = ["MODELS", "ROOT", "ChatEncoder", "ModelData", "by_id", "model_data"]
 
 # The Model ids: ttiom.<id>.model_data's MODEL_DATA is the Model's ModelData.
-MODELS = ("deepseek", "qwen4")
+MODELS = ("deepseek",)
 # The checkout (the editable install keeps the package inside it): ModelData's checkout paths start here.
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -38,7 +38,7 @@ class ChatEncoder(Protocol):
 
 @dataclass(frozen=True)
 class ModelData:
-    id: str  # MODELS' id: ttiom.<id>, fake.model
+    id: str  # MODELS' id: ttiom.<id>
     served_name: str  # ready.model
     encoder: Callable[[], ChatEncoder]  # builds a new encoder; no tokenizer, no checkpoint
     # ttiom-eval's (docs/MODELS.md § 6.14)
@@ -46,11 +46,9 @@ class ModelData:
     teacher_rows: Mapping[str, Path]  # Teacher set name -> its rows dir, relative to $TTIOM_DATA_DIR
     speed_prompts: Path  # the speed prompts' dir, in the checkout
     think_end: str  # the special token that ends reasoning
-    call_markers: tuple[str, ...]  # special tokens (Qwen) or their substrings (DeepSeek) that mark a tool call
+    call_markers: tuple[str, ...]  # special tokens or their substrings that mark a tool call
     bos: int | None  # a speed prompt's lead id; None: none
     eos: int  # the end id of quality rows (rows.write_rows' eos)
-    # The ids an assistant turn's prompt ends with (drift's turn boundaries); None: not verified for the Model
-    generation_prompt: tuple[int, ...] | None
 
 
 def by_id(model_id: str) -> ModelData:

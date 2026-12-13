@@ -6,7 +6,7 @@
 Reads the run's ops.csv (written by segment_report) and config.json. Per measured prefill chunk, over the `moe_hot`
 stage: the grouped `mxfp4_matmul` calls per [n, Mg] (from the first input's shape [1, n, Mg, K]; three calls a pass:
 gate, up, down), the passes per layer, the padded rows (Σ n·Mg over the passes) against the valid rows (k × chunk rows
-× layers: every pick Hot, as the Qwen profile target requires), and the other ops by family with their calls and
+× layers: every pick Hot), and the other ops by family with their calls and
 Σ device ms. BinaryNg is split into the FFN multiplies and the k-plane adds ([1, 1, rows, ·]); a Unary over the
 [1, 1, k·rows, ·] combine buffer is its zero fill. Then the distinct [n, Mg] over every chunk.
 """
@@ -22,7 +22,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-K_BY_MODEL = {"qwen4": 8, "deepseek": 6}  # MoeShape::k: picks per row
+K_BY_MODEL = {"deepseek": 6}  # MoeShape::k: picks per row
 CHUNK_ROWS = 2048  # chunk_tokens of the profiled prefill chunks
 MXFP4 = "Mxfp4MatmulDeviceOperation"
 SHAPE = re.compile(r"in (\d+)x(\d+)x(\d+)x(\d+) ")

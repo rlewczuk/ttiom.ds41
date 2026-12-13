@@ -14,12 +14,12 @@ import numpy as np
 import pyarrow.parquet as pq
 
 from ttiom.quality.ids import TEXTS_DIR
-from ttiom.ref.calibration import adapters, rules, sources, verify
+from ttiom.ref.calibration import adapters, overlap, render, sources, verify
 from ttiom.ref.calibration.reader import default_dir
 from ttiom.ref.calibration.render import NO_LINE, SPECIAL
 
 DUPLICATE, OVERLAP = "duplicate", "overlap"
-DROPS = (adapters.FILTER, SPECIAL, NO_LINE, DUPLICATE, OVERLAP)  # then the rule's extra_drops
+DROPS = (adapters.FILTER, SPECIAL, NO_LINE, DUPLICATE, OVERLAP)
 LONG = "long"
 _REPO = Path(__file__).resolve().parents[5]
 
@@ -89,16 +89,14 @@ class Fetched:
 
 
 class _Sampler:
-    def __init__(self, src: sources.Sources, renderer, rule: rules.Rule, ref: rules.Reference):
-        self.src, self.renderer, self.rule, self.ref = src, renderer, rule, ref
-        self.drop_keys = (*DROPS, *rule.extra_drops)
+    def __init__(self, src: sources.Sources, renderer, grams: overlap.Grams):
+        self.src, self.renderer, self.grams = src, renderer, grams
         self.seen: set[bytes] = set()  # sha256 of the ids of every taken document
 
     def dataset(self, ds: sources.Dataset, paths: dict[str, Path]) -> tuple[list[_Doc], Counter]:
-        registry = self.rule.adapters
-        if ds.key not in registry:
+        if ds.key not in adapters.ADAPTERS:
             raise ValueError(f"dataset {ds.key!r}: no adapter for this key")
-        adapter, columns = registry[ds.key], adapters.COLUMNS.get(ds.key)
+        adapter, columns = adapters.ADAPTERS[ds.key], adapters.COLUMNS.get(ds.key)
         files = {f.path: _Rows(paths[f.path], columns) for f in ds.files}
         if ds.files[0].target is not None:  # a bucket per file
             groups = [((f.target, f.stop_gap), [(f.path, n) for n in range(len(files[f.path]))]) for f in ds.files]
@@ -108,16 +106,13 @@ class _Sampler:
         limits = self.src.limits
         long_lo, long_hi = limits["long_tokens"]
         max_tokens = None if ds.category == LONG else ds.max_tokens or limits["max_tokens"]
-        docs, drops = [], Counter(dict.fromkeys(self.drop_keys, 0))
+        docs, drops = [], Counter(dict.fromkeys(DROPS, 0))
         for (target, stop_gap), rows in groups:
             taken = 0
             for i in visit_order(self.src.seed, ds.key, [f"{p}:{n}" for p, n in rows]):
                 if target - taken < stop_gap:
                     break
                 path, n = rows[i]
-                if f"{path}:{n}" in self.ref.reserved:
-                    drops[rules.REFERENCE] += 1
-                    continue
                 sample = adapter(files[path][n], ds.filters)
                 out = sample if isinstance(sample, str) else self.renderer.render(sample, ds.thinking_mode, max_tokens)
                 if isinstance(out, str):
@@ -132,7 +127,7 @@ class _Sampler:
                 if digest in self.seen:
                     drops[DUPLICATE] += 1
                     continue
-                if self.ref.overlap.shared(ids).violating:
+                if self.grams.shared(ids):
                     drops[OVERLAP] += 1
                     continue
                 if taken + len(ids) > target:
@@ -177,25 +172,20 @@ def fetch(
     out_dir: Path | None = None,
     renderer=None,
     teacher_dir: Path = TEXTS_DIR,
-    long_ids: Path | None = None,
 ) -> Fetched:
     """Downloads the pinned files into out_dir/sources, samples the set and writes it to out_dir; ValueError when a
-    file does not match its pin or the set misses a limit of the sources file. The sources file's `model` picks the
-    renderer and the overlap rule. out_dir defaults to $TTIOM_DATA_DIR/calibration (calibration-qwen4 for Qwen),
-    renderer to the Model's production renderer, long_ids (Qwen) to the long sample's long.ids.json."""
+    file does not match its pin or the set misses a limit of the sources file. out_dir defaults to
+    $TTIOM_DATA_DIR/calibration, renderer to DeepSeek's production renderer."""
     src = sources.load(sources_path)
-    rule = rules.for_model(src.model, teacher_dir, long_ids)
-    out_dir = Path(out_dir) if out_dir is not None else default_dir(src.model)
-    renderer = renderer if renderer is not None else rule.production()
+    out_dir = Path(out_dir) if out_dir is not None else default_dir()
+    renderer = renderer if renderer is not None else render.production()
     out_dir.mkdir(parents=True, exist_ok=True)
     cache, downloaded = out_dir / "sources", 0
-    stoplist = src.stoplist.block() if src.stoplist is not None else None
-    files = [f for ds in src.datasets for f in ds.files] + ([src.stoplist.file] if src.stoplist is not None else [])
-    for f in files:  # download every file first, so a bad pin fails before the long part
+    for f in (f for ds in src.datasets for f in ds.files):  # download every file first, so bad pins fail early
         downloaded += sources.fetch_file(f, cache)[1]
     static = {ds.key: _dataset_block(ds) for ds in src.datasets}
-    ref = rule.reference(renderer, src.seed, stoplist, static, cache)
-    sampler = _Sampler(src, renderer, rule, ref)
+    grams = overlap.teacher_grams(teacher_dir, renderer)
+    sampler = _Sampler(src, renderer, grams)
     docs: dict[str, list[_Doc]] = {}
     drops: dict[str, Counter] = {}
     for category in src.categories:
@@ -222,8 +212,11 @@ def fetch(
         for d in docs[ds.key]:
             if (lang := _language(ds, d.row)) is not None:
                 languages[lang] += len(d.ids)
-    over = rule.block(ref, stoplist) | rule.summary((ref.overlap.shared(d.ids) for d in ordered), total)
-    over["dropped"] = sum(d[OVERLAP] for d in drops.values())
+    over = {
+        "method": overlap.OVERLAP_METHOD,
+        "teacher": overlap.teacher_manifest(teacher_dir),
+        "dropped": sum(d[OVERLAP] for d in drops.values()),
+    }
     calibration = {
         "name": src.name,
         "seed": src.seed,

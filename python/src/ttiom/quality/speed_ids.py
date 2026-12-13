@@ -17,8 +17,8 @@ from ttiom.ref.calibration.overlap import Grams
 GRAM = 32  # the Epic's rule: no shared 32-id window
 TOKENS = 8192
 NAMES = {TOKENS: "speed-prompt", 32768: "speed-prompt-32k"}  # prompt tokens -> the pair's file stem
-# Each Model's Calibration Set dir under $TTIOM_DATA_DIR (PROFILE's, CALIB's).
-CALIBRATION = {"deepseek": "calibration", "qwen4": "calibration-qwen4"}
+# DeepSeek's Calibration Set dir under $TTIOM_DATA_DIR.
+CALIBRATION = {"deepseek": "calibration"}
 
 
 def pairs(directory: Path) -> dict[int, tuple[Path, Path]]:

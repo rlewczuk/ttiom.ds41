@@ -17,7 +17,7 @@ import cache_e2e  # noqa: E402
 import cache_report as cr  # noqa: E402
 import serverrun  # noqa: E402
 
-SERVED = "qwen4-35b-a3b"
+SERVED = "deepseek-v4.1-flash"
 SYSTEM = {"role": "system", "content": "You are a coding agent."}
 TOOLS = [{"type": "function", "function": {"name": "read"}}]
 

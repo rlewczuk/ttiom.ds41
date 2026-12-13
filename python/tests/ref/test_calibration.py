@@ -137,6 +137,10 @@ def test_sources_load_gives_the_datasets_and_files(tmp_path, one_file):
         (lambda d: d["datasets"][0]["files"][0].update(sha256="abc"), "sha256"),
         (lambda d: d["datasets"][0].update(category="poetry"), "poetry"),
         (lambda d: d["categories"].update(code=11), "target"),
+        (lambda d: d.update(model="qwen4"), "model"),
+        (lambda d: d.update(model="deepseek"), "model"),
+        (lambda d: d.update(stoplist={"repo": "a/b"}), "stoplist"),
+        (lambda d: d["categories"].update({"coding-session": 0}), "categories"),
     ],
 )
 def test_sources_load_refuses_a_bad_field(tmp_path, one_file, change, message):
@@ -568,6 +572,7 @@ def test_fetch_drops_and_counts_a_teacher_13_gram_and_a_duplicate(tmp_path, synt
     code = cal["datasets"]["github-code-clean"]
     assert code["drops"] == {"filter": 10, "special token": 0, "no line boundary": 0, "duplicate": 1, "overlap": 1}
     assert code["documents"] == 28  # 40 rows, 10 gpl-3.0, one Teacher overlap, one duplicate
+    assert "model" not in cal and list(cal["overlap"]) == ["method", "teacher", "dropped"]
     assert cal["overlap"]["dropped"] == 1
     assert cal["datasets"]["toucan"]["drops"]["filter"] == 4  # every tool result an error
     docs = [json.loads(line) for line in (tmp_path / "a/documents.jsonl").read_text().splitlines()]
@@ -676,6 +681,14 @@ def test_check_finds_a_broken_tiling_and_a_span_outside_its_document(fetched, to
     path.write_text(original)
     _rewrite(path, outside)
     assert any("out of range" in p for p in calibration.check(root, teacher, tok).problems)
+
+
+def test_check_refuses_a_non_none_model(fetched, tok):
+    root, teacher = fetched
+    cal_path = root / "calibration.json"
+    cal_path.write_text(json.dumps(json.loads(cal_path.read_text()) | {"model": "qwen4"}))
+    with pytest.raises(ValueError, match="model"):
+        calibration.check(root, teacher, tok)
 
 
 # cli

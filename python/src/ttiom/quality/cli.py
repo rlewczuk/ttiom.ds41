@@ -8,13 +8,11 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from ttiom import paths, qwen4
+from ttiom import paths
 from ttiom.models import MODELS, by_id
-from ttiom.quality import ids, sessions, speed_ids, teacher
+from ttiom.quality import ids, speed_ids, teacher
 from ttiom.quality.metrics import compare
 from ttiom.quality.rows import read_rows
-from ttiom.qwen4.tokenizer import PINS
-from ttiom.ref.calibration import sources
 
 
 @dataclasses.dataclass(frozen=True)
@@ -37,41 +35,33 @@ def _count(minimum: int) -> Callable[[str], int]:
 # ids
 
 
-_IDS_OUT = {"deepseek": "set.ids.json", "qwen4": "qwen4.ids.json"}
+_IDS_OUT = "set.ids.json"
 
 
 def _ids_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--model",
-        choices=tuple(_IDS_OUT),
+        choices=MODELS,
         default="deepseek",
-        help="whose tokenizer: deepseek (tokenizer.json) or qwen4 ($TTIOM_QWEN4_CHECKPOINT_DIR, specials matched)",
+        help="whose tokenizer: deepseek (tokenizer.json)",
     )
     parser.add_argument(
         "--tokenizer",
         metavar="FILE",
         type=Path,
-        help="deepseek only: tokenizer.json (default: $TTIOM_CHECKPOINT_DIR/tokenizer.json)",
+        help="tokenizer.json (default: $TTIOM_CHECKPOINT_DIR/tokenizer.json)",
     )
     parser.add_argument(
         "--set", metavar="DIR", type=Path, default=ids.TEXTS_DIR, help="the texts (default data/teacher)"
     )
     parser.add_argument("--seg-tokens", metavar="N", type=_count(2), default=ids.SEG_TOKENS, help="ids per segment")
-    parser.add_argument("--out", metavar="FILE", type=Path, help="default: <set>/set.ids.json, <set>/qwen4.ids.json")
-
-
-def _encoder(model: str, tokenizer: Path | None = None) -> tuple[Callable[[str], list[int]], str]:
-    """The Model's tokenizer as an encode function (special texts matched) and the sha256 naming its file."""
-    if model == "qwen4":
-        tok = qwen4.tokenizer()
-        return (lambda text: tok.tokenize_segment(text, allow_special=True)), PINS["tiktoken.model"]
-    return ids.deepseek_encode(tokenizer or paths.checkpoint_dir() / "tokenizer.json")
+    parser.add_argument("--out", metavar="FILE", type=Path, help=f"default: <set>/{_IDS_OUT}")
 
 
 def _ids(args: argparse.Namespace) -> int:
-    encode, sha = _encoder(args.model, args.tokenizer)
+    encode, sha = ids.deepseek_encode(args.tokenizer or paths.checkpoint_dir() / "tokenizer.json")
     data = ids.make_ids(encode, sha, args.set, args.seg_tokens)
-    out = args.out or args.set / _IDS_OUT[args.model]
+    out = args.out or args.set / _IDS_OUT
     ids.write_ids(out, data)
     print(f"wrote {out}: {len(data['segments'])} segments of {args.seg_tokens} ids")
     return 0
@@ -100,7 +90,7 @@ def _speed_ids_arguments(parser: argparse.ArgumentParser) -> None:
 def _speed_ids(args: argparse.Namespace) -> int:
     model = by_id(args.model)
     text, out = speed_ids.pairs(model.speed_prompts)[args.prompt_tokens]
-    encode, sha = _encoder(args.model)
+    encode, sha = ids.deepseek_encode(paths.checkpoint_dir() / "tokenizer.json")
     data = speed_ids.model_ids(model, encode, sha, paths.data_dir(), text, args.prompt_tokens)
     out = args.out or out
     out.write_text(json.dumps(data) + "\n")
@@ -176,50 +166,6 @@ def _compare(args: argparse.Namespace) -> int:
     return 0
 
 
-# long-sample
-
-
-def _long_sample_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--out", metavar="DIR", type=Path, help="default: $TTIOM_DATA_DIR/teacher-qwen4/long")
-    parser.add_argument("--record", action="store_true", help="write the result into the manifest (first build only)")
-
-
-def _first_difference(got, want, where: str = "") -> str | None:
-    if isinstance(got, dict) and isinstance(want, dict):
-        for key in [*want, *(k for k in got if k not in want)]:
-            d = _first_difference(got.get(key), want.get(key), f"{where}.{key}" if where else key)
-            if d is not None:
-                return d
-        return None
-    return None if got == want else (where or "result")
-
-
-def _long_sample(args: argparse.Namespace) -> int:
-    manifest = json.loads(sessions.MANIFEST.read_text())
-    recipe = manifest["recipe"]
-    entry = sources.FileEntry(recipe["dataset"], recipe["path"], recipe["size"], recipe["sha256"], recipe["url"])
-    root = paths.data_dir() / "teacher-qwen4"
-    parquet, _ = sources.fetch_file(entry, root / "sources")
-    sample = sessions.long_sample(parquet, recipe["seed"], recipe["target"], recipe["effort"], recipe["filters"])
-    out = args.out or root / "long"
-    out.mkdir(parents=True, exist_ok=True)
-    data = {"version": "v1", "seg_tokens": len(sample.ids), "tokenizer": PINS["tiktoken.model"]}
-    ids.write_ids(out / "long.ids.json", {**data, "segments": [{"name": "long", "ids": sample.ids}]})
-    (out / "long.txt").write_bytes(sample.text.encode("utf-8"))
-    result = sessions.manifest_result(sample)
-    print(f"wrote {out}: {result['repository']}, {len(result['trajectory_ids'])} trajectories, {len(sample.ids)} ids")
-    if args.record:
-        manifest["result"] = result
-        sessions.MANIFEST.write_text(json.dumps(manifest, indent=1) + "\n")
-        print(f"recorded the result in {sessions.MANIFEST}")
-        return 0
-    difference = _first_difference(result, manifest["result"])
-    if difference is not None:
-        print(f"ttiom-quality: error: {difference} differs from {sessions.MANIFEST}", file=sys.stderr)
-        return 1
-    return 0
-
-
 COMMANDS: dict[str, Command] = {
     "ids": Command("tokenize the Teacher's texts into set.ids.json", _ids_arguments, _ids),
     "speed-ids": Command(
@@ -228,11 +174,6 @@ COMMANDS: dict[str, Command] = {
         _speed_ids,
     ),
     "teacher": Command("write the Teacher rows from the golden logits or from REF", _teacher_arguments, _teacher),
-    "long-sample": Command(
-        "build the Qwen Teacher's long coding-session sample from its recipe (data/teacher/qwen4-long.json)",
-        _long_sample_arguments,
-        _long_sample,
-    ),
     "compare": Command(
         "top-1, KL over the Teacher's top 64 and perplexity of each RUN against TEACHER", _compare_arguments, _compare
     ),
@@ -247,8 +188,6 @@ def main(argv: list[str] | None = None) -> int:
         command.add_arguments(sub.add_parser(name, help=command.help, description=command.help))
     try:
         args = parser.parse_args(argv)
-        if args.command == "ids" and args.model == "qwen4" and args.tokenizer is not None:
-            parser.error("ids: --tokenizer is DeepSeek's; qwen4's is $TTIOM_QWEN4_CHECKPOINT_DIR")
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
     try:

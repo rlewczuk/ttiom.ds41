@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The Teacher's texts and their ids files (DeepSeek's set.ids.json, Qwen's qwen4.ids.json): Strata's format
+"""The Teacher's texts and their ids file (set.ids.json): Strata's format
 (tools/quant_quality.py cmd_ids) plus the sha256 of the tokenizer file that made it."""
 
 import hashlib

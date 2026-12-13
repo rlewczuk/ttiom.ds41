@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One trace batch as its own process: flock on ram.lock, then gpu.lock, then timeout, then the source's command:
-scripts/golden trace (golden) or scripts/qwen4-teacher trace (teacher).
+"""One trace batch as its own process: flock on ram.lock, then gpu.lock, then timeout, then scripts/golden trace.
 
 The batch runs in its own session. GNU timeout puts itself into a process group of its own, so stopping a batch
 signals every process of the session (found in /proc), not one group."""
@@ -15,7 +14,6 @@ from pathlib import Path
 
 CHECKOUT = Path(__file__).resolve().parents[5]
 GOLDEN = [str(CHECKOUT / "scripts" / "golden")]
-TEACHER = [str(CHECKOUT / "scripts" / "qwen4-teacher")]
 LOCK_WAIT_S, TIMEOUT_S, KILL_AFTER_S = 600, 900, 30
 BUSY = 75  # flock -E: a lock stayed busy for lock_wait_s
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -51,15 +49,6 @@ def signals() -> Iterator[None]:
     finally:
         for s, handler in old.items():
             signal.signal(s, handler)
-
-
-def command(source: str) -> list[str]:
-    """The batch command of a trace source (read at the call, so tests can patch GOLDEN and TEACHER)."""
-    return {"golden": GOLDEN, "teacher": TEACHER}[source]
-
-
-def command_name(source: str) -> str:
-    return {"golden": "scripts/golden trace", "teacher": "scripts/qwen4-teacher trace"}[source]
 
 
 def batch_command(

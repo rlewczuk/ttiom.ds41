@@ -17,7 +17,7 @@ HOME (agent_task's), under `env -i` (PATH, TERM, TTIOM_API_KEY, HOME). The parts
   `prompt_cache_key` and system prompt, ≈ 2,000 tokens, which takes the Session at `sessions` 1) and `restart` for
   `omp-chat` and `opencode` too.
 
-`--set KEY=VALUE` (repeatable): an `engine.set` entry, the Model (`model_dir=DIR`; `fake.model=qwen4` with `--fake`);
+`--set KEY=VALUE` (repeatable): an `engine.set` entry (`model_dir=DIR` on the device);
 the harness config holds only the served name's model entry (`/v1/models`), written once the server is ready.
 
 omp runs as one `--mode rpc` process per run (every frame in `omp-rpc.jsonl`), opencode as one `--standalone run

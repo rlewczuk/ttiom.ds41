@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """moe_passes on a hand-written ops.csv: the counting arithmetic only.
 
-The fixture: a Qwen-like run (config.json model qwen4: k 8) with --rows 64, 2 layers in chunk 0 and 1 layer in
+The fixture: a DeepSeek-like run (config.json model deepseek: k 6) with --rows 64, 2 layers in chunk 0 and 1 layer in
 chunk 1. Chunk 0, layer 0: one pass [2, 128] (gate, up, down), its zero fill, an embedding, 2 typecasts, the FFN
 multiply, a k-plane add; layer 1: passes [4, 32] and [1, 64]. Chunk 1, layer 0: one pass [2, 64]. Rows of other
 stages and modes are ignored. Every expected value is worked out by hand.
@@ -25,7 +25,7 @@ def mx(n, mg, k, out):
 
 
 def row(layer, idx, op, attrs, us, chunk=0, stage="moe_hot", mode="prefill"):
-    return f"{mode},B_{layer},{layer},gdn,{idx},{op},{stage},110,{attrs},{us},0.5,0.0,{chunk},10.0"
+    return f"{mode},B_{layer},{layer},window,{idx},{op},{stage},110,{attrs},{us},0.5,0.0,{chunk},10.0"
 
 
 def pass_rows(layer, start, n, mg, us, chunk=0):
@@ -39,7 +39,7 @@ def pass_rows(layer, start, n, mg, us, chunk=0):
 @pytest.fixture
 def run_dir(tmp_path: Path) -> Path:
     lines = [HEADER]
-    lines.append(row(0, 0, "UnaryDeviceOperation", '"in 1x1x512x2048 FLOAT32 TILE DRAM/INTERLEAVED"', 30.0))
+    lines.append(row(0, 0, "UnaryDeviceOperation", '"in 1x1x384x2048 FLOAT32 TILE DRAM/INTERLEAVED"', 30.0))
     lines.append(row(0, 1, "EmbeddingsDeviceOperation", '"in 1x1x1x256 UINT32 ROW_MAJOR DRAM/INTERLEAVED"', 20.0))
     lines += pass_rows(0, 2, 2, 128, 100.0)
     lines.append(row(0, 5, "TypecastDeviceOperation", '"in 1x2x128x512 BFLOAT16 TILE DRAM/INTERLEAVED"', 4.0))
@@ -55,7 +55,7 @@ def run_dir(tmp_path: Path) -> Path:
     )
     lines.append(row(0, 0, "Mxfp4MatmulDeviceOperation", mx(8, 32, 2048, 512), 9.0, chunk="", mode="replay"))
     (tmp_path / "ops.csv").write_text("\n".join(lines) + "\n")
-    (tmp_path / "config.json").write_text(json.dumps({"model": "qwen4", "chunks": 2}))
+    (tmp_path / "config.json").write_text(json.dumps({"model": "deepseek", "chunks": 2}))
     return tmp_path
 
 
@@ -66,12 +66,12 @@ def test_passes_rows_and_shapes_per_chunk(run_dir):
     assert c0.passes == 3
     assert c0.passes_per_layer == pytest.approx(1.5)
     assert c0.padded_rows == 2 * 128 + 4 * 32 + 1 * 64  # 448
-    assert c0.valid_rows == 8 * 64 * 2  # 1,024: k x rows x layers
-    assert c0.padded_rows / c0.valid_rows == pytest.approx(448 / 1024)
+    assert c0.valid_rows == 6 * 64 * 2  # 768: k x rows x layers
+    assert c0.padded_rows / c0.valid_rows == pytest.approx(448 / 768)
     assert c0.calls_per_shape == {(2, 128): 3, (4, 32): 3, (1, 64): 3}
     assert c0.mxfp4_ms == pytest.approx((250.0 + 150.0 + 50.0) / 1e3)
     c1 = t.chunks[1]
-    assert (c1.layers, c1.passes, c1.padded_rows, c1.valid_rows) == (1, 1, 128, 512)
+    assert (c1.layers, c1.passes, c1.padded_rows, c1.valid_rows) == (1, 1, 128, 384)
     assert t.shapes == {(2, 128), (4, 32), (1, 64), (2, 64)}
 
 
@@ -89,10 +89,11 @@ def test_glue_families_split_binary_ng_and_name_the_zero_fill(run_dir):
 
 
 def test_k_comes_from_the_model_or_the_option(run_dir):
-    assert mp.tables(run_dir, rows=64, k=6).chunks[0].valid_rows == 6 * 64 * 2
-    (run_dir / "config.json").write_text(json.dumps({"model": "unknown"}))
-    with pytest.raises(mp.MoePassesError):
-        mp.tables(run_dir, rows=64)
+    assert mp.tables(run_dir, rows=64, k=8).chunks[0].valid_rows == 8 * 64 * 2
+    for bad in ("qwen4", "unknown"):
+        (run_dir / "config.json").write_text(json.dumps({"model": bad}))
+        with pytest.raises(mp.MoePassesError):
+            mp.tables(run_dir, rows=64)
 
 
 def test_main_prints_one_chunk(run_dir, capsys):

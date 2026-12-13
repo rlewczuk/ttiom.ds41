@@ -63,7 +63,7 @@ def options(
     the set's Model's (models.of)."""
     model = models.of(calibration_json)
     return {
-        "source": model.sources[0] if source is None else source,
+        "source": "golden" if source is None else source,
         "layers": model.layers if layers is None else int(layers),
         "limit_tokens": limit_tokens,
         "limit_rule": LIMIT_RULE,

@@ -4,7 +4,7 @@
     sdk_check.py [--fake] [--only NAME]          starts its own run (queue.max 1; HTTPS on 127.0.0.1:8443 for curl)
     sdk_check.py --base-url URL --api-key KEY [--only NAME]   a running server (no curl stage)
 
-`--set KEY=VALUE` (repeatable): an `engine.set` entry, the Model (`model_dir=DIR`; `fake.model=qwen4` with `--fake`).
+`--set KEY=VALUE` (repeatable): an `engine.set` entry (`model_dir=DIR` on the device).
 The efforts checks take their expectations from docs/SERVER.md § Generation's effort table, for the served name.
 
 One PASS / FAIL / SKIP (fake) line per check; exit 0 only when none failed. The SDK keeps its default timeout and

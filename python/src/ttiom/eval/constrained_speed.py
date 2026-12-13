@@ -183,7 +183,7 @@ def capture(server: Path, engine: Path | None, out: Path, model: ModelData) -> d
     lines = {}
     for name in REQUESTS:
         request = server_speed.with_model(json.loads((DATA / f"constrained-speed-{name}.json").read_text()), model)
-        line = server_speed.capture_line(server, engine, request, out / name, model)
+        line = server_speed.capture_line(server, engine, request, out / name)
         if "grammar" not in line:
             raise RunError(f"capture {name}: the server sent no grammar")
         write_text(out / f"{name}-line.json", json.dumps(line, ensure_ascii=False) + "\n")

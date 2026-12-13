@@ -56,6 +56,11 @@ def mini(tmp_path_factory):
         yield RULES.open(Checkpoint(d, RULES.metadata), {})
 
 
+@pytest.fixture(scope="module")
+def profile(tmp_path_factory):
+    return testing.write_mini_profile(tmp_path_factory.mktemp("qwen4-profile") / "usage-profile.shipped")
+
+
 def test_qwen4_moe_is_registered():
     assert registry.by_model_type("qwen4_moe") is RULES
     assert registry.by_manifest_name("Qwen4-35B-A3B") is RULES
@@ -95,13 +100,13 @@ def test_an_unknown_name_raises_naming_it(mini):
         RULES.classify(mini, "model.language_model.layers.9.mlp.gate.weight")
 
 
-def _formats(mini, dense_bf16: bool) -> dict[str, tuple[Format, Orientation]]:
-    p = plan.make_plan(RULES, mini, dense_bf16=dense_bf16)
+def _formats(mini, dense_bf16: bool, profile) -> dict[str, tuple[Format, Orientation]]:
+    p = plan.make_plan(RULES, mini, dense_bf16=dense_bf16, profile=profile)
     return {e.sources[0]: (e.format, e.orientation) for e in p.pack}
 
 
-def test_the_stored_formats_are_the_findings_table(mini):
-    got = _formats(mini, False)
+def test_the_stored_formats_are_the_findings_table(mini, profile):
+    got = _formats(mini, False, profile)
     assert len(got) == 91  # 20 per layer (11 shared by both kinds, 9 GDN or QSA), 6 Engram, the 5 of the tail
     for name, (fmt, orientation) in got.items():
         cls = weight_class(name)
@@ -114,16 +119,16 @@ def test_the_stored_formats_are_the_findings_table(mini):
     assert got[inject][0] == BF16
 
 
-def test_only_the_layers_hyper_connections_get_inject_columns(mini):
+def test_only_the_layers_hyper_connections_get_inject_columns(mini, profile):
     s = testing.DEFAULT_SHAPE
-    shapes = {e.name: e.shape for e in plan.make_plan(RULES, mini).pack}
+    shapes = {e.name: e.shape for e in plan.make_plan(RULES, mini, profile=profile).pack}
     wide, low = s.hc_count * s.hidden, s.hc_lowrank
     assert shapes["layers.0.attn_hyper_connection.down_inject.weight"] == (1, wide, low + 32 * s.hc_count)
     assert shapes["hyper_connection_mixer.input_mix_weight_down.weight"] == (1, wide, low)
 
 
-def test_dense_bf16_stores_every_tensor_bf16(mini):
-    assert {fmt for fmt, _ in _formats(mini, True).values()} == {BF16}
+def test_dense_bf16_stores_every_tensor_bf16(mini, profile):
+    assert {fmt for fmt, _ in _formats(mini, True, profile).values()} == {BF16}
 
 
 def test_the_expert_plan_names_shapes_and_sources(mini):

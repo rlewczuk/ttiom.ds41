@@ -42,11 +42,16 @@ def production() -> "Renderer":
     return Renderer(prompts._tokenizer(), prompts._encoding().encode_messages)
 
 
+def checker(tokenizer: Tokenizer | None = None) -> "Renderer":
+    """DeepSeek's span checker on tokenizer (default the checkpoint's)."""
+    from ttiom.ref import prompts
+
+    return Renderer(tokenizer if tokenizer is not None else prompts._tokenizer(), None)
+
+
 class Renderer:
     """The production pair is prompts._tokenizer() and prompts._encoding().encode_messages; encode_messages may be
     None for a Renderer that only checks spans."""
-
-    model = None  # DeepSeek's
 
     def __init__(self, tokenizer: Tokenizer, encode_messages: Callable[..., str] | None):
         self.tokenizer, self.encode_messages = tokenizer, encode_messages

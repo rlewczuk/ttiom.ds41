@@ -31,7 +31,7 @@ PHASES = ("S1", "D1", "D2", "S2")
 DECODE_RATIO_MIN = 0.98  # (f): server decode tok/s >= 0.98 x direct
 TTFT_SLACK_MS = 100.0  # (f): server TTFT - direct TTFT <= count ms + 100
 # The direct runs send what the server sent, generate.cache (its identities and segment map) included.
-# the generate fields a server-rendered line may carry (Qwen's sampling defaults include the penalties)
+# the generate fields a server-rendered line may carry
 GENERATE_FIELDS = (
     "temperature",
     "top_p",
@@ -347,11 +347,11 @@ def post_stream(port: int, key: str, request: dict, timeout: float) -> tuple[flo
         conn.close()
 
 
-def capture_line(server: Path, engine: Path | None, request: dict, out: Path, model: ModelData) -> dict:
-    """The engine generate line the server renders for the Request (without its id) to the Model, from a fake host
-    server with log.traffic all (plan Decision 2) whose fake engine serves the Model."""
+def capture_line(server: Path, engine: Path | None, request: dict, out: Path) -> dict:
+    """The engine generate line the server renders for the Request (without its id), from a fake host server with
+    log.traffic all (plan Decision 2)."""
     key = secrets.token_hex(16)
-    engine_command = build_command(fake=True, engine=engine, sets=[("fake.model", model.id)])
+    engine_command = build_command(fake=True, engine=engine)
     deadline = time.monotonic() + 60
     with _server(server, server_config(engine_command, key, "all"), out) as srv:
         port = srv.wait("listening", lambda: srv.port, deadline)
@@ -455,7 +455,7 @@ def run(args: argparse.Namespace) -> int:
         else:
             if line is None:
                 model = session.model
-                line = capture_line(server, args.engine, with_model(request, model), session.out / "capture", model)
+                line = capture_line(server, args.engine, with_model(request, model), session.out / "capture")
             phases[name] = d_phase(session, name, keys, line, args.runs)
         print(f"{name}: done", flush=True)
     end = hygiene.machine_state()

@@ -4,7 +4,7 @@
    "name": "A_0",
    "class": "A",
    "layer": 0,
-   "layer_kind": "gdn",
+   "layer_kind": "window",
    "trace_id": 0,
    "selected": true
   },
@@ -12,7 +12,7 @@
    "name": "B_0",
    "class": "B",
    "layer": 0,
-   "layer_kind": "gdn",
+   "layer_kind": "window",
    "trace_id": 1,
    "selected": true
   },
@@ -20,7 +20,7 @@
    "name": "A_1",
    "class": "A",
    "layer": 1,
-   "layer_kind": "qsa+engram",
+   "layer_kind": "ratio2+kv_src+engram",
    "trace_id": 2,
    "selected": false
   },
@@ -28,7 +28,7 @@
    "name": "B_1",
    "class": "B",
    "layer": 1,
-   "layer_kind": "qsa+engram",
+   "layer_kind": "ratio2+kv_src+engram",
    "trace_id": 3,
    "selected": false
   },

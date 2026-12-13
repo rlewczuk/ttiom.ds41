@@ -1,28 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The Model from ready.model, and what each kind sends per Model on --fake: DeepSeek's token lists pinned by sha256
-(recorded on the tree before ttiom-eval took its Model from ready.model), Qwen's from its own speed prompts and Teacher
-set; one Model per invocation; no Model literal in ttiom-eval."""
+"""The Model from ready.model, and what each kind sends on --fake: DeepSeek's token lists pinned by sha256
+(recorded on the tree before ttiom-eval took its Model from ready.model); one Model per invocation; no Model
+literal in ttiom-eval."""
 
 import hashlib
 import json
 import re
-from pathlib import Path
 
 import pytest
 
 from ttiom.client import Engine
-from ttiom.eval import batch, cache_restore, cli, prompt, quality, server_speed
-from ttiom.eval.runs import fake_ids
-from ttiom.eval.scoring import score_segments
+from ttiom.eval import cli, quality, server_speed
 from ttiom.models import MODELS, by_id
-from ttiom.quality import ids
 from ttiom.quality.rows import Row, write_rows
 
-from .conftest import ROOT, SPEED, STUB_HEAD, T, write_stub
-from .test_quality import _ids_file
-
-QWEN = by_id("qwen4")
-QWEN_FAKE = ("--set", "fake.model=qwen4")
+from .conftest import ROOT, SPEED, STUB_HEAD, write_stub
 
 
 class _Stop(Exception):
@@ -95,88 +87,6 @@ def test_deepseek_quality_scores_what_it_scored_before(engine_bin, tmp_path, mon
     assert _sha(got) == DEEPSEEK["quality"]
 
 
-# --- Qwen on --fake: its prompts (no lead id), Teacher set and end id
-
-
-def _qwen_prompt(tokens: int = prompt.TOKENS) -> list[int]:
-    return prompt.read_prompt(prompt.pairs(QWEN.speed_prompts)[tokens][1])
-
-
-@pytest.mark.parametrize("tokens", sorted(prompt.NAMES))
-def test_qwen_speed_sends_its_prompt(tokens, sent, engine_bin, tmp_path, monkeypatch):
-    assert _main(tmp_path, monkeypatch, engine_bin, "speed", "--prompt-tokens", str(tokens), *QWEN_FAKE) == 0
-    assert sent == [["generate", fake_ids(_qwen_prompt(tokens))]]
-    [c] = json.loads((tmp_path / "out" / "summary.json").read_text())["configs"]
-    assert c["config"]["fake.model"] == "qwen4" and c["results"]["prompt_tokens"] == tokens
-
-
-def test_qwen_repro_sends_its_prompts_first_1024_ids(sent, engine_bin, tmp_path, monkeypatch):
-    assert _main(tmp_path, monkeypatch, engine_bin, "repro", *QWEN_FAKE) == 0
-    assert sent == [["generate", fake_ids(_qwen_prompt()[:1024])]] * 3
-
-
-def test_qwen_batch_speed_sends_its_batch_prompts(sent, engine_bin, tmp_path, monkeypatch):
-    argv = ("batch-speed", "--sessions", "1,8", "--tokens", "16", "--set", "fake.step_ms=1", *QWEN_FAKE)
-    assert _main(tmp_path, monkeypatch, engine_bin, *argv) == 0
-    ids8k = _qwen_prompt()
-    want = [fake_ids(ids8k[e["offset"] : e["offset"] + e["tokens"]][: batch.CUT]) for e in batch.entries()]
-    assert [t for _, t in sent] == [want[0], *want[:8]]
-
-
-def test_qwen_cache_restore_repeats_its_32k_prompt_without_a_lead(sent, engine_bin, tmp_path, monkeypatch):
-    argv = ("cache-restore", "--prompt-tokens", "33000", "--repeats", "1", *QWEN_FAKE)
-    assert _main(tmp_path, monkeypatch, engine_bin, *argv) == 0
-    p0 = (_qwen_prompt(32768) * 2)[:33000]
-    assert sent[0] == ["generate", fake_ids(p0)] and sent[1] == ["generate", fake_ids(_qwen_prompt()[:1024])]
-    assert cache_restore.prompts(QWEN, 33000, 1)[0] == p0
-
-
-def _qwen_teacher(engine_bin, data: Path, ids_path: Path) -> None:
-    """Fake Qwen Teacher rows of ids_path's segments in data's teacher-qwen4/set."""
-    rows = data / QWEN.teacher_rows["set"]
-    rows.mkdir(parents=True)
-    segments = {name: fake_ids(s) for name, s in ids.read_ids(ids_path).items()}
-    with Engine(engine=engine_bin, fake=True, sets=["fake.model=qwen4"]) as engine:
-        engine.wait_ready(T)
-        write_rows(rows / "teacher.tsv", score_segments(engine, segments, timeout=T), eos=QWEN.eos)
-
-
-def test_qwen_quality_scores_its_teacher_set(engine_bin, tmp_path, monkeypatch):
-    rows = tmp_path / "data" / QWEN.teacher_rows["set"]
-    rows.mkdir(parents=True)
-    write_rows(rows / "teacher.tsv", {"x": [Row(0, 1, -1.0, 1, -1.0, -2.0, ((1, -1.0),))]})
-    got = []
-
-    def score(engine, segments, timeout=None, finals=None, **_):
-        got.extend(segments.values())
-        raise _Stop
-
-    monkeypatch.setattr(quality, "score_segments", score)
-    with pytest.raises(_Stop):
-        _main(tmp_path, monkeypatch, engine_bin, "quality", "--configs", "default", *QWEN_FAKE)
-    assert got == [fake_ids(s) for s in ids.read_ids(QWEN.ids).values()]
-
-
-@pytest.mark.parametrize("kind", ["quality", "batch-quality"])
-def test_qwen_quality_reads_its_teacher_rows_and_writes_its_eos(kind, engine_bin, tmp_path, monkeypatch):
-    small = _ids_file(tmp_path / "small.ids.json")
-    _qwen_teacher(engine_bin, tmp_path / "data", small)
-    eos = []
-    write = quality.write_rows
-
-    def record(path, rows, **kw):
-        eos.append(kw.get("eos"))
-        write(path, rows, **kw)
-
-    monkeypatch.setattr(quality, "write_rows", record)
-    monkeypatch.setattr(batch, "write_rows", record)
-    extra = ("--configs", "default") if kind == "quality" else ("--set", "fake.step_ms=1")
-    assert _main(tmp_path, monkeypatch, engine_bin, kind, "--ids", str(small), *extra, *QWEN_FAKE) == 0
-    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
-    assert eos and set(eos) == {QWEN.eos}
-    assert summary["configs"][0]["results"]["kl"] == 0.0  # the same fake Model as the Teacher's
-
-
 @pytest.fixture
 def posted(monkeypatch) -> list:
     """The `model` of every chat Request posted to a server."""
@@ -192,37 +102,21 @@ def posted(monkeypatch) -> list:
 
 
 @pytest.mark.parametrize("kind", ["server-speed", "constrained-speed"])
-@pytest.mark.parametrize("model", MODELS)
-def test_chat_requests_name_the_served_model(kind, model, posted, tmp_path, monkeypatch):
+def test_chat_requests_name_the_served_model(kind, posted, tmp_path, monkeypatch):
     if not (ROOT / "build" / "ttiom-server").is_file():
         pytest.skip("build/ttiom-server is missing: cmake --build build --target ttiom ttiom-server")
     monkeypatch.setenv("TTIOM_DATA_DIR", str(tmp_path / "data"))
-    argv = [kind, "--fake", "--runs", "1", "--out", str(tmp_path / "out"), "--set", f"fake.model={model}"]
+    argv = [kind, "--fake", "--runs", "1", "--out", str(tmp_path / "out")]
     assert cli.main(argv) == 0
-    assert posted and set(posted) == {by_id(model).served_name}
+    assert posted and set(posted) == {by_id("deepseek").served_name}
 
 
-# --- one Model per invocation
+# --- Model validation and rejected subcommands
 
 
-def test_engines_of_two_models_are_a_run_error(tmp_path, monkeypatch, capsys):
-    """A stub whose first engine serves DeepSeek and every later one Qwen: repro's engine B fails at its ready."""
-    count = tmp_path / "count"
-    count.mkdir()
-    names = [by_id(m).served_name for m in MODELS]
-    head = STUB_HEAD.replace(
-        '{"type": "ready", "startup_ms": 0.0}', '{"type": "ready", "startup_ms": 0.0, "model": MODEL}'
-    )
-    assert head != STUB_HEAD
-    pick = f"import os\nn = len(os.listdir({str(count)!r}))\nopen(os.path.join({str(count)!r}, str(n)), 'w').close()\n"
-    pick += f"MODEL = {names!r}[min(n, 1)]\n"
-    stub = write_stub(tmp_path / "stub", SPEED, pick + head)
-    monkeypatch.setenv("TTIOM_DATA_DIR", str(tmp_path / "data"))
-    argv = ["repro", "--fake", "--engine", str(stub), "--out", str(tmp_path / "out"), "--timeout", "30"]
-    assert cli.main(argv) == 1
-    err = capsys.readouterr().err
-    assert all(name in err for name in names), err
-    assert len(list(count.iterdir())) == 2
+def test_drift_subcommand_is_rejected(capsys):
+    assert cli.main(["drift", "--help"]) == 2
+    assert "drift" in capsys.readouterr().err
 
 
 def test_an_unknown_served_model_is_a_run_error(tmp_path, monkeypatch, capsys):

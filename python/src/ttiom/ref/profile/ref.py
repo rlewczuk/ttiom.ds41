@@ -69,7 +69,7 @@ def run_batch(batch_file: Path, out: Path, layers: int, model) -> dict:
     out = Path(out)
     side = out.with_suffix(".json")
     trace_tmp, side_tmp = out.with_name(out.name + ".tmp"), side.with_name(side.name + ".tmp")
-    m = models.DEEPSEEK  # REF is DeepSeek's
+    m = models.DEEPSEEK
     with TraceWriter(trace_tmp, layers, writer="ttiom.ref calibration", experts=m.experts, model=m.name) as writer:
         for d in batch["documents"]:
             picks, weights = route(model, d["ids"], layers)

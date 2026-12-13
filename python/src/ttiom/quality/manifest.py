@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """A rows run's manifest.json beside its teacher.tsv: the sha256 of its inputs and the write order that puts the
-manifest last, shared by `ttiom-quality teacher` and the Qwen Teacher tool (tools/qwen4-teacher). Imports only the
-standard library and ttiom.quality.rows, so the tool's venv can import it."""
+manifest last."""
 
 import hashlib
 import json

@@ -19,7 +19,6 @@ DEEPSEEK_SHA256 = {
     "speed-prompt-32k.ids.json": "2ee0d90937e66c079a090ae225a07036c80918e4e584927bf52ded718e511286",
     "batch-prompts.json": "2aa4f1fe495a52b6db7f69d85f794f845f59687c25490d9286c7fb04711e47a4",
 }
-QWEN_VOCAB = 248_320
 PAIRS = pytest.mark.parametrize("tokens", sorted(prompt.NAMES))
 EACH = pytest.mark.parametrize("model", MODELS)
 
@@ -45,13 +44,6 @@ def test_committed_ids_file(model, tokens):
     assert prompt.read_prompt(ids) == d["ids"]
     if data.bos is not None:
         assert d["ids"][0] == data.bos
-
-
-@PAIRS
-def test_qwen_ids_have_no_lead_and_are_in_its_vocabulary(tokens):
-    d = _committed("qwen4", tokens)
-    assert all(0 <= i < QWEN_VOCAB for i in d["ids"]) and d["ids"][0] != 0
-    assert _committed("deepseek", tokens)["text_sha256"] == d["text_sha256"]  # the same texts
 
 
 @EACH
@@ -91,7 +83,7 @@ def test_prompt_tokens_picks_the_models_pair_unless_a_file_is_given(tmp_path):
         assert file(model) == pairs[8192][1]
         assert file(model, "--prompt-tokens", "32768") == pairs[32768][1]
     mine = tmp_path / "mine.ids.json"
-    assert file("qwen4", "--prompt-tokens", "32768", "--ids", str(mine)) == mine
+    assert file("deepseek", "--prompt-tokens", "32768", "--ids", str(mine)) == mine
 
 
 def test_prompt_tokens_other_than_the_pairs_is_a_usage_error(capsys):

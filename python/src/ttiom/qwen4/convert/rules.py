@@ -447,7 +447,7 @@ class QwenRules:
         return b"".join(src.checkpoint.read(_buffer(layer, buffer)).tobytes() for layer in _engram_layers(src))
 
     def copies(self, src: Sources, profile: Path | str | None) -> tuple[Copy, ...]:
-        """The Usage Profile (None: the committed data/usage-profile-qwen4/usage-profile.shipped)."""
+        """The Usage Profile (None: data/usage-profile-qwen4/usage-profile.shipped when present)."""
         path = Path(profile) if profile is not None else _default_profile()
         if not path.is_file():
             raise PlanError(f"{path}: no Usage Profile file to copy as {PROFILE_FILE}")
@@ -458,9 +458,9 @@ class QwenRules:
 
 
 def _default_profile() -> Path:
-    from ttiom.ref.profile import build, models
+    import ttiom
 
-    return build.default_out(models.QWEN4) / PROFILE_FILE
+    return Path(ttiom.__file__).resolve().parents[3] / "data" / "usage-profile-qwen4" / PROFILE_FILE
 
 
 def _stats(src: Sources, what: str) -> expert_stats.ExpertStats:

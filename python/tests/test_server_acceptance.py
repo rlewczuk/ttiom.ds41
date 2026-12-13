@@ -24,8 +24,6 @@ import penalty_check  # noqa: E402
 import serverrun  # noqa: E402
 
 DEEPSEEK = "deepseek-v4.1-flash"
-QWEN = "qwen4-35b-a3b"
-SERVED = (DEEPSEEK, QWEN)
 EFFORT_ROWS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none given"]
 
 
@@ -36,7 +34,7 @@ def test_served_model_reads_the_first_models_id():
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - http.server's name
             seen["path"], seen["auth"] = self.path, self.headers.get("Authorization")
-            body = json.dumps({"object": "list", "data": [{"id": QWEN, "object": "model"}]}).encode()
+            body = json.dumps({"object": "list", "data": [{"id": DEEPSEEK, "object": "model"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -51,7 +49,7 @@ def test_served_model_reads_the_first_models_id():
     thread.start()
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}/v1"
-        assert serverrun.served_model(base, "k1") == QWEN
+        assert serverrun.served_model(base, "k1") == DEEPSEEK
     finally:
         server.shutdown()
     assert seen == {"path": "/v1/models", "auth": "Bearer k1"}
@@ -60,19 +58,17 @@ def test_served_model_reads_the_first_models_id():
 def test_set_is_repeatable_and_appended_to_the_engine_set(tmp_path, monkeypatch):
     parser = argparse.ArgumentParser()
     serverrun.add_run_args(parser)
-    args = parser.parse_args(["--set", "fake.model=qwen4", "--set", "sessions=1"])
-    assert args.engine_set == ["fake.model=qwen4", "sessions=1"]
+    args = parser.parse_args(["--set", "fake.eos_after=8", "--set", "sessions=1"])
+    assert args.engine_set == ["fake.eos_after=8", "sessions=1"]
     assert parser.parse_args([]).engine_set == []
     monkeypatch.setenv("TTIOM_DATA_DIR", str(tmp_path))
     run = serverrun.Run("set-test", fake=True, fake_keys={"step_ms": 20}, engine_set=args.engine_set)
-    assert run.build_config()["engine"]["set"] == ["fake.step_ms=20", "fake.model=qwen4", "sessions=1"]
+    assert run.build_config()["engine"]["set"] == ["fake.step_ms=20", "fake.eos_after=8", "sessions=1"]
 
 
 def test_no_served_name_in_the_tools():
     for path in sorted(TOOLS.glob("*.py")):
-        text = path.read_text()
-        for name in SERVED:
-            assert name not in text, f"{path.name} names {name}"
+        assert DEEPSEEK not in path.read_text(), f"{path.name} names {DEEPSEEK}"
 
 
 def test_the_tool_project_does_not_depend_on_ttiom():
@@ -81,91 +77,73 @@ def test_the_tool_project_does_not_depend_on_ttiom():
 
 
 # -- docs/SERVER.md's tables and entries -----------------------------------------------------------------------------
-def test_effort_table_has_every_row_for_both_models():
+def test_effort_table_has_every_row():
     table = serverrun.effort_table()
     assert list(table) == EFFORT_ROWS
     for cells in table.values():
-        assert set(cells) == set(SERVED)
+        assert DEEPSEEK in cells
     assert table["none"][DEEPSEEK] == (None, False)
     assert table["low"][DEEPSEEK] == ("Reasoning Effort: 50", True)
     assert table["none given"][DEEPSEEK] == ("Reasoning Effort: 75", True)
-    qwen = {row: cells[QWEN] for row, cells in table.items()}
-    assert qwen["none"] == qwen["minimal"] == ("Reasoning effort is set to off.", False)
-    assert qwen["low"] == ("Reasoning effort is set to low.", True)
-    assert qwen["medium"] == ("Reasoning effort is set to high.", True)
-    for row in ("high", "xhigh", "max", "ultra", "none given"):
-        assert qwen[row] == ("Reasoning effort is set to xhigh.", True)
 
 
-def test_sampling_table_has_both_modes_for_both_models():
+def test_sampling_table_has_both_modes():
     table = serverrun.sampling_table()
-    assert set(table) == set(SERVED)
-    for modes in table.values():
-        assert set(modes) == {"chat", "thinking"}
-    assert table[QWEN]["chat"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
-    assert table[QWEN]["thinking"] == {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": None}
+    assert DEEPSEEK in table
+    assert set(table[DEEPSEEK]) == {"chat", "thinking"}
     assert table[DEEPSEEK]["chat"]["top_k"] is None
 
 
-@pytest.mark.parametrize("served", SERVED)
-def test_client_entries_for_both_models(served):
-    opencode = json.loads(serverrun.client_entry("### opencode", served))
+def test_client_entries():
+    opencode = json.loads(serverrun.client_entry("### opencode", DEEPSEEK))
     assert opencode["limit"] == {"context": 131072, "output": 32768}
-    omp = serverrun.client_entry("### omp", served)
-    assert omp.lstrip().startswith(f"- id: {served}\n")
+    omp = serverrun.client_entry("### omp", DEEPSEEK)
+    assert omp.lstrip().startswith(f"- id: {DEEPSEEK}\n")
     assert omp.count("- id:") == 1
-    assert ("interleaved" in opencode) == (served == QWEN)
-    assert ("thinkingFormat: openai" in omp) == (served == QWEN)
+    assert "interleaved" not in opencode
+    assert "thinkingFormat: openai" not in omp
 
 
 # -- harness configs per served name ------------------------------------------------------------------------------
-@pytest.mark.parametrize("served", SERVED)
-def test_opencode_config_holds_only_the_served_entry(served):
-    harness = agent_task.make_harness("opencode", "local", "http://127.0.0.1:1/v1", served)
+def test_opencode_config_holds_only_the_served_entry():
+    harness = agent_task.make_harness("opencode", "local", "http://127.0.0.1:1/v1", DEEPSEEK)
     config = json.loads(harness.home_files[".config/opencode/opencode.json"])
-    assert list(config["provider"]["ttiom"]["models"]) == [served]
-    assert config["model"] == config["small_model"] == f"ttiom/{served}"
-    if served == QWEN:
-        assert config["provider"]["ttiom"]["models"][QWEN]["interleaved"] == {"field": "reasoning_content"}
+    assert list(config["provider"]["ttiom"]["models"]) == [DEEPSEEK]
+    assert config["model"] == config["small_model"] == f"ttiom/{DEEPSEEK}"
     argv, _ = harness.argv("task", "x")
-    assert argv[1:3] == ["--standalone", "run"] and f"ttiom/{served}" in argv
+    assert argv[1:3] == ["--standalone", "run"] and f"ttiom/{DEEPSEEK}" in argv
     assert harness.env == [agent_task.OPENCODE_NO_FETCH]
 
 
-@pytest.mark.parametrize("served", SERVED)
 @pytest.mark.parametrize("case", ["local", "responses"])
-def test_omp_models_yml_holds_only_the_served_entry(served, case):
-    text = agent_task.omp_models_yml("http://127.0.0.1:1/v1", case, served)
-    assert re.findall(r"- id: (\S+)", text) == [served]
+def test_omp_models_yml_holds_only_the_served_entry(case):
+    text = agent_task.omp_models_yml("http://127.0.0.1:1/v1", case, DEEPSEEK)
+    assert re.findall(r"- id: (\S+)", text) == [DEEPSEEK]
     assert "baseUrl: http://127.0.0.1:1/v1" in text
     compat = re.findall(r"^ *compat: \{(.*)\}$", text, re.M)
-    want = (["thinkingFormat: openai"] if served == QWEN else []) + (
-        ["streamFirstEventTimeoutMs: 1800000", "streamIdleTimeoutMs: 1800000"] if case != "local" else []
-    )
+    want = ["streamFirstEventTimeoutMs: 1800000", "streamIdleTimeoutMs: 1800000"] if case != "local" else []
     assert [k.strip() for c in compat for k in c.split(",")] == want
     assert len(compat) == (1 if want else 0)
 
 
-@pytest.mark.parametrize("served", SERVED)
-def test_omp_config_and_flags_name_the_served_model(served):
-    harness = agent_task.make_harness("omp", "local", "http://127.0.0.1:1/v1", served)
-    assert f"default: ttiom/{served}\n" in harness.home_files[".omp/agent/config.yml"]
+def test_omp_config_and_flags_name_the_served_model():
+    harness = agent_task.make_harness("omp", "local", "http://127.0.0.1:1/v1", DEEPSEEK)
+    assert f"default: ttiom/{DEEPSEEK}\n" in harness.home_files[".omp/agent/config.yml"]
     assert (
         "disabledProviders: [llama.cpp, lm-studio, ollama, factory-droid,"
         in harness.home_files[".omp/agent/config.yml"]
     )
     assert agent_task.OMP_CODEX_VERSION_FILE in harness.home_files
     argv, _ = harness.argv("task", "x")
-    assert argv[argv.index("--model") + 1] == served
+    assert argv[argv.index("--model") + 1] == DEEPSEEK
 
 
-@pytest.mark.parametrize("served", SERVED)
-def test_cache_e2e_merges_its_compat_into_the_entry(tmp_path, served):
-    _, files, _ = cache_e2e.harness_setup("omp-chat", "http://127.0.0.1:1/v1", tmp_path, False, served)
+def test_cache_e2e_merges_its_compat_into_the_entry(tmp_path):
+    _, files, _ = cache_e2e.harness_setup("omp-chat", "http://127.0.0.1:1/v1", tmp_path, False, DEEPSEEK)
     compat = re.findall(r"^ *compat: \{(.*)\}$", files[".omp/agent/models.yml"], re.M)
     assert len(compat) == 1
     assert "supportsPromptCacheKey: true" in compat[0]
-    assert ("thinkingFormat: openai" in compat[0]) == (served == QWEN)
+    assert "thinkingFormat: openai" not in compat[0]
 
 
 # -- effort lines on the engine's generate line ----------------------------------------------------------------------
@@ -173,20 +151,18 @@ def traffic(direction, event):
     return {"type": "engine_traffic", "dir": direction, "line": json.dumps(event)}
 
 
-QWEN_GENERATE = {
+DEEPSEEK_LOW_GENERATE = {
     "type": "generate",
     "id": "b-7",
     "parts": [
-        {"special": "<|im_start|>"},
-        "system\nReasoning effort is set to low.",
-        {"special": "<|im_end|>"},
-        "\n",
-        {"special": "<|im_start|>"},
-        "user\nWhat is 17 * 23?",
+        {"special": "<｜begin▁of▁sentence｜>"},
+        {"special": "<｜System｜>"},
+        "Reasoning Effort: 50 (range 1-100, default 75)",
+        {"special": "<｜User｜>"},
+        "What is 17 * 23?",
     ],
     "temperature": 1.0,
-    "top_p": 0.95,
-    "top_k": 20,
+    "top_p": 1.0,
 }
 DEEPSEEK_CHAT_GENERATE = {
     "type": "generate",
@@ -197,18 +173,16 @@ DEEPSEEK_CHAT_GENERATE = {
 }
 
 
-def test_generate_line_and_effort_line_check_per_model():
-    lines = [traffic("in", {"type": "count", "id": "b-7", "parts": []}), traffic("in", QWEN_GENERATE)]
+def test_generate_line_and_effort_line_check():
+    lines = [traffic("in", {"type": "count", "id": "b-7", "parts": []}), traffic("in", DEEPSEEK_LOW_GENERATE)]
     lines += [traffic("in", DEEPSEEK_CHAT_GENERATE), {"type": "access", "id": "b-7"}]
     table = serverrun.effort_table()
-    qwen = serverrun.prompt_text(serverrun.generate_line(lines, "b-7"))
-    qwen_prefix = serverrun.effort_prefix([c[QWEN][0] for c in table.values()])
-    assert qwen_prefix == "Reasoning effort is set to "
-    assert serverrun.effort_line_check(qwen, table["low"][QWEN][0], qwen_prefix)
-    assert not serverrun.effort_line_check(qwen, table["medium"][QWEN][0], qwen_prefix)
-    deepseek = serverrun.prompt_text(serverrun.generate_line(lines, "b-8"))
     ds_prefix = serverrun.effort_prefix([c[DEEPSEEK][0] for c in table.values() if c[DEEPSEEK][0]])
     assert ds_prefix == "Reasoning Effort: "
+    ds_low = serverrun.prompt_text(serverrun.generate_line(lines, "b-7"))
+    assert serverrun.effort_line_check(ds_low, table["low"][DEEPSEEK][0], ds_prefix)
+    assert not serverrun.effort_line_check(ds_low, table["medium"][DEEPSEEK][0], ds_prefix)
+    deepseek = serverrun.prompt_text(serverrun.generate_line(lines, "b-8"))
     assert serverrun.effort_line_check(deepseek, table["none"][DEEPSEEK][0], ds_prefix)
     assert not serverrun.effort_line_check(deepseek + "Reasoning Effort: 75 (range", None, ds_prefix)
     assert serverrun.generate_line(lines, "b-9") is None
@@ -241,10 +215,6 @@ def test_penalty_fields_present_only_when_nonzero():
 
 def test_defaults_against_the_sampling_table():
     table = serverrun.sampling_table()
-    qwen_chat = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
-    assert penalty_check.defaults_diff(qwen_chat, table[QWEN]["chat"]) == []
-    assert penalty_check.defaults_diff({"temperature": 1.0, "top_p": 0.95, "top_k": 20}, table[QWEN]["thinking"]) == []
-    assert penalty_check.defaults_diff(qwen_chat, table[QWEN]["thinking"]) != []
     assert penalty_check.defaults_diff({"temperature": 1.0, "top_p": 1.0}, table[DEEPSEEK]["chat"]) == []
     assert penalty_check.defaults_diff({"temperature": 1.0, "top_p": 1.0, "top_k": 20}, table[DEEPSEEK]["chat"]) == [
         "top_k 20 (table –)"

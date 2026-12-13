@@ -30,7 +30,7 @@ def _final(completion=200, decode_tok_s=10.0, mask_ms=0.0, grammar_ms=0.0, finis
     }
 
 
-DEEPSEEK, QWEN = by_id("deepseek"), by_id("qwen4")
+DEEPSEEK = by_id("deepseek")
 
 
 def test_run_figures_reads_the_final_and_the_special_tokens():
@@ -59,15 +59,8 @@ def test_run_figures_counting_and_plain_text_lookalikes():
     # 63 tokens do not count; "</think>" as plain text of a non-special token is not the end of the reasoning.
     f = run_figures(_final(completion=63), [Token(1, "</think>", 1.0), Token(2, "｜DSML｜", 1.0)], DEEPSEEK)
     assert (f["counted"], f["think_end"], f["calls"]) == (False, False, False)
-
-
-def test_run_figures_takes_the_models_markers():
-    # Qwen's specials: a special token's text ends with its marker (ByteCodec's U+FFFD flush before it)
-    qwen = [Token(1, "</think>", 1.0, True), Token(2, "\ufffd<tool_call>", 1.0, True)]
-    f = run_figures(_final(completion=64), qwen, QWEN)
-    assert (f["think_end"], f["calls"]) == (True, True)
-    f = run_figures(_final(completion=64), [Token(3, "｜DSML｜", 1.0, True)], QWEN)  # another Model's marker
-    assert f["calls"] is False
+    other = run_figures(_final(completion=64), [Token(3, "<other>", 1.0, True)], DEEPSEEK)
+    assert other["calls"] is False
 
 
 def _runs(rates: list[float], counted: bool = True) -> list[dict]:

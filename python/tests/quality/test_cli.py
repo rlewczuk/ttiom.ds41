@@ -63,6 +63,9 @@ def test_missing_file_exits_1(files, tmp_path, capsys):
     assert "ttiom-quality: error:" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("argv", [[], ["compare"], ["compare", "t.tsv"], ["nonsense"]])
+@pytest.mark.parametrize(
+    "argv",
+    [[], ["compare"], ["compare", "t.tsv"], ["nonsense"], ["long-sample", "--help"], ["ids", "--model", "qwen4"]],
+)
 def test_usage_errors_exit_2(argv, capsys):
     assert cli.main(argv) == 2

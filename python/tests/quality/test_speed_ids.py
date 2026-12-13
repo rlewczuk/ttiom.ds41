@@ -123,32 +123,27 @@ def test_calibration_checks_its_sha(tmp_path):
 
 
 def test_teacher_sets_are_the_ids_file_and_each_rows_dir_ids_file(tmp_path):
-    model = by_id("qwen4")
-    (tmp_path / "teacher-qwen4" / "long").mkdir(parents=True)
-    ids.write_ids(tmp_path / "teacher-qwen4/long/long.ids.json", {"segments": [{"name": "long", "ids": [1, 2]}]})
+    model = by_id("deepseek")
+    (tmp_path / "teacher").mkdir(parents=True)
+    ids.write_ids(tmp_path / "teacher/extra.ids.json", {"segments": [{"name": "extra", "ids": [1, 2]}]})
     sets = speed_ids.teacher_sets(model, tmp_path)
-    assert list(sets) == [f"qwen4.ids.json:{s}" for s in ids.SEGMENTS] + ["long.ids.json:long"]
-    assert list(sets["long.ids.json:long"]) == [1, 2]
+    assert list(sets) == [f"set.ids.json:{s}" for s in ids.SEGMENTS] + ["extra.ids.json:extra"]
+    assert list(sets["extra.ids.json:extra"]) == [1, 2]
 
 
 # --- the committed files, regenerated (each run takes ~1.5 s with its tokenizer and Calibration Set)
 
 
-@pytest.mark.parametrize(
-    "model",
-    [
-        pytest.param("deepseek", marks=pytest.mark.needs("TTIOM_CHECKPOINT_DIR", "TTIOM_DATA_DIR")),
-        pytest.param("qwen4", marks=pytest.mark.needs("TTIOM_QWEN4_CHECKPOINT_DIR", "TTIOM_DATA_DIR")),
-    ],
-)
+@pytest.mark.needs("TTIOM_CHECKPOINT_DIR", "TTIOM_DATA_DIR")
 @pytest.mark.parametrize("tokens", [8192, 32768])
-def test_speed_ids_rewrites_the_committed_file(model, tokens, tmp_path):
+def test_speed_ids_rewrites_the_committed_file(tokens, tmp_path):
     out = tmp_path / "ids.json"
-    argv = ["speed-ids", "--model", model, "--prompt-tokens", str(tokens), "--out", str(out)]
+    argv = ["speed-ids", "--model", "deepseek", "--prompt-tokens", str(tokens), "--out", str(out)]
     assert cli.main(argv) == 0
-    assert out.read_bytes() == speed_ids.pairs(by_id(model).speed_prompts)[tokens][1].read_bytes()
+    assert out.read_bytes() == speed_ids.pairs(by_id("deepseek").speed_prompts)[tokens][1].read_bytes()
 
 
-def test_speed_ids_takes_a_model_id(capsys):
-    assert cli.main(["speed-ids", "--model", "llama"]) == 2
+@pytest.mark.parametrize("bad", ["llama", "qwen4"])
+def test_speed_ids_takes_a_model_id(bad, capsys):
+    assert cli.main(["speed-ids", "--model", bad]) == 2
     assert "invalid choice" in capsys.readouterr().err

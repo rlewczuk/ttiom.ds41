@@ -1030,6 +1030,23 @@ def test_cli_build_and_compare(tmp_path, fake, cli_set):
     assert "compare" in json.loads((tmp_path / "o/calibration.json").read_text())
 
 
+def test_models_of_rejects_qwen4_and_unknown_models():
+    assert models.of({}) is models.DEEPSEEK
+    assert not hasattr(models, "QWEN4") and not hasattr(models, "MODELS")
+    for bad in ("qwen4", "deepseek", 123):
+        with pytest.raises(ValueError, match="deepseek"):
+            models.of({"model": bad})
+
+
+def test_cli_profile_trace_rejects_teacher_source(capsys):
+    assert cli.main(["profile", "trace", "--source", "teacher"]) == 2
+    assert "invalid choice: 'teacher'" in capsys.readouterr().err
+
+
+def test_build_default_out_defaults_to_deepseek():
+    assert build.default_out() == golden.CHECKOUT / models.DEEPSEEK.profile_out
+
+
 # runs on the model (long; § Verification of the plan)
 
 TTIOM_REF = Path(sys.executable).with_name("ttiom-ref")

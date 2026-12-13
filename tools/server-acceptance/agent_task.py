@@ -18,8 +18,8 @@ scratch HOME holding only the client config of docs/SERVER.md § Clients, both u
 served name's model entry (`/v1/models`, so the HOME is written once the server is ready). Then each part as a fresh
 harness session under `env -i` (PATH, TERM, TTIOM_API_KEY, HOME only; opencode also OPENCODE_DISABLE_MODELS_FETCH)
 and `strace -e connect` (`no-external-connect`), recorded in `<run dir>/<part>.harness.json`, and the part's
-checker. `--set` (repeatable): an `engine.set` entry, the Model (`model_dir=DIR`; `fake.model=qwen4` with
-`--fake`). `--case responses|dns`: omp at the machine's host name (the doc's two non-local cases).
+checker. `--set` (repeatable): an `engine.set` entry (`model_dir=DIR` on the device). `--case responses|dns`: omp at
+the machine's host name (the doc's two non-local cases).
 """
 
 from __future__ import annotations

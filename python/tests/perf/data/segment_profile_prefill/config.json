@@ -2,7 +2,7 @@
  "ttiom_commit": "fixture",
  "tt_metal_version": "fixture",
  "build_type": "RelWithDebInfo",
- "model": "qwen4",
+ "model": "deepseek",
  "mode": "all",
  "replays": 0,
  "steps": 1,

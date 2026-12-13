@@ -15,7 +15,7 @@ API (for the scripts here and HARNESSES):
   there and `run.extra` changed before `run.start()`. `scope_gib` N (device runs): the engine runs in a systemd user
   scope of `MemoryMax=N G` in `ttiom-jobs.slice` inside device-run's job, with `memory.cap_mib` N × 1024
   (`engine_command`). `engine_set`: more `engine.set` entries, after the fake keys.
-- `add_run_args(parser)`: every script's repeatable `--set KEY=VALUE` (the Model: `model_dir=…` or `fake.model=…`),
+- `add_run_args(parser)`: every script's repeatable `--set KEY=VALUE` (`model_dir=DIR`),
   appended to `run.engine_set`. `run.served_model()`: `/v1/models`' first id once ready; per-Model expectations come
   from docs/SERVER.md (`effort_table()`, `sampling_table()`, `client_entry(section, served)`), never from a name in
   the scripts.
@@ -445,15 +445,14 @@ def served_model(base_url: str, api_key: str, timeout: float = 30) -> str:
 
 
 def add_run_args(parser: argparse.ArgumentParser) -> None:
-    """The Model choice of every script: a repeatable `--set KEY=VALUE`, an `engine.set` entry of the run
-    (`model_dir=DIR` on the device, `fake.model=qwen4` in a dry run)."""
+    """A repeatable `--set KEY=VALUE`, an `engine.set` entry of the run (`model_dir=DIR`)."""
     parser.add_argument(
         "--set",
         dest="engine_set",
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="an engine.set entry (repeatable), e.g. model_dir=$TTIOM_QWEN4_MODEL_DIR or fake.model=qwen4",
+        help="an engine.set entry (repeatable), e.g. model_dir=$TTIOM_MODEL_DIR",
     )
 
 

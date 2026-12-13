@@ -24,8 +24,8 @@ WEIGHT_TOL = models.WEIGHT_TOL
 TOP = 32
 
 
-def default_out(model: models.Model) -> Path:
-    """The Model's committed profile directory (CHECKOUT read at the call, so tests can patch it)."""
+def default_out(model: models.Model = models.DEEPSEEK) -> Path:
+    """The committed profile directory (CHECKOUT read at the call, so tests can patch it)."""
     return CHECKOUT / model.profile_out
 
 
@@ -133,7 +133,7 @@ def build(traces: Path, out: Path | None = None, calibration_dir: Path | None = 
     if options["ids_sha256"] != cal["ids_sha256"]:
         raise BuildError(f"{traces} traced ids_sha256 {options['ids_sha256']}, but {cal_dir} has {cal['ids_sha256']}")
     if out.resolve() == default_out(model).resolve():
-        source = model.sources[0]
+        source = "golden"
         full = options["source"] == source and options["limit_tokens"] is None
         if options["layers"] != model.layers or not full or not (traces / MANIFEST).is_file():
             raise BuildError(

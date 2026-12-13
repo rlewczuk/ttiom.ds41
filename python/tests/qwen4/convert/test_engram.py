@@ -55,11 +55,15 @@ def checkpoint(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def model(checkpoint, tmp_path_factory):
+def profile(tmp_path_factory) -> Path:
+    return testing.write_mini_profile(tmp_path_factory.mktemp("qwen4-profile") / "usage-profile.shipped")
+
+
+@pytest.fixture(scope="module")
+def model(checkpoint, profile, tmp_path_factory):
     root = tmp_path_factory.mktemp("qwen4")
     stats = testing.write_expert_stats(root / "expert-stats")
     with testing.pinned(checkpoint):
-        profile = testing.write_mini_profile(root / "usage-profile.shipped")
         build.build(checkpoint, root / "model", 2, False, dirs={"expert-stats": stats}, profile=profile)
     return root / "model"
 
@@ -170,16 +174,16 @@ def _tampered(checkpoint: Path, dst: Path, name: str, value: torch.Tensor) -> Pa
     return dst
 
 
-def _plan(ck: Path):
+def _plan(ck: Path, profile: Path):
     with testing.pinned(ck):
         src = RULES.open(Checkpoint(ck, RULES.metadata), {})
-        return plan.make_plan(RULES, src), src
+        return plan.make_plan(RULES, src, profile=profile), src
 
 
-def test_split_row_writes_equal_one_write_tensor(checkpoint, tmp_path):
+def test_split_row_writes_equal_one_write_tensor(checkpoint, profile, tmp_path):
     """_chunk_v2's boundaries: one block a chunk and a piece, so chunks start at rows > 0 and block 2 (rows 60-89)
     straddles the shard boundary at row 64, written in thirds out of order against one whole write."""
-    p, src = _plan(checkpoint)
+    p, src = _plan(checkpoint, profile)
     (entry,) = [e for e in p.engram if e.rows is not None]
     split, whole = tmp_path / "split.gguf", tmp_path / "whole.gguf"
     for path in (split, whole):
@@ -226,22 +230,22 @@ PRIMES = torch.full((16,), S.engram_prime, dtype=torch.int64)
         ),
     ],
 )
-def test_the_writer_refuses_bad_hash_buffers_before_writing(checkpoint, tmp_path, name, value, match):
+def test_the_writer_refuses_bad_hash_buffers_before_writing(checkpoint, profile, tmp_path, name, value, match):
     ck = _tampered(checkpoint, tmp_path / "ck", f"{STEM}{name}", value)
-    p, src = _plan(ck)
+    p, src = _plan(ck, profile)
     with pytest.raises(engram.EngramMismatch, match=match):
         engram.write_header(tmp_path / ENGRAM_FILE, p, RULES, src)
     assert not (tmp_path / ENGRAM_FILE).exists()
 
 
-def test_a_wrong_shard_shape_is_refused_naming_it(checkpoint, tmp_path):
+def test_a_wrong_shard_shape_is_refused_naming_it(checkpoint, profile, tmp_path):
     name = f"{STEM}ngram_embedding.shard_1.weight"
     ck = _tampered(checkpoint, tmp_path / "ck", name, torch.zeros(S.engram_rows, 64).bfloat16())
     with pytest.raises(PlanError, match=rf"{name}: shape \[64, 64\], expected \[64, 128\]"):
-        _plan(ck)
+        _plan(ck, profile)
 
 
-def test_a_shard_gap_is_refused(checkpoint, tmp_path):
+def test_a_shard_gap_is_refused(checkpoint, profile, tmp_path):
     ck = tmp_path / "ck"
     shutil.copytree(checkpoint, ck)
     f = ck / "model-00002-of-00002.safetensors"
@@ -252,7 +256,7 @@ def test_a_shard_gap_is_refused(checkpoint, tmp_path):
     index["weight_map"][f"{STEM}ngram_embedding.shard_3.weight"] = f.name
     (ck / "model.safetensors.index.json").write_text(json.dumps(index))
     with pytest.raises(PlanError, match=r"shard_2\.weight: missing, shard 3 is not"):
-        _plan(ck)
+        _plan(ck, profile)
 
 
 def _header_patch(model: Path, key: str, value: int) -> None:
