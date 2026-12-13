@@ -243,8 +243,16 @@ void rope32(
             std::nullopt,
             out);
     };
-    matmul(lo, tmp);
-    matmul(hi, xt);
+    // At R 32 over 2 heads, the matmuls on [1,1,H·R,64] views of the same pages: ttnn spreads M = H·R over H·R/32
+    // cores where the batched [1,H,R,64] ran on 2 (opbench qwen_rope32, docs/PERF.md: 39.8 → 10.8 µs at 16 heads,
+    // 12.5 → 9.9 at 4; 8.0 → 8.5 at 2, so k stays batched). Each output tile is the same K = 2 tile dot product:
+    // bit-exact. The chunk shape stays batched: its prefill chunk's A device time rose 1,624 → 1,716 ms with the view
+    // (one profiler-off chunk each, NARROW-OPS), and prefill is not this change's.
+    const auto flat = [&](const ttnn::Tensor& t, const ttnn::Tensor& batched) {
+        return H > 2 && shape[2] == 32 ? dense::page_view(t, ttnn::Shape({1, 1, H * shape[2], kRot})) : batched;
+    };
+    matmul(flat(s.lo, lo), flat(s.tmp, tmp));
+    matmul(flat(s.hi, hi), flat(s.xt, xt));
     add(xt, tmp, xt);
     mul(rot, cos, rot);
     mul(xt, sin, xt);

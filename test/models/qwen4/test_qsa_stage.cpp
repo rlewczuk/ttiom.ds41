@@ -23,9 +23,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -36,7 +38,12 @@
 
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/mesh_device.hpp>
+#include <ttnn/operations/copy/typecast/typecast.hpp>
+#include <ttnn/operations/creation/creation.hpp>
+#include <ttnn/operations/matmul/matmul.hpp>
 
+#include "dense/compute_config.hpp"
+#include "dense/tensor_helpers.hpp"
 #include "device_fixture.hpp"
 #include "driver.hpp"
 #include "models/qwen4/dense/program.hpp"
@@ -620,6 +627,74 @@ std::vector<int> qsa_layers() { return {t::kQsaLayers.begin(), t::kQsaLayers.end
 }  // namespace
 
 TEST_SUITE("stage") {
+    // rope32's x·T at R 32 over H > 2 heads runs on the flat [1,1,H·32,64] page view of the same pages (qsa.cpp): each
+    // output tile is the same K = 2 tile dot product as the batched [1,H,32,64] call's, so the two are bitwise equal,
+    // for the fp32 x_lo and the bf16 x_hi, at 16 heads (q) and 4 (the indexer's q).
+    TEST_CASE("qsa rope32: the flat view's x·T equals the batched [1,H,32,64] matmul bitwise at H 16 and 4") {
+        ttnn::MeshDevice& d = td::device();
+        std::vector<bfloat16> swap(64 * 64, bfloat16(0.0f));  // a pair swap with a sign, as trans_matrix64's kind
+        for (std::size_t i = 0; i < 64; i += 2) {
+            swap[(i * 64) + i + 1] = bfloat16(1.0f);
+            swap[((i + 1) * 64) + i] = bfloat16(-1.0f);
+        }
+        const auto spec = [](ttnn::Shape shape, ttnn::DataType dtype) {
+            return tt::tt_metal::TensorSpec(
+                std::move(shape),
+                tt::tt_metal::TensorLayout(
+                    dtype, tt::tt_metal::PageConfig(ttnn::Layout::TILE), tt::tt_metal::MemoryConfig{}));
+        };
+        const ttnn::Tensor trans =
+            ttnn::Tensor::from_vector(swap, spec(ttnn::Shape({1, 1, 64, 64}), ttnn::DataType::BFLOAT16), &d);
+        const ttnn::ComputeKernelConfig config = ttiom::dense::matmul_config(tt::tt_metal::MathFidelity::HiFi4);
+        std::mt19937 gen(7);
+        std::normal_distribution<float> dist(0.0f, 1.0f);
+        for (const std::uint32_t H : {16U, 4U}) {
+            for (const ttnn::DataType dtype : {ttnn::DataType::FLOAT32, ttnn::DataType::BFLOAT16}) {
+                CAPTURE(H);
+                std::vector<float> v(std::size_t{H} * 32 * 64);
+                for (float& x : v) {
+                    x = dist(gen);
+                }
+                const ttnn::Tensor x = ttnn::typecast(
+                    ttnn::Tensor::from_vector(v, spec(ttnn::Shape({1, H, 32, 64}), ttnn::DataType::FLOAT32), &d),
+                    dtype);
+                const auto call = [&](const ttnn::Tensor& a, const ttnn::Tensor& out) {
+                    ttnn::matmul(
+                        a,
+                        trans,
+                        false,
+                        false,
+                        std::nullopt,
+                        ttnn::DataType::FLOAT32,
+                        std::nullopt,
+                        std::nullopt,
+                        config,
+                        std::nullopt,
+                        std::nullopt,
+                        out);
+                };
+                const ttnn::Tensor batched = ttnn::zeros(
+                    ttnn::Shape({1, H, 32, 64}),
+                    ttnn::DataType::FLOAT32,
+                    ttnn::Layout::TILE,
+                    std::ref(d),
+                    tt::tt_metal::MemoryConfig{});
+                const ttnn::Tensor flat = ttnn::zeros(
+                    ttnn::Shape({1, H, 32, 64}),
+                    ttnn::DataType::FLOAT32,
+                    ttnn::Layout::TILE,
+                    std::ref(d),
+                    tt::tt_metal::MemoryConfig{});
+                const ttnn::Shape view({1, 1, H * 32, 64});
+                call(x, batched);
+                call(ttiom::dense::page_view(x, view), ttiom::dense::page_view(flat, view));
+                const std::vector<float> a = t::read_floats(batched), b = t::read_floats(flat);
+                REQUIRE(a.size() == b.size());
+                CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+            }
+        }
+    }
+
     TEST_CASE("qsa: s1 layer 3 F2, golden picks fed: every point, own top-k, state at 64, 96, 99, 104") {
         qsa_case(fixture({3}), "s1", 3, schedule("s1", 1), {64, 96, 99, 104}, true);
     }

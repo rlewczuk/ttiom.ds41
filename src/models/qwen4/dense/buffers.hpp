@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include <ttnn/device.hpp>
@@ -32,6 +33,11 @@ public:
     ttnn::Tensor routed, ffn_y;        // [1,1,R,2,048]
     ttnn::Tensor shared_y;             // [1,1,R,2,048]: the Shared Expert's output, sigmoid-gated
     ttnn::Tensor staging;              // [1,1,R,1,280] fp32 ROW_MAJOR: x (bf16 bytes) ‖ 256 router scores
+    // [1,1,R,1] fp32 TILE: the Shared Expert gate's logit g, when the router computes it in its own matmul (set by
+    // make_router, ffn_stages.hpp); the Shared Expert then reads it. Absent otherwise. Not carried: it assumes one
+    // chunk set (a sweep runs every chunk's segment A before any B, so a second set's router would overwrite g), which
+    // holds at R 32, the only shape that sets it; add_chunk_sets refuses extra sets while it is set.
+    std::optional<ttnn::Tensor> shared_gate;
 
     // A tensor a chunk carries across the layers of a Prefill Sweep: a member of every chunk set. Before
     // add_chunk_sets; std::logic_error after.

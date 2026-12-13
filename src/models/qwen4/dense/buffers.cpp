@@ -76,6 +76,9 @@ void Buffers::add_chunk_sets(int extra) {
     if (extra < 0) {
         throw std::invalid_argument("qwen4 buffers: a negative number of chunk sets");
     }
+    if (extra > 0 && shared_gate.has_value()) {
+        throw std::logic_error("qwen4 buffers: chunk sets with the router's Shared Expert gate (one set only)");
+    }
     added_ = true;
     for (int c = 1; c <= extra; ++c) {
         std::vector<ttnn::Tensor> set;

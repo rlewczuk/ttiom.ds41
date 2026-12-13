@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include <tt-metalium/allocator.hpp>
 #include <tt-metalium/bfloat16.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
 #include <ttnn/operations/core/core.hpp>
@@ -75,7 +76,21 @@ struct LayerConsts {
     ttnn::Tensor neg_a, dt_bias;  // −exp(A_log) and dt_bias: [1,1,1,32] fp32 TILE
     ttnn::Tensor conv_w;          // [1,1,4,8192] ROW_MAJOR in qkv's dtype, row j = tap j
     ttnn::Tensor norm_w;          // [128] bf16 TILE
+    ttnn::Tensor ab_w;            // the 32-row shape's merged in_proj_a ‖ in_proj_b (merged_ab_columns); else empty
 };
+
+// The DRAM banks of env's device: an interleaved buffer's page i lies in bank i mod banks.
+std::uint32_t dram_banks(const StageEnv& env) {
+    return env.device.allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
+}
+
+// The 32-row shape's merged a ‖ b weight (NARROW-OPS): [2,048, 32 (banks + 1)] bf16, in_proj_a in tile column 0,
+// in_proj_b in tile column `banks`, zeros between. One matmul replaces two (opbench qwen_gdn_ab: 34.5 → 26.8 µs). At
+// R 32 the output's tile columns are its pages, so a is the page view at page 0 and b at page `banks` (a view must
+// start in bank 0). On ttnn's own config each output tile is the dot product the separate calls make, bit for bit
+// (test_gdn_stage); a 1-D config with K in blocks of 32 tiles (9.6 µs) changes K's association, and the user kept the
+// bit-exact merge (2026-12-12). The chunk shape keeps the two calls (a page view cannot cut columns at R > 32).
+std::uint32_t merged_ab_columns(std::uint32_t banks) { return (banks + 1) * kHeads; }
 
 // The stage's shape-free part: constants, in-projections, gates, gated norm and out_proj.
 class GdnCommon {
@@ -93,10 +108,13 @@ public:
             .math_approx_mode = false,
             .fp32_dest_acc_en = true,
             .packer_l1_acc = false},  // the gated norm refuses packer_l1_acc
+        banks_(env.R == static_cast<int>(ops::kGdnRows) ? dram_banks(env) : 0),
         qkv_(scratch(env, kChannels, qkv_dtype_)),
         z_(scratch(env, kValue, ttnn::DataType::BFLOAT16)),
-        a_(scratch(env, kHeads, ttnn::DataType::FLOAT32)),
-        b_(scratch(env, kHeads, ttnn::DataType::FLOAT32)),
+        ab_(banks_ != 0 ? scratch(env, static_cast<int>(merged_ab_columns(banks_)), ttnn::DataType::FLOAT32)
+                        : ttnn::Tensor()),
+        a_(banks_ != 0 ? head_view(0) : scratch(env, kHeads, ttnn::DataType::FLOAT32)),
+        b_(banks_ != 0 ? head_view(banks_) : scratch(env, kHeads, ttnn::DataType::FLOAT32)),
         g_(scratch(env, kHeads, ttnn::DataType::FLOAT32)),
         beta_(scratch(env, kHeads, ttnn::DataType::FLOAT32)),
         z3_(ttnn::experimental::view(z_, ttnn::Shape({1, static_cast<std::uint32_t>(env.R), kValue}))),
@@ -155,9 +173,13 @@ public:
         env_.point("gdn.qkv", layer, qkv_);
         z_mm_.run(x, env_.weight(layer, w + "in_proj_z.weight"), z_);
         env_.point("gdn.z", layer, z_);
-        matmul(x, env_.weight(layer, w + "in_proj_a.weight"), a_);
+        if (banks_ != 0) {
+            matmul(x, k.ab_w, ab_);
+        } else {
+            matmul(x, env_.weight(layer, w + "in_proj_a.weight"), a_);
+            matmul(x, env_.weight(layer, w + "in_proj_b.weight"), b_);
+        }
         env_.point("gdn.a", layer, a_);
-        matmul(x, env_.weight(layer, w + "in_proj_b.weight"), b_);
         env_.point("gdn.b", layer, b_);
         ttnn::add(a_, k.dt_bias, std::nullopt, std::nullopt, g_);
         ttnn::softplus(g_, kSoftplusBeta, kSoftplusThreshold, std::nullopt, g_);
@@ -220,7 +242,27 @@ private:
             std::vector<bfloat16>(norm.begin(), norm.end()),
             spec(ttnn::Shape({kDim}), ttnn::DataType::BFLOAT16),
             &env_.device);
+        if (banks_ != 0) {
+            const std::uint32_t width = merged_ab_columns(banks_);
+            std::vector<bfloat16> ab(std::size_t{kWidth} * width, bfloat16(0.0f));
+            for (const auto& [name, column] :
+                 {std::pair<const char*, std::uint32_t>{"in_proj_a.weight", 0},
+                  {"in_proj_b.weight", banks_ * kHeads}}) {
+                const std::vector<bfloat16> w =
+                    bf16_values(env_, layer, std::string("linear_attn.") + name, std::size_t{kWidth} * kHeads, "gdn");
+                for (std::size_t r = 0; r < kWidth; ++r) {
+                    std::copy_n(w.begin() + (r * kHeads), kHeads, ab.begin() + (r * width) + column);
+                }
+            }
+            k.ab_w = ttnn::Tensor::from_vector(
+                std::move(ab), spec(ttnn::Shape({kWidth, width}), ttnn::DataType::BFLOAT16), &env_.device);
+        }
         return k;
+    }
+
+    // At R 32: the [1,1,32,32] page `page` of ab_.
+    ttnn::Tensor head_view(std::uint32_t page) const {
+        return dense::page_view(ab_, ttnn::Shape({1, 1, static_cast<std::uint32_t>(env_.R), kHeads}), page);
     }
 
     // Fp32 accumulation; the output's dtype is out's.
@@ -245,8 +287,10 @@ private:
     ttnn::DataType qkv_dtype_;
     float eps_;
     ttnn::ComputeKernelConfig matmul_, norm_;
-    // [1,1,R,·] TILE: qkv [R, 8192] in qkv's dtype; z [R, 4096] bf16; a, b, g, beta [R, 32] fp32.
-    ttnn::Tensor qkv_, z_, a_, b_, g_, beta_;
+    std::uint32_t banks_;  // R 32: the DRAM banks (a ‖ b merged); 0 at the chunk shape
+    // [1,1,R,·] TILE: qkv [R, 8192] in qkv's dtype; z [R, 4096] bf16; ab [32, merged_ab_columns] fp32 at R 32, a and b
+    // its page views there; a, b, g, beta [R, 32] fp32.
+    ttnn::Tensor qkv_, z_, ab_, a_, b_, g_, beta_;
     ttnn::Tensor z3_;                    // z_ as [1, R, 4096], the gated norm's gate
     WeightMatmul z_mm_, out_mm_;         // in_proj_z, out_proj
     std::map<int, LayerConsts> consts_;  // by loaded GDN layer

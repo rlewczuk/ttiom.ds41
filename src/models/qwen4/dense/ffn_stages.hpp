@@ -17,10 +17,14 @@ namespace ttiom::models::qwen4 {
 
 // Slot `router`, end of segment A_L after the FFN GR read: logits = ffn_x · mlp.gate.weight (point router.logits),
 // probabilities = an fp32 softmax over the experts (point router.probs), staging = ffn_x (bf16 pairs) ‖ the
-// probabilities. Precision::router: fp32 logits at HiFi4, else bf16 at HiFi2. pick: pick_rows.
+// probabilities. Precision::router: fp32 logits at HiFi4, else bf16 at HiFi2. pick: pick_rows. At R 32 under
+// Precision::router it also computes the Shared Expert's g in the same matmul and sets buffers.shared_gate
+// (router.cpp).
 std::unique_ptr<dense::RouterStage> make_router(StageEnv&);
 // Slot `shared_expert`, segment B_L before hooks.moe_hot(L): out = down(silu(gate(x)) · up(x)) bf16 (point
-// shared.out), g = x · shared_expert_gate fp32 (point shared.gate), shared_y = sigmoid(g) ⊙ out fp32.
+// shared.out), g = x · shared_expert_gate fp32 (point shared.gate), shared_y = sigmoid(g) ⊙ out fp32. With
+// buffers.shared_gate set (made after the router), g is the router's: the router runs first in each layer (A_L
+// before B_L).
 std::unique_ptr<Stage> make_shared_expert(StageEnv&);
 // Slot `ffn_combine`, the FFN tail of layer L, after hooks.moe_combine(L, routed): ffn_y = bf16(routed + shared_y),
 // one fp32 add rounded once, held in the fp32 ffn_y.

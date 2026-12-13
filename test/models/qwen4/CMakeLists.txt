@@ -212,7 +212,7 @@ ttiom_add_test(NAME qwen4_gdn_full COMMAND test_qwen4_gdn --test-suite=full
 # at 3 sets and C 4,096 (FixtureOptions sessions, context_length), the padded rows (a Rows32 step of one valid row and
 # 31 padded rows changes no state byte but the row's own targets) and set independence (s1 [64, 96) as Score16 in set
 # 0 alone and in set 2 beside set 1's decode rows, bitwise equal): 0.2–2.4 s and 0.04–0.25 s, the fixture load in the
-# first (2026-12-10, warm kernel cache, load 1.8–2.3); qwen4_qsa's four cases ≤ 4.2 s, with qwen4_qsa_state's ≈ 1 s inside
+# first (2026-12-10, warm kernel cache, load 1.8–2.3); qwen4_qsa's four cases ≤ 4.2 s (NARROW-OPS adds the rope32 flat-view case: x·T on the flat view against the batched call at 16 and 4 heads, bitwise; qwen4_qsa 1.8 s in all, 2026-12-13, load ≈ 1), with qwen4_qsa_state's ≈ 1 s inside
 # QSA's 15 s.
 # qwen4_qsa_long (suite full): QSA/BREADTH's sweep, every QSA layer (3, 7, …, 39) × {s1 F1, s1 F2, l1 from state/2048}
 # with their states, one case per qwen4.kv_format on a 10-layer fixture at C 131,072 (bfp8_b 13.7 s, bf16 15.2 s:

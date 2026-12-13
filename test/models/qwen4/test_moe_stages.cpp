@@ -25,7 +25,10 @@
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/mesh_device.hpp>
 
+#include <ttnn/operations/matmul/matmul.hpp>
+
 #include "alloc_check.hpp"
+#include "dense/compute_config.hpp"
 #include "device_fixture.hpp"
 #include "driver.hpp"
 #include "models/qwen4/dense/program.hpp"
@@ -280,6 +283,49 @@ private:
 TEST_SUITE("device") {
     TEST_CASE("MOE stages: s1 layer 0, both schedules") { both_s1_schedules(layer0(), 0); }
 
+    TEST_CASE("router: logits and the SE gate of the merged matmul at R 32 equal the separate matmuls bitwise") {
+        t::Fixture& f = layer0();
+        t::Driver d(f, "s1", 0);
+        const std::vector<std::int32_t>& tokens = d.golden().tokens();
+        constexpr int kRows = 20;
+        const ttiom::dense::Step step{
+            .mode = ttiom::dense::Mode::Prefill,
+            .tokens = std::span(tokens).first(kRows),
+            .start_pos = 0,
+            .logits = ttiom::dense::Logits::Last};
+        std::vector<float> want_logits, want_g;
+        const auto got = d.run_step(step, t::kDecodeR, {"router.logits", "shared.gate"}, [&](t::StepContext& c) {
+            q::Buffers& b = c.program.buffers();
+            REQUIRE(b.shared_gate.has_value());  // the ceiling precision sets router: the merge is on
+            c.write(b.ffn_x, c.golden_padded("ffn.x"));
+            c.program.slots().router->run(0);
+            c.program.slots().shared_expert->run(0);
+            // The separate calls as the chunk shape makes them (router.cpp, shared_expert.cpp), on the same ffn_x.
+            const auto separate = [&](const char* name, std::size_t width) {
+                const ttnn::Tensor out = ttnn::matmul(
+                    b.ffn_x,
+                    f.recipe().weights().at(0, name),
+                    false,
+                    false,
+                    std::nullopt,
+                    ttnn::DataType::FLOAT32,
+                    std::nullopt,
+                    std::nullopt,
+                    ttiom::dense::matmul_config(tt::tt_metal::MathFidelity::HiFi4));
+                std::vector<float> v = t::read_floats(out);
+                v.resize(kRows * width);  // the step's valid rows
+                return v;
+            };
+            want_logits = separate("mlp.gate.weight", q::kExperts);
+            want_g = separate("mlp.shared_expert_gate.weight", 1);
+        });
+        const auto bitwise = [](const std::vector<float>& a, const std::vector<float>& b) {
+            return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+        };
+        CHECK(bitwise(got.at("router.logits").values, want_logits));
+        CHECK(bitwise(got.at("shared.gate").values, want_g));
+    }
+
     TEST_CASE("ffn_combine: ffn_y = bf16(routed + shared_y) bit for bit; no allocation on a second run; carried") {
         t::Fixture& f = layer0();
         t::Driver d(f, "s1", 0);
@@ -297,6 +343,7 @@ TEST_SUITE("device") {
                 q::Buffers& b = c.program.buffers();
                 slots = &c.program.slots();
                 c.write(b.ffn_x, c.golden_padded("ffn.x"));
+                slots->router->run(0);  // at R 32 it computes the Shared Expert's g (router.cpp)
                 slots->shared_expert->run(0);
                 c.write(b.routed, c.golden_padded("routed.out"));
                 slots->ffn_combine->run(0);

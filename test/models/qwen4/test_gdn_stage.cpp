@@ -37,9 +37,11 @@
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/mesh_device.hpp>
 #include <tt-metalium/program_cache.hpp>
+#include <ttnn/operations/matmul/matmul.hpp>
 #include <ttnn/operations/trace.hpp>
 
 #include "alloc_check.hpp"
+#include "dense/compute_config.hpp"
 #include "dense/points.hpp"
 #include "dense/runtime.hpp"
 #include "device_fixture.hpp"
@@ -618,6 +620,39 @@ TEST_SUITE("stage") {
                 CHECK(device().get_program_cache().num_entries() == entries);
             }
         }
+    }
+
+    TEST_CASE("gdn: a and b of the merged a ‖ b matmul at R 32 equal the two Pack-weight matmuls bitwise") {
+        t::Fixture& f = fixture();
+        t::Driver d(f, "s1", kLayer);
+        const StepRows rows = score_rows(d.golden());
+        q::Program& program = d.program(t::kDecodeR);
+        std::vector<float> want_a, want_b;
+        const auto got = d.run_step(rows.step(), t::kDecodeR, {"gdn.a", "gdn.b"}, [&](t::StepContext& c) {
+            c.write(program.buffers().attn_x, "attn.x");
+            restore(f, d.golden(), 0, 64);
+            program.slots().gdn->run(kLayer);
+            // The separate calls on the same attn_x, as main makes them: the merge changes no bit.
+            const auto separate = [&](const char* name) {
+                const ttnn::Tensor out = ttnn::matmul(
+                    program.buffers().attn_x,
+                    f.recipe().weights().at(kLayer, std::string("linear_attn.") + name),
+                    false,
+                    false,
+                    std::nullopt,
+                    ttnn::DataType::FLOAT32,
+                    std::nullopt,
+                    std::nullopt,
+                    ttiom::dense::matmul_config(tt::tt_metal::MathFidelity::HiFi4));
+                std::vector<float> v = t::read_floats(out);
+                v.resize(rows.ids.size() * 32);  // the step's valid rows
+                return v;
+            };
+            want_a = separate("in_proj_a.weight");
+            want_b = separate("in_proj_b.weight");
+        });
+        CHECK(bitwise(got.at("gdn.a").values, want_a));
+        CHECK(bitwise(got.at("gdn.b").values, want_b));
     }
 
     TEST_CASE("gdn: replay equals eager bitwise, no allocation") {

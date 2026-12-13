@@ -440,6 +440,9 @@ void driver_phase(const char* name, MoeStep& m, Drivers& drivers, const Run& run
                     const std::size_t ci = call_index(set, layer, c.first, c.rows);
                     const Call& call = calls(set, layer)[ci];
                     c.write(b.ffn_x, c.golden_padded("ffn.x"));
+                    // The end of segment A_L: at R 32 the router's matmul also gives the Shared Expert's g
+                    // (router.cpp); its picks are not used, the golden ones are.
+                    c.program.slots().router->run(layer);
                     const ttiom::dense::MoeInput in{
                         .step = c.step,
                         .layer = layer,

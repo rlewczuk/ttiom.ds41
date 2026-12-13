@@ -1779,6 +1779,45 @@ _Measured the retired Native Form Hot path (RETIRE-NATIVE)._
 
 - `ttiom-eval repro` identical (`20261113-151432-repro`); `dense_blocks` FFN cases and `moe_device`, `moe_layers` pass unchanged.
 
+### Qwen's narrow decode ops (`007-QWEN4-35B/QWEN-PERF/FIXES/NARROW-OPS`)
+
+2026-12-12, ttiom on the NARROW-OPS branch (`opbench 'qwen_*'`), tt-metal `0.81.0~dev20261013+1143.670c211f1e` RelWithDebInfo, R 32, the Pack's bf16 weights, fp32 out at HiFi4 as Qwen's stages call `ttnn::matmul`; load 1.3, io full avg60 0.05 (J1b; the `-bw64` rows J1c, load 6.3, io 3.2). µs per call (median; best within 0.2 of it unless given); "bits" the values differing from today's separate calls on the same inputs (0: bit-exact).
+
+| family | bench | µs | bits | taken |
+|---|---|---|---|---|
+| `qwen_gdn_ab` (in_proj_a, in_proj_b [2,048, 32]) | `today-2calls` (1 core each) | 34.5 | | |
+| | `merged` [2,048, 64] | 26.3 | 0 | |
+| | `merged-bank-aligned` (b in tile column 8) | **26.8** | 0 | **yes** (bit-exact) |
+| | `merged-bank-aligned-bw2` | 26.8 | 0 | |
+| | `-bw4` / `-bw8` / `-bw16` | 16.8 / 11.9 / 10.0 | 1,696 / 1,897 / 1,997 | |
+| | `-bw32` | 9.6 | 2,011 | no: the multi-turn drift missed its overall bound (below); the user chose the bit-exact merge |
+| | `-bw64` | 10.2 | 2,011 | |
+| | `ds-w1-2calls` / `ds-w2-2calls` | 54.2 / 27.2 | | |
+| `qwen_se_scalar_gate` ([2,048, 1]) | `today` | 17.8 | | merged into the router |
+| | `ds-w1`, `ds-w2` | refused (N 1 not whole tiles) | | |
+| `qwen_router` ([2,048, 256]) | `today` | 26.8 | | |
+| | `merged-se-gate` ([2,048, 257] → 288) | **26.7** | 0 | **yes** (bit-exact) |
+| | `merged-se-gate-bw4` / `-bw8` / `-bw16` / `-bw32` / `-bw64` | 16.7 / 11.9 / 9.9 / 9.5 / 10.2 | 6,689 … 8,057 | no: picks change |
+| | `ds-w1` / `ds-w2` | 27.8 / 14.2 | | no: the merge saves more |
+| `qwen_router_softmax` ([32, 256] fp32) | `today` | 13.1 | | unchanged: no multi-core config |
+| `qwen_rope32` (rope32's two matmuls) | `today-H16` / `view-flat-H16` | 39.8 / **10.8** | 0 | **yes** |
+| | `view-flat-hilo-H16` (one matmul on [fp32(x_hi) ; x_lo]) | 8.3 | 0 | no |
+| | `today-H4` / `view-flat-H4` / `view-flat-hilo-H4` | 12.5 / **9.9** / 5.9 | 0 | flat: **yes** |
+| | `today-H2` / `view-flat-H2` | **8.0** / 8.5 | 0 | no: k stays batched |
+| `qwen_head_tail` (vocab 248,320) | `today` (untilize, copy, `write_rows`, argmax) | 540.6 | | `HEAD-ROW-READ` |
+| | `no-copy` (`write_rows` from the untilize's transient) | 312.8 | | |
+| | `tile-argmax-32rows` (ttnn's argmax on the TILE logits) | 150,262 | | |
+| | `argmax-one-row` | 78.4 | | |
+
+- In place (`segment_profile_qwen4`, step mode, profiled, decode, 4f64a77f → the merge): gdn a + b 32.4 → 25.8 µs a layer, the SE gate 16.2 µs × 40 → 0, RoPE's x·T 600.7 → 243.8 µs a step; −1.2 ms of device time a step, step wall (profiler off) 44.874 → 43.892 ms.
+- `-bw<N>` is a 1-D multicast config with one output tile per core and x's K in blocks of N tiles. ttnn's own choice for these shapes is the `-bw2` one (bitwise equal): its per-core DRAM reads are latency-bound. A larger block changes K's association, since `packer_l1_acc` adds the blocks' fp32 partial sums.
+- On the router, `-bw32` changed the top 8 of 15 of 7,040 rows: s1 [0, 104) and l1 [2496, 2568) golden `ffn.x` at all 40 layers, against ttnn's config, with every logit differing in some bit. So the router keeps ttnn's config, and the SE gate's merge saves its 17.8 µs × 40.
+- gdn a ‖ b at `-bw32` moved the multi-turn drift's overall mean KL(main ‖ leaf) to 0.008221, above `max(0.005, R)` = 0.00693, every depth within its bound (§ Long-horizon checks). The user chose the bit-exact merge (2026-12-12), so every NARROW-OPS change is bit-exact.
+- Softmax: ttnn's default factory splits by tile rows, and the sharded one needs a shard as wide as the tensor (`softmax_device_operation.cpp`), so one tile row runs on one core.
+- Not taken:
+  - hi ‖ lo for RoPE (−2.5 µs × 10 for q, −4 µs × 10 for the indexer): it needs a stacked scratch, and its gain is under 0.07 ms a step.
+  - DRAM-sharded a/b and router rows: `ds-w2` is slower than the merges, or the merges exclude it.
+
 ## Placement sweep (`placement_sweep`)
 
 `placement_sweep` (`test/placement/placement_sweep.cpp`, its replay in `sweep.{hpp,cpp}`, the Host side in `host_emu.{hpp,cpp}`, the reader in `reader_emu.{hpp,cpp}`) replays routing traces (`docs/formats.md` § Routing trace) through `make_policy()`, the engine's own Policies, over a grid of Placement keys, `cache.reserve_mib`, `prefill.chunk_tokens`, Host Cache budgets and reader keys, with an emulated Expert Cache and, with `host.bytes`, an emulated Host Cache, MOE route and reader with a felt-wait cost (§ Three tiers and § Time model below). Host only, no device: ≈ 2 ms per configuration on 8 threads without `host.bytes`, ≈ 3-4 ms with it on a COVERAGE-STUDY speed trace (Speed, below). Routing does not depend on residency, so the picks replay exactly; the replay recomputes every pick's `on_device` (and tier) and the Promotions that follow from it.

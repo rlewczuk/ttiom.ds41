@@ -10,7 +10,8 @@
 // qwen4_moe_stages_full's runs (s1 at layers 0–3, 39; l1 at 3, 39), bound max(5e-2, 4c): LoFi 3.0e-2 at layer 0 and up
 // to 4.8e-2 at the others, within 4 % of the bound, too close to keep for 40 layers; HiFi2 9.5e-3 – 1.8e-2; HiFi4
 // 6.0e-3 at layer 0.
-// The gate's matmul is fp32 out at HiFi4 whatever the dtype.
+// The gate's matmul is fp32 out at HiFi4 whatever the dtype; with buffers.shared_gate set, the router made g in its
+// own matmul (router.cpp) and this stage only reads it.
 
 #include <array>
 #include <cstdint>
@@ -81,7 +82,8 @@ public:
         gate_(scratch(env, env.args.shared_expert_intermediate_size, ttnn::DataType::BFLOAT16)),
         up_(scratch(env, env.args.shared_expert_intermediate_size, ttnn::DataType::BFLOAT16)),
         out_(scratch(env, kWidth, ttnn::DataType::BFLOAT16)),
-        g_(scratch(env, 1, ttnn::DataType::FLOAT32)),
+        router_gate_(env.buffers.shared_gate.has_value()),
+        g_(router_gate_ ? *env.buffers.shared_gate : scratch(env, 1, ttnn::DataType::FLOAT32)),
         gate_up_mm_(weight_matmul(env, kGate)),
         down_mm_(weight_matmul(env, kDown)) {}
 
@@ -97,12 +99,14 @@ public:
         ttnn::multiply(gate_, up_, ttnn::DataType::BFLOAT16, std::nullopt, gate_, {}, silu, {});
         down_mm_.run(gate_, env_.weight(layer, kDown), out_);
         env_.point("shared.out", layer, out_);
-        matmul(
-            x_,
-            env_.weight(layer, "mlp.shared_expert_gate.weight"),
-            ttnn::DataType::FLOAT32,
-            tt::tt_metal::MathFidelity::HiFi4,
-            g_);
+        if (!router_gate_) {
+            matmul(
+                x_,
+                env_.weight(layer, "mlp.shared_expert_gate.weight"),
+                ttnn::DataType::FLOAT32,
+                tt::tt_metal::MathFidelity::HiFi4,
+                g_);
+        }
         env_.point("shared.gate", layer, g_);
         ttnn::sigmoid(
             g_,
@@ -121,6 +125,7 @@ private:
     ttnn::Tensor& shared_y_;  // [1,1,R,2,048] fp32 TILE
     ttnn::Tensor gate_, up_;  // [1,1,R,512] bf16 TILE; gate_ then h
     ttnn::Tensor out_;        // [1,1,R,2,048] bf16 TILE
+    bool router_gate_;        // g is the router's (buffers.shared_gate)
     ttnn::Tensor g_;          // [1,1,R,1] fp32 TILE
     WeightMatmul gate_up_mm_, down_mm_;
 };

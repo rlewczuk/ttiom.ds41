@@ -62,6 +62,7 @@
 #include <ttnn/operations/experimental/transformer/nlp_create_qkv_heads/nlp_create_qkv_heads.hpp>
 #include <ttnn/operations/experimental/transformer/rotary_embedding_llama/rotary_embedding_llama.hpp>
 #include <ttnn/operations/matmul/matmul.hpp>
+#include <ttnn/operations/normalization/softmax/softmax.hpp>
 #include <ttnn/operations/reduction/argmax/argmax.hpp>
 #include <ttnn/operations/reduction/generic/generic_reductions.hpp>
 #include <ttnn/operations/trace.hpp>
@@ -1091,6 +1092,348 @@ void add_tile_row_read(Table& t) {
                      const Tensor out = zeros(d, {1, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
                      return Case{.run = [=] { ttiom::ops::write_rows(ttnn::untilize(logits), rows, out, 0); }};
                  }});
+}
+
+// ---- qwen_*: Qwen's narrow decode ops (NARROW-OPS), at R = 32 and the Pack's dtypes (a, b, the SE gate and the
+// router bf16) -------------------------------------------------------------------------------------------------------
+// qwen_gdn_ab (gdn.cpp project: in_proj_a and in_proj_b), qwen_se_scalar_gate (shared_expert.cpp's g), qwen_router
+// (router.cpp's logits) and qwen_router_softmax: x [32, 2,048] bf16, fp32 out at HiFi4, as Qwen's stages call
+// ttnn::matmul. A merged variant's columns are checked bitwise against the separate calls. qwen_rope32: qsa.cpp
+// rope32's two x·trans64 matmuls at H heads. qwen_head_tail: head.cpp after lm_head at Qwen's vocabulary.
+
+constexpr std::uint32_t kQwenWidth = 2048, kQwenExperts = 256, kQwenVocab = 248320, kQwenRot = 64;
+
+void qwen_matmul(
+    const Tensor& a, const Tensor& w, const Tensor& out, const std::optional<mm::MatmulProgramConfig>& config = {}) {
+    ttnn::matmul(
+        a,
+        w,
+        false,
+        false,
+        std::nullopt,
+        out.dtype(),
+        config,
+        std::nullopt,
+        matmul_config(MathFidelity::HiFi4),
+        std::nullopt,
+        std::nullopt,
+        out);
+}
+
+// A 1-D multicast-in0 config for one tile row of x and one output tile per core, x's K in blocks of `block` tiles
+// (the variants' -bw<block>).
+mm::MatmulProgramConfig one_row_config(ttnn::MeshDevice& d, std::uint32_t block) {
+    return mm::MatmulMultiCoreReuseMultiCast1DProgramConfig{
+        .compute_with_storage_grid_size = d.compute_with_storage_grid_size(),
+        .in0_block_w = block,
+        .out_subblock_h = 1,
+        .out_subblock_w = 1,
+        .out_block_h = 1,
+        .out_block_w = 1,
+        .per_core_M = 1,
+        .per_core_N = 1,
+        .fuse_batch = true,
+        .fused_activation = std::nullopt,
+        .mcast_in0 = true};
+}
+
+std::optional<mm::MatmulProgramConfig> block_config(ttnn::MeshDevice& d, std::uint32_t block) {
+    return block == 0 ? std::nullopt : std::optional(one_row_config(d, block));
+}
+
+std::string block_tag(std::uint32_t block) { return block == 0 ? "" : "-bw" + std::to_string(block); }
+
+std::uint32_t dram_banks(ttnn::MeshDevice& d) { return d.allocator()->get_num_banks(BufferType::DRAM); }
+
+// Bits differing between columns [from, from + width) of t (a [R, ·] TILE) and want.
+std::size_t columns_differing(const Tensor& t, std::uint32_t from, std::uint32_t width, const Tensor& want) {
+    return differing(slice(t, {0, 0, 0, from}, {1, 1, R, from + width}), want);
+}
+
+// Host: [K, n_i] row-major blocks side by side at tile column offsets `at` (in columns), zeros elsewhere, width
+// `width`.
+std::vector<float> side_by_side(
+    std::uint32_t K,
+    std::uint32_t width,
+    const std::vector<std::pair<std::uint32_t, const std::vector<float>*>>& blocks,
+    const std::vector<std::uint32_t>& widths) {
+    std::vector<float> out(std::size_t{K} * width, 0.0f);
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const auto [at, v] = blocks[i];
+        for (std::uint32_t k = 0; k < K; ++k) {
+            std::copy_n(
+                v->begin() + std::ptrdiff_t{k} * widths[i], widths[i], out.begin() + std::ptrdiff_t{k} * width + at);
+        }
+    }
+    return out;
+}
+
+void add_qwen_gdn_ab(Table& t) {
+    constexpr std::uint32_t kN = 32;
+    const double bytes = 2.0 * 2 * kQwenWidth * kN;
+    struct Ab {
+        std::vector<float> va, vb;
+        Tensor x, wa, wb, a, b;
+    };
+    const auto ab = [](ttnn::MeshDevice& d) {
+        std::vector<float> va = normal(kQwenWidth * kN, 0.02f, 11), vb = normal(kQwenWidth * kN, 0.02f, 12);
+        const Tensor wa = upload(d, va, {kQwenWidth, kN}, DataType::BFLOAT16);
+        const Tensor wb = upload(d, vb, {kQwenWidth, kN}, DataType::BFLOAT16);
+        return Ab{
+            std::move(va),
+            std::move(vb),
+            rnd(d, {R, kQwenWidth}, DataType::BFLOAT16),
+            wa,
+            wb,
+            zeros(d, {R, kN}, DataType::FLOAT32),
+            zeros(d, {R, kN}, DataType::FLOAT32)};
+    };
+    t.push_back({"qwen_gdn_ab/today-2calls", 20, bytes, [ab](ttnn::MeshDevice& d) {
+                     const Ab o = ab(d);
+                     return Case{.run = [=] {
+                         qwen_matmul(o.x, o.wa, o.a);
+                         qwen_matmul(o.x, o.wb, o.b);
+                     }};
+                 }});
+    // a at tile column 0 and b at tile column `gap` + 1 of one weight, the rest zero; the output's columns checked
+    // bitwise against the two calls. gap 0: [2,048, 64]; gap banks − 1: b's output tile is page `banks`, so a and b
+    // are page views of one DRAM-interleaved output (a view starts in bank 0), what the stage can use.
+    std::vector<std::pair<bool, std::uint32_t>> variants = {{false, 0}, {true, 0}};
+    for (const std::uint32_t block : {2U, 4U, 8U, 16U, 32U, 64U}) {
+        variants.emplace_back(true, block);
+    }
+    for (const auto [aligned, block] : variants) {
+        t.push_back(
+            {std::string("qwen_gdn_ab/merged") + (aligned ? "-bank-aligned" : "") + block_tag(block),
+             20,
+             bytes,
+             [ab, aligned, block](ttnn::MeshDevice& d) {
+                 const Ab o = ab(d);
+                 const std::uint32_t b_tile = aligned ? dram_banks(d) : 1, width = (b_tile + 1) * kN;
+                 const Tensor w = upload(
+                     d,
+                     side_by_side(kQwenWidth, width, {{0, &o.va}, {b_tile * kN, &o.vb}}, {kN, kN}),
+                     {kQwenWidth, width},
+                     DataType::BFLOAT16);
+                 const Tensor out = zeros(d, {R, width}, DataType::FLOAT32);
+                 const std::optional<mm::MatmulProgramConfig> config = block_config(d, block);
+                 return Case{
+                     .run = [=] { qwen_matmul(o.x, w, out, config); },
+                     .differing =
+                         [=] {
+                             qwen_matmul(o.x, o.wa, o.a);
+                             qwen_matmul(o.x, o.wb, o.b);
+                             return columns_differing(out, 0, kN, o.a) + columns_differing(out, b_tile * kN, kN, o.b);
+                         }};
+             }});
+    }
+    const WeightMatmul one{kQwenWidth, kN, MathFidelity::HiFi4, DataType::FLOAT32};
+    for (const std::uint32_t r : {1U, 2U}) {
+        t.push_back({"qwen_gdn_ab/ds-w" + std::to_string(r) + "-2calls", 20, bytes, [one, r](ttnn::MeshDevice& d) {
+                         const Case a = weight_ds(d, one, r, 1, R), b = weight_ds(d, one, r, 1, R);
+                         return Case{.run = [=] {
+                             a.run();
+                             b.run();
+                         }};
+                     }});
+    }
+}
+
+void add_qwen_router(Table& t) {
+    const double se_bytes = 2.0 * kQwenWidth, router_bytes = 2.0 * kQwenWidth * kQwenExperts;
+    t.push_back({"qwen_se_scalar_gate/today", 20, se_bytes, [](ttnn::MeshDevice& d) {
+                     const Tensor x = rnd(d, {R, kQwenWidth}, DataType::BFLOAT16);
+                     const Tensor w = upload(d, normal(kQwenWidth, 0.02f, 13), {kQwenWidth, 1}, DataType::BFLOAT16);
+                     const Tensor g = zeros(d, {R, 1}, DataType::FLOAT32);
+                     return Case{.run = [=] { qwen_matmul(x, w, g); }};
+                 }});
+    const WeightMatmul se{kQwenWidth, 1, MathFidelity::HiFi4, DataType::FLOAT32};
+    const WeightMatmul router{kQwenWidth, kQwenExperts, MathFidelity::HiFi4, DataType::FLOAT32};
+    for (const std::uint32_t r : {1U, 2U}) {
+        t.push_back({"qwen_se_scalar_gate/ds-w" + std::to_string(r), 20, se_bytes, [se, r](ttnn::MeshDevice& d) {
+                         return weight_ds(d, se, r, 1, R);
+                     }});
+    }
+    t.push_back(
+        {"qwen_router/today", 20, router_bytes, [](ttnn::MeshDevice& d) {
+             const Tensor x = rnd(d, {R, kQwenWidth}, DataType::BFLOAT16);
+             const Tensor w = upload(
+                 d, normal(kQwenWidth * kQwenExperts, 0.02f, 14), {kQwenWidth, kQwenExperts}, DataType::BFLOAT16);
+             const Tensor out = zeros(d, {R, kQwenExperts}, DataType::FLOAT32);
+             return Case{.run = [=] { qwen_matmul(x, w, out); }};
+         }});
+    // One [2,048, 257] weight router ‖ SE gate (padded to 288): the logits are pages 0-7 of the output, g page 8;
+    // the time to beat is router/today + se_scalar_gate/today.
+    for (const std::uint32_t block : {0U, 2U, 4U, 8U, 16U, 32U, 64U}) {
+        t.push_back(
+            {"qwen_router/merged-se-gate" + block_tag(block),
+             20,
+             router_bytes + se_bytes,
+             [block](ttnn::MeshDevice& d) {
+                 const std::vector<float> vr = normal(kQwenWidth * kQwenExperts, 0.02f, 14);
+                 const std::vector<float> vg = normal(kQwenWidth, 0.02f, 13);
+                 constexpr std::uint32_t width = kQwenExperts + 32;
+                 const Tensor x = rnd(d, {R, kQwenWidth}, DataType::BFLOAT16);
+                 const Tensor wr = upload(d, vr, {kQwenWidth, kQwenExperts}, DataType::BFLOAT16);
+                 const Tensor wg = upload(d, vg, {kQwenWidth, 1}, DataType::BFLOAT16);
+                 const Tensor w = upload(
+                     d,
+                     side_by_side(kQwenWidth, width, {{0, &vr}, {kQwenExperts, &vg}}, {kQwenExperts, 1}),
+                     {kQwenWidth, width},
+                     DataType::BFLOAT16);
+                 const Tensor out = zeros(d, {R, width}, DataType::FLOAT32);
+                 const Tensor logits = zeros(d, {R, kQwenExperts}, DataType::FLOAT32);
+                 const Tensor g = zeros(d, {R, 1}, DataType::FLOAT32);
+                 const std::optional<mm::MatmulProgramConfig> config = block_config(d, block);
+                 return Case{
+                     .run = [=] { qwen_matmul(x, w, out, config); },
+                     .differing =
+                         [=] {
+                             qwen_matmul(x, wr, logits);
+                             qwen_matmul(x, wg, g);
+                             return columns_differing(out, 0, kQwenExperts, logits) +
+                                    columns_differing(out, kQwenExperts, 1, g);
+                         }};
+             }});
+    }
+    for (const std::uint32_t r : {1U, 2U}) {
+        t.push_back({"qwen_router/ds-w" + std::to_string(r), 20, router_bytes, [router, r](ttnn::MeshDevice& d) {
+                         return weight_ds(d, router, r, 1, R);
+                     }});
+    }
+    // ttnn's softmax has no multi-core config for one tile row: the default program factory splits by tile rows and
+    // the sharded one needs a shard as wide as the tensor (softmax_device_operation.cpp). Today's call, the record.
+    t.push_back({"qwen_router_softmax/today", 20, 0, [](ttnn::MeshDevice& d) {
+                     const Tensor p = rnd(d, {R, kQwenExperts}, DataType::FLOAT32);
+                     const auto cfg = matmul_config(MathFidelity::HiFi4);
+                     return Case{
+                         .run = [=] { ttnn::softmax_in_place(p, -1, ttnn::SoftmaxDefaultProgramConfig{}, cfg, true); }};
+                 }});
+}
+
+// rope32's x_lo·T (fp32) and x_hi·T (bf16) into fp32 at H heads: today on [1,H,32,64]; view-flat on the same pages
+// as [1,1,H·32,64]; view-flat-hilo one matmul on [fp32(x_hi) ; x_lo] stacked, its halves checked bitwise.
+void add_qwen_rope32(Table& t) {
+    for (const std::uint32_t H : {16U, 4U, 2U}) {  // q, the indexer's q, k
+        const std::string h = "-H" + std::to_string(H);
+        struct Ops {
+            Tensor lo, hi, trans, tmp, xt;
+        };
+        const auto ops = [H](ttnn::MeshDevice& d) {
+            const Tensor lo = rnd(d, {1, H, R, kQwenRot}, DataType::FLOAT32, 1e-3f);
+            return Ops{
+                lo,
+                rnd(d, {1, H, R, kQwenRot}, DataType::BFLOAT16),
+                rnd(d, {1, 1, kQwenRot, kQwenRot}, DataType::BFLOAT16),
+                zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32),
+                zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32)};
+        };
+        t.push_back({"qwen_rope32/today" + h, 20, 0, [ops](ttnn::MeshDevice& d) {
+                         const Ops o = ops(d);
+                         return Case{.run = [=] {
+                             qwen_matmul(o.lo, o.trans, o.tmp);
+                             qwen_matmul(o.hi, o.trans, o.xt);
+                         }};
+                     }});
+        t.push_back({"qwen_rope32/view-flat" + h, 20, 0, [ops, H](ttnn::MeshDevice& d) {
+                         const Ops o = ops(d);
+                         const auto flat = [H](const Tensor& x) { return page_view(x, {1, 1, H * R, kQwenRot}); };
+                         const PageView lo = flat(o.lo), hi = flat(o.hi), tmp = flat(o.tmp), xt = flat(o.xt);
+                         const Tensor want_tmp = zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32);
+                         const Tensor want_xt = zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32);
+                         return Case{
+                             .run =
+                                 [=] {
+                                     qwen_matmul(lo.view, o.trans, tmp.view);
+                                     qwen_matmul(hi.view, o.trans, xt.view);
+                                 },
+                             .differing =
+                                 [=] {
+                                     qwen_matmul(o.lo, o.trans, want_tmp);
+                                     qwen_matmul(o.hi, o.trans, want_xt);
+                                     return differing(o.tmp, want_tmp) + differing(o.xt, want_xt);
+                                 }};
+                     }});
+        if (H == 2) {
+            continue;  // the stacked halves' second starts at page 4, not bank-aligned
+        }
+        t.push_back({"qwen_rope32/view-flat-hilo" + h, 20, 0, [ops, H](ttnn::MeshDevice& d) {
+                         const Ops o = ops(d);
+                         const Tensor stacked = zeros(d, {1, 1, 2 * H * R, kQwenRot}, DataType::FLOAT32);
+                         const Tensor out = zeros(d, {1, 1, 2 * H * R, kQwenRot}, DataType::FLOAT32);
+                         const std::uint64_t half = std::uint64_t{H} * (R / 32) * (kQwenRot / 32);
+                         const auto at = [H](const Tensor& x, std::uint64_t first) {
+                             return ttiom::dense::page_view(x, shape({1, 1, H * R, kQwenRot}), first);
+                         };
+                         const Tensor s_hi = at(stacked, 0), s_lo = at(stacked, half);
+                         const Tensor o_hi = at(out, 0), o_lo = at(out, half);
+                         ttnn::typecast(at(o.hi, 0), DataType::FLOAT32, std::nullopt, s_hi);
+                         ttnn::copy(at(o.lo, 0), s_lo);
+                         const Tensor want_tmp = zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32);
+                         const Tensor want_xt = zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32);
+                         return Case{
+                             .run = [=] { qwen_matmul(stacked, o.trans, out); },
+                             .differing =
+                                 [=] {
+                                     qwen_matmul(o.lo, o.trans, want_tmp);
+                                     qwen_matmul(o.hi, o.trans, want_xt);
+                                     return differing(at(want_tmp, 0), o_lo) + differing(at(want_xt, 0), o_hi);
+                                 }};
+                     }});
+    }
+}
+
+// head.cpp after lm_head at Qwen's vocabulary (HEAD-ROW-READ's and OP-TILE-ROW-READ's basis): today untilize of the
+// padded logits, copy into logits_rm, write_rows of the head row, argmax of that row; no-copy write_rows from the
+// untilize's transient; tile-argmax-32rows ttnn's argmax on the TILE logits; argmax-one-row the last call alone.
+void add_qwen_head_tail(Table& t) {
+    struct Tail {
+        Tensor logits, rm, row, head, am;
+    };
+    const auto tail = [](ttnn::MeshDevice& d) {
+        std::vector<std::uint32_t> rows(R, ttiom::ops::skip_row);
+        rows[5] = 0;
+        const tt::tt_metal::TensorSpec spec(
+            ttnn::Shape({R}),
+            tt::tt_metal::TensorLayout(DataType::UINT32, tt::tt_metal::PageConfig(Layout::ROW_MAJOR), MemoryConfig{}));
+        return Tail{
+            rnd(d, {R, kQwenVocab}, DataType::FLOAT32),
+            zeros(d, {R, kQwenVocab}, DataType::FLOAT32, Layout::ROW_MAJOR),
+            Tensor::from_vector(std::move(rows), spec, &d),
+            zeros(d, {1, kQwenVocab}, DataType::FLOAT32, Layout::ROW_MAJOR),
+            zeros(d, {1, 1}, DataType::UINT32, Layout::ROW_MAJOR)};
+    };
+    t.push_back({"qwen_head_tail/today", 4, 0, [tail](ttnn::MeshDevice& d) {
+                     const Tail o = tail(d);
+                     return Case{.run = [=] {
+                         ttnn::copy(ttnn::untilize(o.logits), o.rm);
+                         ttiom::ops::write_rows(o.rm, o.row, o.head, 0);
+                         ttnn::argmax(o.head, -1, true, std::nullopt, std::nullopt, o.am);
+                     }};
+                 }});
+    t.push_back({"qwen_head_tail/no-copy", 4, 0, [tail](ttnn::MeshDevice& d) {
+                     const Tail o = tail(d);
+                     return Case{.run = [=] {
+                         ttiom::ops::write_rows(ttnn::untilize(o.logits), o.row, o.head, 0);
+                         ttnn::argmax(o.head, -1, true, std::nullopt, std::nullopt, o.am);
+                     }};
+                 }});
+    t.push_back({"qwen_head_tail/tile-argmax-32rows", 1, 0, [tail](ttnn::MeshDevice& d) {
+                     const Tail o = tail(d);
+                     const Tensor am = zeros(d, {R, 1}, DataType::UINT32, Layout::ROW_MAJOR);
+                     return Case{.run = [=] { ttnn::argmax(o.logits, -1, true, std::nullopt, std::nullopt, am); }};
+                 }});
+    t.push_back({"qwen_head_tail/argmax-one-row", 10, 0, [tail](ttnn::MeshDevice& d) {
+                     const Tail o = tail(d);
+                     return Case{.run = [=] { ttnn::argmax(o.head, -1, true, std::nullopt, std::nullopt, o.am); }};
+                 }});
+}
+
+void add_qwen_narrow(Table& t) {
+    add_qwen_gdn_ab(t);
+    add_qwen_router(t);
+    add_qwen_rope32(t);
+    add_qwen_head_tail(t);
 }
 
 // ---- round_*: ttiom's rounding ops at every shape the decode step calls them with, against a typecast ------------
@@ -2601,6 +2944,7 @@ Table benches() {
     add_bfp8_slot_matmul(t);
     add_qsa_attention(t);
     add_gdn_step(t);
+    add_qwen_narrow(t);
     return t;
 }
 
