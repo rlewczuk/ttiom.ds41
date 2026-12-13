@@ -19,10 +19,10 @@
 #include <nlohmann/json.hpp>
 
 #include "chat/deepseek/encode.hpp"
-#include "chat/deepseek/format.hpp"
 #include "chat/render_check.hpp"
 #include "ttiom/chat/cache_cause.hpp"
 #include "ttiom/chat/chat.hpp"
+#include "ttiom/chat/format.hpp"
 
 namespace {
 
@@ -32,12 +32,7 @@ using R = RenderCheck::Result;
 using ttiom::test::chat::CheckCase;
 using ttiom::test::chat::render_check;
 
-Rendered render(const Chat& c) { return deepseek::format().render(c); }
 const std::vector<std::string_view>& specials = deepseek::detail::special_tokens();
-RenderCause classify_render(
-    const RenderCheck& check, const Rendered& next, std::int64_t sent_from, std::int64_t P, const Message& turn) {
-    return deepseek::format().classify_render(check, next, sent_from, P, turn);
-}
 
 Message msg(Role role, std::string text) { return Message{role, {Block{Block::Kind::text, std::move(text)}}}; }
 

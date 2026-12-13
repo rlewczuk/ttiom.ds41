@@ -15,6 +15,7 @@
 #include "chat/deepseek/format.hpp"
 #include "chat/python_json.hpp"
 #include "ttiom/chat/chat.hpp"
+#include "ttiom/chat/format.hpp"
 
 namespace {
 
@@ -24,8 +25,6 @@ using ttiom::protocol::Parts;
 using ttiom::protocol::Special;
 using ttiom::test::chat::coalesced;
 using ttiom::test::chat::split;
-
-Rendered render(const Chat& chat) { return deepseek::format().render(chat); }
 
 const Special BOS{"<｜begin▁of▁sentence｜>"};
 const Special EOS{"<｜end▁of▁sentence｜>"};

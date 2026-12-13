@@ -56,4 +56,3 @@ ttiom_add_test(NAME host_chat COMMAND test_chat LABEL host)
 set_tests_properties(host_chat PROPERTIES RUN_SERIAL TRUE)  # alone under ctest -j: wall-clock bounds
 
 add_subdirectory(deepseek)
-add_subdirectory(qwen4)

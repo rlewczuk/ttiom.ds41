@@ -2,7 +2,7 @@
 
 #pragma once
 
-// The constrained-output end-to-end helpers (test_constrained_e2e.cpp, test_qwen4_e2e.cpp): Requests sent one after
+// The constrained-output end-to-end helpers (test_constrained_e2e.cpp): Requests sent one after
 // another to one ttiom-server on build/ttiom --fake-backend, each output as the client and the engine saw it, and the
 // tool-call check.
 

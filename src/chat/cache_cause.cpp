@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "chat/deepseek/cause_rules.hpp"
 #include "ttiom/chat/cache_cause.hpp"
 
 namespace ttiom::chat {
@@ -136,7 +137,6 @@ NewText new_text(const Rendered& r) {
 }
 
 struct Facts {
-    const CauseRules& rules;
     const CacheBreakEvent& e;
     const Rendered& render;
     const BreakSide& o;
@@ -175,7 +175,7 @@ std::optional<BreakCause> system(const Facts& f) {
     if (!both_system && !(f.os.kind == "header" && f.ns.kind == "header")) {
         return std::nullopt;
     }
-    if (f.rules.effort_line(f.e.before)) {
+    if (deepseek::effort_line(f.e.before)) {
         return BreakCause{C::system_edited, "effort"};
     }
     if (timestamp_runs(f.runs)) {
@@ -238,7 +238,7 @@ std::optional<BreakCause> side_request(const Facts& f, const NewText& text) {
     // The side Request itself: the new tail is one user message where the reference's assistant turn was, or, a
     // join's merged token earlier, at the last token of the message before that turn.
     const SegmentAt* tail = after_message(f.n, f.ns);
-    const auto& specials = f.rules.specials();
+    const auto& specials = deepseek::specials();
     if (f.ns.kind != "user" || !at_message_start(f.n, f.ns, f.e.before, specials) || !tail ||
         tail->kind != "generation_prompt") {
         return std::nullopt;
@@ -259,7 +259,7 @@ bool old_in_reasoning(const Facts& f) {
     if (f.os.kind == "reasoning") {
         return true;
     }
-    return f.os.kind == "generated" && f.rules.in_reasoning(f.e.before, f.o.after);
+    return f.os.kind == "generated" && deepseek::in_reasoning(f.e.before, f.o.after);
 }
 
 std::optional<BreakCause> reasoning(const Facts& f, const NewText& text) {
@@ -288,7 +288,7 @@ std::optional<BreakCause> reasoning(const Facts& f, const NewText& text) {
         std::size_t at = 0;  // the part's position in segment
         for (std::size_t k = first; k < last; ++k) {
             const bool text_part = std::holds_alternative<std::string>(parts[k]) && !part_text(k).empty();
-            has_text = has_text || (text_part && f.rules.in_reasoning(seg.substr(0, at), seg.substr(at)));
+            has_text = has_text || (text_part && deepseek::in_reasoning(seg.substr(0, at), seg.substr(at)));
             at += part_text(k).size();
         }
     }
@@ -305,7 +305,7 @@ std::optional<BreakCause> tool_args(const Facts& f) {
     if (f.ns.kind != "tool_call") {
         return std::nullopt;
     }
-    if (f.rules.args_equal(f.e.before, f.o.after, f.n.after)) {
+    if (deepseek::args_equal(f.e.before, f.o.after, f.n.after)) {
         return BreakCause{C::tool_args_reserialized, ""};
     }
     const auto [a, b] = f.runs;
@@ -313,7 +313,7 @@ std::optional<BreakCause> tool_args(const Facts& f) {
         return BreakCause{C::tool_args_reserialized, ""};
     }
     // The same parameters and values in another order: the client re-sent the arguments with its keys reordered.
-    if (f.rules.args_reordered(f.e.before, f.o.after, f.n.after)) {
+    if (deepseek::args_reordered(f.e.before, f.o.after, f.n.after)) {
         return BreakCause{C::tool_args_reserialized, ""};
     }
     return std::nullopt;
@@ -404,8 +404,7 @@ const Segment* holding(const Rendered& r, std::int64_t x) {
     return it == r.segments.end() ? nullptr : &*it;
 }
 
-RenderSegment render_segment(
-    const RenderCheck& c, const Rendered& next, std::int64_t sent_from, std::int64_t P, const CauseRules& rules) {
+RenderSegment render_segment(const RenderCheck& c, const Rendered& next, std::int64_t sent_from, std::int64_t P) {
     RenderSegment out;
     const std::int64_t k = *c.offset, d = c.start + k;
     const Segment* seg = holding(next, sent_from + c.part);
@@ -420,7 +419,7 @@ RenderSegment render_segment(
     } else if (seg) {
         out.kind = std::string(name(seg->kind));
         if (seg->kind == Segment::Kind::tool_call) {
-            out.argument = rules.open_argument(c.before);
+            out.argument = deepseek::open_argument(c.before);
         }
     }
     return out;
@@ -498,7 +497,7 @@ std::string_view name(CauseKind kind) {
     return "";
 }
 
-BreakCause classify_break(const CacheBreakEvent& event, const Rendered& new_render, const CauseRules& rules) {
+BreakCause classify_break(const CacheBreakEvent& event, const Rendered& new_render) {
     const BreakSide& o = event.old_side;
     const BreakSide& n = event.new_side;
     if (!o.segment || !n.segment || n.segment->index < 0 ||
@@ -506,7 +505,7 @@ BreakCause classify_break(const CacheBreakEvent& event, const Rendered& new_rend
         !std::holds_alternative<protocol::Parts>(new_render.prompt)) {
         return {C::unknown, ""};
     }
-    const Facts f{rules, event, new_render, o, n, *o.segment, *n.segment, differing_runs(o.after, n.after)};
+    const Facts f{event, new_render, o, n, *o.segment, *n.segment, differing_runs(o.after, n.after)};
     const NewText text = new_text(new_render);
     if (auto c = tools(f)) {
         return *c;
@@ -529,8 +528,8 @@ BreakCause classify_break(const CacheBreakEvent& event, const Rendered& new_rend
     if (f.os.kind == "turn_instruction") {
         return {C::instruction_moved, ""};
     }
-    if (at_message_start(o, f.os, event.before, rules.specials()) &&
-        at_message_start(n, f.ns, event.before, rules.specials())) {
+    if (at_message_start(o, f.os, event.before, deepseek::specials()) &&
+        at_message_start(n, f.ns, event.before, deepseek::specials())) {
         if (auto c = history(f)) {
             return *c;
         }
@@ -560,17 +559,12 @@ std::string_view name(RenderCauseKind kind) {
 }
 
 RenderCause classify_render(
-    const RenderCheck& check,
-    const Rendered& next,
-    std::int64_t sent_from,
-    std::int64_t P,
-    const Message& turn,
-    const CauseRules& rules) {
+    const RenderCheck& check, const Rendered& next, std::int64_t sent_from, std::int64_t P, const Message& turn) {
     using K = RenderCauseKind;
     if (!check.offset) {
         return {{}, K::other};
     }
-    const RenderSegment seg = render_segment(check, next, sent_from, P, rules);
+    const RenderSegment seg = render_segment(check, next, sent_from, P);
     if (seg.kind == "eos") {
         return {seg, K::eos};
     }
@@ -583,7 +577,7 @@ RenderCause classify_render(
             return {seg, K::reasoning_dropped};
         }
     }
-    if (seg.kind == "tool_call" && rules.args_equal(check.before, check.old_side.after, check.new_side.after)) {
+    if (seg.kind == "tool_call" && deepseek::args_equal(check.before, check.old_side.after, check.new_side.after)) {
         return {seg, K::args_reserialized};
     }
     const auto [a, b] = differing_runs(check.old_side.after, check.new_side.after);

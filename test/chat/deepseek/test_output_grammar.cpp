@@ -10,9 +10,9 @@
 #include <string>
 #include <vector>
 
-#include "chat/deepseek/format.hpp"
 #include "grammar_check.hpp"
 #include "time_bound.hpp"
+#include "ttiom/chat/format.hpp"
 #include "ttiom/chat/output_constraint.hpp"
 
 namespace {
@@ -26,8 +26,6 @@ using ttiom::test::chat::with_calls;
 using ttiom::test::chat::with_reasoning;
 
 using Calls = OutputConstraint::Calls;
-
-std::string output_grammar(const OutputConstraint& c) { return deepseek::format().output_grammar(c); }
 
 const std::string D = "｜DSML｜";
 

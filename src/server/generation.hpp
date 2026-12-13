@@ -144,10 +144,8 @@ struct Prepared {
     bool single_call = false, json_output = false;
     bool thinking = false;
     Effort effort = Effort::none;                      // the resolved effort; none in chat mode
-    const chat::ChatFormat* format = nullptr;          // the one it was prepared with
     std::set<std::string> custom_tools;                // names whose calls get no argument deltas
     std::optional<chat::OutputConstraint> constraint;  // nullopt: no grammar; else generate.grammar is its grammar
-    std::vector<chat::ConstraintTool> tools;           // the Rendered's tools: OUTPUT-PARSER's options
     // For the cache_break cause, under log.cache breaks or all: the render's prompt and segments only (nullptr when
     // off).
     std::shared_ptr<const chat::Rendered> render;
@@ -177,10 +175,10 @@ class Generation {
 public:
     Generation(const Config&, Scheduler&, Log&);
 
-    // Pure: the test seam. format: the served Model's (format_for over ready.model).
-    std::variant<Prepared, ApiError> prepare(const Request&, const chat::ChatFormat& format) const;
-    std::optional<std::vector<std::string>> served_names() const;  // Scheduler::served_names
-    const chat::ChatFormat* format() const;  // the last ready's model's; nullptr before the first ready
+    // Pure: the test seam.
+    std::variant<Prepared, ApiError> prepare(
+        const Request&, const chat::FormatDefaults& defaults = chat::defaults()) const;
+    std::optional<std::vector<std::string>> served_names() const;               // Scheduler::served_names
     Outcome generate(const Request&, Sink&, DisconnectSignal*, AccessRecord*);  // blocks until finish or error
     std::variant<Counted, ApiError> count(const Request&, DisconnectSignal*);   // prompt and cached tokens
 

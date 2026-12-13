@@ -2,26 +2,25 @@
 
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <variant>
 #include <vector>
 
-#include "ttiom/chat/output_constraint.hpp"
 #include "ttiom/chat/start.hpp"
 #include "ttiom/protocol/event.hpp"
 
 // The incremental output parser (003-SERVER/OUTPUT-PARSER): one Request's engine `token` events in, reasoning,
-// content and tool-call events out as they arrive. A format's markers are read from flagged tokens only
-// (docs/adr/003-server.md, "Prompts are sent as parts"); each format has its own (ChatFormat::parser).
+// content and tool-call events out as they arrive. Markers are read from flagged tokens only
+// (docs/adr/003-server.md, "Prompts are sent as parts").
 namespace ttiom::chat {
 
 struct ParserOptions {
     Start start;
     std::optional<std::set<std::string>> allowed_tools;  // qualified names; nullopt: every call allowed
     bool single_call = false;                            // parallel_tool_calls false
-    std::vector<ConstraintTool> tools{};  // the Rendered's tools; a format may type call arguments by their parameters
 };
 
 struct ReasoningDelta {
@@ -64,12 +63,21 @@ struct ParseSummary {
 // carries empty text; adjacent deltas of one push or finish are merged.
 class OutputParser {
 public:
-    virtual ~OutputParser() = default;
+    explicit OutputParser(ParserOptions options);
+    ~OutputParser();
+    OutputParser(OutputParser&&) noexcept;
+    OutputParser& operator=(OutputParser&&) noexcept;
+    OutputParser(const OutputParser&) = delete;
+    OutputParser& operator=(const OutputParser&) = delete;
 
-    virtual void push(const protocol::TokenEvent&, std::vector<OutputEvent>& out) = 0;  // one token event, in order
+    void push(const protocol::TokenEvent&, std::vector<OutputEvent>& out);  // one token event, in order
     // After the `final` (length: its finish_reason); flushes held text, closes an open call.
-    virtual void finish(bool length, std::vector<OutputEvent>& out) = 0;
-    virtual const ParseSummary& summary() const = 0;
+    void finish(bool length, std::vector<OutputEvent>& out);
+    const ParseSummary& summary() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace ttiom::chat

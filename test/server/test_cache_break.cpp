@@ -17,7 +17,6 @@
 #include <variant>
 #include <vector>
 
-#include "chat/deepseek/format.hpp"
 #include "e2e_helpers.hpp"
 #include "fake_scripts.hpp"
 #include "run_fixture.hpp"
@@ -121,7 +120,7 @@ struct Rec {
     srv::Log log{os, srv::Level::info};
     srv::CacheRecord record;
     explicit Rec(srv::LogCache mode, bool log_text = false, std::optional<std::string> entry = "chat-1") :
-        record(log, mode, log_text, chat::deepseek::format(), nullptr, std::move(entry)) {}
+        record(log, mode, log_text, nullptr, std::move(entry)) {}
     void feed() {
         record.observe(tool_result_break());
         record.observe(admission());
@@ -285,7 +284,7 @@ TEST_SUITE("cache_break") {
     TEST_CASE("CacheRecord: both lines are written at log.level warning") {
         std::ostringstream os;
         srv::Log log(os, srv::Level::warning);
-        srv::CacheRecord record(log, srv::LogCache::all, false, chat::deepseek::format(), nullptr, std::nullopt);
+        srv::CacheRecord record(log, srv::LogCache::all, false, nullptr, std::nullopt);
         record.observe(tool_result_break());
         record.observe(admission());
         record.observe(final_of());

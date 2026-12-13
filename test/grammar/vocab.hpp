@@ -42,23 +42,6 @@ inline std::vector<Token> byte_tokens() {
 }
 inline constexpr std::int32_t byte_eos = 1;
 
-// The ByteCodec-shaped vocabulary of Qwen's fake (src/models/qwen4/model.cpp fake_codec_of_qwen): ids 0-2 and 259-262
-// special, 3 + b the byte b; the end ids <|im_end|> 1 then <|endoftext|> 0 (qwen4::Model::end_ids' order).
-inline std::vector<Token> qwen_byte_tokens() {
-    std::vector<Token> t;
-    for (const char* s : {"<|endoftext|>", "<|im_end|>", "<|im_start|>"}) {
-        t.push_back({s, true});
-    }
-    for (int b = 0; b < 256; ++b) {
-        t.push_back({std::string(1, static_cast<char>(b)), false});
-    }
-    for (const char* s : {"<think>", "</think>", "<tool_call>", "</tool_call>"}) {
-        t.push_back({s, true});
-    }
-    return t;
-}
-inline const std::vector<std::int32_t> qwen_end_ids = {1, 0};
-
 // A small hand vocabulary: every single byte (ids 0-255, id = byte), fused tokens as the real vocabulary has them
 // (`.\n\n`, `\n\n`, `</`, `>\n`, ` calls`), a token ending in half a character (`a` + the first two bytes of 中),
 // two ids with the same bytes, an empty plain token, and the specials </think>, ｜DSML｜, <｜User｜> (named by no

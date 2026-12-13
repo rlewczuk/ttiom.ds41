@@ -9,7 +9,7 @@
 #include <vector>
 
 // What a Request's output may be: free reasoning up to </think>, the content (free text or a JSON value of a JSON
-// Schema), and the calls block with the declared tools and their typed arguments. ChatFormat::output_grammar turns it
+// Schema), and the calls block with the declared tools and their typed arguments. output_grammar() turns it
 // into the grammar text (docs/ENGINE-JSONL.md § Grammars) that sends it to the engine.
 namespace ttiom::chat {
 

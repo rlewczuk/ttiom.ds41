@@ -487,7 +487,7 @@ struct Supervisor::Impl {
         if (info && info->model && *info->model != *ready.model) {
             return "the engine serves " + *ready.model + ", but the server started with " + *info->model;
         }
-        if (chat::format_for(*ready.model) == nullptr) {
+        if (*ready.model != chat::served_model) {
             return "the engine serves " + *ready.model + ", which has no chat format";
         }
         return std::nullopt;

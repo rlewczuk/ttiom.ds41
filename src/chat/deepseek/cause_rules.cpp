@@ -12,8 +12,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "chat/deepseek/cause_rules.hpp"
 #include "chat/deepseek/encode.hpp"
-#include "chat/deepseek/format.hpp"
 
 namespace ttiom::chat::deepseek {
 
@@ -99,52 +99,43 @@ std::string open_parameter(std::string_view before) {
     return quote == std::string_view::npos ? "" : std::string(before.substr(name, quote - name));
 }
 
-class Rules final : public CauseRules {
-public:
-    const std::vector<std::string_view>& specials() const override { return detail::special_tokens(); }
-
-    bool effort_line(std::string_view before) const override {
-        const auto pos = before.rfind(effort_text);
-        if (pos == std::string_view::npos) {
-            return false;
-        }
-        const std::string_view rest = before.substr(pos + effort_text.size());
-        return std::all_of(rest.begin(), rest.end(), [](char c) { return c >= '0' && c <= '9'; });
-    }
-
-    bool in_reasoning(std::string_view before, std::string_view old_after) const override {
-        const auto open = before.rfind(think_start), close = before.rfind(think_end);
-        if (open != std::string_view::npos && (close == std::string_view::npos || open > close)) {
-            return true;
-        }
-        const auto after_close = old_after.find(think_end);
-        return after_close != std::string_view::npos &&
-               old_after.substr(0, after_close).find(think_start) == std::string_view::npos;
-    }
-
-    bool args_equal(std::string_view before, std::string_view old_after, std::string_view new_after) const override {
-        const auto ov = param_value(before, old_after), nv = param_value(before, new_after);
-        if (!ov || !nv) {
-            return false;
-        }
-        const auto a = nlohmann::json::parse(*ov, nullptr, false), b = nlohmann::json::parse(*nv, nullptr, false);
-        return !a.is_discarded() && !b.is_discarded() && a == b;
-    }
-
-    bool args_reordered(
-        std::string_view before, std::string_view old_after, std::string_view new_after) const override {
-        const auto op = invoke_params(before, old_after), np = invoke_params(before, new_after);
-        return op && np && op->size() > 1 && *op == *np;
-    }
-
-    std::string open_argument(std::string_view before) const override { return open_parameter(before); }
-};
-
 }  // namespace
 
-const CauseRules& cause_rules() {
-    static const Rules rules;
-    return rules;
+const std::vector<std::string_view>& specials() { return detail::special_tokens(); }
+
+bool effort_line(std::string_view before) {
+    const auto pos = before.rfind(effort_text);
+    if (pos == std::string_view::npos) {
+        return false;
+    }
+    const std::string_view rest = before.substr(pos + effort_text.size());
+    return std::all_of(rest.begin(), rest.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
+
+bool in_reasoning(std::string_view before, std::string_view old_after) {
+    const auto open = before.rfind(think_start), close = before.rfind(think_end);
+    if (open != std::string_view::npos && (close == std::string_view::npos || open > close)) {
+        return true;
+    }
+    const auto after_close = old_after.find(think_end);
+    return after_close != std::string_view::npos &&
+           old_after.substr(0, after_close).find(think_start) == std::string_view::npos;
+}
+
+bool args_equal(std::string_view before, std::string_view old_after, std::string_view new_after) {
+    const auto ov = param_value(before, old_after), nv = param_value(before, new_after);
+    if (!ov || !nv) {
+        return false;
+    }
+    const auto a = nlohmann::json::parse(*ov, nullptr, false), b = nlohmann::json::parse(*nv, nullptr, false);
+    return !a.is_discarded() && !b.is_discarded() && a == b;
+}
+
+bool args_reordered(std::string_view before, std::string_view old_after, std::string_view new_after) {
+    const auto op = invoke_params(before, old_after), np = invoke_params(before, new_after);
+    return op && np && op->size() > 1 && *op == *np;
+}
+
+std::string open_argument(std::string_view before) { return open_parameter(before); }
 
 }  // namespace ttiom::chat::deepseek

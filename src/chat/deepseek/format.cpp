@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "chat/deepseek/format.hpp"
+#include "ttiom/chat/format.hpp"
 
+#include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 
-namespace ttiom::chat::deepseek {
+#include "chat/deepseek/format.hpp"
+
+namespace ttiom::chat {
 
 namespace {
 
@@ -116,45 +118,26 @@ int effort_value(Effort e) {
     return 75;
 }
 
-class Format final : public ChatFormat {
-public:
-    Rendered render(const Chat& c) const override { return deepseek::render(c, effort_value(c.effort)); }
-    std::string output_grammar(const OutputConstraint& c) const override { return deepseek::output_grammar(c); }
-    std::unique_ptr<OutputParser> parser(ParserOptions o) const override { return make_parser(std::move(o)); }
-    BreakCause classify_break(const protocol::CacheBreakEvent& e, const Rendered& new_render) const override {
-        return chat::classify_break(e, new_render, cause_rules());
-    }
-    RenderCause classify_render(
-        const RenderCheck& check,
-        const Rendered& next,
-        std::int64_t sent_from,
-        std::int64_t P,
-        const Message& turn) const override {
-        return chat::classify_render(check, next, sent_from, P, turn, cause_rules());
-    }
-    // The server's built-in sampling values (docs/SERVER.md § Sampling).
-    const FormatDefaults& defaults() const override {
-        static const FormatDefaults d{
-            .thinking = {.temperature = 1.0, .top_p = 0.95, .top_k = std::nullopt, .presence_penalty = 0},
-            .chat = {.temperature = 1.0, .top_p = 1.0, .top_k = std::nullopt, .presence_penalty = 0}};
-        return d;
-    }
-    ordered_json tool(ordered_json function, bool custom) const override {
-        if (custom && function.value("name", "") == "apply_patch") {
-            return {
-                {"name", function["name"]},
-                {"description", std::string(apply_patch_description)},
-                {"parameters", apply_patch_parameters()}};
-        }
-        return function;
-    }
-};
-
 }  // namespace
 
-const ChatFormat& format() {
-    static const Format f;
-    return f;
+Rendered render(const Chat& c) { return deepseek::render(c, effort_value(c.effort)); }
+
+// The server's built-in sampling values (docs/SERVER.md § Sampling).
+const FormatDefaults& defaults() {
+    static const FormatDefaults d{
+        .thinking = {.temperature = 1.0, .top_p = 0.95, .top_k = std::nullopt, .presence_penalty = 0},
+        .chat = {.temperature = 1.0, .top_p = 1.0, .top_k = std::nullopt, .presence_penalty = 0}};
+    return d;
 }
 
-}  // namespace ttiom::chat::deepseek
+ordered_json tool(ordered_json function, bool custom) {
+    if (custom && function.value("name", "") == "apply_patch") {
+        return {
+            {"name", function["name"]},
+            {"description", std::string(apply_patch_description)},
+            {"parameters", apply_patch_parameters()}};
+    }
+    return function;
+}
+
+}  // namespace ttiom::chat

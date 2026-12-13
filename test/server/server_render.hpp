@@ -9,7 +9,6 @@
 
 #include <doctest/doctest.h>
 
-#include "chat/deepseek/format.hpp"
 #include "server/chat_completions.hpp"
 #include "server/config.hpp"
 #include "server/generation.hpp"
@@ -35,8 +34,7 @@ inline std::shared_ptr<const ttiom::chat::Rendered> server_render(const nlohmann
     const gen::Generation g(cfg, sched, log);
     auto wire = srv::chat_completions::parse_request(body.dump());
     REQUIRE(std::holds_alternative<srv::chat_completions::WireRequest>(wire));
-    auto prepared =
-        g.prepare(std::get<srv::chat_completions::WireRequest>(wire).request, ttiom::chat::deepseek::format());
+    auto prepared = g.prepare(std::get<srv::chat_completions::WireRequest>(wire).request);
     REQUIRE(std::holds_alternative<gen::Prepared>(prepared));
     return std::get<gen::Prepared>(prepared).render;
 }

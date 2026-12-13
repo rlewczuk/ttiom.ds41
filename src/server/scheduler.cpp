@@ -59,12 +59,11 @@ SchedulerOptions SchedulerOptions::from(const Config& c) {
 
 // Every field is guarded by the Scheduler's mutex, but `access`, which only the consumer's thread touches.
 struct Handle::Entry {
-    // deferred: no generate yet (SubmitOptions::deferred); parked: waiting for ready and its count; counting: its count
-    // sent; counted: waiting for a Session; sent: its generate holds a Session; done: nothing more from the engine is
-    // used. A deferred count() entry is wait_ready's.
+    // parked: waiting for ready and its count; counting: its count sent; counted: waiting for a Session; sent: its
+    // generate holds a Session; done: nothing more from the engine is used.
     // counting: a count line, or command()'s command, sent and waiting for its final (count_id, count_sink and
     // Impl::counts hold commands too).
-    enum class Phase : std::uint8_t { deferred, parked, counting, counted, sent, done };
+    enum class Phase : std::uint8_t { parked, counting, counted, sent, done };
 
     bool outside = false;                 // count() and command(): outside the FIFO
     std::optional<p::Request> command{};  // command(): the line, its id set at each send
@@ -83,7 +82,6 @@ struct Handle::Entry {
     bool render_check = false;                 // SubmitOptions::render_check
     std::optional<std::string> model;          // SubmitOptions::model
     bool check_due = false;                    // a hold was set; no check or decline yet
-    bool ready_given = false;                  // deferred: EngineReady is queued
     bool cancel_sent = false;                  // the Scheduler sent the engine a cancel for engine_id
     bool closed = false;                       // an ending event is queued, or cancelled: nothing more is queued
     bool cancelled = false;                    // cancel() or a disconnect: next() returns Disconnected
@@ -95,10 +93,7 @@ struct Handle::Entry {
     std::deque<RequestEvent> events;
     std::condition_variable cv;
 
-    bool waiting() const {
-        return phase == Phase::deferred || phase == Phase::parked || phase == Phase::counting ||
-               phase == Phase::counted;
-    }
+    bool waiting() const { return phase == Phase::parked || phase == Phase::counting || phase == Phase::counted; }
 };
 
 struct Scheduler::Impl {
@@ -231,17 +226,6 @@ struct Scheduler::Impl {
         }
         const EngineInfo engine = *info;
         std::erase_if(holds, [now = Clock::now()](const auto& h) { return h.second <= now; });
-        for (const auto& e : fifo) {
-            if (e->phase == Entry::Phase::deferred && !e->ready_given) {
-                e->ready_given = true;
-                push(*e, EngineReady{});
-            }
-        }
-        for (const auto& e : std::vector<EntryPtr>(counts)) {
-            if (e->phase == Entry::Phase::deferred) {
-                end_waiting(*e, EngineReady{});
-            }
-        }
         std::vector<EntryPtr> parked;
         for (const auto& e : fifo) {
             if (e->phase == Entry::Phase::parked) {
@@ -507,19 +491,15 @@ struct Scheduler::Impl {
         }
     }
 
-    // count(), command() and wait_ready(): sent (or, deferred, answered) when ready, waited for on the caller's
-    // thread. release: a render check's Request, whose hold ends once the check is queued, so its line is sent before
-    // the generate the hold kept back. EngineReady only for a deferred entry (wait_ready), at once once a ready came.
-    std::variant<Counted, Failure, p::FinalEvent, Disconnected, EngineReady> outside(
+    // count() and command(): sent when ready, waited for on the caller's thread. release: a render check's Request,
+    // whose hold ends once the check is queued, so its line is sent before the generate the hold kept back.
+    std::variant<Counted, Failure, p::FinalEvent, Disconnected> outside(
         const EntryPtr& entry, Entry* release = nullptr) {
         Entry& e = *entry;
         std::unique_lock lock(mutex);
         if (release != nullptr) {
             release->check_due = false;
             holds.erase(release->engine_id);
-        }
-        if (e.phase == Entry::Phase::deferred && info) {
-            return EngineReady{};
         }
         if (unavailable()) {
             dispatch();
@@ -545,9 +525,6 @@ struct Scheduler::Impl {
                 }
                 if (auto* f = std::get_if<p::FinalEvent>(&event)) {
                     return std::move(*f);
-                }
-                if (std::holds_alternative<EngineReady>(event)) {
-                    return EngineReady{};
                 }
                 continue;
             }
@@ -594,20 +571,6 @@ void Handle::cancel() {
 std::optional<std::int64_t> Handle::prompt_tokens() const {
     const std::lock_guard lock(scheduler_->mutex);
     return entry_->prompt_tokens;
-}
-
-void Handle::fill(protocol::Generate request, EngineObserver observer, bool render_check) {
-    const std::lock_guard lock(scheduler_->mutex);
-    Entry& e = *entry_;
-    if (e.phase != Entry::Phase::deferred) {
-        return;  // ended meanwhile: next() gives its end
-    }
-    e.request = std::move(request);
-    e.request.id.clear();
-    e.observer = std::move(observer);
-    e.render_check = render_check;
-    e.phase = Entry::Phase::parked;
-    scheduler_->dispatch();
 }
 
 bool Handle::check_due() const {
@@ -665,9 +628,6 @@ Handle Scheduler::submit(protocol::Generate request, const SubmitOptions& option
     e->render_check = options.render_check;
     e->model = options.model;
     e->arrival = Clock::now();
-    if (options.deferred) {
-        e->phase = Handle::Entry::Phase::deferred;
-    }
     const std::lock_guard lock(impl_->mutex);
     e->seq = ++impl_->seq;
     if (impl_->unavailable()) {
@@ -733,32 +693,6 @@ std::variant<protocol::FinalEvent, Failure, Disconnected> Scheduler::command(
         return Disconnected{};
     }
     throw std::logic_error("Scheduler::command: a command was counted");
-}
-
-std::variant<std::monostate, Failure, Disconnected> Scheduler::wait_ready(DisconnectSignal* disconnect) {
-    auto e = std::make_shared<Handle::Entry>();
-    e->outside = true;
-    e->phase = Handle::Entry::Phase::deferred;
-    e->disconnect = disconnect;
-    e->arrival = Clock::now();
-    auto result = impl_->outside(e);
-    {
-        const std::lock_guard lock(impl_->mutex);
-        impl_->remove_waiting(*e);
-        e->phase = Handle::Entry::Phase::done;
-    }
-    if (auto* f = std::get_if<Failure>(&result)) {
-        return *f;
-    }
-    if (std::holds_alternative<Disconnected>(result)) {
-        return Disconnected{};
-    }
-    return std::monostate{};  // EngineReady (a deferred entry gets nothing else)
-}
-
-std::optional<std::string> Scheduler::ready_model() const {
-    const std::lock_guard lock(impl_->mutex);
-    return impl_->info ? impl_->info->model : std::nullopt;
 }
 
 std::optional<std::vector<std::string>> Scheduler::served_names() const {

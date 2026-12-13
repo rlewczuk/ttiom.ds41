@@ -7,19 +7,12 @@
 #include <string>
 #include <vector>
 
-#include "chat/deepseek/format.hpp"
 #include "chat/json_schema_grammar.hpp"
 #include "chat/output_grammar.hpp"
 
-namespace ttiom::chat::deepseek {
+namespace ttiom::chat::detail {
 
 namespace {
-
-using chat::detail::Alt;
-using chat::detail::GrammarWriter;
-using chat::detail::literal;
-using chat::detail::member;
-using chat::detail::SchemaConverter;
 
 // encoding.py's DSML layout: `<` then the special ｜DSML｜ then the tag name.
 constexpr const char* dsml = R"(<"｜DSML｜">)";
@@ -130,17 +123,10 @@ public:
     bool loose_;
 };
 
-struct DsmlBlock final : chat::detail::CallsBlock {
-    std::string define(GrammarWriter& w, const OutputConstraint& c, bool loose) const override {
-        return Writer(w, c, loose).block();
-    }
-};
-
 }  // namespace
 
-std::string output_grammar(const OutputConstraint& c) {
-    static const DsmlBlock block;
-    return chat::detail::output_grammar(c, block);
+std::string define_calls_block(GrammarWriter& w, const OutputConstraint& c, bool loose) {
+    return Writer(w, c, loose).block();
 }
 
-}  // namespace ttiom::chat::deepseek
+}  // namespace ttiom::chat::detail

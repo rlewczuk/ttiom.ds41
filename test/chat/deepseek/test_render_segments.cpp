@@ -19,6 +19,7 @@
 #include "cases.hpp"
 #include "chat/deepseek/format.hpp"
 #include "ttiom/chat/chat.hpp"
+#include "ttiom/chat/format.hpp"
 
 namespace {
 
@@ -27,8 +28,6 @@ using ttiom::protocol::Part;
 using ttiom::protocol::Parts;
 using ttiom::test::chat::split;
 using K = Segment::Kind;
-
-Rendered render(const Chat& chat) { return deepseek::format().render(chat); }
 
 const std::string BOS = "<｜begin▁of▁sentence｜>";
 const std::string EOS = "<｜end▁of▁sentence｜>";
@@ -71,7 +70,7 @@ ordered_json time_tool() {
 
 Message msg(Role role, std::string text) { return Message{role, {Block{Block::Kind::text, std::move(text)}}}; }
 
-Message tool(std::string id, std::string text) {
+Message tool_msg(std::string id, std::string text) {
     Message m = msg(Role::tool, std::move(text));
     m.tool_call_id = std::move(id);
     return m;
@@ -366,7 +365,7 @@ TEST_SUITE("render_segments") {
             call("a", "get_weather", R"({"city": "Paris"})"),
             call("b", "get_time", "{}"),
             call("c", "get_weather", R"({"city": "Rome"})")};
-        chat.messages = {msg(Role::user, "Q"), a, tool("c", "C"), tool("a", "A"), tool("b", "B")};
+        chat.messages = {msg(Role::user, "Q"), a, tool_msg("c", "C"), tool_msg("a", "A"), tool_msg("b", "B")};
         const Rendered r = render(chat);
         const auto e = check_map(
             r,
@@ -391,7 +390,7 @@ TEST_SUITE("render_segments") {
         chat.mode = Mode::chat;
         Message a = msg(Role::assistant, "");
         a.tool_calls = {call("a", "get_time", "{}")};
-        chat.messages = {msg(Role::user, "Q"), a, tool("zz", "Z")};
+        chat.messages = {msg(Role::user, "Q"), a, tool_msg("zz", "Z")};
         const Rendered r = render(chat);
         REQUIRE(r.segments.size() >= 2);
         const Segment& result = r.segments[r.segments.size() - 2];
@@ -456,7 +455,7 @@ TEST_SUITE("render_segments") {
         chat.mode = Mode::chat;
         Message a = msg(Role::assistant, "");
         a.tool_calls = {call("a", "get_time", "{}"), call("b", "get_time", "{}")};
-        chat.messages = {msg(Role::user, "Q"), a, tool("b", "B"), tool("a", "A"), Message{Role::user, {}}};
+        chat.messages = {msg(Role::user, "Q"), a, tool_msg("b", "B"), tool_msg("a", "A"), Message{Role::user, {}}};
         const Rendered r = render(chat);
         const auto e = check_map(
             r,
@@ -672,7 +671,7 @@ TEST_SUITE("render_segments") {
             Message reply = msg(Role::assistant, "");
             reply.reasoning = "R";
             reply.tool_calls = {call("a", "get_weather", R"({"city": "Paris"})")};
-            chat.messages.insert(chat.messages.end(), {reply, tool("a", "Sunny"), msg(Role::user, "Thanks")});
+            chat.messages.insert(chat.messages.end(), {reply, tool_msg("a", "Sunny"), msg(Role::user, "Thanks")});
             const Rendered b = render(chat);
             check_prefix(a, b);
             check_invariants(b, chat.messages.size());

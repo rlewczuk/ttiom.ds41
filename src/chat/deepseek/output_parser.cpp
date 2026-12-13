@@ -11,13 +11,12 @@
 #include <string_view>
 #include <utility>
 
-#include "chat/deepseek/format.hpp"
 #include "chat/python_json.hpp"
 
 // The parser is a state machine over the flagged-token stream (spec: 003-SERVER/OUTPUT-PARSER § States and
 // markers). Each token becomes a plain prefix plus one flag; a DSML flag can start a pending marker: the held `<` or
 // `</`, the flagged `｜DSML｜` and its plain tail up to `>`, judged against the markers valid in the current state.
-namespace ttiom::chat::deepseek {
+namespace ttiom::chat {
 namespace {
 
 constexpr std::string_view k_think_end = "</think>";
@@ -656,26 +655,28 @@ struct Machine {
     }
 };
 
-class Parser final : public OutputParser {
-public:
-    explicit Parser(ParserOptions o) : m_(std::move(o)) {}
-
-    void push(const protocol::TokenEvent& tok, std::vector<OutputEvent>& out) override {
-        m_.begin(out);
-        m_.push(tok);
-    }
-    void finish(bool length, std::vector<OutputEvent>& out) override {
-        m_.begin(out);
-        m_.finish(length);
-    }
-    const ParseSummary& summary() const override { return m_.sum; }
-
-private:
-    Machine m_;
-};
-
 }  // namespace
 
-std::unique_ptr<OutputParser> make_parser(ParserOptions o) { return std::make_unique<Parser>(std::move(o)); }
+struct OutputParser::Impl {
+    Machine m;
+    explicit Impl(ParserOptions o) : m(std::move(o)) {}
+};
 
-}  // namespace ttiom::chat::deepseek
+OutputParser::OutputParser(ParserOptions o) : impl_(std::make_unique<Impl>(std::move(o))) {}
+OutputParser::~OutputParser() = default;
+OutputParser::OutputParser(OutputParser&&) noexcept = default;
+OutputParser& OutputParser::operator=(OutputParser&&) noexcept = default;
+
+void OutputParser::push(const protocol::TokenEvent& tok, std::vector<OutputEvent>& out) {
+    impl_->m.begin(out);
+    impl_->m.push(tok);
+}
+
+void OutputParser::finish(bool length, std::vector<OutputEvent>& out) {
+    impl_->m.begin(out);
+    impl_->m.finish(length);
+}
+
+const ParseSummary& OutputParser::summary() const { return impl_->m.sum; }
+
+}  // namespace ttiom::chat

@@ -61,10 +61,10 @@ TEST_CASE("registry: an unknown name or id throws naming it and the known ones")
 }
 
 // docs/MODELS.md § 6.1 item 3. Here, not in test_server: the server never links libttiom.
-TEST_CASE("registry: every Model's served name has a chat format") {
+TEST_CASE("registry: every Model's served name matches the chat format") {
     for (const char* id : {"deepseek"}) {
         CAPTURE(id);
-        CHECK(ttiom::chat::format_for(model_by_id(id).served_name()) != nullptr);
+        CHECK(model_by_id(id).served_name() == ttiom::chat::served_model);
     }
 }
 

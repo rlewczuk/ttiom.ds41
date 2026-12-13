@@ -55,8 +55,8 @@ ordered_json custom_parameters() {
         {"required", ordered_json::array({"input"})}};
 }
 
-// The function as the server builds it, then as the format renders it (a format may replace a tool's texts).
-ordered_json chat_tool(const Tool& t, const chat::ChatFormat& format) {
+// The function as the server builds it, then as the format renders it.
+ordered_json chat_tool(const Tool& t) {
     ordered_json f{{"name", t.name}};
     if (!t.description.empty()) {
         f["description"] = t.description;
@@ -66,7 +66,7 @@ ordered_json chat_tool(const Tool& t, const chat::ChatFormat& format) {
     } else if (!t.parameters.is_null()) {
         f["parameters"] = t.parameters;
     }
-    return {{"type", "function"}, {"function", format.tool(std::move(f), t.custom)}};
+    return {{"type", "function"}, {"function", chat::tool(std::move(f), t.custom)}};
 }
 
 chat::Message chat_message(const Message& m) {
@@ -285,17 +285,6 @@ ApiError api_error(const p::FinalEvent& f) {
     }
 }
 
-namespace {
-
-// A ready with no format: the Supervisor never accepts one, so only a race with its end; retried like a restart.
-ApiError no_format() {
-    Failure f;
-    f.kind = Failure::Kind::engine_restarting;
-    return api_error(f);
-}
-
-}  // namespace
-
 // ---- Generation ----
 
 Generation::Generation(const Config& config, Scheduler& scheduler, Log& log) :
@@ -308,12 +297,7 @@ Generation::Generation(const Config& config, Scheduler& scheduler, Log& log) :
 
 std::optional<std::vector<std::string>> Generation::served_names() const { return scheduler_.served_names(); }
 
-const chat::ChatFormat* Generation::format() const {
-    const auto model = scheduler_.ready_model();
-    return model ? chat::format_for(*model) : nullptr;
-}
-
-std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const chat::ChatFormat& format) const {
+std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const chat::FormatDefaults& defaults) const {
     // Model, decided once here: unknown names are 404 at once; before the served names are known, the name goes
     // into Prepared::check_model.
     std::optional<std::string> check_model;
@@ -409,11 +393,9 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const cha
     out.check_model = std::move(check_model);
     out.thinking = thinking;
     out.effort = thinking ? effort : Effort::none;
-    out.format = &format;
     p::Generate& g = out.generate;
 
     // Sampling: a key the config leaves unset takes the format's default (spec § Server 5).
-    const chat::FormatDefaults& defaults = format.defaults();
     const auto pick = [&](const char* key, double value) {
         return config_.source(key) == Source::default_value ? value : config_.get_number(key);
     };
@@ -473,7 +455,7 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const cha
     for (const Tool& t : r.tools) {
         // allowed_tools: the prompt lists only the allowed tools; a call outside the set is still caught on output.
         if (rendered_tool(t)) {
-            c.tools.push_back(chat_tool(t, format));
+            c.tools.push_back(chat_tool(t));
         }
         if (t.custom) {
             out.custom_tools.insert(t.name);
@@ -511,7 +493,7 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const cha
 
     chat::Rendered rendered;
     try {
-        rendered = format.render(c);
+        rendered = chat::render(c);
     } catch (const chat::RenderError& e) {
         return invalid_value(e.param, e.what());
     }
@@ -528,7 +510,6 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const cha
     }
     g.prompt = std::move(rendered.prompt);
     out.start = std::move(rendered.start);
-    out.tools = rendered.tools;  // before the constraint takes them
     if (!calls_on && !json_on) {
         return out;
     }
@@ -564,7 +545,7 @@ std::variant<Prepared, ApiError> Generation::prepare(const Request& r, const cha
     }
     k.single_invoke = out.single_call;
     try {
-        g.grammar = format.output_grammar(k);
+        g.grammar = chat::output_grammar(k);
     } catch (const std::invalid_argument& e) {
         return invalid_value(k.json ? "response_format" : "tools", e.what());
     }
@@ -614,7 +595,6 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
                             log_,
                             log_cache_,
                             log_text_,
-                            *pr.format,
                             pr.render,
                             pr.generate.cache ? pr.generate.cache->entry : std::nullopt)](const EngineEvent& event) {
                 record->observe(event);
@@ -623,8 +603,7 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
         return observer;
     };
     bool headers_sent = false;
-    // The headers and keep-alives of a Request waiting in the Scheduler, before and after its prepare; false: the
-    // client is gone (cancelled once).
+    // The headers and keep-alives of a Request waiting in the Scheduler; false: the client is gone (cancelled once).
     const auto waiting_event = [&](Handle& h, const RequestEvent& event) {
         bool ok = true;
         if (std::holds_alternative<HeadersDue>(event)) {
@@ -640,58 +619,17 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
         return ok;
     };
 
-    std::optional<Prepared> prepared;
-    std::optional<Handle> submitted;
-    if (const chat::ChatFormat* format = this->format()) {
-        auto p = prepare(r, *format);
-        if (auto* e = std::get_if<ApiError>(&p)) {
-            end_error(*e, false);
-            return out;
-        }
-        prepared = std::get<Prepared>(std::move(p));
-        submitted.emplace(scheduler_.submit(
-            prepared->generate,
-            {r.stream, disconnect, access, observer_for(*prepared), prepared->chat != nullptr, prepared->check_model}));
-    } else {
-        // Before the first ready the format is unknown: the Request waits in the FIFO, then is prepared.
-        SubmitOptions options;
-        options.stream = r.stream;
-        options.disconnect = disconnect;
-        options.access = access;
-        options.deferred = true;
-        submitted.emplace(scheduler_.submit({}, options));
-        for (;;) {
-            const RequestEvent event = submitted->next();
-            if (const auto* failure = std::get_if<Failure>(&event)) {
-                end_error(api_error(*failure), headers_sent);
-                return out;
-            }
-            if (std::holds_alternative<Disconnected>(event)) {
-                out.client_gone = true;
-                return out;
-            }
-            if (!waiting_event(*submitted, event)) {
-                return out;
-            }
-            if (std::holds_alternative<EngineReady>(event)) {
-                break;
-            }
-        }
-        const chat::ChatFormat* ready_format = this->format();  // the Supervisor accepts only a ready with a format
-        auto p = ready_format != nullptr ? prepare(r, *ready_format) : std::variant<Prepared, ApiError>(no_format());
-        if (auto* e = std::get_if<ApiError>(&p)) {
-            end_error(*e, headers_sent);  // ~Handle cancels it
-            return out;
-        }
-        prepared = std::get<Prepared>(std::move(p));
-        submitted->fill(prepared->generate, observer_for(*prepared), prepared->chat != nullptr);
+    auto prepared = prepare(r);
+    if (auto* e = std::get_if<ApiError>(&prepared)) {
+        end_error(*e, false);
+        return out;
     }
-    const Prepared& pr = *prepared;
-    Handle& handle = *submitted;
+    const Prepared& pr = std::get<Prepared>(prepared);
+    Handle handle = scheduler_.submit(
+        pr.generate, {r.stream, disconnect, access, observer_for(pr), pr.chat != nullptr, pr.check_model});
     out.usage.thinking = pr.thinking;
 
-    const std::unique_ptr<chat::OutputParser> parser =
-        pr.format->parser({pr.start, pr.allowed, pr.single_call, pr.tools});
+    chat::OutputParser parser({pr.start, pr.allowed, pr.single_call});
     std::optional<JsonFence> fence;
     if (pr.json_output) {
         fence.emplace();
@@ -796,7 +734,7 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
         // Field by field: usage.cache's tier and restore_ms came with the admission progress.
         out.usage.prompt = f.prompt_tokens;
         out.usage.completion = f.completion_tokens;
-        out.usage.reasoning = parser->summary().reasoning_tokens;
+        out.usage.reasoning = parser.summary().reasoning_tokens;
         out.usage.cached = f.cached_tokens;
         out.usage.cache.final = f.cache ? final_cache_json(*f.cache) : ordered_json(nullptr);
         out.queue_ms = f.timings.queue_ms;
@@ -819,7 +757,7 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
                 return out;
             }
         } else if (const auto* token = std::get_if<p::TokenEvent>(&event)) {
-            parser->push(*token, events);
+            parser.push(*token, events);
             if (!deliver()) {
                 return out;
             }
@@ -830,8 +768,8 @@ Outcome Generation::generate(const Request& r, Sink& sink, DisconnectSignal* dis
                 return out;
             }
             const bool length = f->finish_reason == p::FinishReason::length;
-            parser->finish(length, events);
-            out.usage.reasoning = parser->summary().reasoning_tokens;
+            parser.finish(length, events);
+            out.usage.reasoning = parser.summary().reasoning_tokens;
             if (access != nullptr) {
                 access->reasoning_tokens = out.usage.reasoning;
             }
@@ -904,7 +842,7 @@ void Generation::render_check(Handle& handle, const Prepared& pr, const Message&
     next.constrain_json = false;
     chat::Rendered rendered;
     try {
-        rendered = pr.format->render(next);
+        rendered = chat::render(next);
     } catch (const chat::RenderError& e) {
         handle.decline_check();
         log_render_check_failed(log_, f.id, "render_error", e.what());
@@ -926,29 +864,12 @@ void Generation::render_check(Handle& handle, const Prepared& pr, const Message&
         log_,
         log_cache_,
         log_text_,
-        {f.id, entry, f.prompt_tokens, f.completion_tokens, rendered, from, produced, *pr.format},
+        {f.id, entry, f.prompt_tokens, f.completion_tokens, rendered, from, produced},
         answer);
 }
 
 std::variant<Counted, ApiError> Generation::count(const Request& r, DisconnectSignal* disconnect) {
-    if (format() == nullptr) {  // before the first ready: the format is unknown
-        const auto waited = scheduler_.wait_ready(disconnect);
-        if (std::holds_alternative<Disconnected>(waited)) {
-            return ApiError{499, "", "client_disconnected", std::nullopt, "The client disconnected.", std::nullopt};
-        }
-        if (const auto* f = std::get_if<Failure>(&waited)) {
-            const ApiError e = api_error(*f);
-            log_error(e, r.log_id);
-            return e;
-        }
-    }
-    const chat::ChatFormat* format = this->format();
-    if (format == nullptr) {  // the Supervisor accepts only a ready with a format
-        const ApiError e = no_format();
-        log_error(e, r.log_id);
-        return e;
-    }
-    auto prepared = prepare(r, *format);
+    auto prepared = prepare(r);
     if (auto* e = std::get_if<ApiError>(&prepared)) {
         log_error(*e, r.log_id);
         return *e;

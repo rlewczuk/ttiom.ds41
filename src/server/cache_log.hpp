@@ -13,7 +13,7 @@
 #include "server/log.hpp"
 #include "server/scheduler.hpp"
 #include "server/supervisor.hpp"
-#include "ttiom/chat/format.hpp"
+#include "ttiom/chat/chat.hpp"
 #include "ttiom/protocol/event.hpp"
 
 // One generate's Prompt Cache record under log.cache (006-CACHE/BREAK-LOG spec § Server record): the cache_break line
@@ -29,12 +29,10 @@ class CacheRecord {
 public:
     // render: the new prompt's, which the event's new-side segment indices count (nullptr: none, the cause is
     // unknown). entry: the Request's generate.cache.entry. log_text: log.traffic != off, the excerpts are logged.
-    // format: the one the prompt was rendered with, which classifies the break.
     CacheRecord(
         Log& log,
         LogCache mode,
         bool log_text,
-        const chat::ChatFormat& format,
         std::shared_ptr<const chat::Rendered> render,
         std::optional<std::string> entry);
 
@@ -47,7 +45,6 @@ private:
     Log& log_;
     const LogCache mode_;
     const bool log_text_;
-    const chat::ChatFormat& format_;
     const std::shared_ptr<const chat::Rendered> render_;
     const std::optional<std::string> entry_;
 
@@ -62,12 +59,11 @@ private:
 // render_mismatch line (always, unless log.cache is off), a stale answer or the error unknown_entry a debug
 // render_check_stale line, anything else a render_check_failed warning. classify_render places and names the mismatch.
 struct RenderCheckFacts {
-    std::string id, entry;           // the generate's engine id and cache.entry
-    std::int64_t P = 0, C = 0;       // the generate's prompt_tokens and completion_tokens
-    const chat::Rendered& next;      // the next-shaped render
-    std::int64_t sent_from = 0;      // the parts index the sent slice starts at (the Request's history_end)
-    const chat::Message& turn;       // the produced assistant message
-    const chat::ChatFormat& format;  // the render's, which classifies the mismatch
+    std::string id, entry;       // the generate's engine id and cache.entry
+    std::int64_t P = 0, C = 0;   // the generate's prompt_tokens and completion_tokens
+    const chat::Rendered& next;  // the next-shaped render
+    std::int64_t sent_from = 0;  // the parts index the sent slice starts at (the Request's history_end)
+    const chat::Message& turn;   // the produced assistant message
 };
 using CheckAnswer = std::variant<protocol::FinalEvent, Failure, Disconnected>;
 void log_render_check(Log& log, LogCache mode, bool log_text, const RenderCheckFacts& facts, const CheckAnswer& answer);

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The Model-free side of the chat format (007-QWEN4-35B/SEAMS/CHAT-FORMAT): format_for's table and PartsBuilder's
-// split on the special texts it is given.
+// The chat format's served model name and PartsBuilder's split on the special texts it is given.
 
 #include <doctest/doctest.h>
 
@@ -23,21 +22,7 @@ using ttiom::protocol::Special;
 
 // The suites stand outside the anonymous namespace: cppcheck 2.13 fails to parse a TEST_SUITE inside one.
 TEST_SUITE("chat_format") {
-    TEST_CASE("format_for: DeepSeek's served name has a format, an unknown name none") {
-        const ttiom::chat::ChatFormat* f = ttiom::chat::format_for("deepseek-v4.1-flash");
-        REQUIRE(f != nullptr);
-        CHECK(f == ttiom::chat::format_for("deepseek-v4.1-flash"));
-        CHECK(ttiom::chat::format_for("other-name") == nullptr);
-        CHECK(ttiom::chat::format_for("") == nullptr);
-    }
-
-    TEST_CASE("format_for: Qwen's served name has its own format") {
-        const ttiom::chat::ChatFormat* f = ttiom::chat::format_for("qwen4-35b-a3b");
-        REQUIRE(f != nullptr);
-        CHECK(f == ttiom::chat::format_for("qwen4-35b-a3b"));
-        CHECK(f != ttiom::chat::format_for("deepseek-v4.1-flash"));
-        CHECK(f->defaults().chat.presence_penalty == 1.5);  // Qwen's model card; DeepSeek's is 0
-    }
+    TEST_CASE("served_model is DeepSeek-V4.1-Flash") { CHECK(ttiom::chat::served_model == "deepseek-v4.1-flash"); }
 
     TEST_CASE("PartsBuilder splits template text on the specials it is given, the longest at a position") {
         const std::vector<std::string_view> specials{"<|a|>", "<|a|>x", "[S]"};

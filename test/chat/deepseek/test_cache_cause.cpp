@@ -18,6 +18,7 @@
 #include "chat/deepseek/format.hpp"
 #include "ttiom/chat/cache_cause.hpp"
 #include "ttiom/chat/chat.hpp"
+#include "ttiom/chat/format.hpp"
 
 namespace {
 
@@ -27,11 +28,7 @@ using ttiom::protocol::SegmentAt;
 using ttiom::test::chat::break_event;
 using ttiom::test::chat::break_event_generated;
 
-Rendered render(const Chat& c) { return deepseek::format().render(c); }
 const std::vector<std::string_view>& specials = deepseek::detail::special_tokens();
-BreakCause classify_break(const CacheBreakEvent& e, const Rendered& r) {
-    return deepseek::format().classify_break(e, r);
-}
 
 const std::string EFFORT_75 =
     "Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n";

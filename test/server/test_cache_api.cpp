@@ -4,7 +4,6 @@
 // fake engine got), their 400s, the response's ttiom:cache object, the dry run's cached_tokens and the
 // /v1/ttiom/cache endpoints, all on the scripted fake engine.
 
-#include "chat/deepseek/format.hpp"
 #include "server/cache_api.hpp"
 
 #include <doctest/doctest.h>
@@ -77,7 +76,7 @@ struct Unit {
     gen::Generation g;
 
     p::GenerateCache cache_of(const gen::Request& r) const {
-        auto x = g.prepare(r, ttiom::chat::deepseek::format());
+        auto x = g.prepare(r);
         REQUIRE(std::holds_alternative<gen::Prepared>(x));
         const auto& c = std::get<gen::Prepared>(x).generate.cache;
         REQUIRE(c);
