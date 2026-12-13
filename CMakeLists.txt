@@ -73,7 +73,6 @@ add_library(libttiom STATIC
         src/dense/trace.cpp
         src/dense/trace.hpp
         src/dense/compute_config.hpp
-        src/ttnn_compat/chunk_gated_delta_rule.hpp
         src/ttnn_compat/gather.hpp
         src/ttnn_compat/indexer_ops.hpp
         src/ttnn_compat/scatter.hpp
@@ -131,7 +130,6 @@ add_subdirectory(src/tokenizer)
 add_subdirectory(src/ops/rounding)
 add_subdirectory(src/ops/row_write)
 add_subdirectory(src/ops/tile_row_write)
-add_subdirectory(src/ops/tile_row_read)
 add_subdirectory(src/ops/sinkhorn)
 add_subdirectory(src/ops/hc_post)
 add_subdirectory(src/ops/hc_mixes)
@@ -139,11 +137,8 @@ add_subdirectory(src/ops/hc_pre)
 add_subdirectory(src/ops/index_candidates)
 add_subdirectory(src/ops/block_norm)
 add_subdirectory(src/ops/index_list)
-add_subdirectory(src/ops/qsa_index_list)
 add_subdirectory(src/ops/mxfp4_matmul)
 add_subdirectory(src/ops/bfp8_slot_matmul)
-add_subdirectory(src/ops/gdn_step)
-add_subdirectory(src/ops/qsa_attention)
 
 add_executable(ttiom
         app/main.cpp

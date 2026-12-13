@@ -62,7 +62,6 @@
 #include <ttnn/operations/experimental/transformer/nlp_create_qkv_heads/nlp_create_qkv_heads.hpp>
 #include <ttnn/operations/experimental/transformer/rotary_embedding_llama/rotary_embedding_llama.hpp>
 #include <ttnn/operations/matmul/matmul.hpp>
-#include <ttnn/operations/normalization/softmax/softmax.hpp>
 #include <ttnn/operations/reduction/argmax/argmax.hpp>
 #include <ttnn/operations/reduction/generic/generic_reductions.hpp>
 #include <ttnn/operations/trace.hpp>
@@ -82,29 +81,20 @@
 #include "act_quant.hpp"
 #include "bfp8.hpp"
 #include "coded.hpp"
-#include "gdn_reference.hpp"
 #include "git_commit.hpp"
 #include "hc_reference.hpp"
-#include "qsa_attention_reference.hpp"
-#include "qsa_index_list_reference.hpp"
 #include "ops/block_norm/block_norm_detail.hpp"
 #include "ops/hc_mixes/hc_mixes_detail.hpp"
 #include "ops/index_list/index_list_detail.hpp"
-#include "ops/qsa_attention/qsa_attention_detail.hpp"
-#include "ops/qsa_index_list/qsa_index_list_detail.hpp"
 #include "ops/sinkhorn/sinkhorn_detail.hpp"
 #include "ttiom/dense/device.hpp"
 #include "ttiom/ops/hc_post.hpp"
 #include "ttiom/ops/hc_pre.hpp"
 #include "ttiom/ops/index_candidates.hpp"
 #include "ttiom/ops/bfp8_slot_matmul.hpp"
-#include "ttiom/ops/gdn_step.hpp"
 #include "ttiom/ops/mxfp4_matmul.hpp"
-#include "ttiom/ops/qsa_attention.hpp"
 #include "ttiom/ops/rounding.hpp"
-#include "ttiom/ops/row_write.hpp"
 #include "ttiom/ops/sinkhorn.hpp"
-#include "ttiom/ops/tile_row_read.hpp"
 #include "ttnn_compat/gather.hpp"
 
 namespace {
@@ -122,7 +112,6 @@ using tt::tt_metal::ShardSpec;
 using tt::tt_metal::TensorMemoryLayout;
 using ttiom::dense::matmul_config;
 using ttnn::Tensor;
-namespace mm = ttnn::operations::matmul;
 namespace hc = ttiom::models::deepseek::hc;
 namespace hc_reference = ttiom::test::hc_reference;
 namespace ds = ttiom::dense::ds;
@@ -148,7 +137,7 @@ struct Case {
 struct Bench {
     std::string name;  // <family>/<variant>
     int reps;          // calls per trace
-    double bytes;      // the model weight's bytes the call reads (gdn_step: its state's), as GB/s; 0: none printed
+    double bytes;      // the model weight's bytes the call reads, as GB/s; 0: none printed
     std::function<Case(ttnn::MeshDevice&)> make;
     std::uint32_t rows = R;  // x's rows: R, or kChunk for a prefill-* bench
 };
@@ -437,180 +426,6 @@ void add_weight_matmuls(Table& t) {
          2.0 * 6144 * 25600,
          [engram](ttnn::MeshDevice& d) { return weight_ds(d, engram, 2, 2, kChunk); },
          kChunk});
-}
-
-// ---- Qwen's dense weight matmuls (src/models/qwen4/dense/*.cpp) at the default Device Pack's weight dtypes ---------
-// and the stages' x, out and fidelity under the default qwen4.fp32 (QWEN-PERF/FIXES/DENSE-DS-CONFIGS).
-
-struct QwenMatmul {
-    std::uint32_t K, N;
-    DataType w;  // the Pack's weight dtype
-    DataType x, out;
-    MathFidelity fidelity;
-    std::uint32_t weights = 1;  // weights of one plan per call, x resharded once (the Shared Expert's gate and up)
-};
-
-double weight_bytes(const QwenMatmul& m) { return (m.w == DataType::BFLOAT8_B ? 1.0625 : 2.0) * m.K * m.N * m.weights; }
-
-// The stage's call today: ttnn::matmul (as ttnn::linear) per weight on the interleaved weight, into its output.
-Case qwen_today(ttnn::MeshDevice& dev, const QwenMatmul& m, std::uint32_t rows) {
-    const Tensor x = rnd(dev, {rows, m.K}, m.x);
-    std::vector<Tensor> ws, outs;
-    for (std::uint32_t i = 0; i < m.weights; ++i) {
-        ws.push_back(zeros(dev, {m.K, m.N}, m.w));
-        outs.push_back(zeros(dev, {rows, m.N}, m.out));
-    }
-    return {.run = [=] {
-        for (std::size_t i = 0; i < ws.size(); ++i) {
-            linear(x, ws[i], m.fidelity, m.out, outs[i]);
-        }
-    }};
-}
-
-// ds::Linear on the weight as Weights loads a table entry at `readers` (in0 counted at x's dtype); `in0_block_w`,
-// when set, overrides the plan's (measure-only).
-Case qwen_ds(
-    ttnn::MeshDevice& dev,
-    const QwenMatmul& m,
-    std::uint32_t readers,
-    std::uint32_t rows,
-    std::optional<std::uint32_t> in0_block_w = std::nullopt) {
-    ds::Plan p = ds::plan(m.K, m.N, readers, 1, ds::device_facts(dev), m.out, m.w, m.x);
-    if (in0_block_w) {
-        p.in0_block_w = *in0_block_w;
-    }
-    const auto lin = std::make_shared<ds::Linear>(dev, p, rows, m.fidelity, m.out);
-    const Tensor x = rnd(dev, {rows, m.K}, m.x);
-    // Random weights (N padded with zero columns), so the check against today's call on the same values means
-    // something: ≈ 1e-7 is fp32 summation order, ≈ 1e-3 a lost x precision.
-    const std::uint32_t W = p.chunk_tiles * 32;
-    const std::vector<float> wv = normal(std::size_t{m.K} * m.N, 0.02f, 7);
-    std::vector<float> padded(std::size_t{m.K} * W, 0.0f);
-    for (std::size_t k = 0; k < m.K; ++k) {
-        std::copy_n(
-            wv.begin() + static_cast<std::ptrdiff_t>(k * m.N),
-            m.N,
-            padded.begin() + static_cast<std::ptrdiff_t>(k * W));
-    }
-    const Tensor w_today = upload(dev, wv, {m.K, m.N}, m.w);
-    const Tensor w_ds = ttnn::to_memory_config(upload(dev, padded, {m.K, W}, m.w), ds::weight_memory_config(p, dev));
-    std::vector<Tensor> ws, outs;
-    for (std::uint32_t i = 0; i < m.weights; ++i) {
-        ws.push_back(w_ds);
-        outs.push_back(zeros(dev, {rows, W}, m.out));
-    }
-    return {
-        .run = [=] { lin->run(x, ws, outs); },
-        .check =
-            [=] {
-                const Tensor today = linear(x, w_today, m.fidelity, m.out);
-                return rel_l2(slice(outs[0], {0, 0, 0, 0}, {1, 1, rows, m.N}), today);
-            }};
-}
-
-// Qwen's lm_head [2048, 248320] bfp8_b in `chunks` DRAM-sharded weights at `readers`, as head.cpp runs it: each
-// chunk's output copied back into its page view of one padded fp32 logits tensor, allocated per call (no untilize:
-// the tail after the matmul is NARROW-OPS's).
-Case qwen_head(
-    ttnn::MeshDevice& d,
-    std::uint32_t chunks,
-    std::uint32_t readers,
-    std::optional<std::uint32_t> in0_block_w = std::nullopt) {
-    constexpr std::uint32_t K = 2048, vocab = 248320;
-    ds::Plan p = ds::plan(K, vocab, readers, chunks, ds::device_facts(d), DataType::FLOAT32, DataType::BFLOAT8_B);
-    if (in0_block_w) {
-        p.in0_block_w = *in0_block_w;
-    }
-    const auto lin = std::make_shared<ds::Linear>(d, p, R, MathFidelity::HiFi4, DataType::FLOAT32);
-    const Tensor x = rnd(d, {R, K}, DataType::BFLOAT16);
-    std::vector<Tensor> ws;
-    for (std::uint32_t c = 0; c < p.chunks; ++c) {
-        ws.push_back(
-            zeros(d, {K, p.chunk_tiles * 32}, DataType::BFLOAT8_B, Layout::TILE, ds::weight_memory_config(p, d)));
-    }
-    return {.run = [=, &d] {
-        const Tensor logits = ttnn::create_device_tensor(
-            tt::tt_metal::TensorSpec(
-                shape({R, p.chunks * p.chunk_tiles * 32}),
-                tt::tt_metal::TensorLayout(DataType::FLOAT32, tt::tt_metal::PageConfig(Layout::TILE), MemoryConfig{})),
-            &d);
-        std::vector<Tensor> outs;
-        outs.reserve(p.chunks);
-        for (std::uint32_t c = 0; c < p.chunks; ++c) {
-            outs.push_back(
-                ttiom::dense::page_view(logits, shape({R, p.chunk_tiles * 32}), std::uint64_t{c} * p.chunk_tiles));
-        }
-        lin->run(x, ws, outs);
-    }};
-}
-
-// Per family: today and ds-w1/w2-reshard at R = 32; prefill-today and prefill-unshard-w1/w2 (ds::Linear's R > 32
-// path: an interleaved copy of the weight per call) at 2,048 rows. A plan ds::plan refuses prints FAILED eager.
-void add_qwen_matmuls(Table& t) {
-    const auto hifi2 = MathFidelity::HiFi2, hifi4 = MathFidelity::HiFi4;
-    const auto fp32 = DataType::FLOAT32, bf16 = DataType::BFLOAT16, bfp8 = DataType::BFLOAT8_B;
-    const std::pair<const char*, QwenMatmul> all[] = {
-        // gr.cpp: down_inject [8192, 256 + 128] (N 12 tiles: pads), the final mix's input_mix_weight_down.
-        {"qwen_gr_down", {8192, 384, bf16, fp32, fp32, hifi4}},
-        {"qwen_gr_final", {8192, 256, bf16, fp32, fp32, hifi4}},
-        // gdn.cpp: out_proj, in_proj_z.
-        {"qwen_gdn_out", {4096, 2048, bf16, bf16, fp32, hifi4}},
-        {"qwen_gdn_z", {2048, 4096, bfp8, bf16, bf16, hifi4}},
-        // qsa.cpp: o_proj (gated_ fp32), k_proj (fp32 out), v_proj (bf16 out), the indexer's index_qk_proj (N 20
-        // tiles).
-        {"qwen_qsa_o", {4096, 2048, bf16, fp32, fp32, hifi4}},
-        {"qwen_qsa_k", {2048, 512, bfp8, fp32, fp32, hifi4}},
-        {"qwen_qsa_v", {2048, 512, bfp8, fp32, bf16, hifi4}},
-        {"qwen_qsa_index_qk", {2048, 640, bfp8, fp32, fp32, hifi4}},
-        // shared_expert.cpp: gate_proj and up_proj (two weights of one plan), down_proj.
-        {"qwen_se_gate_up", {2048, 512, bfp8, bf16, bf16, hifi2, 2}},
-        {"qwen_se_down", {512, 2048, bfp8, bf16, bf16, hifi2}},
-    };
-    for (const auto& [name, m] : all) {
-        const std::string f = name;
-        const double bytes = weight_bytes(m);
-        t.push_back({f + "/today", 20, bytes, [m](ttnn::MeshDevice& d) { return qwen_today(d, m, R); }});
-        for (const std::uint32_t r : {1U, 2U}) {
-            t.push_back({f + "/ds-w" + std::to_string(r) + "-reshard", 20, bytes, [m, r](ttnn::MeshDevice& d) {
-                             return qwen_ds(d, m, r, R);
-                         }});
-        }
-        t.push_back(
-            {f + "/prefill-today", 2, bytes, [m](ttnn::MeshDevice& d) { return qwen_today(d, m, kChunk); }, kChunk});
-        for (const std::uint32_t r : {1U, 2U}) {
-            t.push_back(
-                {f + "/prefill-unshard-w" + std::to_string(r),
-                 2,
-                 bytes,
-                 [m, r](ttnn::MeshDevice& d) { return qwen_ds(d, m, r, kChunk); },
-                 kChunk});
-        }
-    }
-    // Measure-only: in0_block_w other than ds::plan's (8 for GR down; 2 for the head).
-    const QwenMatmul gr_down = all[0].second;
-    for (const std::uint32_t bw : {4U, 16U}) {
-        t.push_back(
-            {"qwen_gr_down/ds-w1-reshard-bw" + std::to_string(bw),
-             20,
-             weight_bytes(gr_down),
-             [gr_down, bw](ttnn::MeshDevice& d) { return qwen_ds(d, gr_down, 1, R, bw); }});
-    }
-    const double head_bytes = 1.0625 * 2048 * 248320;
-    t.push_back({"qwen_head/today", 4, head_bytes, [](ttnn::MeshDevice& d) { return qwen_head(d, 5, 2); }});
-    for (const std::uint32_t chunks : {4U, 5U, 6U, 7U}) {
-        for (const std::uint32_t r : {1U, 2U}) {
-            t.push_back(
-                {"qwen_head/ds-" + std::to_string(chunks) + "chunks-w" + std::to_string(r),
-                 4,
-                 head_bytes,
-                 [chunks, r](ttnn::MeshDevice& d) { return qwen_head(d, chunks, r); }});
-        }
-    }
-    for (const std::uint32_t bw : {1U, 4U, 8U}) {
-        t.push_back({"qwen_head/ds-5chunks-w2-bw" + std::to_string(bw), 4, head_bytes, [bw](ttnn::MeshDevice& d) {
-                         return qwen_head(d, 5, 2, bw);
-                     }});
-    }
 }
 
 // ---- wo_a: the grouped [1,8,R,4096] · [1,8,4096,1024] (attention.cpp) ---------------------------------------------
@@ -1043,400 +858,6 @@ void add_head_tail(Table& t) {
                  }});
 }
 
-// ---- tile_row_read: ttiom::ops::read_tile_rows of Qwen's fp32 TILE logits [32, 248,320] (OP-TILE-ROW-READ) -------
-// row1: H's head row into [1, vocab]; rows<n>: rows [0, n) into [n, vocab] (row by row below
-// tile_row_read_dense_rows, else dense); against today's untilize + copy and an
-// untilize transient + write_rows of one row, at the same vocabulary (head_tail/* is at DeepSeek's).
-
-void add_tile_row_read(Table& t) {
-    constexpr std::uint32_t vocab = 248'320;  // Qwen's
-    // n rows: H's head row (the step's last) into [1, vocab] at n = 1, else rows [0, n) into [n, vocab].
-    const auto table = [](ttnn::MeshDevice& d, std::uint32_t n) {
-        std::vector<std::uint32_t> v(R, ttiom::ops::skip_row);
-        if (n == 1) {
-            v[R - 1] = 0;
-        } else {
-            std::iota(v.begin(), v.begin() + n, 0U);
-        }
-        const tt::tt_metal::TensorSpec spec(
-            ttnn::Shape({R}),
-            tt::tt_metal::TensorLayout(DataType::UINT32, tt::tt_metal::PageConfig(Layout::ROW_MAJOR), MemoryConfig{}));
-        return Tensor::from_vector(std::move(v), spec, &d);
-    };
-    for (const std::uint32_t n : {1U, 2U, 3U, 4U, 8U, R}) {
-        const std::string name = n == 1 ? "tile_row_read/row1" : "tile_row_read/rows" + std::to_string(n);
-        t.push_back({name, 10, 0, [=](ttnn::MeshDevice& d) {
-                         const Tensor logits = rnd(d, {R, vocab}, DataType::FLOAT32);
-                         const Tensor rows = table(d, n);
-                         const Tensor out = zeros(d, {n, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
-                         const Tensor want = zeros(d, {n, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
-                         return Case{
-                             .run = [=] { ttiom::ops::read_tile_rows(logits, rows, out); },
-                             .differing =
-                                 [=] {
-                                     ttiom::ops::write_rows(ttnn::untilize(logits), rows, want, 0);
-                                     ttiom::ops::read_tile_rows(logits, rows, out);
-                                     return differing(out, want);
-                                 },
-                             .against = "untilize",
-                             .bound = 0};
-                     }});
-    }
-    t.push_back({"tile_row_read/untilize-copy", 10, 0, [](ttnn::MeshDevice& d) {
-                     const Tensor logits = rnd(d, {R, vocab}, DataType::FLOAT32);
-                     const Tensor rm = zeros(d, {R, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
-                     return Case{.run = [=] { ttnn::copy(ttnn::untilize(logits), rm); }};
-                 }});
-    t.push_back({"tile_row_read/untilize-write_rows", 10, 0, [=](ttnn::MeshDevice& d) {
-                     const Tensor logits = rnd(d, {R, vocab}, DataType::FLOAT32);
-                     const Tensor rows = table(d, 1);
-                     const Tensor out = zeros(d, {1, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
-                     return Case{.run = [=] { ttiom::ops::write_rows(ttnn::untilize(logits), rows, out, 0); }};
-                 }});
-}
-
-// ---- qwen_*: Qwen's narrow decode ops (NARROW-OPS), at R = 32 and the Pack's dtypes (a, b, the SE gate and the
-// router bf16) -------------------------------------------------------------------------------------------------------
-// qwen_gdn_ab (gdn.cpp project: in_proj_a and in_proj_b), qwen_se_scalar_gate (shared_expert.cpp's g), qwen_router
-// (router.cpp's logits) and qwen_router_softmax: x [32, 2,048] bf16, fp32 out at HiFi4, as Qwen's stages call
-// ttnn::matmul. A merged variant's columns are checked bitwise against the separate calls. qwen_rope32: qsa.cpp
-// rope32's two x·trans64 matmuls at H heads. qwen_head_tail: head.cpp after lm_head at Qwen's vocabulary.
-
-constexpr std::uint32_t kQwenWidth = 2048, kQwenExperts = 256, kQwenVocab = 248320, kQwenRot = 64;
-
-void qwen_matmul(
-    const Tensor& a, const Tensor& w, const Tensor& out, const std::optional<mm::MatmulProgramConfig>& config = {}) {
-    ttnn::matmul(
-        a,
-        w,
-        false,
-        false,
-        std::nullopt,
-        out.dtype(),
-        config,
-        std::nullopt,
-        matmul_config(MathFidelity::HiFi4),
-        std::nullopt,
-        std::nullopt,
-        out);
-}
-
-// A 1-D multicast-in0 config for one tile row of x and one output tile per core, x's K in blocks of `block` tiles
-// (the variants' -bw<block>).
-mm::MatmulProgramConfig one_row_config(ttnn::MeshDevice& d, std::uint32_t block) {
-    return mm::MatmulMultiCoreReuseMultiCast1DProgramConfig{
-        .compute_with_storage_grid_size = d.compute_with_storage_grid_size(),
-        .in0_block_w = block,
-        .out_subblock_h = 1,
-        .out_subblock_w = 1,
-        .out_block_h = 1,
-        .out_block_w = 1,
-        .per_core_M = 1,
-        .per_core_N = 1,
-        .fuse_batch = true,
-        .fused_activation = std::nullopt,
-        .mcast_in0 = true};
-}
-
-std::optional<mm::MatmulProgramConfig> block_config(ttnn::MeshDevice& d, std::uint32_t block) {
-    return block == 0 ? std::nullopt : std::optional(one_row_config(d, block));
-}
-
-std::string block_tag(std::uint32_t block) { return block == 0 ? "" : "-bw" + std::to_string(block); }
-
-std::uint32_t dram_banks(ttnn::MeshDevice& d) { return d.allocator()->get_num_banks(BufferType::DRAM); }
-
-// Bits differing between columns [from, from + width) of t (a [R, ·] TILE) and want.
-std::size_t columns_differing(const Tensor& t, std::uint32_t from, std::uint32_t width, const Tensor& want) {
-    return differing(slice(t, {0, 0, 0, from}, {1, 1, R, from + width}), want);
-}
-
-// Host: [K, n_i] row-major blocks side by side at tile column offsets `at` (in columns), zeros elsewhere, width
-// `width`.
-std::vector<float> side_by_side(
-    std::uint32_t K,
-    std::uint32_t width,
-    const std::vector<std::pair<std::uint32_t, const std::vector<float>*>>& blocks,
-    const std::vector<std::uint32_t>& widths) {
-    std::vector<float> out(std::size_t{K} * width, 0.0f);
-    for (std::size_t i = 0; i < blocks.size(); ++i) {
-        const auto [at, v] = blocks[i];
-        for (std::uint32_t k = 0; k < K; ++k) {
-            std::copy_n(
-                v->begin() + std::ptrdiff_t{k} * widths[i], widths[i], out.begin() + std::ptrdiff_t{k} * width + at);
-        }
-    }
-    return out;
-}
-
-void add_qwen_gdn_ab(Table& t) {
-    constexpr std::uint32_t kN = 32;
-    const double bytes = 2.0 * 2 * kQwenWidth * kN;
-    struct Ab {
-        std::vector<float> va, vb;
-        Tensor x, wa, wb, a, b;
-    };
-    const auto ab = [](ttnn::MeshDevice& d) {
-        std::vector<float> va = normal(kQwenWidth * kN, 0.02f, 11), vb = normal(kQwenWidth * kN, 0.02f, 12);
-        const Tensor wa = upload(d, va, {kQwenWidth, kN}, DataType::BFLOAT16);
-        const Tensor wb = upload(d, vb, {kQwenWidth, kN}, DataType::BFLOAT16);
-        return Ab{
-            std::move(va),
-            std::move(vb),
-            rnd(d, {R, kQwenWidth}, DataType::BFLOAT16),
-            wa,
-            wb,
-            zeros(d, {R, kN}, DataType::FLOAT32),
-            zeros(d, {R, kN}, DataType::FLOAT32)};
-    };
-    t.push_back({"qwen_gdn_ab/today-2calls", 20, bytes, [ab](ttnn::MeshDevice& d) {
-                     const Ab o = ab(d);
-                     return Case{.run = [=] {
-                         qwen_matmul(o.x, o.wa, o.a);
-                         qwen_matmul(o.x, o.wb, o.b);
-                     }};
-                 }});
-    // a at tile column 0 and b at tile column `gap` + 1 of one weight, the rest zero; the output's columns checked
-    // bitwise against the two calls. gap 0: [2,048, 64]; gap banks − 1: b's output tile is page `banks`, so a and b
-    // are page views of one DRAM-interleaved output (a view starts in bank 0), what the stage can use.
-    std::vector<std::pair<bool, std::uint32_t>> variants = {{false, 0}, {true, 0}};
-    for (const std::uint32_t block : {2U, 4U, 8U, 16U, 32U, 64U}) {
-        variants.emplace_back(true, block);
-    }
-    for (const auto [aligned, block] : variants) {
-        t.push_back(
-            {std::string("qwen_gdn_ab/merged") + (aligned ? "-bank-aligned" : "") + block_tag(block),
-             20,
-             bytes,
-             [ab, aligned, block](ttnn::MeshDevice& d) {
-                 const Ab o = ab(d);
-                 const std::uint32_t b_tile = aligned ? dram_banks(d) : 1, width = (b_tile + 1) * kN;
-                 const Tensor w = upload(
-                     d,
-                     side_by_side(kQwenWidth, width, {{0, &o.va}, {b_tile * kN, &o.vb}}, {kN, kN}),
-                     {kQwenWidth, width},
-                     DataType::BFLOAT16);
-                 const Tensor out = zeros(d, {R, width}, DataType::FLOAT32);
-                 const std::optional<mm::MatmulProgramConfig> config = block_config(d, block);
-                 return Case{
-                     .run = [=] { qwen_matmul(o.x, w, out, config); },
-                     .differing =
-                         [=] {
-                             qwen_matmul(o.x, o.wa, o.a);
-                             qwen_matmul(o.x, o.wb, o.b);
-                             return columns_differing(out, 0, kN, o.a) + columns_differing(out, b_tile * kN, kN, o.b);
-                         }};
-             }});
-    }
-    const WeightMatmul one{kQwenWidth, kN, MathFidelity::HiFi4, DataType::FLOAT32};
-    for (const std::uint32_t r : {1U, 2U}) {
-        t.push_back({"qwen_gdn_ab/ds-w" + std::to_string(r) + "-2calls", 20, bytes, [one, r](ttnn::MeshDevice& d) {
-                         const Case a = weight_ds(d, one, r, 1, R), b = weight_ds(d, one, r, 1, R);
-                         return Case{.run = [=] {
-                             a.run();
-                             b.run();
-                         }};
-                     }});
-    }
-}
-
-void add_qwen_router(Table& t) {
-    const double se_bytes = 2.0 * kQwenWidth, router_bytes = 2.0 * kQwenWidth * kQwenExperts;
-    t.push_back({"qwen_se_scalar_gate/today", 20, se_bytes, [](ttnn::MeshDevice& d) {
-                     const Tensor x = rnd(d, {R, kQwenWidth}, DataType::BFLOAT16);
-                     const Tensor w = upload(d, normal(kQwenWidth, 0.02f, 13), {kQwenWidth, 1}, DataType::BFLOAT16);
-                     const Tensor g = zeros(d, {R, 1}, DataType::FLOAT32);
-                     return Case{.run = [=] { qwen_matmul(x, w, g); }};
-                 }});
-    const WeightMatmul se{kQwenWidth, 1, MathFidelity::HiFi4, DataType::FLOAT32};
-    const WeightMatmul router{kQwenWidth, kQwenExperts, MathFidelity::HiFi4, DataType::FLOAT32};
-    for (const std::uint32_t r : {1U, 2U}) {
-        t.push_back({"qwen_se_scalar_gate/ds-w" + std::to_string(r), 20, se_bytes, [se, r](ttnn::MeshDevice& d) {
-                         return weight_ds(d, se, r, 1, R);
-                     }});
-    }
-    t.push_back(
-        {"qwen_router/today", 20, router_bytes, [](ttnn::MeshDevice& d) {
-             const Tensor x = rnd(d, {R, kQwenWidth}, DataType::BFLOAT16);
-             const Tensor w = upload(
-                 d, normal(kQwenWidth * kQwenExperts, 0.02f, 14), {kQwenWidth, kQwenExperts}, DataType::BFLOAT16);
-             const Tensor out = zeros(d, {R, kQwenExperts}, DataType::FLOAT32);
-             return Case{.run = [=] { qwen_matmul(x, w, out); }};
-         }});
-    // One [2,048, 257] weight router ‖ SE gate (padded to 288): the logits are pages 0-7 of the output, g page 8;
-    // the time to beat is router/today + se_scalar_gate/today.
-    for (const std::uint32_t block : {0U, 2U, 4U, 8U, 16U, 32U, 64U}) {
-        t.push_back(
-            {"qwen_router/merged-se-gate" + block_tag(block),
-             20,
-             router_bytes + se_bytes,
-             [block](ttnn::MeshDevice& d) {
-                 const std::vector<float> vr = normal(kQwenWidth * kQwenExperts, 0.02f, 14);
-                 const std::vector<float> vg = normal(kQwenWidth, 0.02f, 13);
-                 constexpr std::uint32_t width = kQwenExperts + 32;
-                 const Tensor x = rnd(d, {R, kQwenWidth}, DataType::BFLOAT16);
-                 const Tensor wr = upload(d, vr, {kQwenWidth, kQwenExperts}, DataType::BFLOAT16);
-                 const Tensor wg = upload(d, vg, {kQwenWidth, 1}, DataType::BFLOAT16);
-                 const Tensor w = upload(
-                     d,
-                     side_by_side(kQwenWidth, width, {{0, &vr}, {kQwenExperts, &vg}}, {kQwenExperts, 1}),
-                     {kQwenWidth, width},
-                     DataType::BFLOAT16);
-                 const Tensor out = zeros(d, {R, width}, DataType::FLOAT32);
-                 const Tensor logits = zeros(d, {R, kQwenExperts}, DataType::FLOAT32);
-                 const Tensor g = zeros(d, {R, 1}, DataType::FLOAT32);
-                 const std::optional<mm::MatmulProgramConfig> config = block_config(d, block);
-                 return Case{
-                     .run = [=] { qwen_matmul(x, w, out, config); },
-                     .differing =
-                         [=] {
-                             qwen_matmul(x, wr, logits);
-                             qwen_matmul(x, wg, g);
-                             return columns_differing(out, 0, kQwenExperts, logits) +
-                                    columns_differing(out, kQwenExperts, 1, g);
-                         }};
-             }});
-    }
-    for (const std::uint32_t r : {1U, 2U}) {
-        t.push_back({"qwen_router/ds-w" + std::to_string(r), 20, router_bytes, [router, r](ttnn::MeshDevice& d) {
-                         return weight_ds(d, router, r, 1, R);
-                     }});
-    }
-    // ttnn's softmax has no multi-core config for one tile row: the default program factory splits by tile rows and
-    // the sharded one needs a shard as wide as the tensor (softmax_device_operation.cpp). Today's call, the record.
-    t.push_back({"qwen_router_softmax/today", 20, 0, [](ttnn::MeshDevice& d) {
-                     const Tensor p = rnd(d, {R, kQwenExperts}, DataType::FLOAT32);
-                     const auto cfg = matmul_config(MathFidelity::HiFi4);
-                     return Case{
-                         .run = [=] { ttnn::softmax_in_place(p, -1, ttnn::SoftmaxDefaultProgramConfig{}, cfg, true); }};
-                 }});
-}
-
-// rope32's x_lo·T (fp32) and x_hi·T (bf16) into fp32 at H heads: today on [1,H,32,64]; view-flat on the same pages
-// as [1,1,H·32,64]; view-flat-hilo one matmul on [fp32(x_hi) ; x_lo] stacked, its halves checked bitwise.
-void add_qwen_rope32(Table& t) {
-    for (const std::uint32_t H : {16U, 4U, 2U}) {  // q, the indexer's q, k
-        const std::string h = "-H" + std::to_string(H);
-        struct Ops {
-            Tensor lo, hi, trans, tmp, xt;
-        };
-        const auto ops = [H](ttnn::MeshDevice& d) {
-            const Tensor lo = rnd(d, {1, H, R, kQwenRot}, DataType::FLOAT32, 1e-3f);
-            return Ops{
-                lo,
-                rnd(d, {1, H, R, kQwenRot}, DataType::BFLOAT16),
-                rnd(d, {1, 1, kQwenRot, kQwenRot}, DataType::BFLOAT16),
-                zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32),
-                zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32)};
-        };
-        t.push_back({"qwen_rope32/today" + h, 20, 0, [ops](ttnn::MeshDevice& d) {
-                         const Ops o = ops(d);
-                         return Case{.run = [=] {
-                             qwen_matmul(o.lo, o.trans, o.tmp);
-                             qwen_matmul(o.hi, o.trans, o.xt);
-                         }};
-                     }});
-        t.push_back({"qwen_rope32/view-flat" + h, 20, 0, [ops, H](ttnn::MeshDevice& d) {
-                         const Ops o = ops(d);
-                         const auto flat = [H](const Tensor& x) { return page_view(x, {1, 1, H * R, kQwenRot}); };
-                         const PageView lo = flat(o.lo), hi = flat(o.hi), tmp = flat(o.tmp), xt = flat(o.xt);
-                         const Tensor want_tmp = zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32);
-                         const Tensor want_xt = zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32);
-                         return Case{
-                             .run =
-                                 [=] {
-                                     qwen_matmul(lo.view, o.trans, tmp.view);
-                                     qwen_matmul(hi.view, o.trans, xt.view);
-                                 },
-                             .differing =
-                                 [=] {
-                                     qwen_matmul(o.lo, o.trans, want_tmp);
-                                     qwen_matmul(o.hi, o.trans, want_xt);
-                                     return differing(o.tmp, want_tmp) + differing(o.xt, want_xt);
-                                 }};
-                     }});
-        if (H == 2) {
-            continue;  // the stacked halves' second starts at page 4, not bank-aligned
-        }
-        t.push_back({"qwen_rope32/view-flat-hilo" + h, 20, 0, [ops, H](ttnn::MeshDevice& d) {
-                         const Ops o = ops(d);
-                         const Tensor stacked = zeros(d, {1, 1, 2 * H * R, kQwenRot}, DataType::FLOAT32);
-                         const Tensor out = zeros(d, {1, 1, 2 * H * R, kQwenRot}, DataType::FLOAT32);
-                         const std::uint64_t half = std::uint64_t{H} * (R / 32) * (kQwenRot / 32);
-                         const auto at = [H](const Tensor& x, std::uint64_t first) {
-                             return ttiom::dense::page_view(x, shape({1, 1, H * R, kQwenRot}), first);
-                         };
-                         const Tensor s_hi = at(stacked, 0), s_lo = at(stacked, half);
-                         const Tensor o_hi = at(out, 0), o_lo = at(out, half);
-                         ttnn::typecast(at(o.hi, 0), DataType::FLOAT32, std::nullopt, s_hi);
-                         ttnn::copy(at(o.lo, 0), s_lo);
-                         const Tensor want_tmp = zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32);
-                         const Tensor want_xt = zeros(d, {1, H, R, kQwenRot}, DataType::FLOAT32);
-                         return Case{
-                             .run = [=] { qwen_matmul(stacked, o.trans, out); },
-                             .differing =
-                                 [=] {
-                                     qwen_matmul(o.lo, o.trans, want_tmp);
-                                     qwen_matmul(o.hi, o.trans, want_xt);
-                                     return differing(at(want_tmp, 0), o_lo) + differing(at(want_xt, 0), o_hi);
-                                 }};
-                     }});
-    }
-}
-
-// head.cpp after lm_head at Qwen's vocabulary (HEAD-ROW-READ's and OP-TILE-ROW-READ's basis): today untilize of the
-// padded logits, copy into logits_rm, write_rows of the head row, argmax of that row; no-copy write_rows from the
-// untilize's transient; tile-argmax-32rows ttnn's argmax on the TILE logits; argmax-one-row the last call alone.
-void add_qwen_head_tail(Table& t) {
-    struct Tail {
-        Tensor logits, rm, row, head, am;
-    };
-    const auto tail = [](ttnn::MeshDevice& d) {
-        std::vector<std::uint32_t> rows(R, ttiom::ops::skip_row);
-        rows[5] = 0;
-        const tt::tt_metal::TensorSpec spec(
-            ttnn::Shape({R}),
-            tt::tt_metal::TensorLayout(DataType::UINT32, tt::tt_metal::PageConfig(Layout::ROW_MAJOR), MemoryConfig{}));
-        return Tail{
-            rnd(d, {R, kQwenVocab}, DataType::FLOAT32),
-            zeros(d, {R, kQwenVocab}, DataType::FLOAT32, Layout::ROW_MAJOR),
-            Tensor::from_vector(std::move(rows), spec, &d),
-            zeros(d, {1, kQwenVocab}, DataType::FLOAT32, Layout::ROW_MAJOR),
-            zeros(d, {1, 1}, DataType::UINT32, Layout::ROW_MAJOR)};
-    };
-    t.push_back({"qwen_head_tail/today", 4, 0, [tail](ttnn::MeshDevice& d) {
-                     const Tail o = tail(d);
-                     return Case{.run = [=] {
-                         ttnn::copy(ttnn::untilize(o.logits), o.rm);
-                         ttiom::ops::write_rows(o.rm, o.row, o.head, 0);
-                         ttnn::argmax(o.head, -1, true, std::nullopt, std::nullopt, o.am);
-                     }};
-                 }});
-    t.push_back({"qwen_head_tail/no-copy", 4, 0, [tail](ttnn::MeshDevice& d) {
-                     const Tail o = tail(d);
-                     return Case{.run = [=] {
-                         ttiom::ops::write_rows(ttnn::untilize(o.logits), o.row, o.head, 0);
-                         ttnn::argmax(o.head, -1, true, std::nullopt, std::nullopt, o.am);
-                     }};
-                 }});
-    t.push_back({"qwen_head_tail/tile-argmax-32rows", 1, 0, [tail](ttnn::MeshDevice& d) {
-                     const Tail o = tail(d);
-                     const Tensor am = zeros(d, {R, 1}, DataType::UINT32, Layout::ROW_MAJOR);
-                     return Case{.run = [=] { ttnn::argmax(o.logits, -1, true, std::nullopt, std::nullopt, am); }};
-                 }});
-    t.push_back({"qwen_head_tail/argmax-one-row", 10, 0, [tail](ttnn::MeshDevice& d) {
-                     const Tail o = tail(d);
-                     return Case{.run = [=] { ttnn::argmax(o.head, -1, true, std::nullopt, std::nullopt, o.am); }};
-                 }});
-}
-
-void add_qwen_narrow(Table& t) {
-    add_qwen_gdn_ab(t);
-    add_qwen_router(t);
-    add_qwen_rope32(t);
-    add_qwen_head_tail(t);
-}
-
 // ---- round_*: ttiom's rounding ops at every shape the decode step calls them with, against a typecast ------------
 // <op>/<tag>-op is the call site's op on that tensor, <op>/<tag>-typecast-bound a bf16 -> fp32 typecast of the same
 // tensor (the bound OP-ROUNDING aims at). Bits are rounding_device's, not checked here.
@@ -1779,8 +1200,8 @@ void add_hc_pre(Table& t) {
     t.push_back({"hc_pre/op-l1mix", 20, 0, bench(true)});
 }
 
-// ---- block_norm: ttiom::ops::block_norm against today's composite (deepseek::block_norm), W = 5120, w<W>-* at the
-// attention norms' widths W = 128, 512, 1280, and g<G>-w<W>-* grouped and zero-centred
+// ---- block_norm: ttiom::ops::block_norm against today's composite (deepseek::block_norm), W = 5120, and w<W>-* at the
+// attention norms' widths W = 128, 512, 1280
 
 void add_block_norm(Table& t) {
     // in at `rows` x `width` (DRAM, or L1 for op-r32-l1in), the op at `chunks` (0: the default C); differing: vs today.
@@ -1834,31 +1255,6 @@ void add_block_norm(Table& t) {
             t.push_back({w + "op-r2048-c" + std::to_string(c), 4, 0, bench(kChunk, width, c, true, false), kChunk});
         }
     }
-
-    // g<G>-w<W>-<out>-r<R>[-c<C>]: groups of G, a zero-centred weight (Qwen's norms: the GR read, the q/k and the
-    // indexer norms), the default C or C; no differing (no other implementation).
-    const auto grouped =
-        [](std::uint32_t rows, std::uint32_t width, std::uint32_t group, bool fp32_out, std::uint32_t c) {
-            return [=](ttnn::MeshDevice& d) {
-                const Tensor in = rnd(d, {rows, width}, DataType::FLOAT32);
-                const Tensor w = rnd(d, {1, width}, DataType::BFLOAT16);
-                const Tensor out = zeros(d, {rows, width}, fp32_out ? DataType::FLOAT32 : DataType::BFLOAT16);
-                return Case{.run = [=] { ttiom::ops::detail::block_norm(in, w, 1e-6f, out, c, group, true); }};
-            };
-        };
-    const std::pair<std::uint32_t, std::uint32_t> shapes[] = {{8192, 2048}, {4096, 256}, {512, 128}};
-    for (const auto& [width, group] : shapes) {
-        const std::string g = "block_norm/g" + std::to_string(group) + "-w" + std::to_string(width) + "-";
-        for (const bool fp32_out : {false, true}) {
-            t.push_back({g + (fp32_out ? "fp32" : "bf16") + "-r32", 20, 0, grouped(R, width, group, fp32_out, 0)});
-        }
-        for (std::uint32_t c = 1; c <= std::min(group / 32, 64U); ++c) {
-            if (group / 32 % c == 0) {
-                t.push_back({g + "bf16-r32-c" + std::to_string(c), 20, 0, grouped(R, width, group, false, c)});
-            }
-        }
-    }
-    t.push_back({"block_norm/g2048-w8192-bf16-r2048", 4, 0, grouped(kChunk, 8192, 2048, false, 0), kChunk});
 }
 
 // ---- index_list: ttiom::ops::index_list against the five programs attn::build_index_list ran before INDEX-LIST-OPS
@@ -1956,55 +1352,6 @@ void add_index_list(Table& t) {
     t.push_back({"index_list/op-r2048", 4, 0, bench(kChunk, true, true, 0), kChunk});
     for (const std::uint32_t chunks : {1U, 2U, 3U, 4U}) {
         t.push_back({"index_list/op-r32-c" + std::to_string(chunks), 20, 0, bench(R, true, true, chunks)});
-    }
-}
-
-// ---- qsa_index_list: ttiom::ops::qsa_index_list at K = 512, checked bitwise against the host reference. full: every
-// row 512 distinct random block ids and tc 3; half: 256 ids, then skip_row lanes, and tc 3. chunks 0: the default C.
-
-void add_qsa_index_list(Table& t) {
-    const auto bench = [](std::uint32_t rows, std::uint32_t valid, std::uint32_t chunks) {
-        return [=](ttnn::MeshDevice& d) {
-            constexpr std::uint32_t k = 512;
-            const std::vector<std::uint32_t> counts(rows, valid);
-            ttiom::test::QsaIndexListInputs in =
-                ttiom::test::qsa_index_list_inputs(counts, k, (1U << 30) - 1, false, rows + valid);
-            for (std::uint32_t r = 0; r < rows; ++r) {
-                in.tails[(2 * r) + 1] = 3;
-            }
-            const auto u32 = [&](const std::vector<std::uint32_t>& v, std::uint32_t width) {
-                const tt::tt_metal::TensorSpec spec(
-                    shape({rows, width}),
-                    tt::tt_metal::TensorLayout(
-                        DataType::UINT32, tt::tt_metal::PageConfig(Layout::ROW_MAJOR), MemoryConfig{}));
-                return Tensor::from_vector(v, spec, &d);
-            };
-            const Tensor picks = u32(in.picks, k);
-            const Tensor tails = u32(in.tails, 2);
-            const Tensor out = zeros(d, {rows, (4 * k) + 4}, DataType::UINT32, Layout::ROW_MAJOR);
-            const std::vector<std::uint32_t> want = ttiom::test::qsa_index_list_reference(in.picks, in.tails, rows, k);
-            const auto run = [=] { ttiom::ops::detail::qsa_index_list(picks, tails, out, chunks); };
-            return Case{
-                .run = run,
-                .differing =
-                    [=] {
-                        run();
-                        const std::vector<std::uint32_t> got = out.to_vector<std::uint32_t>();
-                        std::size_t n = got.size() == want.size() ? 0 : std::max(got.size(), want.size());
-                        for (std::size_t i = 0; n == 0 && i < got.size(); ++i) {
-                            n += static_cast<std::size_t>(got[i] != want[i]);
-                        }
-                        return n;
-                    },
-                .against = "reference"};
-        };
-    };
-    t.push_back({"qsa_index_list/r32-full", 20, 0, bench(R, 512, 0)});
-    t.push_back({"qsa_index_list/r32-half", 20, 0, bench(R, 256, 0)});
-    t.push_back({"qsa_index_list/r2048-full", 4, 0, bench(kChunk, 512, 0), kChunk});
-    t.push_back({"qsa_index_list/r2048-half", 4, 0, bench(kChunk, 256, 0), kChunk});
-    for (const std::uint32_t chunks : {1U, 2U, 3U, 4U}) {
-        t.push_back({"qsa_index_list/r32-full-c" + std::to_string(chunks), 20, 0, bench(R, 512, chunks)});
     }
 }
 
@@ -2484,62 +1831,6 @@ void add_mxfp4_matmul(Table& t) {
         const double layer_bytes = bytes(kMxShapes[0], n) + bytes(kMxShapes[1], n) + bytes(kMxShapes[2], n);
         t.push_back({std::format("mxfp4_matmul/bl-slotlist-n{}", n), 20, layer_bytes, make});
     }
-    // Qwen's decode shapes (OP-MXFP4-MATMUL-COMPACT), S = 64 slots as bfp8_slot_matmul's twins: gate [512, 2048] (up
-    // is gate's shape) and down [2048, 512], G groups or active slots on slots i · 64 / G.
-    // qwen-gate-grouped-copied-g<G> (DECODE-MOE-COMPACT's compact path), -grouped-shared-g<G> (its gate and up after
-    // this leaf), -scan-n<G> (shared x); -grouped-shared-g8-u6: 6 distinct slots and 2 repeats of the last, -g8-pad6:
-    // the 6 and 2 padding groups, -g6: the 6 alone. qwen-down: per-group h, -grouped-copied and -scan-n<G> (per-slot
-    // h).
-    constexpr std::uint32_t kQwenSlots = 64;
-    constexpr MxShape kQwenGate{"gate", 512, 2048}, kQwenDown{"down", 2048, 512};
-    for (const MxShape& m : {kQwenGate, kQwenDown}) {
-        const bool down = m.n > m.k;
-        const DataType odt = down ? DataType::FLOAT32 : DataType::BFLOAT16;
-        const float sigma = down ? 0.05F : 1.0F;
-        const auto grouped = [&](const std::string& variant, const std::vector<std::uint32_t>& slots, bool shared) {
-            const auto make = [=](ttnn::MeshDevice& d) {
-                return mx_grouped_case(d, m, kQwenSlots, slots, shared, down, odt, sigma, 17 + m.n);
-            };
-            t.push_back(
-                {std::format("mxfp4_matmul/qwen-{}-{}", m.name, variant),
-                 20,
-                 bytes(
-                     m,
-                     static_cast<std::uint32_t>(std::count_if(
-                         slots.begin(), slots.end(), [](std::uint32_t v) { return v != ttiom::ops::kMxfp4Pad; }))),
-                 make});
-        };
-        for (const std::uint32_t G : {8U, 16U, 32U, 64U}) {
-            grouped(std::format("grouped-copied-g{}", G), mx_spread(G, kQwenSlots), false);
-            if (!down) {
-                grouped(std::format("grouped-shared-g{}", G), mx_spread(G, kQwenSlots), true);
-            }
-            const auto make = [=](ttnn::MeshDevice& d) {
-                const Tensor w = mx_slots(d, m, MxForm::mxfp4, kQwenSlots);
-                const std::vector<std::uint32_t> active = mx_spread(G, kQwenSlots);
-                const Tensor mask = mx_mask_tensor(d, active, kQwenSlots);
-                const std::uint32_t xs = down ? kQwenSlots : 1;  // down: per-slot h
-                const std::vector<float> x = mx_fp8_rows(std::size_t{xs} * R, m.k, 7 + m.n, sigma);
-                const Tensor xt = mx_x(d, x, {1, xs, R, m.k});
-                const Tensor out = zeros(d, {1, kQwenSlots, R, m.n}, odt);
-                return Case{
-                    .run = [=] { ttiom::ops::mxfp4_matmul(Mxfp4Mode::scan, xt, w, mask, out); },
-                    .check =
-                        [=] {
-                            const std::vector<std::uint32_t> xb = down ? active : std::vector<std::uint32_t>(G, 0);
-                            return mx_check(out, x, m, R, active, xb, active, MxForm::mxfp4, kQwenSlots);
-                        },
-                    .against = "fp64 host",
-                    .bound = mx_bound(odt)};
-            };
-            t.push_back({std::format("mxfp4_matmul/qwen-{}-scan-n{}", m.name, G), 20, bytes(m, G), make});
-        }
-        if (!down) {
-            grouped("grouped-shared-g8-u6", mx_padded(6, 8, kQwenSlots), true);
-            grouped("grouped-shared-g8-pad6", mx_padded(6, 8, kQwenSlots, true), true);
-            grouped("grouped-shared-g6", mx_spread(6, kQwenSlots), true);
-        }
-    }
 }
 
 // ---- bfp8_slot_matmul: ttiom::ops::bfp8_slot_matmul on BFP8_b pages (make_bfp8_pages) in S = 64 slots at Qwen's
@@ -2637,291 +1928,9 @@ void add_bfp8_slot_matmul(Table& t) {
     }
 }
 
-// ---- qsa_attention: ttiom::ops::qsa_attention on K/V [1, 2, 131,072, 256] of seeded bf16-exact values stored as
-// BFP8_b or bf16, q [1, 16, R, 256] bf16 (fp32: -fp32q), lists by qsa_list at L = 2,052 (K = 512), out filled with
-// 7.0 before the replays. decode-1: R = 32, row 0 n = 2,051 picked over all 131,072 rows, rows 1-31 padded;
-// decode-32: row r n = 2,051 in region r of 4,096 rows; pad-32: every row padded; prefill-2048: causal_lists of an
-// 8k prompt's last chunk (positions 6,144 .. 8,191, K = 512: n 2,048 .. 2,051). Bounding-term variants (BFP8_b,
-// bf16 q, through detail::qsa_attention): -p<P> at P entries a piece (the others: kQsaPieceEntries), -f<F> at combine
-// fan-in F (the others: kQsaCombineFanIn); decode-1-n128 one row of n = 128 (one piece); prefill-2048-bfp8-stage<s>
-// with at most s slots of the K/V stage (0: every entry from DRAM; 1: 3,520 rows staged, the rest of the window from
-// DRAM).
-// check: the worst sampled row's rel L2 (every row at R = 32, every 64th of prefill's) against qsa_reference on q as
-// uploaded and the row's K/V rows as read back; a NaN row, or a padded row not all +0, counts as +inf. GB/s: the K/V
-// bytes the valid entries name (a 256-value row: 272 B BFP8_b, 512 B bf16; 2 heads, K and V), the gather's rate.
-
-namespace qsa = ttiom::test::qsa;
-
-constexpr std::uint32_t kQsaSeq = 131'072;
-constexpr std::uint32_t kQsaListLen = 2052;
-constexpr std::uint32_t kQsaFullRow = 2051;
-constexpr float kQsaScale = 1.0F / 16.0F;
-
-// The worst rel L2 of the sampled rows r = 0, step, 2·step, ...: each row against qsa_reference on a compact copy of
-// the K/V rows it names (entries remapped to 0 .. n − 1: the same fp64 result), so no fp64 copy of all of K/V.
-double qsa_check(
-    const Tensor& q,
-    const Tensor& k,
-    const Tensor& v,
-    const Tensor& out,
-    const std::vector<std::uint32_t>& list,
-    std::uint32_t rows,
-    std::uint32_t step) {
-    constexpr std::size_t kD = qsa::kHeadDim;
-    const std::vector<float> qv = q.to_vector<float>(), kv = k.to_vector<float>(), vv = v.to_vector<float>();
-    const std::vector<float> got = out.to_vector<float>();
-    double worst = 0;
-    for (std::uint32_t r = 0; r < rows; r += step) {
-        const auto row = std::span(list).subspan(std::size_t{r} * kQsaListLen, kQsaListLen);
-        const std::uint32_t n = qsa::valid_entries(row);
-        if (n == 0) {
-            const auto got_row = std::span(got).subspan(std::size_t{r} * qsa::kOutWidth, qsa::kOutWidth);
-            if (std::any_of(
-                    got_row.begin(), got_row.end(), [](float x) { return std::bit_cast<std::uint32_t>(x) != 0; })) {
-                return INFINITY;
-            }
-            continue;
-        }
-        std::vector<double> qc(qsa::kQHeads * kD), kc(qsa::kKvHeads * n * kD), vc(kc.size());
-        for (std::size_t h = 0; h < qsa::kQHeads; ++h) {
-            std::copy_n(&qv[((h * rows) + r) * kD], kD, &qc[h * kD]);
-        }
-        for (std::size_t g = 0; g < qsa::kKvHeads; ++g) {
-            for (std::size_t j = 0; j < n; ++j) {
-                const std::size_t from = ((g * kQsaSeq) + row[j]) * kD, to = ((g * n) + j) * kD;
-                std::copy_n(&kv[from], kD, &kc[to]);
-                std::copy_n(&vv[from], kD, &vc[to]);
-            }
-        }
-        std::vector<std::uint32_t> entries(n);
-        std::iota(entries.begin(), entries.end(), 0U);
-        std::vector<double> want(qsa::kOutWidth);
-        const int ni = static_cast<int>(n);
-        qsa::qsa_reference(1, 1, ni, ni, qc, kc, vc, entries, kQsaScale, want);
-        const double e =
-            qsa::row_rel_l2(want, std::span(got).subspan(std::size_t{r} * qsa::kOutWidth, qsa::kOutWidth), 0);
-        worst = std::isnan(e) ? INFINITY : std::max(worst, e);  // std::max would drop a NaN row
-    }
-    return worst;
-}
-
-void add_qsa_attention(Table& t) {
-    using Rows = std::vector<qsa::RowPicks>;
-    const auto decode = [](std::uint32_t n) {
-        return [=] {
-            Rows rows(R);
-            rows[0] = qsa::region_picks(51, 0, kQsaSeq, n);
-            return rows;
-        };
-    };
-    const auto decode_32 = [] {
-        Rows rows;
-        for (std::uint32_t r = 0; r < R; ++r) {
-            rows.push_back(qsa::region_picks(52 + r, r * 4096, 4096, kQsaFullRow));
-        }
-        return rows;
-    };
-    const auto pad_32 = [] { return Rows(R); };
-    const auto prefill = [] { return qsa::causal_lists(53, kChunk, 6144, 0, 512); };
-    // n of every row, for the GB/s column without building the lists: decode n, decode-32 32 · 2,051, prefill the
-    // causal rows' 2,048 + (p + 1) mod 4.
-    double prefill_entries = 0;
-    for (std::uint32_t p = 6144; p < 6144 + kChunk; ++p) {
-        prefill_entries += 2048 + ((p + 1) % 4);
-    }
-    const auto add = [&](const std::string& name,
-                         std::uint32_t rows,
-                         double entries,
-                         const std::function<Rows()>& lists,
-                         DataType kv_dt,
-                         DataType q_dt,
-                         std::uint32_t piece,  // 0 (and fan_in 0): ttiom::ops::qsa_attention's own P and F
-                         std::uint32_t fan_in = 0,
-                         std::uint32_t stage_slots = ttiom::ops::detail::kQsaStageAuto) {
-        const auto make = [=](ttnn::MeshDevice& d) {
-            const std::vector<std::uint32_t> list = qsa::qsa_list(lists(), kQsaListLen);
-            std::vector<float> host(std::size_t{qsa::kKvHeads} * kQsaSeq * qsa::kHeadDim);
-            const auto kv_spec = mx_spec(kv_dt, Layout::TILE, {1, qsa::kKvHeads, kQsaSeq, qsa::kHeadDim});
-            qsa::fill(61, host, -1.0F, 1.0F, true);
-            const Tensor k = Tensor::from_vector(host, kv_spec, &d);
-            qsa::fill(62, host, -1.0F, 1.0F, true);
-            const Tensor v = Tensor::from_vector(host, kv_spec, &d);
-            std::vector<float> qh(std::size_t{qsa::kQHeads} * rows * qsa::kHeadDim);
-            qsa::fill(63, qh, -1.0F, 1.0F, q_dt == DataType::BFLOAT16);
-            const Tensor q =
-                Tensor::from_vector(qh, mx_spec(q_dt, Layout::TILE, {1, qsa::kQHeads, rows, qsa::kHeadDim}), &d);
-            const Tensor lt =
-                Tensor::from_vector(list, mx_spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 1, rows, kQsaListLen}), &d);
-            const Tensor out = Tensor::from_vector(
-                std::vector<float>(std::size_t{rows} * qsa::kOutWidth, 7.0F),
-                mx_spec(q_dt, Layout::TILE, {1, 1, rows, qsa::kOutWidth}),
-                &d);
-            const std::uint32_t step = rows == R ? 1 : rows / 32;
-            return Case{
-                .run =
-                    [=] {
-                        if (piece == 0 && fan_in == 0 && stage_slots == ttiom::ops::detail::kQsaStageAuto) {
-                            ttiom::ops::qsa_attention(q, k, v, lt, kQsaScale, out);
-                        } else {
-                            ttiom::ops::detail::qsa_attention(
-                                q,
-                                k,
-                                v,
-                                lt,
-                                kQsaScale,
-                                out,
-                                piece == 0 ? ttiom::ops::detail::kQsaPieceEntries : piece,
-                                fan_in == 0 ? ttiom::ops::detail::kQsaCombineFanIn : fan_in,
-                                stage_slots);
-                        }
-                    },
-                .check = [=] { return qsa_check(q, k, v, out, list, rows, step); },
-                .against = "fp64 host",
-                .bound = q_dt == DataType::FLOAT32 ? 1e-3 : 4e-3};
-        };
-        const double row_bytes = kv_dt == DataType::BFLOAT8_B ? 272 : 512;
-        t.push_back({"qsa_attention/" + name, rows == R ? 20 : 1, entries * qsa::kKvHeads * 2 * row_bytes, make, rows});
-    };
-    const auto f32 = DataType::FLOAT32;
-    const auto bf16 = DataType::BFLOAT16;
-    for (const auto [kv_dt, tag] : {std::pair{DataType::BFLOAT8_B, "bfp8"}, std::pair{bf16, "bf16"}}) {
-        add(std::format("decode-1-{}", tag), R, kQsaFullRow, decode(kQsaFullRow), kv_dt, bf16, 0);
-        if (kv_dt == DataType::BFLOAT8_B) {
-            add("decode-1-bfp8-fp32q", R, kQsaFullRow, decode(kQsaFullRow), kv_dt, f32, 0);
-        }
-        add(std::format("decode-32-{}", tag), R, 32.0 * kQsaFullRow, decode_32, kv_dt, bf16, 0);
-        add(std::format("pad-32-{}", tag), R, 0, pad_32, kv_dt, bf16, 0);
-        add(std::format("prefill-2048-{}", tag), kChunk, prefill_entries, prefill, kv_dt, bf16, 0);
-    }
-    const auto bfp8 = DataType::BFLOAT8_B;
-    for (const std::uint32_t p : {32U, 64U, 96U, 128U, 160U, 192U, 256U}) {
-        add(std::format("decode-1-bfp8-p{}", p), R, kQsaFullRow, decode(kQsaFullRow), bfp8, bf16, p);
-    }
-    for (const std::uint32_t f : {2U, 3U, 4U, 8U, 16U}) {
-        add(std::format("decode-1-bfp8-f{}", f), R, kQsaFullRow, decode(kQsaFullRow), bfp8, bf16, 0, f);
-    }
-    add("decode-1-bfp8-n128", R, 128, decode(128), bfp8, bf16, 0);
-    for (const std::uint32_t p : {64U, 128U, 256U}) {
-        add(std::format("prefill-2048-bfp8-p{}", p), kChunk, prefill_entries, prefill, bfp8, bf16, p);
-    }
-    for (const std::uint32_t slots : {0U, 1U}) {
-        add(std::format("prefill-2048-bfp8-stage{}", slots), kChunk, prefill_entries, prefill, bfp8, bf16, 0, 0, slots);
-    }
-}
-
-// ---- gdn_step: ttiom::ops::gdn_step at Qwen's dims (H_k 16, H_v 32, N 32), qkv, conv_w and out bf16 (the caller's
-// dtypes), g and β fp32, every tensor in DRAM. One fixed part table per bench: d1 one row of set 0; w16 16 rows; p32
-// 32 rows; s32 32 Sessions of one row (set i at row i); mix sets 0-7 one row each, set 8 rows 8-23, set 9 rows 24-31.
-// Random inputs (g by the decay class of the value head h % 3: 0, [−1e-3, 0), [−5, −1e-3)), every set's state and
-// history random. check: rel L2 of the whole out against gdn_reference (fp64) from the same start (state and history
-// rewritten first: the replays changed them), with DEVICE's bf16 out bound. GB/s: s32's state read + write.
-
-void add_gdn_step(Table& t) {
-    using ttiom::ops::GdnPart;
-    constexpr int kHk = 16, kHv = 32, kSets = 32;
-    constexpr std::uint32_t kC = (2 * kHk + kHv) * 128, kOutW = kHv * 128, kSetElems = kHv * 128 * 128;
-    struct Host {
-        std::vector<float> qkv, g, beta, conv_w, state, conv_state;
-    };
-    const auto bench = [](std::vector<GdnPart> parts) {
-        return [=](ttnn::MeshDevice& d) {
-            const auto host = std::make_shared<Host>();
-            std::mt19937 gen(17);
-            std::normal_distribution<float> nd(0.0F, 1.0F);
-            std::uniform_real_distribution<float> uni(0.0F, 1.0F);
-            const auto bf16 = [](float x) {
-                return std::bit_cast<float>(std::bit_cast<std::uint32_t>(x) & 0xFFFF0000U);
-            };
-            for (std::uint32_t i = 0; i < R * kC; ++i) {
-                host->qkv.push_back(bf16(nd(gen)));
-            }
-            for (std::uint32_t i = 0; i < R * kHv; ++i) {
-                const float u = uni(gen);
-                const int c = static_cast<int>(i % kHv) % 3;
-                host->g.push_back(
-                    c == 0 ? 0.0F : (c == 1 ? -1e-3F * (0.01F + 0.99F * u) : -1e-3F - (5.0F - 1e-3F) * u));
-                host->beta.push_back(0.02F + 0.96F * uni(gen));
-            }
-            for (std::uint32_t i = 0; i < 4 * kC; ++i) {
-                host->conv_w.push_back(bf16(0.5F * nd(gen)));
-            }
-            for (std::uint32_t i = 0; i < kSets * kSetElems; ++i) {
-                host->state.push_back(0.1F * nd(gen));
-            }
-            for (std::uint32_t i = 0; i < 3 * kSets * kC; ++i) {
-                host->conv_state.push_back(nd(gen));
-            }
-            const auto spec = [](DataType dt, Layout layout, const std::vector<std::uint32_t>& dims) {
-                return tt::tt_metal::TensorSpec(
-                    shape(dims), tt::tt_metal::TensorLayout(dt, tt::tt_metal::PageConfig(layout), MemoryConfig{}));
-            };
-            const auto put =
-                [&](const std::vector<float>& v, DataType dt, Layout layout, std::vector<std::uint32_t> s) {
-                    return Tensor::from_vector(v, spec(dt, layout, s), &d);
-                };
-            const Tensor qkv = put(host->qkv, DataType::BFLOAT16, Layout::TILE, {R, kC});
-            const Tensor g = put(host->g, DataType::FLOAT32, Layout::TILE, {R, kHv});
-            const Tensor beta = put(host->beta, DataType::FLOAT32, Layout::TILE, {R, kHv});
-            const Tensor conv_w = put(host->conv_w, DataType::BFLOAT16, Layout::ROW_MAJOR, {4, kC});
-            const auto table = ttiom::ops::gdn_step_table(parts, kSets);
-            const Tensor pt = Tensor::from_vector(
-                std::vector<std::uint32_t>(table.begin(), table.end()),
-                spec(DataType::UINT32, Layout::ROW_MAJOR, {1, 128}),
-                &d);
-            const Tensor state = put(host->state, DataType::FLOAT32, Layout::TILE, {kSets, kHv, 128, 128});
-            const Tensor conv_state = put(host->conv_state, DataType::FLOAT32, Layout::ROW_MAJOR, {3 * kSets, kC});
-            const Tensor out = zeros(d, {R, kOutW}, DataType::BFLOAT16);
-            const auto run = [=] { ttiom::ops::gdn_step(qkv, g, beta, conv_w, pt, state, conv_state, out, kHk); };
-            const auto check = [=] {
-                const auto refill = [](const std::vector<float>& v, Tensor to) {  // a handle on the same buffer
-                    ttnn::copy_to_device(Tensor::from_vector(v, to.tensor_spec()), to, ttnn::QueueId(0));
-                };
-                refill(host->state, state);
-                refill(host->conv_state, conv_state);
-                run();
-                const std::vector<float> got = out.to_vector<float>();
-                const auto wide = [](const std::vector<float>& v) { return std::vector<double>(v.begin(), v.end()); };
-                std::vector<double> s = wide(host->state), cs = wide(host->conv_state), want(R * kOutW);
-                ttiom::test::gdn_reference(
-                    {kHk, kHv, kSets},
-                    parts,
-                    wide(host->qkv),
-                    wide(host->g),
-                    wide(host->beta),
-                    wide(host->conv_w),
-                    s,
-                    cs,
-                    want);
-                double num = 0, den = 0;
-                for (std::size_t i = 0; i < want.size(); ++i) {
-                    num += (got[i] - want[i]) * (got[i] - want[i]);
-                    den += want[i] * want[i];
-                }
-                return std::sqrt(num / den);
-            };
-            return Case{.run = run, .check = check, .against = "gdn_reference", .bound = 4e-3};
-        };
-    };
-    std::vector<GdnPart> s32, mix;
-    for (std::uint32_t i = 0; i < 32; ++i) {
-        s32.push_back({i, i, 1, 1});
-    }
-    for (std::uint32_t i = 0; i < 8; ++i) {
-        mix.push_back({i, i, 1, 1});
-    }
-    mix.push_back({8, 8, 16, 16});
-    mix.push_back({9, 24, 8, 8});
-    t.push_back({"gdn_step/d1", 20, 0, bench({{0, 0, 1, 1}})});
-    t.push_back({"gdn_step/w16", 20, 0, bench({{0, 0, 16, 16}})});
-    t.push_back({"gdn_step/p32", 20, 0, bench({{0, 0, 32, 32}})});
-    t.push_back({"gdn_step/s32", 20, 2.0 * kSets * kSetElems * 4, bench(s32)});
-    t.push_back({"gdn_step/mix", 20, 0, bench(mix)});
-}
-
 Table benches() {
     Table t;
     add_weight_matmuls(t);
-    add_qwen_matmuls(t);
     add_wo_a(t);
     add_head(t);
     add_hc_mixes(t);
@@ -2933,19 +1942,14 @@ Table benches() {
     add_hc_pre(t);
     add_block_norm(t);
     add_index_list(t);
-    add_qsa_index_list(t);
     add_index_candidates(t);
     add_sinkhorn(t);
     add_head_tail(t);
-    add_tile_row_read(t);
     add_rounding(t);
     add_attn_glue(t);
     add_sdpa_glue(t);
     add_mxfp4_matmul(t);
     add_bfp8_slot_matmul(t);
-    add_qsa_attention(t);
-    add_gdn_step(t);
-    add_qwen_narrow(t);
     return t;
 }
 

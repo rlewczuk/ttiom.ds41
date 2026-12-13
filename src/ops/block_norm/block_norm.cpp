@@ -3,13 +3,13 @@
 // The path of every value, so that no fp32 value passes through srcA or srcB (docs/architecture.md § 1.4):
 // - x (fp32) -> reader RISC -> an fp32 CB -> copy_tile with UnpackToDestFp32 (straight to Dest) -> x² and its sum on
 //   the SFPU, row-reduced (row_sum) -> packed fp32 (identity) -> the writer's NoC write into the reducer's fp32
-//   receive slot -> copy_tile with UnpackToDestFp32 -> SFPU adds, · fp32(1/G), + eps, rsqrt -> packed fp32 -> the
-//   writer's NoC writes into the scale slots of the pair's units;
+//   receive slot -> copy_tile with UnpackToDestFp32 -> SFPU adds, · fp32(1/W), + eps, rsqrt -> packed fp32 -> the
+//   writer's NoC writes into the scale slots of the row tile's units;
 // - weight (bf16) -> reader RISC: row 0 of each tile widened << 16 (exact) into an fp32 CB -> copy_tile with
-//   UnpackToDestFp32; zero-centred: + 1.0f on the SFPU in fp32;
+//   UnpackToDestFp32;
 // - x, the scale and the widened weight in Dest -> x · s (column broadcast), · weight (row broadcast) on the SFPU in
 //   fp32; a bf16 out: typecast fp32 -> bf16 to nearest even in Dest -> packed bf16 (exact); an fp32 out: packed fp32.
-// The partition into (row tile, group) pairs and the order of every sum: partition.hpp.
+// The partition into row tiles and the order of every sum: partition.hpp.
 
 #include "ttiom/ops/block_norm.hpp"
 
@@ -43,8 +43,7 @@ using ttnn::Tensor;
 // Core i of the program, in the order the units are dealt (partition.hpp).
 CoreCoord core_at(std::uint32_t i, const CoreCoord& grid) { return {i / grid.y, i % grid.y}; }
 
-detail::BlockNormPartition partition_of(
-    const Tensor& in, const Tensor& out, std::uint32_t chunks, std::uint32_t group) {
+detail::BlockNormPartition partition_of(const Tensor& in, const Tensor& out, std::uint32_t chunks) {
     const CoreCoord grid = in.device()->compute_with_storage_grid_size();
     return detail::block_norm_partition(
         in.logical_shape()[-2],
@@ -52,7 +51,6 @@ detail::BlockNormPartition partition_of(
         static_cast<std::uint32_t>(grid.x),
         static_cast<std::uint32_t>(grid.y),
         chunks,
-        group,
         out.dtype() == DataType::FLOAT32);
 }
 
@@ -65,9 +63,7 @@ struct BlockNormDeviceOperation {
     struct operation_attributes_t {
         float eps;
         std::uint32_t chunks;  // 0: the default
-        std::uint32_t launch;  // the index of this program's pairs in BlockNormPartition::launches
-        std::uint32_t group;   // G, resolved (never 0)
-        bool zero_centred;
+        std::uint32_t launch;  // the index of this program's row tiles in BlockNormPartition::launches
     };
     struct tensor_args_t {
         const Tensor& in;
@@ -77,13 +73,13 @@ struct BlockNormDeviceOperation {
     using spec_return_value_t = TensorSpec;
     using tensor_return_value_t = Tensor;
 
-    // Every runtime argument but the buffer addresses depends only on R, W, G, the grid, C and the launch, all in the
+    // Every runtime argument but the buffer addresses depends only on R, W, the grid, C and the launch, all in the
     // hash, and the descriptor fast path patches the addresses on a cache hit; so no override_runtime_arguments.
-    // Compile-time arguments do not depend on the launch: every launch of a (W, G, C) runs the same kernel binaries.
+    // Compile-time arguments do not depend on the launch: every launch of a (W, C) runs the same kernel binaries.
     struct MultiCore {
         static ProgramDescriptor create_descriptor(
             const operation_attributes_t& attrs, const tensor_args_t& args, tensor_return_value_t& out) {
-            const detail::BlockNormPartition p = partition_of(args.in, out, attrs.chunks, attrs.group);
+            const detail::BlockNormPartition p = partition_of(args.in, out, attrs.chunks);
             const detail::BlockNormLaunch& l = p.launches.at(attrs.launch);
             const bool out_fp32 = out.dtype() == DataType::FLOAT32;
             const tt::DataFormat out_format = out_fp32 ? tt::DataFormat::Float32 : tt::DataFormat::Float16_b;
@@ -91,7 +87,7 @@ struct BlockNormDeviceOperation {
             const CoreCoord grid = device->compute_with_storage_grid_size();
             const CoreRangeSet all = num_cores_to_corerangeset(l.cores, grid, false);
             const std::uint32_t kc = p.chunk_tiles;
-            const std::uint32_t group = detail::block_norm_group(kc);
+            const std::uint32_t batch = detail::block_norm_group(kc);
 
             constexpr std::uint32_t cb_x = tt::CBIndex::c_0;
             constexpr std::uint32_t cb_wraw = tt::CBIndex::c_1;   // the reader's scratch: raw bf16 weight tiles
@@ -120,9 +116,9 @@ struct BlockNormDeviceOperation {
             };
             // block_norm_l1_bytes counts these.
             add_cb(cb_x, tt::DataFormat::Float32, kc);
-            add_cb(cb_wraw, tt::DataFormat::Float16_b, group);
-            add_cb(cb_w, tt::DataFormat::Float32, 2 * group);
-            add_cb(cb_out, out_format, 2 * group);
+            add_cb(cb_wraw, tt::DataFormat::Float16_b, batch);
+            add_cb(cb_w, tt::DataFormat::Float32, 2 * batch);
+            add_cb(cb_out, out_format, 2 * batch);
             add_cb(cb_part, tt::DataFormat::Float32, 2);
             add_cb(cb_recv, tt::DataFormat::Float32, p.chunks);
             add_cb(cb_s, tt::DataFormat::Float32, 1);
@@ -141,19 +137,7 @@ struct BlockNormDeviceOperation {
             };
             KernelDescriptor reader = kernel(block_norm_kernels::reader);
             reader.compile_time_args = {
-                cb_x,
-                cb_wraw,
-                cb_w,
-                cb_recv,
-                cb_scale,
-                p.chunks,
-                kc,
-                p.width_tiles,
-                group,
-                sem_partials,
-                sem_scales,
-                p.group_tiles,
-                p.groups};
+                cb_x, cb_wraw, cb_w, cb_recv, cb_scale, p.chunks, kc, p.width_tiles, batch, sem_partials, sem_scales};
             TensorAccessorArgs(*args.in.buffer()).append_to(reader.compile_time_args);
             TensorAccessorArgs(*args.weight.buffer()).append_to(reader.compile_time_args);
             reader.config = ReaderConfigDescriptor{};
@@ -168,15 +152,13 @@ struct BlockNormDeviceOperation {
                 p.chunks,
                 kc,
                 p.width_tiles,
-                group,
+                batch,
                 sem_partials,
                 sem_scales,
-                p.group_tiles,
-                p.groups,
                 tt::tile_size(out_format)};
             TensorAccessorArgs(*out.buffer()).append_to(writer.compile_time_args);
             writer.config = WriterConfigDescriptor{};
-            for (std::uint32_t q = 0; q < l.pairs; ++q) {
+            for (std::uint32_t q = 0; q < l.row_tiles; ++q) {
                 writer.common_runtime_args.push_back(noc_xy(device, core_at(q, grid)));
             }
 
@@ -192,8 +174,7 @@ struct BlockNormDeviceOperation {
                 p.chunks,
                 kc,
                 std::bit_cast<std::uint32_t>(attrs.eps),
-                std::bit_cast<std::uint32_t>(1.0F / static_cast<float>(attrs.group)),
-                attrs.zero_centred ? 1U : 0U,
+                std::bit_cast<std::uint32_t>(1.0F / static_cast<float>(args.in.logical_shape()[-1])),
                 out_fp32 ? 1U : 0U};
             ComputeConfigDescriptor::UnpackToDestModes to_dest(NUM_CIRCULAR_BUFFERS, UnpackToDestMode::Default);
             for (const std::uint32_t cb : {cb_x, cb_w, cb_recv, cb_scale}) {
@@ -206,7 +187,7 @@ struct BlockNormDeviceOperation {
                 .math_approx_mode = false};
 
             // The owner core of each unit, so that a reducer knows where its row's scale slots are.
-            std::vector<std::uint32_t> owner(static_cast<std::size_t>(l.pairs) * p.chunks);
+            std::vector<std::uint32_t> owner(static_cast<std::size_t>(l.row_tiles) * p.chunks);
             for (std::uint32_t i = 0; i < l.cores; ++i) {
                 for (std::uint32_t u = l.first[i]; u < l.first[i] + l.count[i]; ++u) {
                     owner[u] = i;
@@ -214,12 +195,12 @@ struct BlockNormDeviceOperation {
             }
             for (std::uint32_t i = 0; i < l.cores; ++i) {
                 const CoreCoord core = core_at(i, grid);
-                const std::uint32_t reduces = i < l.pairs ? 1 : 0;
+                const std::uint32_t reduces = i < l.row_tiles ? 1 : 0;
                 reader.emplace_runtime_args(
-                    core, {args.in.buffer(), args.weight.buffer(), l.first[i], l.count[i], reduces, l.pair0});
-                // Then on reducer p, per chunk c: unit u = p·C + c's core (NoC xy) and its slot there.
+                    core, {args.in.buffer(), args.weight.buffer(), l.first[i], l.count[i], reduces, l.row_tile0});
+                // Then on reducer r, per chunk c: unit u = r·C + c's core (NoC xy) and its slot there.
                 std::vector<std::variant<std::uint32_t, Buffer*>> w{
-                    out.buffer(), l.first[i], l.count[i], reduces, l.pair0};
+                    out.buffer(), l.first[i], l.count[i], reduces, l.row_tile0};
                 if (reduces != 0) {
                     for (std::uint32_t c = 0; c < p.chunks; ++c) {
                         const std::uint32_t u = (i * p.chunks) + c;
@@ -248,8 +229,6 @@ struct BlockNormDeviceOperation {
             std::bit_cast<std::uint32_t>(attrs.eps),
             attrs.chunks,
             attrs.launch,
-            attrs.group,
-            attrs.zero_centred,
             args.in.tensor_spec(),
             args.weight.tensor_spec(),
             output(args.out).tensor_spec());
@@ -292,8 +271,7 @@ bool has_shape(const Tensor& t, std::uint32_t rows, std::uint32_t cols) {
 }
 
 // The partition, for the launches.
-detail::BlockNormPartition validate(
-    const Tensor& in, const Tensor& weight, const Tensor& out, std::uint32_t chunks, std::uint32_t group) {
+detail::BlockNormPartition validate(const Tensor& in, const Tensor& weight, const Tensor& out, std::uint32_t chunks) {
     const std::pair<const char*, const Tensor*> tensors[] = {{"in", &in}, {"weight", &weight}, {"out", &out}};
     for (const auto& [name, t] : tensors) {
         require(t->storage_type() == ttnn::StorageType::DEVICE, std::string(name) + " is not on the device");
@@ -326,36 +304,23 @@ detail::BlockNormPartition validate(
         o.rank() == 4 && o[0] == 1 && o[1] == 1 && o[2] == rows && o[3] == width,
         "out is not [1, 1, " + std::to_string(rows) + ", " + std::to_string(width) + "]");
     require(has_shape(weight, 1, width), "weight is not [1, " + std::to_string(width) + "]");
-    return partition_of(in, out, chunks, group);  // the group, the chunk override and L1
+    return partition_of(in, out, chunks);  // the chunk override and L1
 }
 
 }  // namespace
 
 void detail::block_norm(
-    const ttnn::Tensor& in,
-    const ttnn::Tensor& weight,
-    float eps,
-    const ttnn::Tensor& out,
-    std::uint32_t chunks,
-    std::uint32_t group,
-    bool zero_centred) {
-    const detail::BlockNormPartition p = validate(in, weight, out, chunks, group);
-    const std::uint32_t g = p.group_tiles * 32;
+    const ttnn::Tensor& in, const ttnn::Tensor& weight, float eps, const ttnn::Tensor& out, std::uint32_t chunks) {
+    const detail::BlockNormPartition p = validate(in, weight, out, chunks);
     for (std::uint32_t k = 0; k < p.launches.size(); ++k) {
         ttnn::device_operation::launch<BlockNormDeviceOperation>(
-            BlockNormDeviceOperation::operation_attributes_t{eps, chunks, k, g, zero_centred},
+            BlockNormDeviceOperation::operation_attributes_t{eps, chunks, k},
             BlockNormDeviceOperation::tensor_args_t{in, weight, out});
     }
 }
 
-void block_norm(
-    const ttnn::Tensor& in,
-    const ttnn::Tensor& weight,
-    float eps,
-    const ttnn::Tensor& out,
-    std::uint32_t group,
-    bool zero_centred) {
-    detail::block_norm(in, weight, eps, out, 0, group, zero_centred);
+void block_norm(const ttnn::Tensor& in, const ttnn::Tensor& weight, float eps, const ttnn::Tensor& out) {
+    detail::block_norm(in, weight, eps, out, 0);
 }
 
 }  // namespace ttiom::ops
