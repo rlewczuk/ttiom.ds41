@@ -4,6 +4,7 @@ named as pre-existing and not counted; one started during the run and left runni
 "harness" is a symlinked `sleep`; no harness CLI runs."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "server-acceptance"))
 
 import agent_task  # noqa: E402
+import serverrun  # noqa: E402
 from serverrun import Report  # noqa: E402
+
+from ttiom import paths  # noqa: E402
 
 
 @pytest.fixture
@@ -197,3 +201,186 @@ def test_long_prefill_fails_on_a_short_prompt_or_a_retry(tmp_path):
     assert r["prefill-request"]["result"] == "FAIL"
     r = prefill_results(prefill_log(tmp_path, [(15.0, ": keep-alive\n\n"), (16.0, OUTPUT)], sends=2))
     assert r["no-retry"]["result"] == "FAIL"
+
+
+# -- scratch_root() checkout naming ----------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("rel_parts", "expected"),
+    [
+        (
+            (".cswtmp", "ttiom", "SERVER-ACCEPTANCE-CHECKOUT-NAME", "ttiom.qw4"),
+            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.qw4",
+        ),
+        ((".cswtmp", "ttiom", "007-QWEN4-35B", "SUB", "ttiom.ds41"), "007-QWEN4-35B--SUB--ttiom.ds41"),
+        (
+            (".cswd", "work", "SERVER-ACCEPTANCE-CHECKOUT-NAME", "ttiom.qw4"),
+            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.qw4",
+        ),
+        ((".cswd", "work", "007-QWEN4-35B", "SUB", "ttiom.ds41"), "007-QWEN4-35B--SUB--ttiom.ds41"),
+        (("src", "ttiom.qw4"), "ttiom.qw4"),
+    ],
+)
+def test_scratch_root_flattens_csw_worktrees_and_mirrors(tmp_path, monkeypatch, rel_parts, expected):
+    checkout = tmp_path.joinpath(*rel_parts)
+    checkout.mkdir(parents=True)
+    monkeypatch.setattr(serverrun, "REPO", checkout)
+    monkeypatch.setenv("TTIOM_TMP_DIR", str(tmp_path / "tmp"))
+    assert agent_task.scratch_root() == tmp_path / "tmp" / expected / "server-acceptance"
+
+
+def test_scratch_root_handles_unset_empty_and_tilde_tmp_dir(tmp_path, monkeypatch):
+    checkout = tmp_path / "src" / "ttiom.qw4"
+    checkout.mkdir(parents=True)
+    monkeypatch.setattr(serverrun, "REPO", checkout)
+    monkeypatch.delenv("TTIOM_TMP_DIR", raising=False)
+    assert agent_task.scratch_root() == Path("/tmp") / "ttiom.qw4" / "server-acceptance"
+
+    monkeypatch.setenv("TTIOM_TMP_DIR", "")
+    assert agent_task.scratch_root() == Path("/tmp") / "ttiom.qw4" / "server-acceptance"
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TTIOM_TMP_DIR", "~/tmp-root")
+    assert agent_task.scratch_root() == tmp_path / "home" / "tmp-root" / "ttiom.qw4" / "server-acceptance"
+
+
+def test_scratch_root_matches_paths_checkout_name_and_clean_tmp(tmp_path, monkeypatch):
+    live_tmp = tmp_path / "live-tmp"
+    monkeypatch.setenv("TTIOM_TMP_DIR", str(live_tmp))
+    assert agent_task.scratch_root() == live_tmp / paths.checkout_name(ROOT) / "server-acceptance"
+
+    env_file = tmp_path / "empty.env"
+    env_file.write_text("")
+    sh_env = {k: v for k, v in os.environ.items() if not k.startswith(("TTIOM_", "GIT_"))}
+    sh_env["TTIOM_ENV"] = str(env_file)
+    sh_res = subprocess.run(
+        ["bash", "-c", '. scripts/lib/machine.sh; printf %s "$checkout_name"'],
+        cwd=ROOT,
+        env=sh_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert agent_task.scratch_root().parent.name == sh_res.stdout
+
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISSUE" / "ttiom.qw4"
+    (mirror / "scripts").mkdir(parents=True)
+    clean_tmp = mirror / "scripts" / "clean-tmp"
+    clean_tmp.write_bytes((ROOT / "scripts" / "clean-tmp").read_bytes())
+    clean_tmp.chmod(0o755)
+    monkeypatch.setattr(serverrun, "REPO", mirror)
+    tmp_base = tmp_path / "clean-tmp"
+    monkeypatch.setenv("TTIOM_TMP_DIR", str(tmp_base))
+    scratch = agent_task.scratch_root()
+    scratch.mkdir(parents=True)
+    (scratch / "marker.txt").write_text("x\n")
+    clean_env = dict(sh_env, TTIOM_TMP_DIR=str(tmp_base))
+    res = subprocess.run([str(clean_tmp)], cwd=tmp_path, env=clean_env, capture_output=True, text=True, check=True)
+    assert res.returncode == 0
+    assert not scratch.parent.exists()
+
+
+# -- make_clone() in Mirrors and git repos ---------------------------------------------------------------------------
+def _git_run(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _init_git_repo(repo: Path) -> str:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git_run(repo, "init")
+    _git_run(repo, "config", "user.email", "test@example.com")
+    _git_run(repo, "config", "user.name", "Test")
+    (repo / "tracked.txt").write_text("v1\n")
+    _git_run(repo, "add", "tracked.txt")
+    _git_run(repo, "commit", "-m", "v1")
+    return _git_run(repo, "rev-parse", "HEAD")
+
+
+def test_make_clone_in_gitless_mirror_copies_tree_without_enclosing_git(tmp_path, monkeypatch):
+    _init_git_repo(tmp_path)
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.qw4"
+    files = {
+        "docs/formats.md": "formats\n",
+        "src/engine/build_info.hpp": "// info\n",
+        "python/src/ttiom/convert/build.py": "# build\n",
+        "third_party/openresponses/src/generated/schema.ts": "// schema\n",
+        "build/ttiom": "bin",
+        "build-fullcheck/log.txt": "log",
+        "cmake-build-debug/x": "x",
+        "python/.venv/lib/x": "venv",
+        "generated/tt_log.txt": "root gen",
+        "acceptance-task/old.txt": "old",
+        "node_modules/pkg/x": "nm",
+        "CMakeUserPresets.json": "{}",
+        ".cache/x": "c",
+        ".pytest_cache/x": "p",
+        ".ruff_cache/x": "r",
+        "__pycache__/x.pyc": "py",
+    }
+    for rel, content in files.items():
+        p = mirror / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    (mirror / "docs" / "link.md").symlink_to("formats.md")
+
+    monkeypatch.setattr(serverrun, "REPO", mirror)
+    dest = tmp_path / "clone"
+    agent_task.make_clone(dest, "unknown")
+
+    assert (dest / "docs" / "formats.md").read_text() == "formats\n"
+    assert (dest / "docs" / "link.md").is_symlink()
+    assert (dest / "src" / "engine" / "build_info.hpp").is_file()
+    assert (dest / "python" / "src" / "ttiom" / "convert" / "build.py").is_file()
+    assert (dest / "third_party" / "openresponses" / "src" / "generated" / "schema.ts").is_file()
+    assert not (dest / "tracked.txt").exists()
+    for pruned in (
+        "build",
+        "build-fullcheck",
+        "cmake-build-debug",
+        "python/.venv",
+        "generated",
+        "acceptance-task",
+        "node_modules",
+        "CMakeUserPresets.json",
+        ".cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "__pycache__",
+    ):
+        assert not (dest / pruned).exists(), f"{pruned} should be pruned"
+
+    for commit in ("HEAD", ""):
+        agent_task.make_clone(dest, commit)
+        assert (dest / "docs" / "formats.md").is_file()
+
+    nested_dest = mirror / "scratch-dest"
+    agent_task.make_clone(nested_dest, "unknown")
+    assert (nested_dest / "docs" / "formats.md").is_file()
+    assert not (nested_dest / "scratch-dest").exists()
+
+
+def test_make_clone_in_gitless_mirror_refuses_explicit_sha(tmp_path, monkeypatch):
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.qw4"
+    mirror.mkdir(parents=True)
+    monkeypatch.setattr(serverrun, "REPO", mirror)
+    dest = tmp_path / "clone"
+    dest.mkdir()
+    marker = dest / "keep.txt"
+    marker.write_text("keep")
+    with pytest.raises(serverrun.RunError):
+        agent_task.make_clone(dest, "deadbeef")
+    assert marker.read_text() == "keep"
+
+
+def test_make_clone_in_git_repo_checks_out_detached_head(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    sha1 = _init_git_repo(repo)
+    (repo / "tracked.txt").write_text("v2\n")
+    _git_run(repo, "add", "tracked.txt")
+    _git_run(repo, "commit", "-m", "v2")
+    monkeypatch.setattr(serverrun, "REPO", repo)
+
+    dest = tmp_path / "clone"
+    agent_task.make_clone(dest, sha1)
+    assert (dest / ".git").exists()
+    assert agent_task.git("rev-parse", "HEAD", cwd=dest) == sha1
+    assert (dest / "tracked.txt").read_text() == "v1\n"

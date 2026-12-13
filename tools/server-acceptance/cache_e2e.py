@@ -606,6 +606,8 @@ def run_main(args: argparse.Namespace) -> int:
     name = args.run
     parts = parse_parts(name, args.parts or DEFAULT_PARTS[name])
     state = serverrun.git_state()
+    if state["commit"] == "unknown":
+        raise SystemExit(f"cache_e2e requires a git checkout (its prompts run git commands): {serverrun.REPO}")
     if state["dirty"] and not args.fake:
         raise SystemExit("the tracked tree is dirty: a device run tests a commit (commit first)")
     root = agent_task.scratch_root().parent / "cache-e2e"

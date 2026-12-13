@@ -7,6 +7,7 @@ import argparse
 import http.server
 import json
 import re
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -268,3 +269,110 @@ def test_post_side_is_counted_and_tiers_are_summarized():
     report = cr.render_report(result, {"name": "x"})
     assert "| host | 1 | 1 | 1100 | 50 |" in report
     assert "- post-side: #4 `b-4` tier host, cached 1100" in report
+
+
+# -- checkout_name() and git_state() ---------------------------------------------------------------------------------
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _init_repo(repo: Path) -> str:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
+    (repo / "tracked.txt").write_text("v1\n")
+    _git(repo, "add", "tracked.txt")
+    _git(repo, "commit", "-m", "init")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (
+            "/home/u/.cswtmp/ttiom/SERVER-ACCEPTANCE-CHECKOUT-NAME/ttiom.qw4",
+            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.qw4",
+        ),
+        ("/home/u/.cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.ds41", "007-QWEN4-35B--SUB--ttiom.ds41"),
+        (
+            "/home/u/proj/.cswd/work/SERVER-ACCEPTANCE-CHECKOUT-NAME/ttiom.qw4",
+            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.qw4",
+        ),
+        ("/home/u/proj/.cswd/work/007-QWEN4-35B/SUB/ttiom.ds41", "007-QWEN4-35B--SUB--ttiom.ds41"),
+        ("/home/u/proj/src/ttiom.qw4", "ttiom.qw4"),
+        ("/home/u/.cswtmp/ttiom", "ttiom"),
+        ("/home/u/.cswd/work", "work"),
+    ],
+)
+def test_checkout_name_flattens_csw_mirrors_and_worktrees(path, expected):
+    assert serverrun.checkout_name(path) == expected
+
+
+def test_checkout_name_defaults_to_serverrun_repo(tmp_path, monkeypatch):
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "007-QWEN4-35B" / "SUB" / "ttiom.qw4"
+    mirror.mkdir(parents=True)
+    monkeypatch.setattr(serverrun, "REPO", mirror)
+    assert serverrun.checkout_name() == "007-QWEN4-35B--SUB--ttiom.qw4"
+
+
+def test_git_state_in_gitless_mirror_ignores_enclosing_git(tmp_path, monkeypatch):
+    _init_repo(tmp_path)
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISSUE" / "ttiom.qw4"
+    mirror.mkdir(parents=True)
+    (mirror / "README.md").write_text("mirror\n")
+    monkeypatch.setattr(serverrun, "REPO", mirror)
+    assert serverrun.git_state() == {"commit": "unknown", "dirty": False}
+
+
+def test_git_state_tracks_clean_dirty_and_linked_worktree(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    sha = _init_repo(repo)
+    monkeypatch.setattr(serverrun, "REPO", repo)
+    assert serverrun.git_state() == {"commit": sha, "dirty": False}
+
+    (repo / "untracked.txt").write_text("u\n")
+    assert serverrun.git_state() == {"commit": sha, "dirty": False}
+
+    (repo / "tracked.txt").write_text("v2\n")
+    assert serverrun.git_state() == {"commit": sha, "dirty": True}
+    (repo / "tracked.txt").write_text("v1\n")
+
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "--detach", str(wt))
+    assert (wt / ".git").is_file()
+    monkeypatch.setattr(serverrun, "REPO", wt)
+    assert serverrun.git_state() == {"commit": sha, "dirty": False}
+    (wt / "tracked.txt").write_text("v3\n")
+    assert serverrun.git_state() == {"commit": sha, "dirty": True}
+
+
+def test_git_state_on_live_repo():
+    state = serverrun.git_state()
+    if (serverrun.REPO / ".git").exists():
+        assert re.fullmatch(r"[0-9a-f]{40}", state["commit"])
+        assert isinstance(state["dirty"], bool)
+    else:
+        assert state == {"commit": "unknown", "dirty": False}
+
+
+@pytest.mark.parametrize("fake", [False, True])
+def test_cache_e2e_run_main_fails_cleanly_in_gitless_mirror(tmp_path, monkeypatch, fake):
+    _init_repo(tmp_path)
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.qw4"
+    mirror.mkdir(parents=True)
+    monkeypatch.setattr(serverrun, "REPO", mirror)
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("TTIOM_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("TTIOM_TMP_DIR", str(tmp_path / "tmp"))
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("must not be called outside git")
+
+    monkeypatch.setattr(cache_e2e, "quiet_gate", fail_if_called)
+    monkeypatch.setattr(cache_e2e, "Run", fail_if_called)
+
+    args = argparse.Namespace(run="omp-chat", parts=None, fake=fake, gate_wait=1, no_pruning=False, engine_set=[])
+    with pytest.raises(SystemExit, match="git"):
+        cache_e2e.run_main(args)
+    assert not data_dir.exists()

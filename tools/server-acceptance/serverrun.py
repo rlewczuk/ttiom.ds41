@@ -281,7 +281,24 @@ def machine_state() -> dict[str, Any]:
     return {"t": time.time(), "load1": os.getloadavg()[0], "io_full_avg60": io}
 
 
+def checkout_name(root: Path | str | None = None) -> str:
+    """Per-checkout temp directory name (matching ttiom.paths.checkout_name without depending on ttiom):
+    in a CSW Mirror (*/.cswtmp/<project>/<rel>) or Worktree (*/.cswd/work/<rel>), `<rel>` with `/` as `--`;
+    otherwise the directory basename."""
+    path = (REPO if root is None else Path(root)).resolve()
+    parts = path.parts
+    for i in range(len(parts) - 1, -1, -1):
+        if parts[i] == ".cswtmp" and i + 2 < len(parts):
+            return "--".join(parts[i + 2 :])
+        if parts[i] == ".cswd" and i + 2 < len(parts) and parts[i + 1] == "work":
+            return "--".join(parts[i + 2 :])
+    return path.name
+
+
 def git_state() -> dict[str, Any]:
+    if not (REPO / ".git").exists():
+        return {"commit": "unknown", "dirty": False}
+
     def git(*args: str) -> str:
         return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True).stdout.strip()
 

@@ -12,14 +12,14 @@
 The checkers read a server log with `log.traffic` `http` (one harness session's lines; `run` writes one slice per
 part, `<run dir>/<part>.server.log`) and print one PASS / FAIL line per item; exit 0 only when none failed.
 
-`run` is one server run (serverrun.Run): a `git clone --local` of HEAD as the harness's working directory and a
-scratch HOME holding only the client config of docs/SERVER.md § Clients, both under
-`$TTIOM_TMP_DIR/<checkout dir name>/server-acceptance/` (scripts/clean-tmp removes them); the config holds only the
-served name's model entry (`/v1/models`, so the HOME is written once the server is ready). Then each part as a fresh
-harness session under `env -i` (PATH, TERM, TTIOM_API_KEY, HOME only; opencode also OPENCODE_DISABLE_MODELS_FETCH)
-and `strace -e connect` (`no-external-connect`), recorded in `<run dir>/<part>.harness.json`, and the part's
-checker. `--set` (repeatable): an `engine.set` entry (`model_dir=DIR` on the device). `--case responses|dns`: omp at
-the machine's host name (the doc's two non-local cases).
+`run` is one server run (serverrun.Run): a `git clone --local` of HEAD (or a clean working-tree copy in a git-less
+Mirror) as the harness's working directory and a scratch HOME holding only the client config of docs/SERVER.md §
+Clients, both under `$TTIOM_TMP_DIR/<checkout dir name>/server-acceptance/` (scripts/clean-tmp removes them); the
+config holds only the served name's model entry (`/v1/models`, so the HOME is written once the server is ready). Then
+each part as a fresh harness session under `env -i` (PATH, TERM, TTIOM_API_KEY, HOME only; opencode also
+OPENCODE_DISABLE_MODELS_FETCH) and `strace -e connect` (`no-external-connect`), recorded in
+`<run dir>/<part>.harness.json`, and the part's checker. `--set` (repeatable): an `engine.set` entry (`model_dir=DIR`
+on the device). `--case responses|dns`: omp at the machine's host name (the doc's two non-local cases).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 import serverrun
-from serverrun import REPO, Report, Run
+from serverrun import Report, Run
 
 TASK_DIR = "acceptance-task"
 NUMBERS = [417, 2983, 56, 1204, 789, 3341, 92, 6605, 158, 4470]
@@ -719,20 +719,68 @@ def connect_check(report: Report, run_dir: Path, allowed: tuple[str, ...] = ()) 
 
 def scratch_root() -> Path:
     env = serverrun.machine_env()
-    return Path(env.get("TTIOM_TMP_DIR", "/tmp")) / REPO.name / "server-acceptance"
+    return Path(env.get("TTIOM_TMP_DIR") or "/tmp").expanduser() / serverrun.checkout_name() / "server-acceptance"
 
 
-def git(*args: str, cwd: Path = REPO) -> str:
-    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+def git(*args: str, cwd: Path | None = None) -> str:
+    repo = serverrun.REPO if cwd is None else cwd
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+_NON_GIT_SKIP_DIRS = {
+    ".git",
+    ".cswd",
+    ".cache",
+    ".idea",
+    ".agents",
+    ".claude",
+    ".csw",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+}
+_NON_GIT_SKIP_NAMES = {"acceptance-task", "node_modules", "CMakeUserPresets.json"}
+
+
+def _non_git_ignore(repo: Path, dest: Path) -> Callable[[str, list[str]], set[str]]:
+    repo_root = repo.resolve()
+    dest_root = dest.resolve()
+
+    def ignore(src_dir: str, names: list[str]) -> set[str]:
+        d = Path(src_dir)
+        d_resolved = d.resolve()
+        skipped: set[str] = set()
+        for name in names:
+            entry = d / name
+            if (d_resolved / name) == dest_root or name in _NON_GIT_SKIP_NAMES:
+                skipped.add(name)
+            elif d_resolved == repo_root and name == "generated":
+                skipped.add(name)
+            elif entry.is_dir() and (name in _NON_GIT_SKIP_DIRS or name.startswith(("build", "cmake-build-"))):
+                skipped.add(name)
+        return skipped
+
+    return ignore
 
 
 def make_clone(dest: Path, commit: str) -> None:
+    repo = serverrun.REPO
+    if not (repo / ".git").exists():
+        if commit not in ("unknown", "HEAD", ""):
+            raise serverrun.RunError(f"{repo} has no .git; cannot check out commit {commit}")
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(repo, dest, symlinks=True, ignore=_non_git_ignore(repo, dest))
+        return
     if dest.exists():
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     # --no-hardlinks: $TTIOM_TMP_DIR is on another file system than the checkout.
     subprocess.run(
-        ["git", "clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", str(REPO), str(dest)], check=True
+        ["git", "clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", str(repo), str(dest)],
+        check=True,
     )
     git("checkout", "--quiet", "--detach", commit, cwd=dest)
 
