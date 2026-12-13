@@ -294,7 +294,46 @@ TEST_CASE("head: logits() of marked rows") {
     }
 }
 
-TEST_CASE("final mix and head: a second run allocates nothing (R 32 and 512)") {
+TEST_CASE("head: greedy ties go to the lower id, beside a decoy maximum in the other row") {
+    // A 2-row step at R 32 with hand-made logits: the head row (1) ties at 1.0, row 0 holds a larger decoy at an id
+    // that differs per iteration (a stale fill outside H gives the earlier id), every other logit -1. H's argmax, the
+    // rows argmax and a masked row's logits read are each checked.
+    t::Driver d(fast(), "s1", t::kTop);
+    const auto vocab = static_cast<std::size_t>(t::kVocab);
+    const std::span<const std::int32_t> ids(d.golden().tokens());
+    struct Tie {
+        std::int32_t low, high, decoy;
+    };
+    const dense::Sampling greedy{.temperature = 0.0f, .top_p = 1.0f, .top_k = 0, .seed = 0};
+    const std::vector<std::uint64_t> all_ones((vocab + 63) / 64, ~std::uint64_t{0});
+    for (const Tie tie : {Tie{3, t::kVocab - 1, 500}, Tie{70'000, 70'001, 600}}) {
+        CAPTURE(tie.low);
+        std::vector<float> logits(2 * vocab, -1.0f);
+        logits[static_cast<std::size_t>(tie.decoy)] = 2.0f;
+        logits[vocab + static_cast<std::size_t>(tie.low)] = logits[vocab + static_cast<std::size_t>(tie.high)] = 1.0f;
+        d.value_overrides = {{"logits", t::kTop, [&](const dense::Step&) { return logits; }}};
+        const dense::Step step{
+            .mode = dense::Mode::Prefill, .tokens = ids.subspan(64, 2), .start_pos = 64, .logits = dense::Logits::None};
+        std::vector<std::vector<std::int32_t>> got;
+        d.run_step(step, t::kDecodeR, {}, [&](t::StepContext& c) {
+            final_and_head(c, nullptr);
+            const std::vector<std::vector<dense::RowSample>> lists{
+                {{.row = 1, .sampling = greedy, .position = 65}},  // H's argmax
+                {{.row = 0, .sampling = greedy, .position = 64},
+                 {.row = 1, .sampling = greedy, .position = 65}},                        // the rows argmax
+                {{.row = 0, .sampling = greedy, .position = 64, .allowed = all_ones}}};  // row 0's logits read
+            for (const std::vector<dense::RowSample>& entries : lists) {
+                const dense::SampleReads reads = dense::plan_sample_reads(entries, c.rows, c.program.head_row(), false);
+                std::vector<std::int32_t> out(entries.size(), -1);
+                c.program.head().sample(entries, reads, out);
+                got.push_back(out);
+            }
+        });
+        CHECK(got == std::vector<std::vector<std::int32_t>>{{tie.low}, {tie.decoy, tie.low}, {tie.decoy}});
+    }
+}
+
+TEST_CASE("final mix and head: a second run allocates nothing (R 32 and 512), nor the fill outside H") {
     t::Driver d(fast(), "s1", t::kTop);
     for (const int R : {t::kDecodeR, t::kChunkR}) {
         CAPTURE(R);
@@ -306,6 +345,27 @@ TEST_CASE("final mix and head: a second run allocates nothing (R 32 and 512)") {
             ttiom::test::dense::expect_no_allocation(ttiom::test::dense::device(), run);
         }
     }
+    // R 32: the fill of logits_rm outside H, by logits() of every row, then the rows argmax of a 2-entry sample.
+    q::Program& p = d.program(t::kDecodeR);
+    dense::ShapeEnv& env = d.env(t::kDecodeR);
+    const std::span<const std::int32_t> ids(d.golden().tokens());
+    const dense::Step all{
+        .mode = dense::Mode::Score, .tokens = ids.subspan(64, 32), .start_pos = 64, .logits = dense::Logits::All};
+    const dense::Sampling greedy{.temperature = 0.0f, .top_p = 1.0f, .top_k = 0, .seed = 0};
+    const std::vector<dense::RowSample> entries{
+        {.row = 0, .sampling = greedy, .position = 64}, {.row = 31, .sampling = greedy, .position = 95}};
+    const dense::SampleReads reads = dense::plan_sample_reads(entries, 32, 31, false);
+    REQUIRE(reads.rows_argmax);
+    std::vector<std::int32_t> out(entries.size());
+    env.rows = 32;
+    const std::function<void()> read = [&] {
+        p.head().run(q::kTopLayer);
+        ++env.step;
+        CHECK(p.head().logits(all).size() == 32 * static_cast<std::size_t>(t::kVocab));
+        p.head().sample(entries, reads, out);
+    };
+    read();
+    ttiom::test::dense::expect_no_allocation(ttiom::test::dense::device(), read);
 }
 
 TEST_CASE("segments A_1–B_3 chained with stand-ins") {

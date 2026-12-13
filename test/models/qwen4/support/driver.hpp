@@ -182,6 +182,14 @@ public:
         std::function<std::vector<std::int32_t>(const ttiom::dense::Step&, std::span<const std::int64_t>)> rows;
     };
     std::vector<IndexOverride> index_overrides;
+    // A floating point's hand-made override per step, taken where golden_overrides are (HEAD-ROW-READ: the head's
+    // logits): rows(step) gives its [rows, W] values.
+    struct ValueOverride {
+        std::string point;
+        int layer;
+        std::function<std::vector<float>(const ttiom::dense::Step&)> rows;
+    };
+    std::vector<ValueOverride> value_overrides;
     // The Session (state set) run() runs its steps on (KV-POLICY: a restored Session against its source); other than
     // 0, each step carries per-row sessions, positions and modes.
     int session = 0;

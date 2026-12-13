@@ -245,6 +245,12 @@ TEST_CASE("small widths: uneven splits, two tile rows, skips, row_offset and a p
                 mixed[40] = 41;
                 mixed[57] = 58;
                 call_and_check(s, d, mixed, 2, "tile row 0 dense, tile row 1 row by row");
+                // Tile row 0 row by row, then tile row 1 dense (its tile reads reuse the row slots), into a fresh
+                // random dst.
+                Ids rd = identity(64, 32, 32);
+                rd[3] = 3;
+                Dst fresh(t, width, seed++);
+                call_and_check(s, fresh, rd, 0, "tile row 0 row by row, tile row 1 dense");
             }
         }
     }

@@ -342,7 +342,7 @@ The top points, at layer `kTop` (−1):
 
 - `embed`: the program's `e0` [R, 2,048] bf16 (ROW_MAJOR), every row in both shapes; emitted by the Runtime after its E0 write (`src/dense/layer_stack.cpp`), not by the program; the driver writes E0 itself and checks `in` at layer 0 instead.
 - `final.x`: the final mix's `x32` [R, 2,048] fp32, every row in both shapes.
-- `logits`: `logits_rm` [rows, 248,320] fp32 at R 32 (the step's rows); at a chunk (R > 32) one row, the chunk's last valid row.
+- `logits`: the head's fp32 TILE logits [rows, 248,320] (their vocabulary page view) at R 32 (the step's rows); at a chunk (R > 32) one row, the chunk's last valid row. An override feeds H's head-row read and the fill of `logits_rm` outside H.
 - `argmax`: [1] u32, the head row's argmax.
 
 #### Measured

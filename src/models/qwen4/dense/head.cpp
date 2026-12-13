@@ -12,7 +12,6 @@
 #include <vector>
 
 #include <ttnn/operations/creation/creation.hpp>
-#include <ttnn/operations/data_movement/copy/copy.hpp>
 #include <ttnn/operations/data_movement/untilize/untilize.hpp>
 #include <ttnn/operations/reduction/argmax/argmax.hpp>
 
@@ -22,7 +21,9 @@
 #include "models/qwen4/dense/dram_sharded_table.hpp"
 #include "models/qwen4/dense/gr.hpp"
 #include "ttiom/ops/row_write.hpp"
+#include "ttiom/ops/tile_row_read.hpp"
 #include "ttiom/ops/tile_row_write.hpp"
+#include "ttiom/perf/breakdown.hpp"
 
 namespace ttiom::models::qwen4 {
 
@@ -40,10 +41,13 @@ ttnn::Tensor zeros(StageEnv& env, std::uint32_t rows, int width, ttnn::DataType 
         tt::tt_metal::MemoryConfig{});
 }
 
-// A chunk's head row table: row 0 of the 32-row path to row 0, the others skipped.
-ttnn::Tensor chunk_row_table(StageEnv& env) {
+// Rows [0, n) of the 32-row path to themselves, the others skipped: n = 1 is a chunk's head row table, n = a step's
+// valid rows the fill of logits_rm.
+ttnn::Tensor row_table(StageEnv& env, int n) {
     std::vector<std::uint32_t> rows(kHeadRows, ops::skip_row);
-    rows[0] = 0;
+    for (int r = 0; r < n; ++r) {
+        rows[static_cast<std::size_t>(r)] = static_cast<std::uint32_t>(r);
+    }
     const tt::tt_metal::TensorSpec spec(
         ttnn::Shape({kHeadRows}),
         tt::tt_metal::TensorLayout(
@@ -65,59 +69,100 @@ public:
         head_x_(
             chunked_ ? zeros(env, kHeadRows, env.args.hidden_size, ttnn::DataType::BFLOAT16, ttnn::Layout::TILE)
                      : ttnn::Tensor()),
-        logits_rm_(zeros(env, kHeadRows, env.args.vocab_size, ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR)),
+        chunks_(env.top_chunks(kHeadWeight)),
+        matmul_(head_matmul(env, chunks_.front())),
+        logits_(logits_tensor(env, matmul_.plan().chunk_tiles, chunks_.size())),
+        vocab_view_(
+            dense::page_view(logits_, ttnn::Shape({1, 1, kHeadRows, static_cast<std::uint32_t>(env.args.vocab_size)}))),
+        logits_rm_(
+            chunked_ ? ttnn::Tensor()
+                     : zeros(env, kHeadRows, env.args.vocab_size, ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR)),
         head_logits_(zeros(env, 1, env.args.vocab_size, ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR)),
         argmax_out_(zeros(env, 1, 1, ttnn::DataType::UINT32, ttnn::Layout::ROW_MAJOR)),
         argmax_rows_(
             chunked_ ? ttnn::Tensor() : zeros(env, kHeadRows, 1, ttnn::DataType::UINT32, ttnn::Layout::ROW_MAJOR)),
-        chunk_row_(chunked_ ? chunk_row_table(env) : ttnn::Tensor()),
-        chunks_(env.top_chunks(kHeadWeight)),
-        matmul_(head_matmul(env, chunks_.front())),
-        readback_(env.shape, vocab_, logits_rm_, argmax_out_, chunked_ ? nullptr : &argmax_rows_) {}
+        readback_(
+            env.shape, vocab_, chunked_ ? head_logits_ : logits_rm_, argmax_out_, chunked_ ? nullptr : &argmax_rows_) {
+        // The chunks' outputs are page views of logits_ (chunk c at tile column c · chunk, the padding last), so the
+        // vocabulary is its first pages: no slice, no concat.
+        const std::uint32_t chunk = matmul_.plan().chunk_tiles * 32;
+        outs_.reserve(chunks_.size());
+        for (std::size_t c = 0; c < chunks_.size(); ++c) {
+            outs_.push_back(
+                dense::page_view(logits_, ttnn::Shape({1, 1, kHeadRows, chunk}), c * matmul_.plan().chunk_tiles));
+        }
+        if (chunked_) {
+            rows_.push_back(row_table(env, 1));
+        } else {
+            for (int n = 1; n <= kHeadRows; ++n) {
+                rows_.push_back(row_table(env, n));
+            }
+        }
+    }
 
     void run(int layer) override {
         Buffers& b = env_.buffers;
+        filled_step_.reset();
         const ttnn::Tensor& head_row = env_.tables.tensor("head_row");
         if (chunked_) {
             // The chunk's last valid row into row 0; rows 1-31 stay zero from the allocation.
             ops::write_tile_rows(ttnn::untilize(b.attn_x), head_row, head_x_);
         }
-        {
-            // The chunks' outputs go into page views of one padded logits tensor (chunk c at tile column c · chunk,
-            // the padding last), so the vocabulary is its first pages: no slice, no concat.
-            const std::uint32_t chunk = matmul_.plan().chunk_tiles * 32;
-            const ttnn::Tensor logits = ttnn::create_device_tensor(
-                tt::tt_metal::TensorSpec(
-                    ttnn::Shape({1, 1, kHeadRows, chunk * static_cast<std::uint32_t>(chunks_.size())}),
-                    tt::tt_metal::TensorLayout(
-                        ttnn::DataType::FLOAT32,
-                        tt::tt_metal::PageConfig(ttnn::Layout::TILE),
-                        tt::tt_metal::MemoryConfig{})),
-                &env_.device);
-            std::vector<ttnn::Tensor> outs;
-            outs.reserve(chunks_.size());
-            for (std::size_t c = 0; c < chunks_.size(); ++c) {
-                outs.push_back(
-                    dense::page_view(logits, ttnn::Shape({1, 1, kHeadRows, chunk}), c * matmul_.plan().chunk_tiles));
-            }
-            matmul_.run(chunked_ ? head_x_ : b.attn_x, chunks_, outs);
-            const auto vocab = static_cast<std::uint32_t>(vocab_);
-            ttnn::copy(ttnn::untilize(dense::page_view(logits, ttnn::Shape({1, 1, kHeadRows, vocab}))), logits_rm_);
-        }
-        point("logits", layer, logits_rm_, chunked_ ? 1 : env_.shape.rows);
-        ops::write_rows(logits_rm_, chunked_ ? chunk_row_ : head_row, head_logits_, 0);
+        matmul_.run(chunked_ ? head_x_ : b.attn_x, chunks_, outs_);
+        point("logits", layer, vocab_view_, chunked_ ? 1 : env_.shape.rows);
+        // Only the head row leaves the TILE logits inside H; logits_rm is filled outside H when a step reads it.
+        ops::read_tile_rows(vocab_view_, chunked_ ? rows_.front() : head_row, head_logits_);
         ttnn::argmax(head_logits_, -1, true, std::nullopt, std::nullopt, argmax_out_);
         point("argmax", layer, argmax_out_, 1);
     }
 
-    std::span<const float> logits(const dense::Step& step) override { return readback_.logits(step); }
+    std::span<const float> logits(const dense::Step& step) override {
+        if (step.logits != dense::Logits::None) {
+            fill();
+        }
+        return readback_.logits(step);
+    }
     void sample(std::span<const dense::RowSample> entries, const dense::SampleReads& reads, std::span<std::int32_t> out)
         override {
+        if (reads.rows_argmax || reads.logit_count > 0) {
+            fill();
+        }
         readback_.sample(entries, reads, out);
     }
-    void warm() override { readback_.warm(); }
+    void warm() override {
+        if (!chunked_) {
+            ops::read_tile_rows(vocab_view_, rows_.back(), logits_rm_);
+        }
+        readback_.warm();
+    }
 
 private:
+    static ttnn::Tensor logits_tensor(StageEnv& env, std::uint32_t chunk_tiles, std::size_t chunks) {
+        return ttnn::create_device_tensor(
+            tt::tt_metal::TensorSpec(
+                ttnn::Shape({1, 1, kHeadRows, chunk_tiles * 32 * static_cast<std::uint32_t>(chunks)}),
+                tt::tt_metal::TensorLayout(
+                    ttnn::DataType::FLOAT32,
+                    tt::tt_metal::PageConfig(ttnn::Layout::TILE),
+                    tt::tt_metal::MemoryConfig{})),
+            &env.device);
+    }
+
+    // R 32: the step's valid rows of the TILE logits into logits_rm, at most once per step (a traced replay skips
+    // run() but advances the step). A chunk reads its head row from head_logits_, which H filled.
+    void fill() {
+        if (chunked_ || filled_step_ == env_.shape.step) {
+            return;
+        }
+        const int rows = env_.shape.rows;
+        if (rows < 1 || rows > kHeadRows) {
+            throw std::logic_error("qwen4 head: a step of " + std::to_string(rows) + " rows at R 32");
+        }
+        const perf::Scope dispatch(env_.shape.breakdown, perf::Part::dispatch);
+        ops::read_tile_rows(vocab_view_, rows_[static_cast<std::size_t>(rows - 1)], logits_rm_);
+        filled_step_ = env_.shape.step;
+    }
+
     void point(const char* name, int layer, ttnn::Tensor& t, int rows) const {
         if (env_.shape.points != nullptr) {
             env_.shape.points->at_point(name, layer, t, rows, nullptr);
@@ -128,13 +173,17 @@ private:
     bool chunked_;  // R > 32
     std::size_t vocab_;
     ttnn::Tensor head_x_;                   // [1,1,32,2048] bf16 TILE: a chunk's head row in row 0; empty at R 32
-    ttnn::Tensor logits_rm_;                // [1,1,32,vocab] fp32 ROW_MAJOR
-    ttnn::Tensor head_logits_;              // [1,1,1,vocab] fp32 ROW_MAJOR: the head row of logits_rm
-    ttnn::Tensor argmax_out_;               // [1,1,1,1] u32 ROW_MAJOR: its argmax
-    ttnn::Tensor argmax_rows_;              // [1,1,32,1] u32 ROW_MAJOR: HeadReadback's rows argmax; empty at a chunk
-    ttnn::Tensor chunk_row_;                // [32] u32: a chunk's head row table (chunk_row_table); empty at R 32
     std::span<const ttnn::Tensor> chunks_;  // lm_head.weight in the Pack's chunks
     dense::ds::Linear matmul_;
+    ttnn::Tensor logits_;             // [1,1,32,chunk·chunks] fp32 TILE: the matmul's output, padding last
+    std::vector<ttnn::Tensor> outs_;  // its chunks' page views
+    ttnn::Tensor vocab_view_;         // [1,1,32,vocab]: its first pages
+    ttnn::Tensor logits_rm_;          // [1,1,32,vocab] fp32 ROW_MAJOR: fill()'s; empty at a chunk
+    ttnn::Tensor head_logits_;        // [1,1,1,vocab] fp32 ROW_MAJOR: the head row
+    ttnn::Tensor argmax_out_;         // [1,1,1,1] u32 ROW_MAJOR: its argmax
+    ttnn::Tensor argmax_rows_;        // [1,1,32,1] u32 ROW_MAJOR: HeadReadback's rows argmax; empty at a chunk
+    std::vector<ttnn::Tensor> rows_;  // [32] u32 row_table(n) for n = 1..32 (R 32), n = 1 (a chunk)
+    std::optional<std::uint64_t> filled_step_;  // the step fill() last ran at; reset by run()
     dense::HeadReadback readback_;
 };
 

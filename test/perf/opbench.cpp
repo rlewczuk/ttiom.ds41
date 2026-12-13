@@ -1088,7 +1088,7 @@ void add_tile_row_read(Table& t) {
                  }});
     t.push_back({"tile_row_read/untilize-write_rows", 10, 0, [=](ttnn::MeshDevice& d) {
                      const Tensor logits = rnd(d, {R, vocab}, DataType::FLOAT32);
-                     const Tensor rows = table(d, true);
+                     const Tensor rows = table(d, 1);
                      const Tensor out = zeros(d, {1, vocab}, DataType::FLOAT32, Layout::ROW_MAJOR);
                      return Case{.run = [=] { ttiom::ops::write_rows(ttnn::untilize(logits), rows, out, 0); }};
                  }});

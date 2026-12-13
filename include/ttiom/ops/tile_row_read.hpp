@@ -26,11 +26,11 @@ inline constexpr std::uint32_t tile_row_read_dense_rows = 3;
 // not keep the 64-byte NoC alignment of DRAM reads.
 //
 // Each row of a tile is two 64-byte face-row pieces. A src tile row with fewer than tile_row_read_dense_rows written
-// rows is read row by row, only those pieces (one fp32 row of [32, 248,320]: ~46 us); one with more is read in whole
-// tiles and rearranged in L1 (32 rows of it: ~270 us). The path is chosen on the device per tile row, from the table,
-// so one program and one trace serve both. The W / 32 tile columns are split over the compute grid; a core keeps all
-// row ids and either 4 rows of its columns (128 bytes a column) or the dense path's tile and row buffers (at least
-// one tile) in the op's 512 KiB per-core L1 scratch, and a larger call throws.
+// rows is read row by row, only those pieces (one fp32 row of [32, 248,320]: ~46 us); one with at least that many is
+// read in whole tiles and rearranged in L1 (32 rows of it: ~270 us). The path is chosen on the device per tile row,
+// from the table, so one program and one trace serve both. The W / 32 tile columns are split over the compute grid; a
+// core keeps all row ids and either 4 rows of its columns (128 bytes a column) or the dense path's tile and row buffers
+// (at least one tile) in the op's 512 KiB per-core L1 scratch, and a larger call throws.
 void read_tile_rows(
     const ttnn::Tensor& src, const ttnn::Tensor& rows, const ttnn::Tensor& dst, std::uint32_t row_offset = 0);
 
