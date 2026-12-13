@@ -2,8 +2,7 @@
 
 #include "dense/routing.hpp"
 
-#include <algorithm>
-#include <numeric>
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -52,31 +51,54 @@ void route_rows(
             std::to_string(alternate_weights.size()) + " weights for " + std::to_string(rows) + " rows of " +
             std::to_string(n) + " scores, k " + std::to_string(params.k));
     }
-    std::vector<float> biased(n);
-    std::vector<std::int32_t> ids(n);
+    // Per row one pass over the scores in ascending id, keeping the best m in order: an id enters only when its biased
+    // score is strictly above the m-th's, before the first kept entry it strictly exceeds. The order (biased score
+    // descending, ties to the lower id) is a strict total order on distinct ids, so the m ids are a partial sort's.
+    // No allocation for m <= kInline (both Models' k + alternates).
+    constexpr std::size_t kInline = 32;
+    std::array<float, kInline> top_b_inline{};
+    std::array<std::int32_t, kInline> top_id_inline{};
+    std::vector<float> top_b_heap;
+    std::vector<std::int32_t> top_id_heap;
+    if (m > kInline) {
+        top_b_heap.resize(m);
+        top_id_heap.resize(m);
+    }
+    float* const top_b = m > kInline ? top_b_heap.data() : top_b_inline.data();
+    std::int32_t* const top_id = m > kInline ? top_id_heap.data() : top_id_inline.data();
     for (std::size_t r = 0; r < static_cast<std::size_t>(rows); ++r) {
-        const std::span<const float> scores = staging.subspan((r * width) + width - n, n);
+        const float* const scores = staging.data() + (r * width) + width - n;
+        std::size_t kept = 0;
         for (std::size_t i = 0; i < n; ++i) {
-            biased[i] = scores[i] + bias[i];
+            const float b = scores[i] + bias[i];
+            std::size_t at = kept;
+            if (kept == m) {
+                if (!(b > top_b[m - 1])) {
+                    continue;
+                }
+                at = m - 1;
+            } else {
+                ++kept;
+            }
+            for (; at > 0 && b > top_b[at - 1]; --at) {
+                top_b[at] = top_b[at - 1];
+                top_id[at] = top_id[at - 1];
+            }
+            top_b[at] = b;
+            top_id[at] = static_cast<std::int32_t>(i);
         }
-        std::iota(ids.begin(), ids.end(), 0);
-        std::partial_sort(
-            ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(m), ids.end(), [&](std::int32_t x, std::int32_t y) {
-                const float bx = biased[static_cast<std::size_t>(x)], by = biased[static_cast<std::size_t>(y)];
-                return bx > by || (bx == by && x < y);
-            });
         float sum = 0.0f;
         for (std::size_t j = 0; j < k; ++j) {
-            sum += scores[static_cast<std::size_t>(ids[j])];
+            sum += scores[top_id[j]];
         }
         for (std::size_t j = 0; j < k; ++j) {
-            picks[(r * k) + j] = ids[j];
-            weights[(r * k) + j] = scores[static_cast<std::size_t>(ids[j])] / (sum + 1e-20f) * params.route_scale;
+            picks[(r * k) + j] = top_id[j];
+            weights[(r * k) + j] = scores[top_id[j]] / (sum + 1e-20f) * params.route_scale;
         }
         for (std::size_t j = 0; j < a; ++j) {
-            const std::int32_t id = ids[k + j];
+            const std::int32_t id = top_id[k + j];
             alternates[(r * a) + j] = id;
-            alternate_weights[(r * a) + j] = scores[static_cast<std::size_t>(id)] / (sum + 1e-20f) * params.route_scale;
+            alternate_weights[(r * a) + j] = scores[id] / (sum + 1e-20f) * params.route_scale;
         }
     }
 }

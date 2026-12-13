@@ -36,8 +36,9 @@ public:
 
 class RouterStage : public Stage {
 public:
-    // Host: from staging_rows (rows × (dim/2 + experts) fp32, the readback), picks and weights, rows × k each, and
-    // rows × A alternates with their weights (route_rows; empty spans: none).
+    // Host: from staging_rows (the readback: rows of fp32 whose last `experts` columns are the scores, the whole
+    // staging rows or, at the chunk shape, the scores alone), picks and weights, rows × k each, and rows × A
+    // alternates with their weights (route_rows; empty spans: none).
     virtual void pick(
         int layer,
         std::span<const float> staging_rows,

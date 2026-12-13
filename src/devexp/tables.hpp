@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -123,6 +124,30 @@ struct PrefillPass {
 // Checks the picks first, and throws std::invalid_argument for a row with more than k picks (MoeShape::k: the most
 // picks per row in the prefill shape, which the tables hold).
 std::vector<PrefillPass> prefill_passes(int slots, int R, int k, std::span<const HotPick> picks);
+
+// prefill_passes() for a layer loop: the same passes, by counting sorts over scratch and into pass storage that it
+// keeps, so a call allocates nothing once its storage has grown to the largest call's. It runs on the prefill's
+// critical path, between A_L's readback and B_L's enqueue, where the device idles. The passes stay valid until the
+// next plan().
+class PrefillPlanner {
+public:
+    std::span<const PrefillPass> plan(int slots, int R, int k, std::span<const HotPick> picks);
+
+private:
+    struct Piece {
+        std::uint16_t slot;
+        std::uint32_t first, count;  // in by_slot_
+    };
+    std::vector<std::uint32_t> row_start_, slot_start_;  // counting sorts' offsets: R + 1, slots + 1
+    std::vector<std::uint32_t> by_row_;                  // pick indices by row, each row's by ascending slot
+    std::vector<std::uint32_t> by_slot_;                 // pick indices by slot, each slot's by ascending row
+    std::vector<std::uint32_t> rank_;                    // per pick: its index among its row's picks
+    std::vector<std::uint32_t> next_;                    // a counting sort's next place per row or slot
+    std::array<std::vector<Piece>, 3> buckets_;          // Mg 128, 64, 32
+    std::vector<int> sizes_;
+    std::vector<PrefillPass> passes_;  // the first used_ are this call's
+    std::size_t used_ = 0;
+};
 // The most grouped rows prefill_passes() returns over all passes for R rows of at most k picks each: the table
 // capacity (the pieces pad < 32 rows a slot, and a pass's n' < 2n for its n real groups: 2 * (kR + 32 * slots)).
 std::size_t max_prefill_rows(int slots, int R, int k);

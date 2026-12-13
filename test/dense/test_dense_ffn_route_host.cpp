@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <numeric>
 #include <random>
 #include <span>
 #include <stdexcept>
@@ -268,4 +270,129 @@ TEST_CASE("route_rows: alternates (M = 12) leave picks and weights bitwise as M 
     std::vector<std::int32_t> all(static_cast<std::size_t>(rows) * (kExperts - kParams.k + 1));
     std::vector<float> all_w(all.size());
     CHECK_THROWS_AS(route_rows(s.data, rows, bias, kParams, picks, weights, all, all_w), std::invalid_argument);
+}
+
+namespace {
+
+// route_rows as it was before ROUTE-OVERLAP (a partial_sort per row), frozen: the reference its faster form must
+// equal bit for bit.
+void reference_route_rows(
+    std::span<const float> staging,
+    int rows,
+    std::span<const float> bias,
+    const RouterParams& params,
+    std::span<std::int32_t> picks,
+    std::span<float> weights,
+    std::span<std::int32_t> alternates,
+    std::span<float> alternate_weights) {
+    const std::size_t n = bias.size();
+    const auto k = static_cast<std::size_t>(params.k);
+    const std::size_t width = staging.size() / static_cast<std::size_t>(rows);
+    const std::size_t a = alternates.size() / static_cast<std::size_t>(rows);
+    const std::size_t m = k + a;
+    std::vector<float> biased(n);
+    std::vector<std::int32_t> ids(n);
+    for (std::size_t r = 0; r < static_cast<std::size_t>(rows); ++r) {
+        const std::span<const float> scores = staging.subspan((r * width) + width - n, n);
+        for (std::size_t i = 0; i < n; ++i) {
+            biased[i] = scores[i] + bias[i];
+        }
+        std::iota(ids.begin(), ids.end(), 0);
+        std::partial_sort(
+            ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(m), ids.end(), [&](std::int32_t x, std::int32_t y) {
+                const float bx = biased[static_cast<std::size_t>(x)], by = biased[static_cast<std::size_t>(y)];
+                return bx > by || (bx == by && x < y);
+            });
+        float sum = 0.0f;
+        for (std::size_t j = 0; j < k; ++j) {
+            sum += scores[static_cast<std::size_t>(ids[j])];
+        }
+        for (std::size_t j = 0; j < k; ++j) {
+            picks[(r * k) + j] = ids[j];
+            weights[(r * k) + j] = scores[static_cast<std::size_t>(ids[j])] / (sum + 1e-20f) * params.route_scale;
+        }
+        for (std::size_t j = 0; j < a; ++j) {
+            const std::int32_t id = ids[k + j];
+            alternates[(r * a) + j] = id;
+            alternate_weights[(r * a) + j] = scores[static_cast<std::size_t>(id)] / (sum + 1e-20f) * params.route_scale;
+        }
+    }
+}
+
+bool same_bits(std::span<const float> a, std::span<const float> b) {
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+// Seeded staging rows of `width` columns, the last n the scores: kind 0 continuous (a softmax's spread), 1 a few
+// grid values (many ties), 2 the grid with ±0 and negative values; the x columns junk.
+std::vector<float> seeded_staging(int rows, int width, int n, int kind, std::uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> uni(0.0f, 1.0f);
+    std::uniform_int_distribution<int> grid(0, 5);
+    std::vector<float> s(static_cast<std::size_t>(rows) * width);
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < width; ++c) {
+            float v = 50.0f + static_cast<float>(c);
+            if (c >= width - n) {
+                if (kind == 0) {
+                    v = uni(rng) * uni(rng) * uni(rng);
+                } else if (kind == 1) {
+                    v = 0.0625f * static_cast<float>(grid(rng));
+                } else {
+                    const int g = grid(rng);
+                    v = g == 0 ? 0.0f : g == 1 ? -0.0f : 0.125f * static_cast<float>(g - 3);
+                }
+            }
+            s[(static_cast<std::size_t>(r) * width) + c] = v;
+        }
+    }
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("route_rows equals the partial_sort reference bit for bit at Qwen's and DeepSeek's shapes") {
+    struct Shape {
+        const char* name;
+        int n, k, width;
+        float scale;
+        bool bias;
+        int alternates;
+    };
+    const Shape shapes[] = {
+        {"qwen", 256, 8, 1280, 1.0f, false, 0},
+        {"qwen+alt", 256, 8, 1280, 1.0f, false, 4},
+        {"deepseek", 384, 6, 2944, 1.5f, true, 0},
+        {"deepseek+alt", 384, 6, 2944, 1.5f, true, 6},
+    };
+    std::uint32_t seed = 20261213;
+    for (const Shape& sh : shapes) {
+        std::vector<float> bias(static_cast<std::size_t>(sh.n), 0.0f);
+        if (sh.bias) {
+            std::mt19937 rng(seed++);
+            std::uniform_int_distribution<int> g(-2, 2);  // coarse: biased scores tie across ids
+            for (float& b : bias) {
+                b = 0.0625f * static_cast<float>(g(rng));
+            }
+        }
+        const RouterParams params{.k = sh.k, .route_scale = sh.scale};
+        for (const int rows : {1, 2048}) {
+            for (int kind = 0; kind < 3; ++kind) {
+                CAPTURE(sh.name);
+                CAPTURE(rows);
+                CAPTURE(kind);
+                const std::vector<float> staging = seeded_staging(rows, sh.width, sh.n, kind, seed++);
+                const std::size_t p = static_cast<std::size_t>(rows) * sh.k;
+                const std::size_t a = static_cast<std::size_t>(rows) * sh.alternates;
+                std::vector<std::int32_t> picks(p, -1), want_picks(p, -2), alts(a, -1), want_alts(a, -2);
+                std::vector<float> weights(p, -1.0f), want_weights(p, -2.0f), alt_w(a, -1.0f), want_alt_w(a, -2.0f);
+                route_rows(staging, rows, bias, params, picks, weights, alts, alt_w);
+                reference_route_rows(staging, rows, bias, params, want_picks, want_weights, want_alts, want_alt_w);
+                CHECK(picks == want_picks);
+                CHECK(same_bits(weights, want_weights));
+                CHECK(alts == want_alts);
+                CHECK(same_bits(alt_w, want_alt_w));
+            }
+        }
+    }
 }

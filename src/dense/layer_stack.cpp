@@ -3,6 +3,7 @@
 #include "ttiom/dense/layer_stack.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -22,6 +23,7 @@
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/mesh_device.hpp>
 #include <ttnn/operations/data_movement/copy/copy.hpp>
+#include <ttnn/operations/data_movement/slice/slice.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "dense/embedding.hpp"
@@ -56,6 +58,11 @@ void EngramHook::upload_rows(const Step& step, int layer, int first_row, int row
 
 namespace detail {
 
+// The fewest staged rows read back as scores only (Shape::scores). Measured on Qwen (007-QWEN4-35B/QWEN-PERF/FIXES/
+// ROUTE-OVERLAP runs-log.md): the whole staging read takes ≈ 0.74 µs a row (1.51 ms for 2,048 rows of 5,120 B), the
+// scores alone ≈ 0.15 µs; the device copy ≈ 22 µs plus its dispatch, what ≈ 40-100 rows of the difference save.
+constexpr int kScoresReadRows = 128;
+
 // One shape: its env, the recipe's program over it, the segment hooks and the host staging; the program and hooks
 // refer into it, so it never moves.
 struct Shape {
@@ -77,11 +84,24 @@ struct Shape {
         e0_host(R * row_bytes),
         zero_host(R * row_bytes),
         staging_host(R * staging_width),
+        experts(static_cast<std::size_t>(recipe.shape().moe.experts)),
         x_host(static_cast<std::size_t>(R) * recipe.shape().moe.dim),
         picks(static_cast<std::size_t>(R) * recipe.shape().moe.k),
         weights(picks.size()),
         alternates(static_cast<std::size_t>(R) * static_cast<std::size_t>(alternates_per_row)),
-        alternate_weights(alternates.size()) {}
+        alternate_weights(alternates.size()) {
+        if (R > kDecodeRows) {
+            scores = ttnn::create_device_tensor(
+                tt::tt_metal::TensorSpec(
+                    ttnn::Shape({1, 1, static_cast<std::uint32_t>(R), static_cast<std::uint32_t>(experts)}),
+                    tt::tt_metal::TensorLayout(
+                        ttnn::DataType::FLOAT32,
+                        tt::tt_metal::PageConfig(ttnn::Layout::ROW_MAJOR),
+                        tt::tt_metal::MemoryConfig{})),
+                &device);
+            scores_host.resize(static_cast<std::size_t>(R) * experts);
+        }
+    }
     Shape(const Shape&) = delete;
     Shape& operator=(const Shape&) = delete;
 
@@ -95,6 +115,13 @@ struct Shape {
     std::vector<std::byte> e0_host, zero_host;
     int e0_rows = 0;  // valid rows of the shape's last step
     std::vector<float> staging_host;
+    // The chunk shape's readback at kScoresReadRows rows or more (docs/architecture.md § 3.2 step 2): staging's
+    // score columns, copied on the device into `scores` ([1, 1, R, experts] fp32 ROW_MAJOR), read into scores_host;
+    // the whole staging rows only when a hook asks for x (scores_only, the lazy read in moe_input's x_host).
+    std::size_t experts;
+    std::optional<ttnn::Tensor> scores;
+    std::vector<float> scores_host;
+    bool scores_only = false;
     std::vector<bfloat16> x_host;
     bool x_host_ready = false;
     std::vector<std::int32_t> picks;
@@ -159,7 +186,11 @@ struct Runtime {
     void reset(int s);
     void restore(int s, std::int64_t R, std::span<const std::byte> point, std::uint32_t source);
     void write_e0(Shape&, std::span<const std::int32_t> tokens);
+    // Readback L1 of the `rows` staged rows: their scores only at the chunk shape from kScoresReadRows rows on (x
+    // then on first use, moe_input), else the whole rows.
     void read_staging(Shape&, int rows);
+    void read_staging_rows(Shape&, int rows);  // the whole staged rows into staging_host
+    void copy_scores(Shape&);                  // the staging's score columns into Shape::scores, on the device
     // Device work only, hook device phases included, so TRACE can wrap them in capture and replay.
     void segment(Shape&, SegmentId);
     void capture();
@@ -271,6 +302,9 @@ void Runtime::capture() {
             segment(*chunk, id);
         }
         state().end_call(0);
+        if (chunk->scores) {  // 0 rows read nothing: the scores copy of read_staging's chunks from kScoresReadRows on
+            copy_scores(*chunk);
+        }
         tt::tt_metal::distributed::Finish(device.mesh_command_queue(0));
         const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - start;
         std::clog << "dense warm-up: chunk R=" << chunk->R << " " << std::lround(ms.count()) << " ms\n";
@@ -333,6 +367,41 @@ void Runtime::write_e0(Shape& s, std::span<const std::int32_t> tokens) {
 // recorded after A and waited on before the read split them, but cost ~130-190 µs per readback (002-ENGINE/PERF/
 // BREAKDOWN runs-log); after a sync_segments Finish the read is the transfer alone.
 void Runtime::read_staging(Shape& s, int rows) {
+    s.x_host_ready = false;
+    s.scores_only = s.scores.has_value() && rows >= kScoresReadRows;
+    if (!s.scores_only) {
+        read_staging_rows(s, rows);
+        return;
+    }
+    perf::Breakdown* bd = config.breakdown;
+    {
+        const perf::Scope dispatch(bd, perf::Part::dispatch);
+        copy_scores(s);
+    }
+    perf::count_readback(bd);
+    const perf::Scope read(bd, bd != nullptr && bd->sync_segments() ? perf::Part::sync : perf::Part::device_a);
+    ttnn::copy_to_host(
+        device.mesh_command_queue(0),
+        *s.scores,
+        reinterpret_cast<std::byte*>(s.scores_host.data()),
+        tt::tt_metal::BufferRegion(0, static_cast<std::size_t>(rows) * s.experts * sizeof(float)));
+}
+
+// Whole rows at the Shape's R: its program does not depend on the valid-row count, and capture() compiles it at open.
+void Runtime::copy_scores(Shape& s) {
+    const auto R = static_cast<std::uint32_t>(s.R);
+    const auto width = static_cast<std::uint32_t>(s.staging_width);
+    const auto first = static_cast<std::uint32_t>(s.staging_width - s.experts);
+    (void)ttnn::slice(
+        s.program->staging(),
+        std::array<std::uint32_t, 4>{0, 0, 0, first},
+        std::array<std::uint32_t, 4>{1, 1, R, width},
+        std::array<std::uint32_t, 4>{1, 1, 1, 1},
+        std::nullopt,
+        s.scores);
+}
+
+void Runtime::read_staging_rows(Shape& s, int rows) {
     perf::Breakdown* bd = config.breakdown;
     perf::count_readback(bd);
     const perf::Scope read(bd, bd != nullptr && bd->sync_segments() ? perf::Part::sync : perf::Part::device_a);
@@ -342,7 +411,6 @@ void Runtime::read_staging(Shape& s, int rows) {
         s.program->staging(),
         reinterpret_cast<std::byte*>(s.staging_host.data()),
         tt::tt_metal::BufferRegion(0, bytes));
-    s.x_host_ready = false;
 }
 
 void Runtime::segment(Shape& s, SegmentId id) {
@@ -497,7 +565,8 @@ void Runtime::route_rows(Shape& s, int layer, int rows) {
     const std::size_t alts = static_cast<std::size_t>(rows) * static_cast<std::size_t>(config.alternates);
     s.program->router(layer).pick(
         layer,
-        std::span<const float>(s.staging_host).first(rows * s.staging_width),
+        s.scores_only ? std::span<const float>(s.scores_host).first(rows * s.experts)
+                      : std::span<const float>(s.staging_host).first(rows * s.staging_width),
         rows,
         std::span(s.picks).first(p),
         std::span(s.weights).first(p),
@@ -512,9 +581,13 @@ MoeInput Runtime::moe_input(
     const std::size_t alts = picked ? static_cast<std::size_t>(rows) * static_cast<std::size_t>(config.alternates) : 0;
     std::function<std::span<const bfloat16>()> x_host;
     if (picked) {
-        // The staged x rows, copied out of the readback on first use (valid until the next readback).
-        x_host = [&s, rows, dim = static_cast<std::size_t>(dims.moe.dim)] {
+        // The staged x rows, copied out of the readback on first use (valid until the next readback); after a
+        // scores-only readback the whole rows are read first: the staging tensor holds them until the next segment A.
+        x_host = [this, &s, rows, dim = static_cast<std::size_t>(dims.moe.dim)] {
             if (!s.x_host_ready) {
+                if (s.scores_only) {
+                    read_staging_rows(s, rows);
+                }
                 for (std::size_t i = 0; i < static_cast<std::size_t>(rows); ++i) {
                     std::memcpy(&s.x_host[i * dim], &s.staging_host[i * s.staging_width], dim * sizeof(bfloat16));
                 }

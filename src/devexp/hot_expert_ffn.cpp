@@ -158,14 +158,20 @@ struct LayerTables {
     devexp::CompactStage compact{0};  // what idx and group_weights hold; write_compact() is their only writer
 };
 
+// The prefill buffers seen at one pass shape [n', Mg]: they depend on the shape only (each view starts at a fixed
+// page), so they are built once per shape and shared by every pass of that shape.
+struct ShapeViews {
+    ttnn::Tensor x_rows, x, y_rows;
+    FfnViews ffn;
+};
+
 // One prefill pass's tables and buffers (devexp::PrefillPass), seen at its n' x Mg rows.
 struct PassViews {
     int rows = 0;
     std::uint32_t group_rows = 0;
     ttnn::Tensor gather, indices, weights;  // pieces of the flat tables
     ttnn::Tensor targets;                   // per grouped row, its row of the combine buffer
-    ttnn::Tensor x_rows, x, y_rows;
-    FfnViews ffn;
+    const ShapeViews* buffers = nullptr;    // State::shape_views' entry
 };
 
 // The Hot kernel's grouped mode takes one shared x [1, 1, 32, K] for every group and a padding index (mxfp4_matmul),
@@ -219,6 +225,8 @@ struct HotExpertFfn::State {
     std::vector<std::uint32_t> gather_host, target_host;
     std::vector<std::uint16_t> index_host;
     std::vector<float> weight_host;
+    devexp::PrefillPlanner planner;  // write_prefill's passes, its storage kept across layers
+    std::map<std::pair<std::uint32_t, std::uint32_t>, ShapeViews> shape_views;  // views_at's, by [n', Mg]
     // One set of device tables per Prefill Sweep chunk (docs/architecture.md § 4.4), each holding one layer's picks
     // and its kept passes.
     struct PrefillSet {
@@ -341,12 +349,31 @@ struct HotExpertFfn::State {
         return sets[static_cast<std::size_t>(set)];
     }
 
+    // The pass buffers' views at [n, m], built on a shape's first use (at most 3 · (log2(cap) + 2) shapes, tables.hpp).
+    const ShapeViews& views_at(std::uint32_t n, std::uint32_t m) {
+        const auto [at, added] = shape_views.try_emplace({n, m});
+        if (added) {
+            const std::uint32_t r = n * m;
+            ShapeViews& v = at->second;
+            v.x_rows = view(pre_x, tile_spec(DataType::BFLOAT16, {1, 1, r, dim}), 0);
+            v.x = view(pre_x, tile_spec(DataType::BFLOAT16, {1, n, m, dim}), 0);
+            v.ffn.gate = view(pre_gate, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
+            v.ffn.up = view(pre_up, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
+            v.ffn.h = view(pre_h, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
+            v.ffn.gate32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), 0);
+            v.ffn.up32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), up32_page(r));
+            v.ffn.y = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, dim}), 0);
+            v.y_rows = view(pre_y, tile_spec(DataType::FLOAT32, {1, 1, r, dim}), 0);
+        }
+        return at->second;
+    }
+
     // The host part of the prefill shape: the layer's passes into the flat tables, and their views. The kept passes
     // change only at the end, so a refused call leaves the previous ones (and the device tables) as they were.
     int write_prefill(int layer, std::span<const HotPick> picks, int set) {
         const LayerTables& t = tables(layer);
         PrefillSet& tables_of_set = prefill_set(set);
-        const std::vector<devexp::PrefillPass> passes = devexp::prefill_passes(t.slots, max_rows, shape.k, picks);
+        const std::span<const devexp::PrefillPass> passes = planner.plan(t.slots, max_rows, shape.k, picks);
         std::size_t all_rows = 0, all_weights = 0;
         for (const devexp::PrefillPass& p : passes) {
             const auto rows = static_cast<std::size_t>(p.rows());
@@ -383,27 +410,26 @@ struct HotExpertFfn::State {
                     p.weights[j];
             }
             v.weights = view(tables_of_set.weight_table, tile_spec(DataType::FLOAT32, {1, n, m, 1}), weight_at / kTile);
-            v.x_rows = view(pre_x, tile_spec(DataType::BFLOAT16, {1, 1, r, dim}), 0);
-            v.x = view(pre_x, tile_spec(DataType::BFLOAT16, {1, n, m, dim}), 0);
-            v.ffn.gate = view(pre_gate, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
-            v.ffn.up = view(pre_up, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
-            v.ffn.h = view(pre_h, tile_spec(DataType::BFLOAT16, {1, n, m, inter}), 0);
-            v.ffn.gate32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), 0);
-            v.ffn.up32 = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, inter}), up32_page(rows));
-            v.ffn.y = view(pre_y, tile_spec(DataType::FLOAT32, {1, n, m, dim}), 0);
-            v.y_rows = view(pre_y, tile_spec(DataType::FLOAT32, {1, 1, r, dim}), 0);
+            v.buffers = &views_at(n, m);
             built.push_back(std::move(v));
             gather_at += rows;
             weight_at += (rows + geo.weight_align - 1) / geo.weight_align * geo.weight_align;
         }
         if (!built.empty()) {
             auto& queue = device.mesh_command_queue(0);
-            ttnn::copy_to_device(
-                queue, reinterpret_cast<const std::byte*>(gather_host.data()), tables_of_set.gather_table);
-            ttnn::copy_to_device(
-                queue, reinterpret_cast<const std::byte*>(target_host.data()), tables_of_set.target_table);
-            ttnn::copy_to_device(
-                queue, reinterpret_cast<const std::byte*>(index_host.data()), tables_of_set.index_table);
+            // Only the bytes the passes read, through a one-page alias of the used prefix (a buffer region must be
+            // whole pages, and these tables are one page): each pass's views lie in its own region (in_page), so the
+            // tails keep an earlier layer's bytes, which no pass reads.
+            const auto prefix = [&](const ttnn::Tensor& table, DataType dtype, std::size_t n) {
+                return in_page(table, row_major_spec(dtype, {1, static_cast<std::uint32_t>(n)}), 0);
+            };
+            ttnn::Tensor gather_used = prefix(tables_of_set.gather_table, DataType::UINT32, gather_at);
+            ttnn::Tensor target_used = prefix(tables_of_set.target_table, DataType::UINT32, gather_at);
+            ttnn::Tensor index_used =
+                prefix(tables_of_set.index_table, DataType::UINT16, passes.size() * geo.index_stride);
+            ttnn::copy_to_device(queue, reinterpret_cast<const std::byte*>(gather_host.data()), gather_used);
+            ttnn::copy_to_device(queue, reinterpret_cast<const std::byte*>(target_host.data()), target_used);
+            ttnn::copy_to_device(queue, reinterpret_cast<const std::byte*>(index_host.data()), index_used);
             ttnn::copy_to_device(
                 queue,
                 reinterpret_cast<const std::byte*>(weight_host.data()),
@@ -486,9 +512,9 @@ struct HotExpertFfn::State {
                 ttnn::prim::EmbeddingsType::GENERIC,
                 std::nullopt,
                 std::nullopt,
-                v.x_rows);
-            ffn(v.ffn, slots, t.mask, v.x, v.weights, v.indices);
-            ops::write_rows(ttnn::untilize(v.y_rows), v.targets, yall, 0);
+                v.buffers->x_rows);
+            ffn(v.buffers->ffn, slots, t.mask, v.buffers->x, v.weights, v.indices);
+            ops::write_rows(ttnn::untilize(v.buffers->y_rows), v.targets, yall, 0);
         }
         // Plane by plane, each tilized right before its add: the transient stays [R, dim] fp32.
         const auto R = static_cast<std::uint32_t>(max_rows);

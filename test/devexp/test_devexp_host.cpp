@@ -6,14 +6,17 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <random>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -142,6 +145,148 @@ std::vector<ttiom::HotPick> model_routing(int slots, int k, int R, const std::st
         }
     }
     return picks;
+}
+
+// check_picks and prefill_passes as they were before ROUTE-OVERLAP (std::set, std::map), frozen: the reference the
+// PrefillPlanner must equal field by field.
+namespace legacy {
+
+using ttiom::HotPick;
+using ttiom::devexp::PrefillPass;
+
+void check_picks(int slots, int R, std::span<const HotPick> picks) {
+    std::set<std::pair<std::int32_t, std::int16_t>> seen;
+    for (const HotPick& p : picks) {
+        if (p.row < 0 || p.row >= R || p.slot < 0 || p.slot >= slots || !std::isfinite(p.weight) ||
+            !seen.emplace(p.row, p.slot).second) {
+            throw std::invalid_argument("reference check_picks");
+        }
+    }
+}
+
+struct Group {
+    std::uint16_t slot;
+    std::vector<const HotPick*> picks;
+    int rows;
+};
+
+std::vector<int> pass_sizes(int t, int group_rows, int cap) {
+    std::vector<int> sizes;
+    while (t > 0) {
+        if (t >= cap) {
+            sizes.push_back(cap);
+            t -= cap;
+            continue;
+        }
+        const int padded = std::min(static_cast<int>(std::bit_ceil(static_cast<unsigned>(t))), cap);
+        if (static_cast<double>(padded - t) * group_rows * 0.672 <= 65.6) {
+            sizes.push_back(padded);
+            break;
+        }
+        const int floor = static_cast<int>(std::bit_floor(static_cast<unsigned>(t)));
+        sizes.push_back(floor);
+        t -= floor;
+    }
+    return sizes;
+}
+
+PrefillPass make_pass(
+    int R,
+    std::span<const Group> groups,
+    int padded,
+    int group_rows,
+    const HotPick* first,
+    const std::vector<std::uint32_t>& rank) {
+    PrefillPass p;
+    p.group_rows = group_rows;
+    p.groups = padded;
+    const auto rows = static_cast<std::size_t>(p.rows());
+    p.gather.assign(rows, 0);
+    p.weights.assign(rows, 0.0F);
+    p.slots.assign(static_cast<std::size_t>(p.groups), groups.front().slot);
+    p.targets.assign(rows, ttiom::ops::skip_row);
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        p.slots[g] = groups[g].slot;
+        for (std::size_t i = 0; i < groups[g].picks.size(); ++i) {
+            const HotPick& pick = *groups[g].picks[i];
+            const std::size_t at = (g * static_cast<std::size_t>(group_rows)) + i;
+            p.gather[at] = static_cast<std::uint32_t>(pick.row);
+            p.weights[at] = pick.weight;
+            p.targets[at] = (rank[static_cast<std::size_t>(&pick - first)] * static_cast<std::uint32_t>(R)) +
+                            static_cast<std::uint32_t>(pick.row);
+        }
+    }
+    return p;
+}
+
+std::vector<PrefillPass> prefill_passes(int slots, int R, int k, std::span<const HotPick> picks) {
+    check_picks(slots, R, picks);
+    std::map<std::int16_t, std::vector<const HotPick*>> by_slot;
+    std::map<std::int32_t, std::vector<const HotPick*>> by_row;
+    for (const HotPick& p : picks) {
+        std::vector<const HotPick*>& row = by_row[p.row];
+        if (static_cast<int>(row.size()) == k) {
+            throw std::invalid_argument("reference prefill_passes");
+        }
+        row.push_back(&p);
+        by_slot[p.slot].push_back(&p);
+    }
+    std::vector<std::uint32_t> rank(picks.size());
+    for (auto& [row, list] : by_row) {
+        std::sort(list.begin(), list.end(), [](const HotPick* a, const HotPick* b) { return a->slot < b->slot; });
+        for (std::size_t q = 0; q < list.size(); ++q) {
+            rank[static_cast<std::size_t>(list[q] - picks.data())] = static_cast<std::uint32_t>(q);
+        }
+    }
+    constexpr std::array<int, 3> kBuckets{128, 64, 32};
+    std::array<std::vector<Group>, 3> buckets;
+    const auto add = [&](std::uint16_t slot, auto first, auto last, int mg) {
+        const auto b = static_cast<std::size_t>(std::find(kBuckets.begin(), kBuckets.end(), mg) - kBuckets.begin());
+        buckets[b].push_back({slot, {first, last}, mg});
+    };
+    for (auto& [slot, list] : by_slot) {
+        std::sort(list.begin(), list.end(), [](const HotPick* a, const HotPick* b) { return a->row < b->row; });
+        const auto s = static_cast<std::uint16_t>(slot);
+        const int c = static_cast<int>(list.size());
+        auto at = list.begin();
+        for (int i = 0; i < c / 128; ++i, at += 128) {
+            add(s, at, at + 128, 128);
+        }
+        const int r = c % 128;
+        if (r == 0) {
+            continue;
+        }
+        if (r <= 32) {
+            add(s, at, list.end(), 32);
+        } else if (r <= 64) {
+            add(s, at, list.end(), 64);
+        } else if (r <= 96) {
+            add(s, at, at + 64, 64);
+            add(s, at + 64, list.end(), 32);
+        } else {
+            add(s, at, list.end(), 128);
+        }
+    }
+    std::vector<PrefillPass> passes;
+    for (std::size_t b = 0; b < kBuckets.size(); ++b) {
+        const std::vector<Group>& groups = buckets[b];
+        const int mg = kBuckets[b];
+        std::size_t at = 0;
+        for (const int padded : pass_sizes(static_cast<int>(groups.size()), mg, std::min(slots, 2 * R / mg))) {
+            const std::size_t n = std::min(static_cast<std::size_t>(padded), groups.size() - at);
+            passes.push_back(make_pass(R, std::span(groups).subspan(at, n), padded, mg, picks.data(), rank));
+            at += n;
+        }
+    }
+    return passes;
+}
+
+}  // namespace legacy
+
+bool same_pass(const ttiom::devexp::PrefillPass& a, const ttiom::devexp::PrefillPass& b) {
+    return a.groups == b.groups && a.group_rows == b.group_rows && a.gather == b.gather && a.slots == b.slots &&
+           a.targets == b.targets && a.weights.size() == b.weights.size() &&
+           std::memcmp(a.weights.data(), b.weights.data(), a.weights.size() * sizeof(float)) == 0;
 }
 
 }  // namespace
@@ -871,5 +1016,79 @@ TEST_SUITE("host") {
         CHECK(planes[3] == std::set<std::uint32_t>{0, 1});
         CHECK(planes[4] == std::set<std::uint32_t>{0, 1, 2, 3, 4, 5});
         CHECK(!planes.contains(9));
+    }
+
+    // ROUTE-OVERLAP: the planner (counting sorts, retained storage) gives today's passes bit for bit, one planner
+    // over every call (stale scratch from a larger call must not leak into a smaller one).
+    TEST_CASE("the planner's passes equal today's prefill_passes field by field") {
+        using ttiom::HotPick;
+        ttiom::devexp::PrefillPlanner planner;
+        const auto same = [&](int slots, int R, int k, const std::vector<HotPick>& picks) {
+            const std::vector<ttiom::devexp::PrefillPass> want = legacy::prefill_passes(slots, R, k, picks);
+            const std::span<const ttiom::devexp::PrefillPass> got = planner.plan(slots, R, k, picks);
+            REQUIRE(got.size() == want.size());
+            for (std::size_t i = 0; i < want.size(); ++i) {
+                CAPTURE(i);
+                CHECK(same_pass(got[i], want[i]));
+            }
+            const auto wrapped = ttiom::devexp::prefill_passes(slots, R, k, picks);
+            REQUIRE(wrapped.size() == want.size());
+            for (std::size_t i = 0; i < want.size(); ++i) {
+                CHECK(same_pass(wrapped[i], want[i]));
+            }
+        };
+        struct Shape {
+            const char* model;
+            int slots, k;
+            std::vector<int> rows;
+        };
+        for (const Shape& m : {Shape{"qwen4", 256, 8, {2048, 512}}, Shape{"deepseek", 26, 6, {8192, 2048, 64}}}) {
+            for (const int R : m.rows) {
+                for (const char* routing : {"uniform", "skewed", "one pick"}) {
+                    CAPTURE(m.model);
+                    CAPTURE(R);
+                    CAPTURE(routing);
+                    std::vector<HotPick> picks = model_routing(m.slots, m.k, R, routing);
+                    same(m.slots, R, m.k, picks);
+                    // Rows with fewer picks (the Cold ones taken out), and the picks out of row order.
+                    std::mt19937 rng(static_cast<unsigned>(R + m.slots));
+                    std::bernoulli_distribution drop(0.3);
+                    std::vector<HotPick> fewer;
+                    for (const HotPick& p : picks) {
+                        if (!drop(rng)) {
+                            fewer.push_back(p);
+                        }
+                    }
+                    same(m.slots, R, m.k, fewer);
+                    std::shuffle(fewer.begin(), fewer.end(), rng);
+                    same(m.slots, R, m.k, fewer);
+                }
+            }
+        }
+        same(256, 2048, 8, {});
+    }
+
+    TEST_CASE("the planner refuses what prefill_passes refuses, then plans again") {
+        using ttiom::HotPick;
+        ttiom::devexp::PrefillPlanner planner;
+        const std::vector<HotPick> good{{0, 1, 1, 0.5F}, {3, 2, 2, 0.25F}};
+        const std::vector<std::vector<HotPick>> bad{
+            {{128, 1, 1, 0.5F}},                                   // row out of range
+            {{-1, 1, 1, 0.5F}},                                    // negative row
+            {{0, 1, 8, 0.5F}},                                     // slot out of range
+            {{0, 1, -1, 0.5F}},                                    // negative slot
+            {{0, 1, 1, std::nanf("")}},                            // non-finite weight
+            {{0, 1, 1, std::numeric_limits<float>::infinity()}},   // non-finite weight
+            {{0, 1, 1, 0.5F}, {2, 1, 1, 0.5F}, {0, 1, 1, 0.25F}},  // a duplicate
+            {{0, 0, 0, 0.1F}, {0, 1, 1, 0.1F}, {0, 2, 2, 0.1F}},   // more than k = 2 picks a row
+        };
+        for (const auto& picks : bad) {
+            CHECK_THROWS_AS((void)legacy::prefill_passes(8, 128, 2, picks), std::invalid_argument);
+            CHECK_THROWS_AS((void)planner.plan(8, 128, 2, picks), std::invalid_argument);
+            const auto got = planner.plan(8, 128, 2, good);
+            const auto want = legacy::prefill_passes(8, 128, 2, good);
+            REQUIRE(got.size() == want.size());
+            CHECK(same_pass(got[0], want[0]));
+        }
     }
 }
