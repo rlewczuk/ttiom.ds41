@@ -23,6 +23,8 @@ target_sources(libttiom
         mxfp4_kernels.hpp
         quant_i.cpp
         quant_i.hpp
+        quant_ista.cpp
+        quant_ista.hpp
         quant_registry.cpp
         sweep.cpp
         sweep.hpp

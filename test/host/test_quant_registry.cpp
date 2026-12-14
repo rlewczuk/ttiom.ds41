@@ -13,6 +13,7 @@
 
 #include "ggml/ref_mxfp4.h"
 #include "host/cpu_features.hpp"
+#include "host/kernels.hpp"
 #include "ttiom/host/quant_registry.hpp"
 
 namespace {
@@ -207,6 +208,62 @@ TEST_SUITE("quant_registry") {
             sum_q += q;
         }
         CHECK(s == doctest::Approx(d * static_cast<float>(sum_q)).epsilon(1e-3));
+    }
+
+    TEST_CASE("ISTA types are registered with q8_k and CPU feature gating") {
+        const auto& reg = QuantRegistry::instance();
+        constexpr std::array<gguf::Type, 4> kIstaTypes = {
+            gguf::Type::IQ2_XXS,
+            gguf::Type::IQ2_XS,
+            gguf::Type::IQ2_S,
+            gguf::Type::IQ3_XXS,
+        };
+        for (const gguf::Type type : kIstaTypes) {
+            const QuantKernel* k = reg.find(type);
+            REQUIRE(k != nullptr);
+            CHECK(k->type == type);
+            CHECK(k->act_format == ActFormat::q8_k);
+            CHECK(k->col_block == 64);
+            CHECK(k->min_k_multiple == 256);
+            CHECK(k->workspace_bytes == detail::matmul_workspace_bytes());
+            CHECK(k->missing_cpu_feature == &detail::missing_cpu_feature);
+            CHECK(k->matmul_rows != nullptr);
+        }
+
+        // Missing a required ISTA CPU feature throws naming both the type and the feature.
+        detail::CpuFeatures missing_vnni{};
+        missing_vnni.avx2 = true;
+        missing_vnni.fma = true;
+        missing_vnni.f16c = true;
+        missing_vnni.avx512f = true;
+        missing_vnni.avx512bw = true;
+        missing_vnni.avx512dq = true;
+        missing_vnni.avx512vl = true;
+        missing_vnni.avx512vnni = false;
+        missing_vnni.avx512vpopcntdq = true;
+        {
+            detail::ScopedCpuFeatures fake(missing_vnni);
+            for (const gguf::Type type : kIstaTypes) {
+                try {
+                    (void)reg.require(type);
+                    FAIL("expected std::runtime_error");
+                } catch (const std::runtime_error& e) {
+                    const std::string msg = e.what();
+                    CHECK(msg.find(gguf::type_name(type)) != std::string::npos);
+                    CHECK(msg.find("AVX512_VNNI") != std::string::npos);
+                }
+            }
+        }
+
+        // With all required features present, require() succeeds for all four types.
+        detail::CpuFeatures all_ista = missing_vnni;
+        all_ista.avx512vnni = true;
+        {
+            detail::ScopedCpuFeatures fake_ok(all_ista);
+            for (const gguf::Type type : kIstaTypes) {
+                CHECK(reg.require(type).type == type);
+            }
+        }
     }
 }
 

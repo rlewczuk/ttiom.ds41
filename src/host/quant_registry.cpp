@@ -15,6 +15,7 @@
 #include "host/kernels.hpp"
 #include "host/mxfp4_kernels.hpp"
 #include "host/quant_i.hpp"
+#include "host/quant_ista.hpp"
 
 namespace ttiom::host {
 
@@ -154,6 +155,7 @@ QuantRegistry::QuantRegistry() {
         .matmul_rows = &detail::mxfp4::block_matmul_rows,
     });
     detail::register_quant_i_kernels(*this);
+    detail::register_ista_kernels(*this);
 }
 
 QuantRegistry& QuantRegistry::instance() {

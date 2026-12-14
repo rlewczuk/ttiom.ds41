@@ -51,6 +51,8 @@ add_executable(test_hostexp
         test_mxfp4.cpp
         test_mxfp4_model.cpp
         test_quant_i.cpp
+        test_quant_ista.cpp
+        test_quant_ista_model.cpp
         test_quant_registry.cpp
         test_thread_pool.cpp
 )
@@ -93,12 +95,13 @@ ttiom_add_test(NAME host_hostexp_hostform COMMAND test_hostexp --test-suite=host
 ttiom_add_test(NAME host_hostexp_gguf_hostform COMMAND test_hostexp --test-suite=gguf_hostform LABEL host TIMEOUT 300)
 ttiom_add_test(NAME host_hostexp_mxfp4 COMMAND test_hostexp --test-suite=mxfp4 LABEL host TIMEOUT 300)
 ttiom_add_test(NAME host_hostexp_block_mxfp4 COMMAND test_hostexp --test-suite=block_mxfp4 LABEL host TIMEOUT 300)
+ttiom_add_test(NAME host_hostexp_quant_ista COMMAND test_hostexp --test-suite=quant_ista LABEL host TIMEOUT 300)
 # Under the Quickcheck's ctest -j these run alone (RUN_SERIAL). The big pools' many short jobs (each a phase barrier and
 # a wake) beside the pytest entries took hostform's two longest cases from 5.3 and 2.3 s to 10-15 s, and ffn's
 # "batch: 512 rows" from 3.1 s to 10-38 s, at load 17-31 (003-SERVER/QUICKCHECK-SLOW-UNDER-CPU-LOAD-19); the pool
 # suite has a 10 ms bound on a return without tasks.
 set_tests_properties(host_hostexp_ffn host_hostexp_determinism host_hostexp_hostform host_hostexp_mxfp4
-                     host_hostexp_pool PROPERTIES RUN_SERIAL TRUE)
+                     host_hostexp_pool host_hostexp_quant_ista PROPERTIES RUN_SERIAL TRUE)
 # The IQ2_XS form on the mini Model Directory's Host Pack: test/convert's fixture, which it registers only with uv
 # (if(TEST) does not see another directory's tests).
 target_compile_definitions(test_hostexp PRIVATE TTIOM_CONVERT_MINI_DIR="${PROJECT_BINARY_DIR}/test/convert/mini")
@@ -114,6 +117,16 @@ ttiom_add_test(NAME hostexp_ista_fast COMMAND test_hostexp --test-suite=ista --t
                LABEL model LOCKS ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
 ttiom_add_test(NAME hostexp_ista_full COMMAND test_hostexp --test-suite=ista --test-case=*all*
                LABEL model LOCKS ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+
+# REF-ISTA's Host Variant dumps against GgufHostForm + HostCache O_DIRECT reads directly on unmodified upstream ISTA
+# GGUF shards (fast: ~2.6 GiB read by O_DIRECT, 0 B written; full: ~26 GiB read by O_DIRECT, 0 B written; ~1 GiB RAM):
+#   set -a; . .cswd/machine.env; set +a
+#   TTIOM_HOST_MODEL="$TTIOM_ISTA_DIR/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-00001-of-00004.gguf" \
+#     scripts/device-run --ram --timeout 600 -- ctest --test-dir build -R hostexp_ista_gguf_fast --output-on-failure
+ttiom_add_test(NAME hostexp_ista_gguf_fast COMMAND test_hostexp --test-suite=ista_gguf --test-case=*fast*
+               LABEL model LOCKS ram NEEDS TTIOM_HOST_MODEL TTIOM_DATA_DIR)
+ttiom_add_test(NAME hostexp_ista_gguf_full COMMAND test_hostexp --test-suite=ista_gguf --test-case=*all*
+               LABEL model LOCKS ram NEEDS TTIOM_HOST_MODEL TTIOM_DATA_DIR)
 
 # The MXFP4 kernel on 24 real Coded Pack records (451,215,360 B read by O_DIRECT, 0 B written; ≈ 4 GB of RAM):
 #   set -a; . .cswd/machine.env; set +a
