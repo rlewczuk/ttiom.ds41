@@ -82,10 +82,10 @@ constexpr double kGoldenMargin = 0.02;
 double seconds_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
 // The exit 77 before any case runs (test/moe/test_moe_device.cpp).
-struct CheckModelDirAtRunStart : doctest::IReporter {
-    explicit CheckModelDirAtRunStart(const doctest::ContextOptions&) {}
+struct CheckModelAtRunStart : doctest::IReporter {
+    explicit CheckModelAtRunStart(const doctest::ContextOptions&) {}
     void report_query(const doctest::QueryData&) override {}
-    void test_run_start() override { (void)moe::model_dir(); }
+    void test_run_start() override { (void)moe::model(); }
     void test_run_end(const doctest::TestRunStats&) override {}
     void test_case_start(const doctest::TestCaseData&) override {}
     void test_case_reenter(const doctest::TestCaseData&) override {}
@@ -98,7 +98,7 @@ struct CheckModelDirAtRunStart : doctest::IReporter {
     void test_case_skipped(const doctest::TestCaseData&) override {}
 };
 
-DOCTEST_REGISTER_LISTENER("ttiom_moe_direct_model_dir", 2, CheckModelDirAtRunStart);
+DOCTEST_REGISTER_LISTENER("ttiom_moe_direct_model", 2, CheckModelAtRunStart);
 
 std::vector<int> layers() {
     static const std::vector<int> selected = [] {
@@ -234,10 +234,10 @@ std::vector<float> direct(MoeStep& m, int layer, const Call& c) {
     return out;
 }
 
-ttiom::dense::Context context() { return moe::direct_context(moe::model_dir(), kDecodeRows, kChunk, "moe_direct"); }
+ttiom::dense::Context context() { return moe::direct_context(moe::model(), kDecodeRows, kChunk, "moe_direct"); }
 
 std::unique_ptr<moe::MoeStepKit> kit(const moe::MoeStepOptions& o) {
-    return moe::kit_or_skip(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), o);
+    return moe::kit_or_skip(moe::model(), moe::deepseek_shape(moe::model()), o, moe::host_model());
 }
 
 std::unique_ptr<moe::MoeStepKit> forced_kit(int layer, const std::vector<int>& experts) {
@@ -589,7 +589,7 @@ TEST_SUITE("model") {
             const auto t1 = Clock::now();
             const std::vector<Call>& cs = calls(layer);
             const std::vector<std::vector<float>> emu =
-                moe::emulate(moe::model_dir().coded_pack(), ttiom::test::kDeepSeekShape, layer, cs, kEmulationGroup);
+                moe::emulate(moe::model(), ttiom::test::kDeepSeekShape, layer, cs, kEmulationGroup);
             times.emulation += seconds_since(t1);
             double worst_dev = 0, worst_emu = 0;
             for (std::size_t ci = 0; ci < cs.size(); ++ci) {

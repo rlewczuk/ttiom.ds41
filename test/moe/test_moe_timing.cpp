@@ -109,7 +109,7 @@ std::vector<std::int32_t> s2_prompt() {
 }
 
 std::unique_ptr<moe::MoeStepKit> make_kit(const moe::MoeStepOptions& o) {
-    return moe::kit_or_skip(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), o);
+    return moe::kit_or_skip(moe::model(), moe::deepseek_shape(moe::model()), o, moe::host_model());
 }
 
 // initial_load's Promotion pipeline: valid but slower than the defaults (69,632-byte parts, 64 KiB writes), same
@@ -237,7 +237,7 @@ OverlapRun run_overlap(bool overlap, const std::filesystem::path& trace_path, co
             const auto t0 = Clock::now();
             moe::MoeStack stack(
                 device(),
-                moe::model_dir(),
+                moe::model(),
                 make_kit({.moe = {.reproducible = true, .overlap = overlap}, .trace = rec.get(), .host = c.host}),
                 {.config = {.context_length = kContext, .chunk_tokens = kChunk}});
             run.open_s = std::chrono::duration<double>(Clock::now() - t0).count();
@@ -560,7 +560,7 @@ private:
 // (MOE-OVERLAP-LAYER-BOUND). The bound uses the fastest overlap = false rep under the other-process CPU gate, since
 // load only slows a rep; a baseline loaded in all its reps fails as loaded (MOE-OVERLAP-BASELINE-LOAD).
 TEST_CASE("overlap") {
-    (void)moe::model_dir();  // the exit 77 before the device opens
+    (void)moe::model();  // the exit 77 before the device opens
     OverlapPair p = run_pair(OverlapCase{});
     Expect& expect = p.expect;
 
@@ -584,7 +584,7 @@ TEST_CASE("overlap") {
 // Model Directory and the overlapped Cold job is ≈ 0.9 ms slower (cause open: MOE-OVERLAP-MISS-PATH findings.md), so
 // overlap saves nothing here; the bounds catch a loss beyond kMissLoss and overlap no longer hiding the device time.
 TEST_CASE("overlap_miss") {
-    (void)moe::model_dir();  // the exit 77 before the device opens
+    (void)moe::model();  // the exit 77 before the device opens
     constexpr const char* tag = "moe_overlap_miss";
     OverlapPair p = run_pair({.host = moe::KitHost::small, .reps = 1, .tag = tag});
     Expect& expect = p.expect;
@@ -622,7 +622,7 @@ TEST_CASE("overlap_miss") {
 // One 40-layer stack and requests until the "auto" initial load has ended, then one more: minutes, the opt-in
 // `model` entry moe_initial_load.
 TEST_CASE("initial_load") {
-    (void)moe::model_dir();  // the exit 77 before the device opens
+    (void)moe::model();  // the exit 77 before the device opens
     std::vector<std::string> notes;
     const std::vector<int> pools = moe::clamp_pools({kLoadPool}, moe::pool_cpus_available(), &notes);
     for (const std::string& note : notes) {
@@ -650,7 +650,7 @@ TEST_CASE("initial_load") {
     const auto t_open = Clock::now();
     moe::MoeStack stack(
         device(),
-        moe::model_dir(),
+        moe::model(),
         std::move(kit),
         {.config = {.context_length = kContext, .chunk_tokens = kChunk},
          .hook = &obs,

@@ -209,9 +209,10 @@ std::unique_ptr<moe::MoeStepKit> forced_kit(int layer, const std::vector<int>& e
     std::vector<std::vector<int>> hot(kLayers);
     hot[layer] = experts;
     return moe::kit_or_skip(
-        moe::model_dir(),
-        moe::deepseek_kit(moe::model_dir()),
-        {.moe = {.forced = moe::forced_placement(ttiom::test::kDeepSeekShape, hot)}});
+        moe::model(),
+        moe::deepseek_shape(moe::model()),
+        {.moe = {.forced = moe::forced_placement(ttiom::test::kDeepSeekShape, hot)}},
+        moe::host_model());
 }
 
 // Per step at `layer`, the stack called route, hot, cold and combine once each (eager steps only: PerLayer's).
@@ -268,7 +269,7 @@ PlacementRun run_placement(int layer, const std::vector<int>& experts) {
     const auto t0 = Clock::now();
     auto stack = testing::open(
         device(),
-        moe::model_dir(),
+        moe::model(),
         ttiom::dense::Config{.context_length = kContext, .chunk_tokens = kChunk},
         rec,
         &engram,
@@ -403,7 +404,7 @@ TEST_CASE("placements: all Hot = U, mixed every second of U by count, all Cold o
 // 27 stacks (9 layers × 3 placements), each opened, loaded and run over s2's 3 schedules: ~10 min, an opt-in
 // `model` entry.
 TEST_CASE("PerLayer with MoeStep at L: picks independent of the placement, calls at L to the MoeStep, ffn.out") {
-    (void)moe::model_dir();  // the exit 77 before the device opens
+    (void)moe::model();  // the exit 77 before the device opens
     std::map<std::string, double> worst;
     for (const int layer : layers()) {
         CAPTURE(layer);

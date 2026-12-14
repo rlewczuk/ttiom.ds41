@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -16,13 +17,11 @@
 #include <utility>
 
 #include "../../placement/placement_test.hpp"
-#include "models/deepseek/dense/testing.hpp"
 #include "engine/scheduler.hpp"
-#include "host_pack_map.hpp"
+#include "models/deepseek/dense/testing.hpp"
 #include "moe/adapters.hpp"
 #include "moe/testing.hpp"
 #include "ref_hooks.hpp"
-#include "test_paths.hpp"
 #include "ttiom/reader/replicas.hpp"
 
 namespace ttiom::test::moe {
@@ -63,36 +62,58 @@ bool under_valgrind() {
     return preload != nullptr && std::string_view(preload).find("vgpreload") != std::string_view::npos;
 }
 
-placement::Config forced_profile(const ModelDir& dir, placement::Config c) {
+placement::Config forced_profile(const GgufSet& main, placement::Config c) {
     c.profile.shipped_only = true;
     c.profile.read_only = true;
     if (c.profile.shipped.empty()) {
-        c.profile.shipped = dir.shipped_profile();
-    }
-    if (c.profile.learned.empty()) {
-        c.profile.learned = dir.learned_profile();
+        c.profile.shipped = default_shipped_profile(main);
     }
     return c;
 }
 
 }  // namespace
 
-const ModelDir& model_dir() {
-    static const ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+std::filesystem::path default_shipped_profile(const GgufSet& main) {
+    if (!main.shard_paths().empty()) {
+        const std::filesystem::path beside = main.shard_paths()[0].parent_path() / "usage-profile.shipped";
+        if (std::filesystem::exists(beside)) {
+            return beside;
+        }
+    }
+    return std::filesystem::path(TTIOM_SOURCE_DIR) / "data/usage-profile/usage-profile.shipped";
+}
+
+const GgufSet& model() {
+    static const GgufSet set = [] {
+        const char* env = std::getenv("TTIOM_MODEL");
+        if (env == nullptr || *env == '\0' || !std::filesystem::exists(env)) {
+            std::cerr << "skipped: TTIOM_MODEL is unset or missing\n";
             std::exit(77);
         }
         if (under_valgrind()) {
-            // Its address space (128 GB in 3.22) is smaller than the Host Pack (≈ 149 GB), which record() maps.
-            std::cerr << "skipped: valgrind cannot map the Host Pack the kit's Cold Experts read\n";
+            std::cerr << "skipped: valgrind cannot run the full model tests\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::model_files());
+        return GgufSet(std::filesystem::path(env));
     }();
-    return dir;
+    return set;
+}
+
+const GgufSet* host_model() {
+    static const std::unique_ptr<GgufSet> set = []() -> std::unique_ptr<GgufSet> {
+        const char* env = std::getenv("TTIOM_HOST_MODEL");
+        if (env == nullptr || *env == '\0') {
+            return nullptr;
+        }
+        if (!std::filesystem::exists(env)) {
+            std::cerr << "skipped: TTIOM_HOST_MODEL does not exist: " << env << "\n";
+            std::exit(77);
+        }
+        auto g = std::make_unique<GgufSet>(std::filesystem::path(env));
+        g->validate_overlay(model());
+        return g;
+    }();
+    return set.get();
 }
 
 namespace {
@@ -106,17 +127,17 @@ ExpertCacheConfig kit_cache(ExpertCacheConfig c) {
 
 constexpr std::uint64_t kSmallHostBytes = std::uint64_t{8} << 30;  // KitHost::small: 8 GiB
 
-// The kit's Host Cache classes over the form's slot bytes, floor = the Host Pack's reader lanes + the pool's CPUs (as
+// The kit's Host Cache classes over the form's slot bytes, floor = the host form's reader lanes + the pool's CPUs (as
 // ENGINE's ledger_inputs): 8 GiB, or (full) every record plus each class's floor. Any size above the floors gives the
 // same outputs; only the test time depends on it.
 placement::HostBudget kit_budget(
     KitHost host,
-    const ModelDir& dir,
+    const GgufSet& main,
     const host::HostForm& form,
     const reader::Reader& reader,
     std::size_t pool_size,
     const placement::UsageProfile& profile) {
-    const int layers = dir.coded_pack().layers(), experts = dir.coded_pack().experts();
+    const int layers = main.layers(), experts = main.experts();
     std::vector<std::uint64_t> slot_bytes;
     slot_bytes.reserve(static_cast<std::size_t>(layers) * static_cast<std::size_t>(experts));
     for (int l = 0; l < layers; ++l) {
@@ -124,7 +145,7 @@ placement::HostBudget kit_budget(
             slot_bytes.push_back(form.slot_bytes(l, e));
         }
     }
-    const auto pack = static_cast<reader::Pack>(form.locate(0, 0).file);
+    const reader::Pack pack = reader::file_pack(form.locate(0, 0).file);
     const auto floor = static_cast<std::uint32_t>(reader.lanes(pack)) + static_cast<std::uint32_t>(pool_size);
     std::uint64_t bytes = kSmallHostBytes;
     if (host == KitHost::full) {
@@ -140,10 +161,10 @@ placement::HostBudget kit_budget(
     return placement::host_classes(bytes, slot_bytes, floor, profile);
 }
 
-HostCacheConfig kit_host_config(const ModelDir& dir) {
+HostCacheConfig kit_host_config(const GgufSet& main) {
     return {
-        .layers = static_cast<std::uint16_t>(dir.coded_pack().layers()),
-        .experts = static_cast<std::uint16_t>(dir.coded_pack().experts()),
+        .layers = static_cast<std::uint16_t>(main.layers()),
+        .experts = static_cast<std::uint16_t>(main.experts()),
         .lock = false,
         .fill_cpus = {1}};
 }
@@ -161,38 +182,42 @@ MoeOptions kit_moe(MoeOptions o, KitHost host, const std::shared_ptr<std::promis
     return o;
 }
 
-// The caller's shape, checked against the Coded Pack the backend and the Host Cache are sized from.
-const ttiom::moe::MoeShape& checked_shape(const ModelDir& dir, const KitForm& form) {
-    const ttiom::moe::MoeShape& s = form.shape;
-    if (s.layers != dir.coded_pack().layers() || s.experts != dir.coded_pack().experts()) {
+// The caller's shape, checked against the GgufSet the backend and the Host Cache are sized from.
+const ttiom::moe::MoeShape& checked_shape(const GgufSet& main, const ttiom::moe::MoeShape& s) {
+    if (s.layers != main.layers() || s.experts != main.experts()) {
         throw std::logic_error(
             "make_moe_step: the shape has " + std::to_string(s.layers) + " layers × " + std::to_string(s.experts) +
-            " experts, the Coded Pack " + std::to_string(dir.coded_pack().layers()) + " × " +
-            std::to_string(dir.coded_pack().experts()));
+            " experts, the GgufSet " + std::to_string(main.layers()) + " × " + std::to_string(main.experts()));
     }
     return s;
 }
 
 }  // namespace
 
-MoeStepKit::MoeStepKit(const ModelDir& dir, const KitForm& kf, const MoeStepOptions& o, std::vector<int> cpus) :
-    dir_(dir),
-    shape_(checked_shape(dir, kf)),
+MoeStepKit::MoeStepKit(
+    const GgufSet& main,
+    const ttiom::moe::MoeShape& shape,
+    const MoeStepOptions& o,
+    std::vector<int> cpus,
+    const GgufSet* host) :
+    model_(main),
+    host_model_(host),
+    shape_(checked_shape(main, shape)),
     cache_(kit_cache(o.cache)),
-    placement_(forced_profile(dir, o.placement)),
+    placement_(forced_profile(main, o.placement)),
     pool_(std::make_unique<host::ThreadPool>(host::ThreadPoolOptions{.cpus = std::move(cpus)})),
     profile_(placement::UsageProfile::load(
         {.shipped = placement_.profile.shipped,
          .learned = placement_.profile.learned,
          .read_only = true,
          .shipped_only = true})),
-    reader_(reader::Replicas::open(dir, dir.coded_pack(), {}).files(), reader::ReaderConfig{.cpus = {1}}),
-    host_config_(kit_host_config(dir)),
-    form_(host::make_host_form(kf.kind, dir, shape_)),
+    reader_(reader::Replicas::open(main, host, {}).files(), reader::ReaderConfig{.cpus = {1}}),
+    host_config_(kit_host_config(main)),
+    form_(host::make_host_form(host != nullptr ? *host : main, shape_, host == nullptr)),
     host_(o.host),
-    host_budget_(kit_budget(o.host, dir, *form_, reader_, static_cast<std::size_t>(pool_->size()), profile_)),
+    host_budget_(kit_budget(o.host, main, *form_, reader_, static_cast<std::size_t>(pool_->size()), profile_)),
     step_(ttiom::moe::testing::make(
-        ttiom::moe::make_backend(shape_, *form_, dir.coded_pack(), *pool_, cache_, reader_, host_config_),
+        ttiom::moe::make_backend(shape_, *form_, main, *pool_, cache_, reader_, host_config_),
         shape_,
         ttiom::moe::make_policy(placement_, o.moe),
         profile_,
@@ -209,13 +234,28 @@ const host::HostForm& MoeStepKit::form() { return *form_; }
 KitHost MoeStepKit::host() const { return host_; }
 void MoeStepKit::wait_host_cache_loaded() { loaded_future_.wait(); }
 const std::byte* MoeStepKit::record(int layer, int expert) {
-    const FileRange r = form_->locate(layer, expert);
-    if (!map_) {
-        map_ = HostPackMap::file(
-            r.file == static_cast<std::uint32_t>(reader::Pack::host) ? dir_.host_pack().reader(0).path()
-                                                                     : dir_.coded_pack().reader(0).path());
+    const auto key = std::make_pair(layer, expert);
+    const auto it = records_.find(key);
+    if (it != records_.end()) {
+        return it->second.data();
     }
-    return map_->at(r.offset);
+    const GgufSet& src = host_model_ != nullptr ? *host_model_ : model_;
+    const auto slices = form_->locate_slices(layer, expert);
+    const std::uint64_t total = form_->slot_bytes(layer, expert);
+    io::AlignedBuffer buf(static_cast<std::size_t>(total));
+    std::memset(buf.data(), 0, buf.size());
+    io::AlignedBuffer tmp;
+    std::size_t dst_off = 0;
+    for (const FileRange& s : slices) {
+        if (s.size == 0) {
+            continue;
+        }
+        const auto bytes = src.read(FileRange{reader::file_shard(s.file), s.offset, s.size}, tmp);
+        std::memcpy(buf.data() + dst_off, bytes.data(), bytes.size());
+        dst_off += bytes.size();
+    }
+    const auto [inserted, _] = records_.emplace(key, std::move(buf));
+    return inserted->second.data();
 }
 
 int pool_cpus_available() {
@@ -250,14 +290,16 @@ std::vector<int> clamp_pools(const std::vector<int>& wanted, int available, std:
     return out;
 }
 
-std::unique_ptr<MoeStepKit> make_moe_step(const ModelDir& dir, const KitForm& form, const MoeStepOptions& options) {
-    (void)checked_shape(dir, form);  // the logic_error before the pool's invalid_argument
-    return std::unique_ptr<MoeStepKit>(new MoeStepKit(dir, form, options, pool_cpus(options.pool_size)));
+std::unique_ptr<MoeStepKit> make_moe_step(
+    const GgufSet& main, const ttiom::moe::MoeShape& shape, const MoeStepOptions& options, const GgufSet* host) {
+    (void)checked_shape(main, shape);  // the logic_error before the pool's invalid_argument
+    return std::unique_ptr<MoeStepKit>(new MoeStepKit(main, shape, options, pool_cpus(options.pool_size), host));
 }
 
-std::unique_ptr<MoeStepKit> kit_or_skip(const ModelDir& dir, const KitForm& form, const MoeStepOptions& o) {
+std::unique_ptr<MoeStepKit> kit_or_skip(
+    const GgufSet& main, const ttiom::moe::MoeShape& shape, const MoeStepOptions& o, const GgufSet* host) {
     try {
-        return make_moe_step(dir, form, o);
+        return make_moe_step(main, shape, o, host);
     } catch (const std::invalid_argument& e) {
         std::cerr << "skipped: " << e.what() << "\n";
         std::exit(77);
@@ -353,13 +395,13 @@ void LayerForwardHook::combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Ten
 }
 
 MoeStack::MoeStack(
-    ttnn::MeshDevice& device, const ModelDir& dir, std::unique_ptr<MoeStepKit> kit, const StackOptions& options) :
+    ttnn::MeshDevice& device, const GgufSet& main, std::unique_ptr<MoeStepKit> kit, const StackOptions& options) :
     device_(device), chunk_tokens_(options.config.chunk_tokens), kit_(std::move(kit)) {
     ttiom::dense::MoeHook& hook =
         options.hook != nullptr ? *options.hook : static_cast<ttiom::dense::MoeHook&>(kit_->step());
     stack_ = testing::open(
         device,
-        dir,
+        main,
         options.config,
         hook,
         nullptr,

@@ -35,7 +35,7 @@ ttiom_add_test(NAME moe_step_host COMMAND test_moe_step_host LABEL host)
 
 # MoeStep's waves on HOST-FORM's real IQ2_XS kernel over test/host's synthetic records (a Host Cache region of ≤ 8
 # slots, lock off; nothing written): all resident, all Offline in waves, lingering hits, 3 arrival orders, bit for bit;
-# and PREFILL-STREAM's chunk steps on both forms' kernels (Mxfp4Records' 0.6 GB too: 2.6 GB of RAM in all), bits,
+# and PREFILL-STREAM's chunk steps on both forms' kernels (BlockMxfp4Records' 0.6 GB too: 2.6 GB of RAM in all), bits,
 # reads and counts. 2.1 s (load ≈ 13, 2026-11-23). Exits 77 on a CPU without either kernel's instruction sets; a mark
 # never set would hang the job.
 add_executable(test_moe_waves_kernel
@@ -59,10 +59,10 @@ target_compile_definitions(test_moe_waves_kernel PRIVATE TTIOM_PLACEMENT_SCRATCH
 ttiom_add_test(NAME moe_waves_kernel COMMAND test_moe_waves_kernel LABEL host TIMEOUT 60)
 
 # The device case of MoeStep with real stages at two layers: a forced mixed placement, no allocation inside a step,
-# and no buffer in a capture's transients; exits 77 while $TTIOM_MODEL_DIR holds no manifest.json. The kit's 8 GiB
+# and no buffer in a capture's transients; exits 77 while $TTIOM_MODEL is unset or missing. The kit's 8 GiB
 # Host Cache with no fill (OFFLINE-MISS/ENGINE-CAPS): every Cold pick read on demand; 23.0-23.9 s (load 2.5-14.3, io full
 # avg60 2.9-6.4, 2026-11-24, 003-SERVER/CONSTRAINED-DECODING/DEVICE-TESTS-212S), 22.5 s (load 26.7 -> 20.0, io full
-# avg60 0.09 -> 0.71, 2026-11-21); before, on the mapped Host Pack,
+# avg60 0.09 -> 0.71, 2026-11-21); before, on mapped host records,
 # 14.6-16.4 s (load 7.0-11.6, io full avg60 1.1-5.5, 2026-11-18; the 100-row chunk's graph dram peak 82 MiB,
 # 85983232 B, against the 600 MiB transient reserve); 17.6-18.6 s at load 3-10 (2026-12-10). Its two 2-layer opens and
 # the Open case's initial load read the
@@ -83,22 +83,22 @@ target_link_libraries(test_moe_device
         ttiom_moe_testkit
 )
 
-ttiom_add_test(NAME moe_device COMMAND test_moe_device LABEL device TIMEOUT 450 NEEDS TTIOM_MODEL_DIR)
+ttiom_add_test(NAME moe_device COMMAND test_moe_device LABEL device TIMEOUT 450 NEEDS TTIOM_MODEL)
 # tt-metal's trace allocation tracker: an offender of the transients check then prints its allocation context.
 set_property(TEST moe_device APPEND PROPERTY ENVIRONMENT_MODIFICATION TT_METAL_TRACE_ALLOC_TRACKING=set:1)
 
 # MoeStep's hook phases called directly at dense-fast's layers on golden s2's rows and REF-ISTA's dumps, under the
 # forced placements all Hot, mixed and all Cold, and budget 0 against all Cold bit for bit (002-ENGINE/MOE/DIRECT).
-# Exits 77 while $TTIOM_MODEL_DIR holds no manifest.json. On the kit's 8 GiB Host Cache with no fill (the miss path,
+# Exits 77 while $TTIOM_MODEL is unset or missing. On the kit's 8 GiB Host Cache with no fill (the miss path,
 # OFFLINE-MISS/ENGINE-CAPS): 296.4 s (load 13.0 -> 40.4, io full avg60 6.8 -> 0.1, 2026-11-21; mixed 32.7 s, all Cold
 # 44.6 s with 26.4 s of MoeStep calls reading their Offline Experts, all Hot 217.5 s of which the emulation's 180 s
-# under other Workers' load). Before, on the mapped Host Pack: 135 s (load 8.4 -> 9.8, 2026-11-21; all Hot 106 s, its
+# under other Workers' load). Before, on mapped host records: 135 s (load 8.4 -> 9.8, 2026-11-21; all Hot 106 s, its
 # emulation 75 s). Kept on the small Host Cache although over 1.2x: most of the growth is the load on the all-Hot
 # emulation, which reads no Host Cache, and KitHost::full would fill ≈ 149 GB per MoeStep (≈ 2 min each, one per layer
 # and placement), slower. Peak RSS 21.8 GB (2026-11-18). Writes nothing but tt-metal's kernel cache and logs; reads
-# the Coded Pack's picked experts and the Host Pack (its Cold picks on demand; record() maps it). The case "sweep: …"
-# (LAYER-MAJOR-SWEEP) runs the 200-row prompt as a W = 4 Prefill Sweep at R = 64 under all Cold and all Hot: 70 s
-# (load 3.2 -> 4.4, 2026-11-25), its outputs bitwise the host sums. Run as its own job:
+# the model's picked experts and host overlay (its Cold picks on demand; record() reads and caches slices). The case
+# "sweep: …" (LAYER-MAJOR-SWEEP) runs the 200-row prompt as a W = 4 Prefill Sweep at R = 64 under all Cold and all Hot:
+# 70 s (load 3.2 -> 4.4, 2026-11-25), its outputs bitwise the host sums. Run as its own job:
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^moe_direct$'
 add_executable(test_moe_direct
         test_moe_direct.cpp
@@ -111,18 +111,18 @@ target_link_libraries(test_moe_direct
 )
 
 ttiom_add_test(NAME moe_direct COMMAND test_moe_direct
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_DATA_DIR)
 
 # DENSE's PerLayer driver at dense-fast's layers on golden s2's three schedules, with a MoeStep serving the MoE phases
 # of the layer under test (LayerForwardHook), under the forced placements all Hot, mixed and all Cold: the picks and
 # gate weights at L bitwise the same under all three, every call at L to the MoeStep, and ffn.out against the golden
-# one printed (002-ENGINE/MOE/LAYERS). Exits 77 while $TTIOM_MODEL_DIR holds no manifest.json. On the kit's 8 GiB
+# one printed (002-ENGINE/MOE/LAYERS). Exits 77 while $TTIOM_MODEL is unset or missing. On the kit's 8 GiB
 # Host Cache with no fill (OFFLINE-MISS/ENGINE-CAPS): 183.7 s (load 27.6 -> 4.7, io full avg60 0.3 -> 11.4,
 # 2026-11-21), +28 %: each of the 27 stacks reads its layer's Cold picks on demand (≈ 1.5 s each); kept there, since
-# KitHost::full would fill ≈ 149 GB per stack (≈ 2 min each). Before, on the mapped Host Pack: 144 s (load 9.8 ->
+# KitHost::full would fill ≈ 149 GB per stack (≈ 2 min each). Before, on mapped host records: 144 s (load 9.8 ->
 # 20.8, 2026-11-21; 27 stacks, each ≤ 3 s open, ≤ 4 s initial load, ≤ 1.1 s of schedules), peak RSS 18.4 GB. Writes
-# nothing but tt-metal's kernel cache and logs; reads the Device Pack's dense tensors, the Coded Pack's experts and
-# the Host Pack. Run as its own job:
+# nothing but tt-metal's kernel cache and logs; reads the model's dense tensors, experts, and optional host overlay.
+# Run as its own job:
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^moe_layers$'
 add_executable(test_moe_layers
         test_moe_layers.cpp
@@ -140,7 +140,7 @@ target_link_libraries(test_moe_layers
 )
 
 ttiom_add_test(NAME moe_layers COMMAND test_moe_layers
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_DATA_DIR)
 
 # Reproducible Mode bitwise across two processes and HOSTEXP pool sizes (002-ENGINE/MOE/REPRO): the binary re-runs
 # itself as the child of `fast` and `full`. moe_repro_compare: the digest comparison on hand-written digests;
@@ -170,7 +170,7 @@ ttiom_add_test(NAME moe_repro_pools COMMAND test_moe_repro --test-case=pools LAB
 # logits and ids, budgets "auto" and 0, pools 8 and 16. Each: two processes, every record bitwise equal per budget
 # across processes and pools, and per configuration "auto" both Hot and Cold picks, budget 0 none Hot. A pool larger
 # than the affinity's CPUs besides 0 and 1 is clamped to them, or skipped if that repeats a pool, each printed. Exit 77
-# while $TTIOM_MODEL_DIR holds no manifest.json or no pool is left.
+# while $TTIOM_MODEL is unset or missing or no pool is left.
 # Both on the kit's 8 GiB Host Cache with no fill (OFFLINE-MISS/ENGINE-CAPS): every configuration reads its Cold picks
 # on demand, bitwise the same across processes and pools; KitHost::full would fill ≈ 149 GB per configuration.
 # moe_repro_fast: 752.7 s with the host configurations (load 5.6 -> 7.9, io full avg60 15.6 -> 16.7, 2026-12-11,
@@ -180,7 +180,7 @@ ttiom_add_test(NAME moe_repro_pools COMMAND test_moe_repro --test-case=pools LAB
 # auto:1 32-33 s, auto:8/16 26 s (33-36 s under process 0's load), 0:1 36 s (45), 0:8/16 29 s (33), peak RSS 19.3 GB
 # (2026-11-21). It was 481.8 s (2026-11-21) before PREFILL-STREAM (1dd5f406): s2's 200-row chunk step streams its
 # Offline Experts through stream slots and admits none to the Host Cache, so they are read again where they used to
-# hit (0:8 run 20.5 -> 29.1 s, 57-61 -> 84-89 GB read per job). The mapped Host Pack's 342.9 s (load 7.9 -> 3.8,
+# hit (0:8 run 20.5 -> 29.1 s, 57-61 -> 84-89 GB read per job). The mapped host records' 342.9 s (load 7.9 -> 3.8,
 # 2026-11-21; 6-27 s runs) predates that change.
 # moe_repro_full: 783.0 s (load 2.1 -> 14.3, up to 16 during the runs, io full avg60 2.6 -> 5.9, 2026-12-11); per
 # configuration 13.5-15.1 s open, 14.7 s "auto" initial load of 966 experts, runs auto:8/16 72-73 s and 0:8/16 79 s with
@@ -192,12 +192,12 @@ ttiom_add_test(NAME moe_repro_pools COMMAND test_moe_repro --test-case=pools LAB
 # TTIOM_MOE_REPRO_CONFIGS (a comma list of auto, 0, host/auto, host/0, each optionally :<pool>, or host for both host
 # ones) narrows the configurations.
 ttiom_add_test(NAME moe_repro_fast COMMAND test_moe_repro --test-case=fast
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 ttiom_add_test(NAME moe_repro_full COMMAND test_moe_repro --test-case=full
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 # The Epic's acceptance items 6 and 7 on 40-layer stacks with the "auto" budget (002-ENGINE/MOE/TIMING). Both exit 77
-# while $TTIOM_MODEL_DIR holds no manifest.json; peak RSS on the mapped Host Pack was 76 GB (overlap) and 98 GB
+# while $TTIOM_MODEL is unset or missing; peak RSS on mapped host records was 76 GB (overlap) and 98 GB
 # (initial_load). Besides tt-metal's kernel cache (0 warm), each writes tt-metal's generated/ logs, on a line of
 # their own (docs/TESTING_MANUAL.md § Test disk writes): ~2.5 MiB per stack open, 40 layers' programs.
 # - moe_overlap: Reproducible Mode decode after s2 with overlap = false, then with overlap; over the decode layer steps
@@ -252,8 +252,8 @@ target_link_libraries(test_moe_timing
 )
 
 ttiom_add_test(NAME moe_overlap COMMAND test_moe_timing --test-case=overlap
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 ttiom_add_test(NAME moe_overlap_miss COMMAND test_moe_timing --test-case=overlap_miss
-               LABEL model TIMEOUT 1350 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 ttiom_add_test(NAME moe_initial_load COMMAND test_moe_timing --test-case=initial_load
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_DATA_DIR TTIOM_MODEL)

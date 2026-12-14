@@ -60,11 +60,11 @@ const std::shared_future<Table>& embedding_read();
 
 // The exit 77 before any case opens the device (test/models/deepseek/blocks/fixture.cpp). Then the embedding read
 // starts and the device opens beside it, so neither is in the first case's time.
-struct CheckModelDirAtRunStart : doctest::IReporter {
-    explicit CheckModelDirAtRunStart(const doctest::ContextOptions&) {}
+struct CheckModelAtRunStart : doctest::IReporter {
+    explicit CheckModelAtRunStart(const doctest::ContextOptions&) {}
     void report_query(const doctest::QueryData&) override {}
     void test_run_start() override {
-        (void)moe::model_dir();
+        (void)moe::model();
         (void)embedding_read();
         (void)device();
     }
@@ -80,15 +80,12 @@ struct CheckModelDirAtRunStart : doctest::IReporter {
     void test_case_skipped(const doctest::TestCaseData&) override {}
 };
 
-DOCTEST_REGISTER_LISTENER("ttiom_moe_model_dir", 2, CheckModelDirAtRunStart);
+DOCTEST_REGISTER_LISTENER("ttiom_moe_model", 2, CheckModelAtRunStart);
 
 // Each opened layer's 32 experts the shipped profile counts most, ties to the lower id; nothing elsewhere.
 std::vector<std::vector<int>> top_hot() {
     const placement::UsageProfile profile = placement::UsageProfile::load(
-        {.shipped = moe::model_dir().shipped_profile(),
-         .learned = moe::model_dir().learned_profile(),
-         .read_only = true,
-         .shipped_only = true});
+        {.shipped = moe::default_shipped_profile(moe::model()), .read_only = true, .shipped_only = true});
     std::vector<std::vector<int>> hot(kLayers);
     for (const int l : kOpened) {
         const auto counts = profile.counts(static_cast<std::uint16_t>(l));
@@ -175,8 +172,7 @@ struct Shared {
 const std::shared_future<Table>& embedding_read() {
     static const std::shared_future<Table> f =
         std::async(std::launch::async, [] {
-            const auto& d = moe::model_dir();
-            return std::make_shared<const ttiom::dense::EmbeddingTable>(d.device_pack(), d.embedding());
+            return std::make_shared<const ttiom::dense::EmbeddingTable>(moe::model());
         }).share();
     return f;
 }
@@ -192,19 +188,20 @@ Shared& shared_open() {
         s->hot = top_hot();
         s->allocations = AllocationLog::install(device());
         auto kit = moe::make_moe_step(
-            moe::model_dir(),
-            moe::deepseek_kit(moe::model_dir()),
+            moe::model(),
+            moe::deepseek_shape(moe::model()),
             {.moe = {.overlap = true, .forced = moe::forced_placement(ttiom::test::kDeepSeekShape, s->hot)},
-             .pool_size = 8});
+             .pool_size = 8},
+            moe::host_model());
         s->recorder.moe = &kit->step();
         s->recorder.before_prepare = [&b = s->budgets] {
-            b = ttiom::ExpertCache::budgets(device(), moe::model_dir().coded_pack(), ttiom::ExpertCacheConfig{});
+            b = ttiom::ExpertCache::budgets(device(), moe::model(), ttiom::ExpertCacheConfig{});
         };
         const auto t0 = Clock::now();
         // REOPEN-DRAM's second open: its options before prepare must equal that case's own open, or the budgets differ.
         s->stack = std::make_unique<moe::MoeStack>(
             device(),
-            moe::model_dir(),
+            moe::model(),
             std::move(kit),
             moe::StackOptions{
                 .config = {.context_length = 1'024, .chunk_tokens = kChunk},
@@ -275,16 +272,17 @@ TEST_CASE("Two opens in one process: DRAM back after the first's close, the same
     const std::size_t dram_before = ttiom::test::dense::alloc_totals(device()).dram;
     placement::CardBudget first;
     {
-        auto kit = moe::make_moe_step(moe::model_dir(), moe::deepseek_kit(moe::model_dir()), {.pool_size = 8});
+        auto kit =
+            moe::make_moe_step(moe::model(), moe::deepseek_shape(moe::model()), {.pool_size = 8}, moe::host_model());
         Recorder probe;  // records the "auto" budget that MoeStep::prepare will see
         probe.moe = &kit->step();
         probe.before_prepare = [&first] {
-            first = ttiom::ExpertCache::budgets(device(), moe::model_dir().coded_pack(), ttiom::ExpertCacheConfig{});
+            first = ttiom::ExpertCache::budgets(device(), moe::model(), ttiom::ExpertCacheConfig{});
         };
         const auto t0 = Clock::now();
         moe::MoeStack stack(
             device(),
-            moe::model_dir(),
+            moe::model(),
             std::move(kit),
             moe::StackOptions{
                 .config = {.context_length = 1'024, .chunk_tokens = kChunk},

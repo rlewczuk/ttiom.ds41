@@ -23,7 +23,6 @@
 #include <vector>
 
 #include "fakes.hpp"
-#include "host/iq2xs_form.hpp"
 #include "host_test.hpp"
 #include "record_fixture.hpp"
 #include "synthetic.hpp"
@@ -31,7 +30,6 @@
 namespace {
 
 namespace th = ttiom::test::host;
-namespace hd = ttiom::host::detail;
 using namespace ttiom::test::moe;
 using Mode = ::ttiom::dense::Mode;
 using Tier = ttiom::placement::Tier;
@@ -133,16 +131,6 @@ ttiom::host::ThreadPool& pool() {
     return p;
 }
 
-// RecordModel's layout with kAliased experts a layer: the kernel's pick range (its picks carry their records).
-const hd::RecordLayout& wide_layout() {
-    static const hd::RecordLayout l = [] {
-        hd::RecordLayout w = th::RecordModel::get().layout();
-        w.experts = kAliased;
-        return w;
-    }();
-    return l;
-}
-
 // A HostRig over the records, the reads and the real kernel; only layer 0 has Cold picks.
 struct KernelRig {
     RecordReads reads;  // outlives the rig
@@ -155,7 +143,7 @@ struct KernelRig {
             .reads = &reads,
             .cold =
                 [](int max_rows) {
-                    return ttiom::moe::make_cold_seam(hd::make_iq2xs_kernel(wide_layout(), pool(), max_rows));
+                    return ttiom::moe::make_cold_seam(th::RecordModel::get().make_kernel(pool(), max_rows, kAliased));
                 },
             .options = {}}) {
         rig.world.slot = [](int layer, int) { return layer == 0 ? -1 : 0; };

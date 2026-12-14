@@ -319,9 +319,10 @@ std::unique_ptr<moe::MoeStepKit> make_kit(const Config& c) {
         cache.budget_mib = 0;
     }
     return moe::kit_or_skip(
-        moe::model_dir(),
-        moe::deepseek_kit(moe::model_dir()),
-        {.moe = {.reproducible = true, .all_cold = c.host}, .cache = cache, .pool_size = c.pool});
+        moe::model(),
+        moe::deepseek_shape(moe::model()),
+        {.moe = {.reproducible = true, .all_cold = c.host}, .cache = cache, .pool_size = c.pool},
+        moe::host_model());
 }
 
 struct Load {
@@ -439,7 +440,7 @@ void run_fast(const Config& c, Digest& digest) {
     const auto t0 = Clock::now();
     auto stack = testing::open(
         device(),
-        moe::model_dir(),
+        moe::model(),
         ttiom::dense::Config{.context_length = kContext, .chunk_tokens = kChunk},
         hook,
         &engram,
@@ -482,7 +483,7 @@ void run_full(const Config& c, Digest& digest) {
     const auto t0 = Clock::now();
     moe::MoeStack stack(
         device(),
-        moe::model_dir(),
+        moe::model(),
         make_kit(c),
         {.config = {.context_length = kContext, .chunk_tokens = kChunk}, .initial_load = moe::InitialLoad::None});
     const double open_s = seconds_since(t0);
@@ -578,7 +579,7 @@ void run_case(const char* name, const std::vector<int>& wanted, bool host, void 
         write_digest(digest_path, digest);
         return;
     }
-    (void)moe::model_dir();  // the exit 77 before anything
+    (void)moe::model();  // the exit 77 before anything
     for (const std::string& note : notes) {
         std::cout << "moe_repro: " << note << '\n';
     }

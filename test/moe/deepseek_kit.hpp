@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's KitForm for the MoE test kit (support/moe_stack.hpp): kDeepSeekShape at the Model Directory's Coded
-// Pack's layers and experts, and the IQ2_XS Host Form.
+// DeepSeek's MoeShape for the MoE test kit (support/moe_stack.hpp): kDeepSeekShape at the GgufSet's layers and
+// experts.
 
 #pragma once
 
@@ -10,11 +10,11 @@
 
 namespace ttiom::test::moe {
 
-inline KitForm deepseek_kit(const ModelDir& dir) {
+inline ttiom::moe::MoeShape deepseek_shape(const GgufSet& model) {
     ttiom::moe::MoeShape s = ttiom::test::kDeepSeekShape;
-    s.layers = dir.coded_pack().layers();
-    s.experts = dir.coded_pack().experts();
-    return {.shape = s, .kind = host::FormKind::iq2_xs};
+    s.layers = model.layers();
+    s.experts = model.experts();
+    return s;
 }
 
 }  // namespace ttiom::test::moe

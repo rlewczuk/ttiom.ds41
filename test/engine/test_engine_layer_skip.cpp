@@ -54,22 +54,21 @@ Ids speed_prompt() {
     return ids;
 }
 
-// The model's tail, from the Device Pack's inference config as DeviceBackend computes it.
+// The model's tail, from the GGUF metadata as DeviceBackend computes it.
 std::int64_t model_tail() {
-    return ttiom::models::deepseek::skip_layout(
-               ttiom::models::deepseek::ModelArgs::parse(
-                   moe::model_dir().device_pack().metadata().get<std::string>("ttiom-pack.config.inference")))
+    return ttiom::models::deepseek::skip_layout(ttiom::models::deepseek::ModelArgs::from_gguf(moe::model().metadata()))
         .tail;
 }
 
 std::unique_ptr<moe::MoeStack> open_stack() {
-    (void)moe::model_dir();  // the exit 77 before the device opens
+    (void)moe::model();  // the exit 77 before the device opens
     std::unique_ptr<moe::MoeStepKit> kit;
     try {
         kit = moe::make_moe_step(
-            moe::model_dir(),
-            moe::deepseek_kit(moe::model_dir()),
-            {.moe = {.reproducible = true, .overlap = true}, .pool_size = kPool, .host = moe::KitHost::full});
+            moe::model(),
+            moe::deepseek_shape(moe::model()),
+            {.moe = {.reproducible = true, .overlap = true}, .pool_size = kPool, .host = moe::KitHost::full},
+            moe::host_model());
     } catch (const std::invalid_argument& e) {
         std::cerr << "skipped: " << e.what() << "\n";
         std::exit(77);
@@ -77,7 +76,7 @@ std::unique_ptr<moe::MoeStack> open_stack() {
     const auto t0 = Clock::now();
     auto stack = std::make_unique<moe::MoeStack>(
         device(),
-        moe::model_dir(),
+        moe::model(),
         std::move(kit),
         moe::StackOptions{.config = {.context_length = kContext, .chunk_tokens = kChunk, .layer_skip = true}});
     std::cout << "engine_layer_skip: open, fill and initial load "

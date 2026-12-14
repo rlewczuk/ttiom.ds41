@@ -198,14 +198,14 @@ DirectCalls& direct_calls(int dim, int k, const std::vector<int>& Rs) {
     return *d;
 }
 
-ttiom::dense::Context direct_context(const ModelDir& dir, int decode_rows, int chunk_tokens, const std::string& who) {
+ttiom::dense::Context direct_context(const GgufSet& model, int decode_rows, int chunk_tokens, const std::string& who) {
     return {
         .device = device(),
-        .model_dir = &dir,
+        .gguf = &model,
         .decode_rows = decode_rows,
         .chunk_tokens = chunk_tokens,
         .upload = [who](std::string_view name) -> ttnn::Tensor {
-            throw std::logic_error(who + ": MoeStep asked for Device Pack tensor " + std::string(name));
+            throw std::logic_error(who + ": MoeStep asked for model tensor " + std::string(name));
         },
         .upload_sharded = {}};
 }
@@ -228,7 +228,7 @@ std::unique_ptr<HotExpertFfn> scan_ffn(
 }
 
 std::vector<std::vector<float>> emulate(
-    const CodedPack& pack, const ttiom::moe::MoeShape& shape, int layer, std::span<const DirectCall> calls, int group) {
+    const GgufSet& model, const ttiom::moe::MoeShape& shape, int layer, std::span<const DirectCall> calls, int group) {
     if (group <= 0) {
         throw std::invalid_argument("emulate: group " + std::to_string(group));
     }
@@ -243,7 +243,7 @@ std::vector<std::vector<float>> emulate(
     for (std::size_t g0 = 0; g0 < u.size(); g0 += static_cast<std::size_t>(group)) {
         const std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(group), u.size() - g0);
         const std::map<int, test::devexp::Expert> experts =
-            test::devexp::decode_coded_experts(pack, layer, std::span(u).subspan(g0, n));
+            test::devexp::decode_coded_experts(model, layer, std::span(u).subspan(g0, n));
         for (std::size_t ci = 0; ci < calls.size(); ++ci) {
             const DirectCall& c = calls[ci];
             std::vector<test::devexp::Pick> here;

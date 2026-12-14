@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# MOE's test kit (002-ENGINE/MOE/DEVICE): a MoeStep from a Model Directory at the caller's MoeShape and Host Form kind,
+# MOE's test kit (002-ENGINE/MOE/DEVICE): a MoeStep from a GgufSet at the caller's MoeShape,
 # DeepSeek's LayerStack opened on it, the uniform Usage Profile writer, and MoeStep's hook phases called directly at
 # any MoeShape (direct_call.hpp: moe_direct), for moe_device and the model campaigns.
 # Its headers include public headers only; src/dense/testing.hpp stays private.
@@ -29,4 +29,9 @@ target_link_libraries(ttiom_moe_testkit
 )
 
 # placement_test.hpp's ProfileFile (write_uniform_profile); its scratch_dir() is not used.
-target_compile_definitions(ttiom_moe_testkit PRIVATE TTIOM_PLACEMENT_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}/scratch")
+# TTIOM_SOURCE_DIR: fallback path for data/usage-profile/usage-profile.shipped.
+target_compile_definitions(ttiom_moe_testkit
+    PRIVATE
+        TTIOM_PLACEMENT_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}/scratch"
+        TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+)
