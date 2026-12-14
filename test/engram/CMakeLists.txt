@@ -37,3 +37,23 @@ if(UV_EXECUTABLE)
 else()
   message(STATUS "uv not found: engram_lookup_host is not registered")
 endif()
+
+# engram_gguf_host: direct Engram reader over portable GGUF shards (single-file and multi-shard).
+add_executable(test_engram_gguf
+    test_gguf_engram.cpp
+    ${PROJECT_SOURCE_DIR}/test/host/alloc_hook.cpp
+)
+
+target_link_libraries(test_engram_gguf
+    PRIVATE
+        ttiom_test_main
+        libttiom
+)
+
+target_include_directories(test_engram_gguf
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/test/support
+)
+
+ttiom_add_test(NAME engram_gguf_host COMMAND test_engram_gguf LABEL host)

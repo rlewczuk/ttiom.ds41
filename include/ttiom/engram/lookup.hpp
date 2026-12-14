@@ -17,6 +17,7 @@
 #include "ttiom/dense/step.hpp"
 #include "ttiom/engram/policy.hpp"
 #include "ttiom/loader/engram_file.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/perf/breakdown.hpp"
 
 namespace ttiom::engram {
@@ -115,6 +116,7 @@ public:
     // Throws std::invalid_argument for a file whose version is not 1, a bad CPU or a pool size < 1,
     // std::system_error when a thread cannot start or be pinned.
     RowReader(const EngramFile&, const Config&);
+    RowReader(const GgufSet&, const Config&);
     ~RowReader();
     RowReader(const RowReader&) = delete;
     RowReader& operator=(const RowReader&) = delete;
@@ -158,6 +160,7 @@ public:
     // std::invalid_argument when the policy's layers() is not the file's layer count or exceeds RowReader::kSlots, or
     // when the file is not version 1 (RowReader's check).
     Lookup(const EngramFile&, const HashPolicy&, const Config&);
+    Lookup(const GgufSet&, const HashPolicy&, const Config&);
     ~Lookup();
     Lookup(const Lookup&) = delete;
     Lookup& operator=(const Lookup&) = delete;

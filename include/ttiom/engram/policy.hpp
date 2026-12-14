@@ -17,6 +17,7 @@
 #include <tt-metalium/bfloat16.hpp>
 
 #include "ttiom/loader/engram_file.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::engram {
 
@@ -46,6 +47,7 @@ struct HashTables {
     void validate(const std::filesystem::path& path) const;
 
     static HashTables from(const EngramFile&);
+    static HashTables from(const GgufSet&);
 };
 
 // DeepSeek's n-gram hashing; const, thread-safe, allocates nothing after construction.
@@ -55,6 +57,7 @@ public:
     // The policy of an Engram File: version 1 with 264-B rows, else std::runtime_error naming the file and its
     // version; then HashTables::from(file).
     static std::unique_ptr<HashPolicy> open(const EngramFile&);
+    static std::unique_ptr<HashPolicy> open(const GgufSet&);
 
     int history() const { return kHistory; }
     int layers() const { return kEngramLayers; }

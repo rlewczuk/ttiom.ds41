@@ -40,13 +40,14 @@ struct Lookup::State {
     Path path = Path::Decode;  // of the last begin's reads
     Timings timings{};
 
-    State(const EngramFile& f, const HashPolicy& p, const Config& config) :
+    template <class Source>
+    State(const Source& src, const HashPolicy& p, const Config& config) :
         policy(p),
-        layer_ids_of(checked_layers(f, p)),
+        layer_ids_of(checked_layers(src, p)),
         columns(static_cast<std::size_t>(p.columns())),
         token_values(static_cast<std::size_t>(kTokenValues)),
         hashers(p),
-        reader(f, config),
+        reader(src, config),
         layer_ids(layer_ids_of.size()),
         out(layer_ids_of.size()),
         in_flight(layer_ids_of.size(), 0),
@@ -63,6 +64,24 @@ struct Lookup::State {
             throw std::invalid_argument(
                 "Lookup: the Engram policy has " + std::to_string(p.layers()) + " layers, the Engram File " +
                 std::to_string(layers.size()) + " (at most " + std::to_string(RowReader::kSlots) + ")");
+        }
+        return {layers.begin(), layers.end()};
+    }
+
+    static std::vector<int> checked_layers(const GgufSet& set, const HashPolicy& p) {
+        const auto layers = set.metadata().get_array<std::int32_t>("deepseek41.engram.layer_ids");
+        if (p.layers() != static_cast<int>(layers.size()) || p.layers() > RowReader::kSlots) {
+            throw std::invalid_argument(
+                "Lookup: the Engram policy has " + std::to_string(p.layers()) + " layers, the GgufSet " +
+                std::to_string(layers.size()) + " (at most " + std::to_string(RowReader::kSlots) + ")");
+        }
+        for (std::size_t t = 0; t < layers.size(); ++t) {
+            if (p.tables().tables[t].layer != layers[t]) {
+                throw std::invalid_argument(
+                    "Lookup: the Engram policy table " + std::to_string(t) + " is layer " +
+                    std::to_string(p.tables().tables[t].layer) + ", the GgufSet has layer " +
+                    std::to_string(layers[t]));
+            }
         }
         return {layers.begin(), layers.end()};
     }
@@ -93,6 +112,9 @@ struct Lookup::State {
 
 Lookup::Lookup(const EngramFile& file, const HashPolicy& policy, const Config& config) :
     state_(std::make_unique<State>(file, policy, config)) {}
+
+Lookup::Lookup(const GgufSet& set, const HashPolicy& policy, const Config& config) :
+    state_(std::make_unique<State>(set, policy, config)) {}
 
 Lookup::~Lookup() {
     // Jobs still in flight write into out: finish them before the buffers go.

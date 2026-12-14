@@ -13,6 +13,7 @@
 #include "ttiom/dense/step.hpp"
 #include "ttiom/engram/lookup.hpp"
 #include "ttiom/loader/engram_file.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::engram {
 
@@ -38,6 +39,7 @@ public:
     // Over its own Lookup of the file and policy (borrowed: both must outlive the stage), at the width
     // kTokenValues (6144); ENGINE's constructor.
     EngramStage(const EngramFile&, const HashPolicy&, const Config&);
+    EngramStage(const GgufSet&, const HashPolicy&, const Config&);
     ~EngramStage() override;
     EngramStage(const EngramStage&) = delete;
     EngramStage& operator=(const EngramStage&) = delete;

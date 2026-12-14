@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -40,12 +41,26 @@ public:
 
     void add_f32(std::string key, float value) { add_scalar(std::move(key), gguf::ValueType::FLOAT32, value); }
 
+    void add_bool(std::string key, bool value) {
+        add_scalar(std::move(key), gguf::ValueType::BOOL, static_cast<std::uint8_t>(value ? 1U : 0U));
+    }
+
     void add_array_i32(std::string key, const std::vector<std::int32_t>& values) {
         add_array(std::move(key), gguf::ValueType::INT32, values);
     }
 
     void add_array_f32(std::string key, const std::vector<float>& values) {
         add_array(std::move(key), gguf::ValueType::FLOAT32, values);
+    }
+
+    void add_i32_array(std::string key, std::span<const std::int32_t> values) {
+        std::vector<std::byte> raw;
+        append_val<std::uint32_t>(raw, static_cast<std::uint32_t>(gguf::ValueType::INT32));
+        append_val<std::uint64_t>(raw, values.size());
+        for (std::int32_t v : values) {
+            append_val<std::int32_t>(raw, v);
+        }
+        kvs_.push_back({std::move(key), gguf::ValueType::ARRAY, std::move(raw)});
     }
 
     void add_tensor(
