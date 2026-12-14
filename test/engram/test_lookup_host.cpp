@@ -41,7 +41,6 @@
 #include "engram/testing_lookup.hpp"
 #include "models/deepseek/engram/ista_tables.hpp"
 #include "models/deepseek/model.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/engram/engram.hpp"
 #include "ttiom/engram/lookup.hpp"
 #include "ttiom/loader/ista.hpp"
@@ -990,10 +989,8 @@ TEST_CASE("POLICY: dequantize_e4m3 of a 132-B row equals the 264-B row's first 1
     CHECK_THROWS_AS(dequantize_e4m3(std::vector<std::byte>(131), out), std::invalid_argument);
 }
 
-TEST_CASE("POLICY: check_engram_policy accepts the policy and refuses null") {
-    const auto& model = ttiom::models::deepseek::model();
-    CHECK_THROWS_AS(ttiom::engine::check_engram_policy(model, nullptr), std::invalid_argument);
-    CHECK_NOTHROW(ttiom::engine::check_engram_policy(model, &ista_policy()));
+TEST_CASE("POLICY: DeepSeek's Engram policy has history 3") {
+    CHECK(ista_policy().history() == ttiom::models::deepseek::kConstants.restore_ids);
 }
 
 TEST_CASE("POLICY: a policy's rows and Hasher::hash agree for every token of a golden step") {

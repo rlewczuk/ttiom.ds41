@@ -40,8 +40,13 @@ struct MemoryLimits {
 MemoryLimits read_memory_limits();  // getrlimit, /proc/meminfo; std::runtime_error on failure
 
 struct HardwareRow;  // ttiom/engine/hardware_defaults.hpp
-class Model;         // ttiom/engine/model.hpp
-struct ModelConstants;
+
+struct ModelConstants {   // DeepSeek-V4.1-Flash's fixed dimensions, read where no pack is open
+    int layers = 40;      // Backbone layers
+    int experts = 384;    // Routed Experts per layer
+    int k = 6;            // Routed Experts per token
+    int restore_ids = 3;  // the Engram hash history, ModelInfo::restore_ids and restore()'s tail
+};
 
 struct CpuTopology {
     std::vector<std::vector<int>> cores;  // each core's logical CPUs ascending; cores by first CPU
@@ -64,8 +69,8 @@ struct ConfigOptions {
     std::optional<CpuTopology> topology;        // unset: read_cpu_topology()
     std::optional<std::string> model_dir_env;   // unset: getenv("TTIOM_MODEL_DIR")
     std::optional<MemoryLimits> memory_limits;  // memory.cap_mib "auto"'s inputs; unset: read_memory_limits()
-    const std::vector<HardwareRow>* hardware_rows = nullptr;  // unset: the Model's rows, the measured table
-    const Model* model = nullptr;  // set: this Model, no manifest read, fake.model ignored (tests)
+    const std::vector<HardwareRow>* hardware_rows = nullptr;  // unset: DeepSeek's rows, the measured table
+    bool check_manifest = true;  // false: skip disk manifest.json check (tests with placeholder model_dir)
 };
 
 // The registry of every engine config key: type, default, range, value and where the value came from.
@@ -79,11 +84,8 @@ public:
     void load_file(const std::filesystem::path&);        // source file
     void apply_set(std::string_view key_equals_value);   // "KEY=VALUE" split at the first '='; source set
     void apply_model_dir(const std::filesystem::path&);  // model_dir, source set
-    // The Model (model_dir's manifest.json, or fake.model), the hardware row's values, the owner and range checks,
-    // Reproducible Mode's forced values, then the cross-key checks.
+    // Manifest check, hardware row's values, range checks, Reproducible Mode's forced values, then cross-key checks.
     void finish();
-
-    const Model& model() const;  // after finish()
 
     bool fake() const { return fake_; }
     bool get_bool(std::string_view key) const;
@@ -98,10 +100,7 @@ public:
     std::vector<SsdDirKey> prompt_cache_ssd_dirs() const;
     const nlohmann::json& value(std::string_view key) const;
     Source source(std::string_view key) const;
-    const placement::Config& placement() const;  // parse_config of the placement.* keys, nested
-    // The keys the run's Model owns (KeyDef::owner == model().id()): a string as written, any other value as its
-    // JSON text. device_params passes them to the Model's recipe (dense::Config::model_keys, docs/MODELS.md § 6.9).
-    std::map<std::string, std::string, std::less<>> model_keys() const;
+    const placement::Config& placement() const;              // parse_config of the placement.* keys, nested
     void write_config_event(std::ostream&, double t) const;  // one line, flushed
 
     struct KeyDef;
@@ -122,15 +121,15 @@ private:
     void apply_file_object(const nlohmann::json& object, const std::string& prefix);
     bool is_prefix(const std::string& path) const;
 
-    void resolve_model();
-    void check_model_keys() const;
+    void check_manifest() const;
+    void check_ranges() const;
     void apply_hardware_row();
 
     bool fake_;
     int cores_;  // the topology's cores: the hardware key's
     std::optional<MemoryLimits> memory_limits_;
-    const std::vector<HardwareRow>* hardware_rows_;  // ConfigOptions::hardware_rows: nullptr for the Model's
-    const Model* model_;                             // ConfigOptions::model until finish(), then the Model
+    const std::vector<HardwareRow>* hardware_rows_;  // ConfigOptions::hardware_rows: nullptr for DeepSeek's
+    bool check_manifest_;                            // ConfigOptions::check_manifest
     nlohmann::json hardware_;                        // the config event's hardware {cores, cap (MiB), model, row}
     State state_ = State::open;
     std::map<std::string, Entry, std::less<>> entries_;

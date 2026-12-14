@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "engine/memory_ledger.hpp"
-#include "ttiom/engine/model.hpp"
+#include "models/deepseek/model.hpp"
 #include "ttiom/placement/usage_profile.hpp"
 
 using namespace ttiom::engine;
@@ -67,7 +67,7 @@ LedgerInputs column_a() {
         .promotion_staging_bytes = 16'711'680,
         .layers = 40,
         .experts = 384,
-        .model = ttiom::engine::model_by_id("deepseek").ledger()};
+        .model = ttiom::models::deepseek::ledger()};
 }
 
 std::map<std::string, std::uint64_t> by_name(const MemoryLedger& l) {

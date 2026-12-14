@@ -25,7 +25,6 @@
 #include "models/deepseek/dense/engram_testing.hpp"
 #include "ttiom/engram/policy.hpp"
 #include "test_paths.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 namespace ttiom::test::engram {
@@ -48,7 +47,7 @@ const ModelDir& model_dir() {
                       << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::engine::model_by_id("deepseek").files());
+        return ModelDir::open(path, ttiom::model_files());
     }();
     return dir;
 }

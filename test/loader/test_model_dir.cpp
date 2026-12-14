@@ -35,7 +35,6 @@
 #include "ttiom/loader/error.hpp"
 #include "ttiom/loader/gguf.hpp"
 #include "ttiom/loader/io.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 using ttiom::FileRole;
@@ -1193,11 +1192,11 @@ TEST_SUITE("model") {
     TEST_CASE("modeldir: real directory opens a second time within 2 s and 256 MB of VmRSS") {
         const auto dir = real_dir_or_skip();
         {
-            const ModelDir warm = ModelDir::open(dir, ttiom::engine::model_by_id("deepseek").files());
+            const ModelDir warm = ModelDir::open(dir, ttiom::model_files());
         }
         const std::uint64_t before = vm_rss();
         const auto start = std::chrono::steady_clock::now();
-        const ModelDir model = ModelDir::open(dir, ttiom::engine::model_by_id("deepseek").files());
+        const ModelDir model = ModelDir::open(dir, ttiom::model_files());
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
         const std::uint64_t after = vm_rss();
         MESSAGE("second open: " << took.count() << " s, VmRSS +" << (after - std::min(after, before)) << " B");
@@ -1206,7 +1205,7 @@ TEST_SUITE("model") {
     }
 
     TEST_CASE("modeldir: real Pack verifies 64 random tensors") {
-        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::engine::model_by_id("deepseek").files());
+        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::model_files());
         const auto& pack = model.device_pack();
         const auto tensors = pack.tensors();
         std::mt19937_64 rng(0x6D6F646C);
@@ -1219,7 +1218,7 @@ TEST_SUITE("model") {
     }
 
     TEST_CASE("modeldir: real Engram hash tables equal ISTA shard 1's") {
-        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::engine::model_by_id("deepseek").files());
+        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::model_files());
         const auto shard1 = ttiom::test::require_path("TTIOM_ISTA_DIR") / ttiom::IstaGguf::shard_name(0);
         const auto& engram = model.engram();
         CHECK(as_bytes_vector(engram.token_map()) == gguf_tensor_bytes(shard1, "engram_token_map.weight"));
@@ -1242,7 +1241,7 @@ TEST_SUITE("model") {
     }
 
     TEST_CASE("modeldir: real Engram rows equal the checkpoint's FP8 and E8M0 bytes for 1,000 rows per layer") {
-        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::engine::model_by_id("deepseek").files());
+        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::model_files());
         const auto checkpoint = ttiom::test::require_path("TTIOM_CHECKPOINT_DIR");
         std::vector<RefDump> shards;
         for (const char* name : {"model-00047-of-00048.safetensors", "model-00048-of-00048.safetensors"}) {
@@ -1283,7 +1282,7 @@ TEST_SUITE("model") {
     }
 
     TEST_CASE("modeldir: real directory passes verify_full(16) [full]") {
-        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::engine::model_by_id("deepseek").files());
+        const ModelDir model = ModelDir::open(real_dir_or_skip(), ttiom::model_files());
         const auto start = std::chrono::steady_clock::now();
         const Progress calls = verify(model, 16);
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;

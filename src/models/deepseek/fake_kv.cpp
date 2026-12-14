@@ -19,9 +19,9 @@ std::uint64_t tag(RowKind kind, std::int32_t layer) {
     return (static_cast<std::uint64_t>(kind) << 32) | static_cast<std::uint64_t>(layer);
 }
 
-KvLayout fake_layout(const Model& model) {
-    constexpr auto row = static_cast<std::uint32_t>(engine::FakeKvPolicy::kCellBytes);
-    const KvSources& kv = model.kv_sources();
+KvLayout fake_layout() {
+    constexpr auto row = static_cast<std::uint32_t>(FakeFormat1Policy::kCellBytes);
+    const KvSources& kv = kv_sources();
     KvLayout l{.format = 1};
     for (const auto& [layer, ratio] : kv.sources) {
         l.sources.push_back({.layer = layer, .ratio = ratio, .kv_row_bytes = row, .key_row_bytes = row});
@@ -35,10 +35,10 @@ KvLayout fake_layout(const Model& model) {
 
 }  // namespace
 
-FakeFormat1Policy::FakeFormat1Policy(const Model& model) : policy_(fake_layout(model)) {}
+FakeFormat1Policy::FakeFormat1Policy() : Format1Policy(fake_layout()) {}
 
-std::vector<engine::FakeCell> FakeFormat1Policy::row_cells(std::int64_t first, std::int64_t end) const {
-    std::vector<engine::FakeCell> cells;
+std::vector<FakeCell> FakeFormat1Policy::row_cells(std::int64_t first, std::int64_t end) const {
+    std::vector<FakeCell> cells;
     cells.reserve(rows_bytes(first, end) / kCellBytes);
     for (const KvSource& k : layout().sources) {
         for (const RowKind kind : {RowKind::kv, RowKind::key}) {
@@ -50,8 +50,8 @@ std::vector<engine::FakeCell> FakeFormat1Policy::row_cells(std::int64_t first, s
     return cells;
 }
 
-std::vector<engine::FakeCell> FakeFormat1Policy::point_cells(std::int64_t R) const {
-    std::vector<engine::FakeCell> cells;
+std::vector<FakeCell> FakeFormat1Policy::point_cells(std::int64_t R) const {
+    std::vector<FakeCell> cells;
     cells.reserve(point_bytes(R) / kCellBytes);
     const KvLayout& l = layout();
     for (std::int32_t layer = 0; layer < l.ring_layers; ++layer) {

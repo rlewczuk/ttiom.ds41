@@ -230,7 +230,7 @@ void round_trip(int sessions, std::int32_t to, std::int64_t R) {
         std::abort();
     });
     ttiom::engine::TimedBackend timed(*backend, watchdog);
-    const ttiom::engine::KvPolicy& layout = *timed.kv_policy();
+    const ttiom::models::deepseek::Format1Policy& layout = *timed.kv_policy();
     const auto* format1 = dynamic_cast<const ttiom::models::deepseek::Format1Policy*>(&layout);
     REQUIRE(format1 != nullptr);
     check_layout(format1->layout());

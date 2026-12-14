@@ -20,7 +20,6 @@
 #include "host_test.hpp"
 #include "ref_dump.hpp"
 #include "test_paths.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
@@ -35,10 +34,9 @@ constexpr int hidden = 5120;
 constexpr int max_rows = 1024;
 
 struct Fixture {
-    ttiom::ModelDir dir = ttiom::ModelDir::open(
-        ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
-    std::unique_ptr<ttiom::host::HostForm> form = ttiom::host::make_host_form(
-        ttiom::host::FormKind::iq2_xs, dir, ttiom::models::deepseek::model().moe_shape(dir));
+    ttiom::ModelDir dir = ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::model_files());
+    std::unique_ptr<ttiom::host::HostForm> form =
+        ttiom::host::make_host_form(ttiom::host::FormKind::iq2_xs, dir, ttiom::models::deepseek::moe_shape(dir));
     ttiom::test::HostPackMap map{ttiom::test::require_path("TTIOM_MODEL_DIR")};
     ThreadPool pool{th::pool_options(16)};
     std::unique_ptr<ttiom::host::HostKernel> kernel = form->make_kernel(pool, max_rows);

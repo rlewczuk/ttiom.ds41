@@ -15,11 +15,13 @@
 #include <string_view>
 #include <vector>
 
-#include "ttiom/engine/kv_policy.hpp"
 #include "ttiom/perf/breakdown.hpp"
 
 namespace ttiom {
 struct HostCacheLoadReport;  // ttiom/hostcache/host_cache.hpp
+}
+namespace ttiom::models::deepseek {
+class Format1Policy;
 }
 namespace ttiom::reader {
 class Reader;
@@ -203,7 +205,7 @@ public:
     // Session not inside a call; a broken precondition is std::invalid_argument before any change. The defaults are
     // a backend without KV I/O: no policy, reach position(s), and the four copies throw std::logic_error. Sizes and
     // alignment are the policy's (P below), the Model's for this run, valid while the backend lives.
-    virtual const KvPolicy* kv_policy() const { return nullptr; }
+    virtual const models::deepseek::Format1Policy* kv_policy() const { return nullptr; }
     virtual std::int64_t point_reach(std::int32_t s) const { return position(s); }  // the lowest R read_point takes
     // Rows [first, end) of s (first a multiple of P.row_align(), first < end <= position(s)), P.rows_bytes(first, end)
     // bytes.

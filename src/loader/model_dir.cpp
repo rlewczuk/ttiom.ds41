@@ -876,4 +876,16 @@ const EngramFile& ModelDir::engram() const {
 }
 const PackTensor& ModelDir::embedding() const { return *state_->embedding; }
 
+ModelFiles model_files() {
+    return {
+        .required =
+            {FileRole::device_pack,
+             FileRole::coded_pack,
+             FileRole::engram,
+             FileRole::ista_shards,
+             FileRole::usage_profile},
+        .optional = {FileRole::host_pack},
+        .shape = {.layers = 40, .experts = 384, .hidden = 5120, .intermediate = 2304, .ista_tensors = 1008}};
+}
+
 }  // namespace ttiom

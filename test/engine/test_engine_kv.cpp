@@ -260,7 +260,7 @@ TEST_SUITE("kv") {
 
     TEST_CASE("KV: FakeBackend's layout") {
         const auto b = make_fake(kv_sets(1));
-        const auto* policy = dynamic_cast<const FakeFormat1Policy*>(b->kv_policy());
+        const auto* policy = b->kv_policy();
         REQUIRE(policy != nullptr);
         const ttiom::models::deepseek::KvLayout& l = policy->layout();
         CHECK(policy->format() == 1);
@@ -432,7 +432,7 @@ TEST_SUITE("kv") {
         feed(*b, 0, prompt, 2048, 4097);  // own reach 4,096, the chunk ring's 2,048
         const Snapshot before = Snapshot::of(*b, 0);
         CHECK(b->point_reach(0) == 2048);
-        const ttiom::engine::KvPolicy& l = *b->kv_policy();
+        const ttiom::models::deepseek::Format1Policy& l = *b->kv_policy();
         const Bytes rows = read_rows(*b, 0, 0, 512);
         const Bytes point = read_point(*b, 0, 4096);
         const auto tail = tail_at(prompt, 4096);
@@ -514,7 +514,7 @@ TEST_SUITE("kv") {
             feed(*b, 0, prompt, 0, 300);
         }
         CHECK(timed.kv_policy() == inner->kv_policy());
-        const auto* policy = dynamic_cast<const FakeFormat1Policy*>(timed.kv_policy());
+        const auto* policy = timed.kv_policy();
         REQUIRE(policy != nullptr);
         const ttiom::models::deepseek::KvLayout& l = policy->layout();
         CHECK(policy->format() == 1);

@@ -19,28 +19,9 @@
 
 namespace ttiom::models::deepseek::testing {
 
-namespace {
-
-template <typename R>
-R& deepseek_recipe(auto& recipe) {
-    auto* r = dynamic_cast<R*>(&recipe);
-    if (r == nullptr) {
-        throw std::logic_error("deepseek::testing: the stack's recipe is not DeepSeek's");
-    }
-    return *r;
-}
-
-Recipe& deepseek(dense::LayerStack& stack) { return deepseek_recipe<Recipe>(dense::detail::recipe(stack)); }
-
-const Recipe& deepseek(const dense::LayerStack& stack) {
-    return deepseek_recipe<const Recipe>(dense::detail::recipe(stack));
-}
-
-}  // namespace
-
 void check_open(const dense::Config& config, const ModelArgs& args) {
     dense::detail::check_config(config, args.n_routed_experts, args.n_activated_experts);
-    check_recipe(config, args, model());
+    check_recipe(config, args);
 }
 
 std::unique_ptr<dense::LayerStack> open(
@@ -53,30 +34,28 @@ std::unique_ptr<dense::LayerStack> open(
     const ModelArgs args =
         ModelArgs::parse(model_dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
     check_open(config, args);
-    auto recipe = std::make_unique<Recipe>(args, config, model(), options);
+    auto recipe = std::make_unique<Recipe>(args, config, options);
     return dense::detail::open(device, model_dir, config, std::move(recipe), moe, engram, options.embedding);
 }
 
-dense::Buffers& buffers(dense::LayerStack& stack, int R) {
-    return dynamic_cast<Program&>(dense::detail::program(stack, R)).buffers();
-}
+dense::Buffers& buffers(dense::LayerStack& stack, int R) { return dense::detail::program(stack, R).buffers(); }
 
-const LayerTable& layer_table(const dense::LayerStack& stack) { return deepseek(stack).layers(); }
+const LayerTable& layer_table(const dense::LayerStack& stack) { return dense::detail::recipe(stack).layers(); }
 
-KvState& kv_state(dense::LayerStack& stack) { return deepseek(stack).kv(); }
+KvState& kv_state(dense::LayerStack& stack) { return dense::detail::recipe(stack).kv(); }
 
 const std::map<std::string, ttnn::Tensor, std::less<>>& shared(dense::LayerStack& stack) {
-    return deepseek(stack).shared();
+    return dense::detail::recipe(stack).shared();
 }
 
-const dense::Weights& weights(const dense::LayerStack& stack) { return deepseek(stack).weights(); }
+const dense::Weights& weights(const dense::LayerStack& stack) { return dense::detail::recipe(stack).weights(); }
 
 EngramAdd& engram_add(dense::LayerStack& stack) {
-    auto* r = dynamic_cast<Recipe*>(&dense::detail::recipe(stack));
-    if (r == nullptr || r->engram() == nullptr) {
+    EngramAdd* add = dense::detail::recipe(stack).engram();
+    if (add == nullptr) {
         throw std::logic_error("deepseek::testing::engram_add: the stack has no DeepSeek Engram add");
     }
-    return *r->engram();
+    return *add;
 }
 
 }  // namespace ttiom::models::deepseek::testing

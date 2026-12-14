@@ -9,6 +9,7 @@
 #include <span>
 #include <vector>
 
+#include "models/deepseek/kv_policy.hpp"
 #include "ttiom/engine/backend.hpp"
 
 // The step choice of the request loop (docs/architecture.md § 8.2.5): pure host functions over the running
@@ -35,8 +36,8 @@ PromptFeed prompt_feed(std::int64_t left, std::int64_t cap, std::int32_t session
 std::int64_t full_from(std::int64_t left, std::int64_t rows, std::int64_t chunk, std::int64_t tail);
 
 // Restore Points (docs/architecture.md § 8.2.5 rule 7): where a generate's points fall and the calls a mark, or an
-// end of prompt or Q no later call end could give (KvPolicy::readable), cuts. Positions are Session positions: a point
-// at R holds the KV of tokens [0, R).
+// end of prompt or Q no later call end could give (Format1Policy::readable), cuts. Positions are Session positions: a
+// point at R holds the KV of tokens [0, R).
 inline constexpr std::int64_t segment_gap = 1024;  // a segment point's least distance to the points beside it
 enum class PointKind : std::uint8_t { segment, prompt_end, mark, generation_end, render };  // PROTOCOL's names
 struct PlannedPoint {
@@ -46,7 +47,7 @@ struct PlannedPoint {
 };
 struct CacheTargets {  // one generate's, Session positions; on false: the Prompt Cache is off for it
     bool on = false;
-    const KvPolicy* policy = nullptr;           // the cut rule's readable R; non-null while on
+    const models::deepseek::Format1Policy* policy = nullptr;  // the cut rule's readable R; non-null while on
     std::int64_t start = 0;                     // the Session's position before its first prompt call (a restore's R)
     std::optional<std::int64_t> prompt_end;     // H, from generate.cache.history_end
     std::vector<std::int64_t> segments, marks;  // ascending, unique, each in (start, P]

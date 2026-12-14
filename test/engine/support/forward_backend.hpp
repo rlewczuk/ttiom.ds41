@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "ttiom/engine/backend.hpp"
-#include "ttiom/engine/kv_policy.hpp"
 #include "ttiom/perf/breakdown.hpp"
 
 namespace ttiom::test::engine {
@@ -48,7 +47,7 @@ public:
     std::vector<ttiom::perf::SegmentTimes> take_segments() override { return inner_.take_segments(); }
     ttiom::reader::Reader* reader() override { return inner_.reader(); }
 
-    const ttiom::engine::KvPolicy* kv_policy() const override { return inner_.kv_policy(); }
+    const ttiom::models::deepseek::Format1Policy* kv_policy() const override { return inner_.kv_policy(); }
     std::int64_t point_reach(std::int32_t s) const override { return inner_.point_reach(s); }
     void read_rows(std::int32_t s, std::int64_t first, std::int64_t end, std::span<std::byte> out) override {
         inner_.read_rows(s, first, end, out);

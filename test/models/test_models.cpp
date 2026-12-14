@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The registry and DeepSeek's description against docs/MODELS.md § 6.1 and the SEAMS/MODEL-IDENTITY Spec's table.
+// DeepSeek's constants, recipe checks, hardware rows, fake codec, model files, KV files, and memory ledger.
 
 #include <doctest/doctest.h>
 
@@ -10,82 +10,43 @@
 #include <utility>
 #include <vector>
 
-#include "support/deepseek/dense_model_config.hpp"
 #include "models/deepseek/dense/layer_table.hpp"
 #include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/recipe.hpp"
 #include "models/deepseek/model.hpp"
+#include "support/deepseek/dense_model_config.hpp"
 #include "ttiom/chat/format.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
+#include "ttiom/dense/stage.hpp"
 #include "ttiom/engine/codec.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 namespace {
 
-using ttiom::engine::Model;
-using ttiom::engine::model_by_id;
-using ttiom::engine::model_for_manifest;
 namespace deepseek = ttiom::models::deepseek;
-
-template <class F>
-std::string error_of(F f) {
-    try {
-        f();
-    } catch (const std::invalid_argument& e) {
-        return e.what();
-    }
-    return "";
-}
 
 }  // namespace
 
-TEST_CASE("registry: both lookups find DeepSeek") {
-    CHECK(&model_for_manifest("DeepSeek-V4.1-Flash-1017") == &deepseek::model());
-    CHECK(&model_by_id("deepseek") == &deepseek::model());
-}
-
-TEST_CASE("registry: an unknown name or id throws naming it and the known ones") {
-    for (const std::string_view unknown : {"Llama-9", "Qwen4-35B-A3B"}) {
-        CAPTURE(unknown);
-        const std::string what = error_of([&] { (void)model_for_manifest(unknown); });
-        CHECK(what.find(unknown) != std::string::npos);
-        CHECK(what.find("(known: DeepSeek-V4.1-Flash-1017)") != std::string::npos);
-    }
-    for (const std::string_view unknown : {"llama", "qwen4"}) {
-        CAPTURE(unknown);
-        const std::string what = error_of([&] { (void)model_by_id(unknown); });
-        CHECK(what.find(unknown) != std::string::npos);
-        CHECK(what.find("(known: deepseek)") != std::string::npos);
-    }
-}
-
 // docs/MODELS.md § 6.1 item 3. Here, not in test_server: the server never links libttiom.
-TEST_CASE("registry: every Model's served name matches the chat format") {
-    for (const char* id : {"deepseek"}) {
-        CAPTURE(id);
-        CHECK(model_by_id(id).served_name() == ttiom::chat::served_model);
-    }
+TEST_CASE("DeepSeek: served name matches the chat format") {
+    CHECK(deepseek::kServedName == ttiom::chat::served_model);
 }
 
 TEST_CASE("DeepSeek: names, limits and constants") {
-    const deepseek::Model& m = deepseek::model();
-    CHECK(m.id() == "deepseek");
-    CHECK(m.served_name() == "deepseek-v4.1-flash");
-    CHECK(m.manifest_name() == "DeepSeek-V4.1-Flash-1017");
-    CHECK(m.limits().max_context == 131072);
-    CHECK(m.limits().chunk_granule == 32);
-    CHECK(m.limits().chunk_granule_above == 256);
-    CHECK(m.limits().host_forms == std::vector<std::string>{"iq2_xs", "mxfp4"});
-    CHECK(m.constants().layers == 40);
-    CHECK(m.constants().experts == 384);
-    CHECK(m.constants().k == 6);
-    CHECK(m.constants().restore_ids == 3);
+    CHECK(deepseek::kModelId == "deepseek");
+    CHECK(deepseek::kServedName == "deepseek-v4.1-flash");
+    CHECK(deepseek::kManifestName == "DeepSeek-V4.1-Flash-1017");
+    CHECK(deepseek::kMaxContext == 131072);
+    CHECK(deepseek::kChunkGranule == 32);
+    CHECK(deepseek::kChunkGranuleAbove == 256);
+    CHECK(deepseek::kConstants.layers == 40);
+    CHECK(deepseek::kConstants.experts == 384);
+    CHECK(deepseek::kConstants.k == 6);
+    CHECK(deepseek::kConstants.restore_ids == 3);
 }
 
 TEST_CASE("DeepSeek: the MoeShape of its ModelArgs and fixed values") {
     const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
-    const ttiom::moe::MoeShape s = deepseek::moe_shape_of(args, deepseek::model().constants());
+    const ttiom::moe::MoeShape s = deepseek::moe_shape_of(args);
     CHECK(s.layers == 40);
     CHECK(s.experts == 384);
     CHECK(s.k == 6);
@@ -102,7 +63,7 @@ TEST_CASE("DeepSeek: a ModelArgs value unequal to its fixed value is an invalid_
             ttiom::models::deepseek::ModelArgs a = args;
             edit(a);
             try {
-                (void)deepseek::moe_shape_of(a, deepseek::model().constants());
+                (void)deepseek::moe_shape_of(a);
                 FAIL("no throw");
             } catch (const std::invalid_argument& e) {
                 const std::string what = e.what();
@@ -116,33 +77,33 @@ TEST_CASE("DeepSeek: a ModelArgs value unequal to its fixed value is an invalid_
     refused([](ttiom::models::deepseek::ModelArgs& a) { a.n_activated_experts = 8; }, "n_activated_experts", "6", "8");
 }
 
-TEST_CASE("DeepSeek's recipe: the RecipeShape of its ModelArgs, with and without prefill.layer_skip") {
+TEST_CASE("DeepSeek's recipe: the shape of its ModelArgs, with and without prefill.layer_skip") {
     const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
-    const deepseek::Recipe plain(args, ttiom::dense::Config{}, deepseek::model(), {});
-    const ttiom::dense::RecipeShape& s = plain.shape();
-    CHECK(s.moe.layers == 40);
-    CHECK(s.moe.experts == 384);
-    CHECK(s.moe.k == 6);
-    CHECK(s.moe.dim == 5120);
-    CHECK(s.moe.inter == 2304);
-    CHECK(s.vocab == 129280);
-    CHECK(s.skip_source == -1);
-    CHECK(s.skip_tail == 0);
+    const deepseek::Recipe plain(args, ttiom::dense::Config{}, {});
+    const ttiom::moe::MoeShape& moe = plain.moe_shape();
+    CHECK(moe.layers == 40);
+    CHECK(moe.experts == 384);
+    CHECK(moe.k == 6);
+    CHECK(moe.dim == 5120);
+    CHECK(moe.inter == 2304);
+    CHECK(plain.logits_width() == 129280);
+    CHECK(plain.skip_source() == -1);
+    CHECK(plain.layer_skip_tail() == 0);
     CHECK(plain.engram_layers() == std::vector<int>{1, 14});
 
-    const deepseek::Recipe skipping(args, ttiom::dense::Config{.layer_skip = true}, deepseek::model(), {});
+    const deepseek::Recipe skipping(args, ttiom::dense::Config{.layer_skip = true}, {});
     const ttiom::models::deepseek::SkipLayout layout = ttiom::models::deepseek::skip_layout(args);
-    CHECK(skipping.shape().skip_source == layout.source);
-    CHECK(skipping.shape().skip_tail == layout.tail);
+    CHECK(skipping.skip_source() == layout.source);
+    CHECK(skipping.layer_skip_tail() == layout.tail);
 }
 
-TEST_CASE("DeepSeek's recipe check: experts, k or a KV source unlike the Model's is an invalid_argument naming both") {
+TEST_CASE("DeepSeek's recipe check: experts, k or a KV source unlike DeepSeek's is an invalid_argument naming both") {
     const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
     const auto refused = [&](void (*edit)(ttiom::models::deepseek::ModelArgs&), std::vector<std::string> named) {
         ttiom::models::deepseek::ModelArgs a = args;
         edit(a);
         try {
-            deepseek::check_recipe(ttiom::dense::Config{}, a, deepseek::model());
+            deepseek::check_recipe(ttiom::dense::Config{}, a);
             FAIL("no throw");
         } catch (const std::invalid_argument& e) {
             const std::string what = e.what();
@@ -162,13 +123,13 @@ TEST_CASE("DeepSeek's recipe check: experts, k or a KV source unlike the Model's
     refused(
         [](ttiom::models::deepseek::ModelArgs& a) { a.compress_ratios[20] = 4; },
         {"KV source 3", "(20, 4)", "(20, 1)"});
-    CHECK_NOTHROW(deepseek::check_recipe(ttiom::dense::Config{}, args, deepseek::model()));
+    CHECK_NOTHROW(deepseek::check_recipe(ttiom::dense::Config{}, args));
 }
 
-TEST_CASE("DeepSeek's recipe check: context_length over the Model's max_context") {
+TEST_CASE("DeepSeek's recipe check: context_length over max_context") {
     const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
     try {
-        deepseek::check_recipe(ttiom::dense::Config{.context_length = 131'073}, args, deepseek::model());
+        deepseek::check_recipe(ttiom::dense::Config{.context_length = 131'073}, args);
         FAIL("no throw");
     } catch (const std::invalid_argument& e) {
         const std::string what = e.what();
@@ -178,14 +139,14 @@ TEST_CASE("DeepSeek's recipe check: context_length over the Model's max_context"
 }
 
 TEST_CASE("DeepSeek: KV sources and the window ring") {
-    const deepseek::KvSources& kv = deepseek::model().kv_sources();
+    const deepseek::KvSources& kv = deepseek::kv_sources();
     CHECK(kv.sources == std::vector<std::pair<int, int>>{{2, 2}, {8, 2}, {14, 2}, {20, 1}});
     CHECK(kv.ring_layers == 40);
     CHECK(kv.ring_positions == 127);
 }
 
 TEST_CASE("DeepSeek: the four hardware rows") {
-    const auto& rows = deepseek::model().hardware_rows();
+    const auto& rows = deepseek::hardware_rows();
     REQUIRE(rows.size() == 4);
     struct Want {
         int cores, cap_gib;
@@ -223,33 +184,32 @@ TEST_CASE("DeepSeek: the four hardware rows") {
 }
 
 TEST_CASE("DeepSeek: the fake's description and the end ids on its ByteCodec") {
-    const deepseek::Model& m = deepseek::model();
     using Specials = std::vector<std::pair<std::string, std::int32_t>>;
     CHECK(
-        m.fake_codec().specials == Specials{
-                                       {"<｜begin▁of▁sentence｜>", 0},
-                                       {"<｜end▁of▁sentence｜>", 1},
-                                       {"<｜▁pad▁｜>", 2},
-                                       {"<｜User｜>", 259},
-                                       {"<｜Assistant｜>", 260},
-                                       {"<｜System｜>", 261},
-                                       {"<｜latest_reminder｜>", 262},
-                                       {"<think>", 263},
-                                       {"</think>", 264},
-                                       {"｜DSML｜", 265}});
-    CHECK(m.fake_codec().held_ids == std::vector<std::int32_t>{0, 2});
-    CHECK(m.fake_codec().markup_ids == std::vector<std::int32_t>{63, 50, 37, 265});  // '<', '/', '"' at 3 + b
-    const ttiom::engine::ByteCodec codec(m.fake_codec());
+        deepseek::fake_codec().specials == Specials{
+                                               {"<｜begin▁of▁sentence｜>", 0},
+                                               {"<｜end▁of▁sentence｜>", 1},
+                                               {"<｜▁pad▁｜>", 2},
+                                               {"<｜User｜>", 259},
+                                               {"<｜Assistant｜>", 260},
+                                               {"<｜System｜>", 261},
+                                               {"<｜latest_reminder｜>", 262},
+                                               {"<think>", 263},
+                                               {"</think>", 264},
+                                               {"｜DSML｜", 265}});
+    CHECK(deepseek::fake_codec().held_ids == std::vector<std::int32_t>{0, 2});
+    CHECK(deepseek::fake_codec().markup_ids == std::vector<std::int32_t>{63, 50, 37, 265});  // '<', '/', '"' at 3 + b
+    const ttiom::engine::ByteCodec codec(deepseek::fake_codec());
     CHECK(codec.vocab() == 266);
-    CHECK(m.end_ids(codec) == std::vector<std::int32_t>{1});
+    CHECK(deepseek::end_ids(codec) == std::vector<std::int32_t>{1});
 }
 
 TEST_CASE("DeepSeek: a codec without its end text is a runtime_error naming it") {
-    ttiom::engine::FakeCodec fake = deepseek::model().fake_codec();
+    ttiom::engine::FakeCodec fake = deepseek::fake_codec();
     fake.specials[1].first = "<eos>";
     const ttiom::engine::ByteCodec codec(fake);
     try {
-        (void)deepseek::model().end_ids(codec);
+        (void)deepseek::end_ids(codec);
         FAIL("no throw");
     } catch (const std::runtime_error& e) {
         CHECK(std::string(e.what()).find("<｜end▁of▁sentence｜>") != std::string::npos);
@@ -259,7 +219,7 @@ TEST_CASE("DeepSeek: a codec without its end text is a runtime_error naming it")
 // SEAMS/MODEL-FILES' table: DeepSeek's file roles, shape, Prompt Cache files and ledger constants.
 TEST_CASE("DeepSeek: the Model Directory's roles and shape") {
     using ttiom::FileRole;
-    const ttiom::ModelFiles f = deepseek::model().files();
+    const ttiom::ModelFiles f = deepseek::model_files();
     CHECK(
         f.required == std::vector<FileRole>{
                           FileRole::device_pack,
@@ -276,11 +236,10 @@ TEST_CASE("DeepSeek: the Model Directory's roles and shape") {
 }
 
 TEST_CASE("DeepSeek: the Prompt Cache's files per host.form") {
-    const Model& m = deepseek::model();
-    CHECK(m.kv_files("iq2_xs") == std::vector<std::string>{"device-pack", "coded-pack", "engram", "host-pack"});
-    CHECK(m.kv_files("mxfp4") == std::vector<std::string>{"device-pack", "coded-pack", "engram"});
+    CHECK(deepseek::kv_files("iq2_xs") == std::vector<std::string>{"device-pack", "coded-pack", "engram", "host-pack"});
+    CHECK(deepseek::kv_files("mxfp4") == std::vector<std::string>{"device-pack", "coded-pack", "engram"});
     try {
-        (void)m.kv_files("bfp8_b");
+        (void)deepseek::kv_files("bfp8_b");
         FAIL("no throw");
     } catch (const std::invalid_argument& e) {
         CHECK(std::string(e.what()).find("bfp8_b") != std::string::npos);
@@ -289,7 +248,7 @@ TEST_CASE("DeepSeek: the Prompt Cache's files per host.form") {
 }
 
 TEST_CASE("DeepSeek: the memory ledger's constants") {
-    const ttiom::engine::LedgerModel l = deepseek::model().ledger();
+    const ttiom::engine::LedgerModel l = deepseek::ledger();
     CHECK(l.engram_allowance == 1'000'000'000);
     CHECK(l.fixed_buffers == 1'760'305'696);  // 1,764,500,000 - 4 MiB
     CHECK(l.prefill_per_row == 170'514);

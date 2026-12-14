@@ -15,36 +15,31 @@
 #include "models/deepseek/dense/kv_state.hpp"
 #include "models/deepseek/dense/layer_table.hpp"
 #include "models/deepseek/dense/ring_copy.hpp"
-#include "ttiom/dense/session_state.hpp"
 
 namespace ttiom::models::deepseek {
 
-class SessionState final : public dense::SessionState {
+class SessionState {
 public:
     // Allocates every Session's KV state on the device (allocate_kv_state, bf16 KV); `layers` outlives the state.
     SessionState(ttnn::MeshDevice&, const LayerTable& layers);
     SessionState(const SessionState&) = delete;
     SessionState& operator=(const SessionState&) = delete;
 
-    void reset(int session) override;
+    void reset(int session);
     // At sessions > 1 the call's window KV moves into the chunk ring and back; the call's Session is the one
     // Program::tables writes relative to (its chunk Session).
-    void begin_call(int session, std::int64_t position, int rows) override;
-    void end_call(int session) override;
-    void warm() override;
-    bool stale(int session) const override { return stale_[static_cast<std::size_t>(session)]; }
-    std::size_t bytes_per_session() const override { return kv_session_bytes(layers_); }
+    void begin_call(int session, std::int64_t position, int rows);
+    void end_call(int session);
+    void warm();
+    bool stale(int session) const { return stale_[static_cast<std::size_t>(session)]; }
+    std::size_t bytes_per_session() const { return kv_session_bytes(layers_); }
 
-    void read_rows(int session, std::int64_t first, std::int64_t end, std::span<std::byte> out) override;
-    void write_rows(int session, std::int64_t first, std::int64_t end, std::span<const std::byte> in) override;
+    void read_rows(int session, std::int64_t first, std::int64_t end, std::span<std::byte> out);
+    void write_rows(int session, std::int64_t first, std::int64_t end, std::span<const std::byte> in);
     // source: a KvRingSel.
-    void read_point(int session, std::int64_t R, std::span<std::byte> out, std::uint32_t source) override;
+    void read_point(int session, std::int64_t R, std::span<std::byte> out, std::uint32_t source);
     void restore(
-        int session,
-        std::int64_t R,
-        std::int64_t position,
-        std::span<const std::byte> point,
-        std::uint32_t source) override;
+        int session, std::int64_t R, std::int64_t position, std::span<const std::byte> point, std::uint32_t source);
 
     KvState& kv() { return kv_; }
     std::size_t tile_bytes() const { return tile_bytes_; }  // the allocator bytes of the index keys' TILE copies

@@ -15,7 +15,6 @@
 #include <stdexcept>
 #include <string>
 
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 namespace ttiom::test::mini {
@@ -41,7 +40,7 @@ inline ModelShape shape(const std::filesystem::path& mini) {
 
 // DeepSeek's file roles with the mini directory's shape.
 inline ModelFiles files(const std::filesystem::path& mini) {
-    ModelFiles f = engine::model_by_id("deepseek").files();
+    ModelFiles f = model_files();
     f.shape = shape(mini);
     return f;
 }

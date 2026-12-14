@@ -27,8 +27,6 @@
 
 #include "ttiom/engine/hardware_defaults.hpp"
 #include "ttiom/engine/codec.hpp"
-#include "ttiom/engine/kv_policy.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/engram/policy.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "support/strict.hpp"
@@ -88,7 +86,7 @@ ConfigOptions options(bool fake = false) {
     o.model_dir_env = "/env/model";
     o.memory_limits = limits160();
     o.hardware_rows = &no_rows;
-    o.model = &ttiom::engine::model_by_id("deepseek");  // model_dir is a placeholder: no manifest to read
+    o.check_manifest = false;  // model_dir is a placeholder: no manifest to read
     return o;
 }
 
@@ -315,7 +313,6 @@ const std::set<std::string> fake_keys = {
     "fake.cache_read_ms",
     "fake.ssd_disk_gib",
     "fake.cache_arrival_first",
-    "fake.model",
 };
 
 std::set<std::string> keys_of(const json& object) {
@@ -324,55 +321,6 @@ std::set<std::string> keys_of(const json& object) {
         keys.insert(item.key());
     }
     return keys;
-}
-
-// A Model other than DeepSeek, for the per-Model key rules: id other, small limits, MXFP4 only, no hardware rows.
-class OtherModel final : public ttiom::engine::Model {
-public:
-    std::string_view id() const override { return "other"; }
-    std::string_view served_name() const override { return "other-model"; }
-    std::string_view manifest_name() const override { return "Other-Model"; }
-    const ttiom::engine::ModelLimits& limits() const override { return limits_; }
-    const ttiom::engine::ModelConstants& constants() const override { return constants_; }
-    const std::vector<HardwareRow>& hardware_rows() const override { return rows_; }
-    // Never opened: these tests only finish a Config.
-    ttiom::ModelFiles files() const override { never(); }
-    std::vector<std::string> kv_files(std::string_view) const override { never(); }
-    ttiom::engine::LedgerModel ledger() const override { never(); }
-    std::unique_ptr<ttiom::engine::Codec> open_codec(const ttiom::ModelDir&) const override { never(); }
-    std::vector<std::int32_t> end_ids(const ttiom::engine::Codec&) const override { never(); }
-    const ttiom::engine::FakeCodec& fake_codec() const override { never(); }
-    std::unique_ptr<ttiom::dense::LayerRecipe> open_recipe(
-        const ttiom::ModelDir&, const ttiom::dense::Config&) const override {
-        never();
-    }
-    std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ttiom::ModelDir&) const override { never(); }
-    std::unique_ptr<ttiom::engine::KvPolicy> kv_policy(const Config&) const override { never(); }
-    std::unique_ptr<ttiom::engine::KvReachRule> reach_rule(const Config&, std::int32_t, std::int64_t) const override {
-        never();
-    }
-    std::unique_ptr<ttiom::engine::FakeKvPolicy> fake_kv_policy() const override { never(); }
-
-private:
-    [[noreturn]] static void never() { throw std::logic_error("OtherModel: never opened"); }
-    ttiom::engine::ModelLimits limits_{
-        .max_context = 4096, .chunk_granule = 64, .chunk_granule_above = 512, .host_forms = {"mxfp4"}};
-    ttiom::engine::ModelConstants constants_{.layers = 2, .experts = 16, .k = 2, .restore_ids = 0};
-    std::vector<HardwareRow> rows_;
-};
-
-// A finished Config under OtherModel after the given --set values.
-Config other_with_sets(std::initializer_list<const char*> sets, bool fake = false) {
-    static const OtherModel other;
-    ConfigOptions o = options(fake);
-    o.model = &other;
-    o.hardware_rows = nullptr;  // the Model's: none
-    Config c(o);
-    for (const char* s : sets) {
-        c.apply_set(s);
-    }
-    c.finish();
-    return c;
 }
 
 }  // namespace
@@ -863,13 +811,6 @@ TEST_SUITE("config") {
         CHECK(ttiom::engine::device_params(with_sets({"model_dir=/m", "prefill.layer_skip=true"})).dense.layer_skip);
     }
 
-    TEST_CASE("model_keys reach the dense config: the run's Model's own keys only") {
-        const auto deepseek = ttiom::engine::device_params(with_sets({"model_dir=/m"})).dense.model_keys;
-        CHECK(deepseek.size() == 1);
-        CHECK(deepseek.at("prefill.layer_skip") == "false");  // DeepSeek's own key, as its JSON text
-        CHECK(ttiom::engine::device_params(other_with_sets({"model_dir=/m"})).dense.model_keys.empty());
-    }
-
     TEST_CASE("prefill.stream_slots: \"auto\" or an integer >= 2") {
         CHECK(with_sets({}).value("prefill.stream_slots") == "auto");
         CHECK(ttiom::engine::device_params(with_sets({"model_dir=/m"})).stream_slots == std::nullopt);
@@ -1132,35 +1073,6 @@ TEST_SUITE("config") {
         CHECK(e.key().empty());
     }
 
-    TEST_CASE("another Model: its key owners, ranges and Host Forms; DeepSeek's keys left out of its event") {
-        const Config d = other_with_sets({});
-        CHECK(d.model().id() == "other");
-        CHECK(d.get_string("host.form") == "mxfp4");  // the Model's first form
-        CHECK(d.source("host.form") == Source::default_value);
-        CHECK(d.get_int("context_length") == 4096);  // min(131,072, max_context)
-        const json e = event_of(d);
-        CHECK_FALSE(e["config"].contains("prefill.layer_skip"));
-        CHECK_FALSE(e["source"].contains("prefill.layer_skip"));
-        CHECK(e["hardware"] == json{{"cores", 16}, {"cap", 163840}, {"model", "other"}, {"row", nullptr}});
-        CHECK(event_of(with_sets({}))["config"].contains("prefill.layer_skip"));
-
-        const ConfigError owned = error_of([] { (void)other_with_sets({"prefill.layer_skip=true"}); });
-        check_names(owned, "prefill.layer_skip");
-        CHECK(std::string(owned.what()) == "prefill.layer_skip: a deepseek key; the Model Directory holds other");
-        const ConfigError fake_owned = error_of([] { (void)other_with_sets({"prefill.layer_skip=false"}, true); });
-        CHECK(std::string(fake_owned.what()) == "prefill.layer_skip: a deepseek key; fake.model is other");
-
-        check_names(error_of([] { (void)other_with_sets({"context_length=4097"}); }), "context_length");
-        CHECK(other_with_sets({"context_length=4096"}).get_int("context_length") == 4096);
-        const ConfigError chunk = error_of([] { (void)other_with_sets({"prefill.chunk_tokens=96"}); });
-        CHECK(std::string(chunk.what()) == "prefill.chunk_tokens: must be a multiple of 64");
-        const ConfigError above = error_of([] { (void)other_with_sets({"prefill.shared_chunk_tokens=576"}); });
-        CHECK(std::string(above.what()) == "prefill.shared_chunk_tokens: must be a multiple of 512 above 512");
-        CHECK(other_with_sets({"prefill.chunk_tokens=448"}).get_int("prefill.chunk_tokens") == 448);
-        const ConfigError form = error_of([] { (void)other_with_sets({"host.form=iq2_xs"}); });
-        CHECK(std::string(form.what()) == "host.form: iq2_xs is not a Host Form of other");
-    }
-
     TEST_CASE("DeepSeek's range errors keep their texts") {
         CHECK(std::string(set_error("context_length=131073").what()) == "context_length: out of range 1..131072");
         CHECK(
@@ -1172,11 +1084,11 @@ TEST_SUITE("config") {
         CHECK(std::string(set_error("host.form=q4").what()) == "host.form: must be one of iq2_xs, mxfp4");
     }
 
-    TEST_CASE("the Model: model_dir's manifest.json names it; a missing or bad manifest is a model_dir error") {
+    TEST_CASE("manifest check: model_dir's manifest.json must name DeepSeek; missing or bad is a model_dir error") {
         TempDir dir;
         const auto finish_in = [&] {
             ConfigOptions o = options();
-            o.model = nullptr;  // read the manifest
+            o.check_manifest = true;  // read the manifest
             o.model_dir_env = dir.path.string();
             Config c(o);
             c.finish();
@@ -1204,29 +1116,7 @@ TEST_SUITE("config") {
         }
         dir.write("manifest.json", R"({"model": "DeepSeek-V4.1-Flash-1017", "files": {}})");
         const Config c = finish_in();
-        CHECK(c.model().id() == "deepseek");
         CHECK(event_of(c)["hardware"]["model"] == "deepseek");
-    }
-
-    TEST_CASE("fake.model: deepseek by default, a Model id, read only under --fake-backend") {
-        ConfigOptions o = options(true);
-        o.model = nullptr;  // from fake.model
-        Config d(o);
-        d.finish();
-        CHECK(d.get_string("fake.model") == "deepseek");
-        CHECK(d.source("fake.model") == Source::default_value);
-        CHECK(d.model().id() == "deepseek");
-        CHECK(event_of(d)["hardware"]["model"] == "deepseek");
-        for (const std::string& id : {"llama", "qwen4"}) {
-            CAPTURE(id);
-            Config bad(o);
-            bad.apply_set("fake.model=" + id);
-            const ConfigError e = error_of([&] { bad.finish(); });
-            check_names(e, "fake.model");
-            CHECK(std::string(e.what()).find(id) != std::string::npos);
-            CHECK(std::string(e.what()).find("(known: deepseek)") != std::string::npos);
-        }
-        check_names(set_error("fake.model=deepseek"), "fake.model");  // only with --fake-backend
     }
 
     TEST_CASE("Reproducible Mode forces placement.profile.shipped_only") {

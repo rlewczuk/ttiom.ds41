@@ -35,7 +35,6 @@
 #include "stack_cases.hpp"
 #include "stamp_moe_hook.hpp"
 #include "test_paths.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/engram/engram.hpp"
 #include "ttiom/engram/lookup.hpp"
 #include "ttiom/loader/model_dir.hpp"
@@ -58,7 +57,7 @@ const ttiom::ModelDir& model_dir() {
             std::cerr << "skipped: no " << (path / "manifest.json").string() << "\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(path, ttiom::engine::model_by_id("deepseek").files());
+        return ttiom::ModelDir::open(path, ttiom::model_files());
     }();
     return dir;
 }

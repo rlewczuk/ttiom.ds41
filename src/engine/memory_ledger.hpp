@@ -15,10 +15,17 @@
 #include <vector>
 
 #include "ttiom/engine/config.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/placement/policy.hpp"
 
 namespace ttiom::engine {
+
+struct LedgerModel {  // the memory ledger's measured constants (docs/architecture.md § 10.8), in bytes
+    std::uint64_t engram_allowance = 1'000'000'000;  // the Engram File's page-cache allowance
+    std::uint64_t fixed_buffers = 1'760'305'696;     // the dense and scratch buffers
+    std::uint64_t prefill_per_row = 170'514;         // the prefill window's buffers per chunk row
+    std::uint64_t sweep_per_row = 76'485;            // a sweep's buffers per row past the chunk
+    std::uint64_t session_token_bytes = 239;         // per Session and context token
+};
 
 enum class CapSource : std::uint8_t { rlimit_memlock, mem_available, set };
 
@@ -36,7 +43,7 @@ struct LedgerInputs {  // all plain numbers; the last three keep their defaults 
     int chunk_tokens;             // R
     std::uint64_t promotion_staging_bytes;
     std::uint16_t layers, experts;            // the Coded Pack's expert.layers, .count
-    LedgerModel model;                        // the Model's measured constants (Model::ledger())
+    LedgerModel model{};                      // DeepSeek's measured constants
     std::vector<std::uint64_t> slot_bytes{};  // per (layer, expert), layer-major; empty: no classes
     std::uint64_t host_form_scratch = 0;      // HostForm::scratch_bytes(max(R, sweep_tokens))
     int sweep_tokens = 0;                     // prefill.sweep_tokens resolved; <= R: no sweep

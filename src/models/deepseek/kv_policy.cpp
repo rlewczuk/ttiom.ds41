@@ -71,8 +71,8 @@ bool Format1Policy::readable(std::int64_t R, std::int64_t position) const {
     return R >= 0 && R <= position && (R % 2 == 0 || R == position);
 }
 
-KvLayout device_layout(const Model& model) {
-    const KvSources& kv = model.kv_sources();
+KvLayout device_layout() {
+    const KvSources& kv = kv_sources();
     KvLayout l{.format = 1};
     for (const auto& [layer, ratio] : kv.sources) {
         l.sources.push_back(

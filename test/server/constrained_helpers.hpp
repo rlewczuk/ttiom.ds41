@@ -142,17 +142,12 @@ struct Keys {
     double special = -30;
     int eos_after = 1;
     int salt = 0;
-    std::string model;  // fake.model; "": the fake's default, DeepSeek
     std::vector<std::string> sets() const {
-        std::vector<std::string> s{
+        return {
             "fake.markup_logit=" + json(markup).dump(),
             "fake.special_logit=" + json(special).dump(),
             "fake.eos_after=" + std::to_string(eos_after),
             "fake.salt=" + std::to_string(salt)};
-        if (!model.empty()) {
-            s.push_back("fake.model=" + model);
-        }
-        return s;
     }
 };
 

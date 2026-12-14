@@ -39,7 +39,7 @@
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/fake_backend.hpp"
-#include "ttiom/engine/model.hpp"
+#include "models/deepseek/model.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 #include "ttiom/prompt_cache/key.hpp"
 #include "ttiom/prompt_cache/store.hpp"
@@ -208,10 +208,10 @@ std::string kind_name(pc::PointKind k) {
 
 using Points = std::vector<std::pair<std::int64_t, std::string>>;
 
-// The FakeBackend's cut rule under fake.model deepseek: the fake DeepSeek's policy.
-const ttiom::engine::KvPolicy& deepseek_policy() {
-    static const std::unique_ptr<ttiom::engine::FakeKvPolicy> p =
-        ttiom::engine::model_by_id("deepseek").fake_kv_policy();
+// DeepSeek's cut rule: the fake DeepSeek's policy.
+const ttiom::models::deepseek::Format1Policy& deepseek_policy() {
+    static const std::unique_ptr<ttiom::models::deepseek::FakeFormat1Policy> p =
+        ttiom::models::deepseek::fake_kv_policy();
     return *p;
 }
 
@@ -394,7 +394,6 @@ TEST_SUITE("prompt_cache") {
             std::unique_ptr<ttiom::engine::PieceDecoder> decoder() const override { return b.decoder(); }
             std::size_t join_start(std::string_view t) const override { return b.join_start(t); }
             std::int32_t vocab() const override { return 1001; }
-            bool joins_strings() const override { return true; }
         } pair;
         const Parts split{{std::string("xc"), std::string("dy")}};
         CHECK(boundary_positions(split, Ids{3 + 'x', 1000, 3 + 'y'}, pair) == std::vector<std::int64_t>{0, 1, 3});
@@ -461,7 +460,7 @@ TEST_SUITE("prompt_cache") {
         using ttiom::protocol::Parts;
         using ttiom::protocol::Special;
         namespace tiny = ttiom::test::tokenizer::tiny;
-        const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer(), true);
+        const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer());
         // The ids as the engine encodes a parts prompt: each run of strings as one plain text (prompt_check.cpp).
         const auto encode = [&](const Parts& parts) {
             Ids ids;
@@ -509,34 +508,27 @@ TEST_SUITE("prompt_cache") {
         CHECK(q_of(joyai_digits, 2) == 6);
     }
 
-    TEST_CASE("Parts runs: under joins_strings false each string is encoded alone; boundaries and Q follow") {
+    TEST_CASE("Parts runs: adjacent strings are joined; boundaries and Q follow") {
         using ttiom::engine::detail::boundary_positions;
         using ttiom::engine::detail::check_prompt;
         using ttiom::engine::detail::pre_token_point;
         using ttiom::protocol::Parts;
         using ttiom::protocol::Special;
         namespace tiny = ttiom::test::tokenizer::tiny;
-        const ttiom::engine::TokenizerCodec apart(ttiom::test::tokenizer::tiny_vocab().tokenizer(), false);
-        const ttiom::engine::TokenizerCodec joined(ttiom::test::tokenizer::tiny_vocab().tokenizer(), true);
+        const ttiom::engine::TokenizerCodec joined(ttiom::test::tokenizer::tiny_vocab().tokenizer());
         ttiom::engine::ModelInfo info{};
         info.vocab = tiny::size;
-        // "ab" + "c": alone "ab" and byte 'c'; joined "abc".
+        // "ab" + "c": joined "abc".
         const Parts parts{{Special{"<think>"}, std::string("ab"), std::string("c")}};
-        const Ids ids_apart = check_prompt(parts, apart, info, 100).ids;
         const Ids ids_joined = check_prompt(parts, joined, info, 100).ids;
-        CHECK(ids_apart == Ids{tiny::think, tiny::ab, tiny::byte('c')});
         CHECK(ids_joined == Ids{tiny::think, tiny::abc});
-        const std::vector<std::int64_t> pos_apart = boundary_positions(parts, ids_apart, apart);
         const std::vector<std::int64_t> pos_joined = boundary_positions(parts, ids_joined, joined);
-        CHECK(pos_apart == std::vector<std::int64_t>{0, 1, 2, 3});
         CHECK(pos_joined == std::vector<std::int64_t>{0, 1, 1, 2});
-        // Q before H = 3: the run is "c" alone (at position 2), or "abc" from position 1.
-        CHECK(pre_token_point(parts, ids_apart, pos_apart, apart, 3) == 2);
+        // Q before H = 3: the run is "abc" from position 1.
         CHECK(pre_token_point(parts, ids_joined, pos_joined, joined, 3) == 1);
-        CHECK(pre_token_point(parts, ids_apart, pos_apart, apart, 2) == 1);
     }
 
-    TEST_CASE("Parts runs: count and generate take the Codec's run rule") {
+    TEST_CASE("Parts runs: count and generate join adjacent strings") {
         struct CodecBackend final : ttiom::test::engine::Forwarding {
             using Forwarding::Forwarding;
             ttiom::engine::ModelInfo info() const override {
@@ -545,28 +537,24 @@ TEST_SUITE("prompt_cache") {
                 return i;
             }
         };
-        for (const bool joins : {false, true}) {
-            CAPTURE(joins);
-            const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer(), joins);
-            EngineHarness h;
-            CodecBackend backend(h);
-            backend.codec_override = &codec;
-            backend.info_end_ids = Ids{ttiom::test::tokenizer::tiny::eos};  // a special of the codec
-            h.start(&backend);
-            REQUIRE(h.err().wait_for([](const Lines& l) { return !of(l, "ready").empty(); }));
-            const json parts{{"parts", json::array({"ab", "c"})}};
-            json count{{"type", "count"}, {"id", "c"}};
-            count.update(parts);
-            json g = parts;
-            g["max_tokens"] = 1;
-            h.send(count.dump() + "\n" + gen("g", g).dump() + "\n");
-            h.close();
-            REQUIRE(h.join() == 0);
-            const Lines out = h.out().lines();
-            const std::int64_t want = joins ? 1 : 2;
-            CHECK(final_of(out, "c").at("prompt_tokens") == want);
-            CHECK(final_of(out, "g").at("prompt_tokens") == want);
-        }
+        const ttiom::engine::TokenizerCodec codec(ttiom::test::tokenizer::tiny_vocab().tokenizer());
+        EngineHarness h;
+        CodecBackend backend(h);
+        backend.codec_override = &codec;
+        backend.info_end_ids = Ids{ttiom::test::tokenizer::tiny::eos};  // a special of the codec
+        h.start(&backend);
+        REQUIRE(h.err().wait_for([](const Lines& l) { return !of(l, "ready").empty(); }));
+        const json parts{{"parts", json::array({"ab", "c"})}};
+        json count{{"type", "count"}, {"id", "c"}};
+        count.update(parts);
+        json g = parts;
+        g["max_tokens"] = 1;
+        h.send(count.dump() + "\n" + gen("g", g).dump() + "\n");
+        h.close();
+        REQUIRE(h.join() == 0);
+        const Lines out = h.out().lines();
+        CHECK(final_of(out, "c").at("prompt_tokens") == 1);
+        CHECK(final_of(out, "g").at("prompt_tokens") == 1);
     }
 
     TEST_CASE("Defaults: ready carries ns and the fake's 4 GiB host Tier") {

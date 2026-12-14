@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "models/deepseek/kv_policy.hpp"
 #include "support/byte_codec.hpp"
 #include "support/engine_harness.hpp"
 #include "support/forwarding.hpp"

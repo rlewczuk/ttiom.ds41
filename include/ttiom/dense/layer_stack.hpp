@@ -19,6 +19,10 @@
 #include "ttiom/dense/step.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
+namespace ttiom::models::deepseek {
+class Recipe;
+}
+
 namespace ttiom::dense {
 
 namespace ds {
@@ -148,8 +152,6 @@ struct RowSample {  // one row of the last step to sample
     Penalties penalties = {};
 };
 
-class LayerRecipe;  // ttiom/dense/layer_recipe.hpp
-
 namespace detail {
 struct Runtime;
 struct Access;  // src/dense/testing.hpp
@@ -157,11 +159,16 @@ struct Access;  // src/dense/testing.hpp
 
 class LayerStack {
 public:
-    // Loads the recipe (a Model's open_recipe), then shapes, hooks and traces (docs/architecture.md § 4.3). Owns the
+    // Loads DeepSeek's recipe, then shapes, hooks and traces (docs/architecture.md § 4.3). Owns the
     // recipe; its traces go first at close, its recipe last.
     static std::unique_ptr<LayerStack> open(
-        ttnn::MeshDevice&, const ttiom::ModelDir&, const Config&, std::unique_ptr<LayerRecipe>, MoeHook&, EngramHook*);
-    // The recipe of the Model that the Model Directory's manifest names.
+        ttnn::MeshDevice&,
+        const ttiom::ModelDir&,
+        const Config&,
+        std::unique_ptr<models::deepseek::Recipe>,
+        MoeHook&,
+        EngramHook*);
+    // Opens DeepSeek's recipe from the Model Directory.
     static std::unique_ptr<LayerStack> open(
         ttnn::MeshDevice&, const ttiom::ModelDir&, const Config&, MoeHook&, EngramHook*);
     ~LayerStack();  // clears the device's program cache: no other LayerStack or trace may be alive on the device
@@ -186,16 +193,16 @@ public:
     int64_t position(int session) const;  // the Session's next start_pos; std::invalid_argument as reset
     int64_t position() const;             // position(0)
 
-    // A Session's KV as raw host bytes in the Model's KvPolicy layout (docs/MODELS.md § 6.6), between steps,
+    // A Session's KV as raw host bytes in DeepSeek's Format1Policy layout (docs/MODELS.md § 6.6), between steps,
     // through the recipe's SessionState (§ 6.5). Each throws std::invalid_argument for a session outside
     // [0, sessions), rows or R past context_length, or a buffer of another size, before any copy. The caller checks
-    // reach (KvReachRule): which rows and points are exact. Rows [first, end) of the Session's KV; std::logic_error
+    // reach (KvReach): which rows and points are exact. Rows [first, end) of the Session's KV; std::logic_error
     // while the state is stale (write_rows since the Session's last restore or reset).
     void read_rows(int session, int64_t first, int64_t end, std::span<std::byte> out);
     // Marks the Session stale (SessionState::stale): until restore or reset, a step with a row of it throws
     // std::logic_error, and so may read_rows and read_point.
     void write_rows(int session, int64_t first, int64_t end, std::span<const std::byte> in);
-    // The point at R (0 <= R <= context_length), from where the KvReachRule's `source` says it is held.
+    // The point at R (0 <= R <= context_length), from where KvReach's `source` says it is held.
     // std::logic_error while stale, as read_rows.
     void read_point(int session, int64_t R, std::span<std::byte> out, std::uint32_t source);
     // Resumes the Session at R (0 <= R < context_length): position(session) = R and no last step (sample throws until

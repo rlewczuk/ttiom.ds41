@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's KvPolicy (docs/MODELS.md § 6.6): format 1's sizes against the Epic's literals (006-CACHE/KV-IO spec
+// DeepSeek's Format1Policy (docs/MODELS.md § 6.6): format 1's sizes against the Epic's literals (006-CACHE/KV-IO spec
 // § Byte layout) and against deepseek::kv_io, their independent owner on the device; the fake's cells.
 
 #include <doctest/doctest.h>
@@ -19,14 +19,13 @@
 #include "models/deepseek/kv_policy.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/engine/config.hpp"
-#include "ttiom/engine/kv_policy.hpp"
 
 namespace {
 
 namespace deepseek = ttiom::models::deepseek;
-using ttiom::engine::FakeCell;
-using ttiom::engine::FakeKvPolicy;
-using ttiom::engine::KvPolicy;
+using deepseek::FakeCell;
+using deepseek::FakeFormat1Policy;
+using deepseek::Format1Policy;
 
 // A finished fake Config (DeepSeek's kv_policy reads none of its keys).
 const ttiom::engine::Config& config() {
@@ -45,13 +44,7 @@ const ttiom::engine::Config& config() {
     return c;
 }
 
-std::unique_ptr<KvPolicy> device_policy() { return deepseek::model().kv_policy(config()); }
-
-const deepseek::KvLayout& layout_of(const KvPolicy& p) {
-    const auto* f = dynamic_cast<const deepseek::Format1Policy*>(&p);
-    REQUIRE(f != nullptr);
-    return f->layout();
-}
+std::unique_ptr<Format1Policy> device_policy() { return deepseek::kv_policy(); }
 
 std::uint64_t tag(std::uint64_t kind, std::uint64_t layer) { return (kind << 32) | layer; }
 
@@ -59,7 +52,7 @@ std::uint64_t tag(std::uint64_t kind, std::uint64_t layer) { return (kind << 32)
 
 TEST_SUITE("kv") {
     TEST_CASE("KV: rows_bytes and point_bytes of the device layout") {
-        const std::unique_ptr<KvPolicy> p = device_policy();
+        const std::unique_ptr<Format1Policy> p = device_policy();
         // 512 positions: 3 ratio-2 sources × 256 rows × (1,024 + 256) + 512 rows × 1,280.
         CHECK(p->rows_bytes(0, 512) == 1'638'400);
         CHECK(p->rows_bytes(512, 1024) == 1'638'400);
@@ -78,7 +71,7 @@ TEST_SUITE("kv") {
     }
 
     TEST_CASE("KV: DeepSeek's format, alignment and readable R") {
-        const std::unique_ptr<KvPolicy> p = device_policy();
+        const std::unique_ptr<Format1Policy> p = device_policy();
         CHECK(p->format() == 1);
         CHECK(p->row_align() == 2);
         CHECK(p->readable(0, 0));
@@ -92,8 +85,8 @@ TEST_SUITE("kv") {
     // 006-CACHE/KV-IO/KV-BACKEND acceptance § Interface: the literals of the Epic's § Byte layout.
     TEST_CASE("device_kv_layout: format 1 over the model's LayerTable, sizes as kv_io's") {
         const auto args = ttiom::models::deepseek::ModelArgs::parse(ttiom::test::dense::kModelConfigJson);
-        const std::unique_ptr<KvPolicy> p = device_policy();
-        const deepseek::KvLayout& l = layout_of(*p);
+        const std::unique_ptr<Format1Policy> p = device_policy();
+        const deepseek::KvLayout& l = p->layout();
         CHECK(l.format == 1);
         const std::vector<std::pair<int, int>> want{{2, 2}, {8, 2}, {14, 2}, {20, 1}};
         REQUIRE(l.sources.size() == want.size());
@@ -120,7 +113,7 @@ TEST_SUITE("kv") {
     }
 
     TEST_CASE("KV: DeepSeek's fake cells, 16 B each, as format 1 at 16-B rows") {
-        const std::unique_ptr<FakeKvPolicy> f = deepseek::model().fake_kv_policy();
+        const std::unique_ptr<FakeFormat1Policy> f = deepseek::fake_kv_policy();
         CHECK(f->format() == 1);
         CHECK(f->row_align() == 2);
         for (const std::int64_t R : {4096, 4097, 7}) {

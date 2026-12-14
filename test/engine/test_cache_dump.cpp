@@ -150,7 +150,6 @@ public:
     }
     std::size_t join_start(std::string_view t) const override { return byte_codec.join_start(t); }
     std::int32_t vocab() const override { return byte_codec.vocab(); }
-    bool joins_strings() const override { return byte_codec.joins_strings(); }
     void wait_entered() const {
         std::unique_lock lock(mutex_);
         cv_.wait(lock, [this] { return entered_; });

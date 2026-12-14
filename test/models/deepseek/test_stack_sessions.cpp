@@ -42,7 +42,6 @@
 #include "stack_hooks.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 using ttiom::dense::Config;
@@ -139,7 +138,7 @@ const ttiom::ModelDir& model_dir() {
                       << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(path, ttiom::engine::model_by_id("deepseek").files());
+        return ttiom::ModelDir::open(path, ttiom::model_files());
     }();
     return dir;
 }

@@ -14,33 +14,33 @@
 #include "models/deepseek/dense/stages/layer_stages.hpp"
 #include "models/deepseek/dense/stages/stage.hpp"
 #include "models/deepseek/dense/step_tables.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
+#include "ttiom/dense/stage.hpp"
 
 namespace ttiom::models::deepseek {
 
 class Recipe;
 
-class Program final : public dense::LayerProgram {
+class Program {
 public:
     // After recipe.load; shape and recipe outlive the program.
     Program(dense::ShapeEnv& shape, Recipe& recipe);
     Program(const Program&) = delete;
     Program& operator=(const Program&) = delete;
 
-    void tables(std::span<const dense::Step> chunks) override;
-    std::size_t write_tables(int chunk) override;
-    int head_row() const override;
-    void segment_a(int layer, dense::SegmentHooks&) override;
-    void segment_b(int layer, dense::SegmentHooks&) override;
-    void segment_h(dense::SegmentHooks&) override;
-    dense::RouterStage& router(int layer) override { return stages_.router(layer); }
-    dense::HeadStage& head() override { return stages_.head(); }
-    const ttnn::Tensor& moe_x() const override { return b_.x_fp8; }
-    ttnn::Tensor& e0() override { return b_.embed_rows; }
-    ttnn::Tensor& staging() override { return b_.staging; }
-    void add_chunk_sets(int extra) override { b_.add_chunk_sets(extra); }
-    int chunk_sets() const override { return b_.chunk_sets(); }
-    void bind_chunk(int c) override { b_.bind_chunk(c); }
+    void tables(std::span<const dense::Step> chunks);
+    std::size_t write_tables(int chunk);
+    int head_row() const;
+    void segment_a(int layer, dense::SegmentHooks&);
+    void segment_b(int layer, dense::SegmentHooks&);
+    void segment_h(dense::SegmentHooks&);
+    dense::RouterStage& router(int layer) { return stages_.router(layer); }
+    dense::HeadStage& head() { return stages_.head(); }
+    const ttnn::Tensor& moe_x() const { return b_.x_fp8; }
+    ttnn::Tensor& e0() { return b_.embed_rows; }
+    ttnn::Tensor& staging() { return b_.staging; }
+    void add_chunk_sets(int extra) { b_.add_chunk_sets(extra); }
+    int chunk_sets() const { return b_.chunk_sets(); }
+    void bind_chunk(int c) { b_.bind_chunk(c); }
 
     dense::Buffers& buffers() { return b_; }
 

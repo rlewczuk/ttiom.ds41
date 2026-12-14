@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's KvReachRule, KvReach (docs/architecture.md § 8.2.10): its ring reach rules. Expected reach values come
+// DeepSeek's KvReach (docs/architecture.md § 8.2.10): its ring reach rules. Expected reach values come
 // from the Spec's arithmetic (006-CACHE/KV-IO spec § Ring reach), not from the code.
 
 #include <doctest/doctest.h>

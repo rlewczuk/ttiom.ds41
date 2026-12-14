@@ -31,11 +31,11 @@
 
 #include "support/byte_codec.hpp"
 #include "dense/sampling.hpp"
+#include "models/deepseek/kv_policy.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engine/fake_backend.hpp"
-#include "ttiom/engine/model.hpp"
 #include "support/thread_masks.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 
@@ -213,8 +213,8 @@ TEST_SUITE("seam") {
         const auto info = Fake({})->info();
         CHECK(info.prompt_cache_host_bytes == 4'294'967'296);
         CHECK(info.prompt_cache_host_source == "host_cache");
-        CHECK(info.kv_identity == "fake\nfake.model=deepseek\nfake.salt=0");
-        CHECK(Fake({"fake.salt=7"})->info().kv_identity == "fake\nfake.model=deepseek\nfake.salt=7");
+        CHECK(info.kv_identity == "fake\nfake.salt=0");
+        CHECK(Fake({"fake.salt=7"})->info().kv_identity == "fake\nfake.salt=7");
         const auto set = Fake({"prompt_cache.host.mib=64"})->info();
         CHECK(set.prompt_cache_host_bytes == 64ULL << 20);
         CHECK(set.prompt_cache_host_source == "set");
@@ -225,17 +225,11 @@ TEST_SUITE("seam") {
             4'294'967'296);
     }
 
-    // R2-5: the fake Models never share a Prompt Cache namespace: kv_identity names fake.model.
-    TEST_CASE("fake info: kv_identity names fake.model") {
-        const std::string identity = Fake({"fake.model=deepseek"})->info().kv_identity;
-        CHECK(identity.find("\nfake.model=deepseek\n") != std::string::npos);
-    }
-
     TEST_CASE("FakeRecord::kv_reads counts read_rows and read_point calls") {
         const Fake f({});
         const std::vector<std::int32_t> ids(600, 5);
         f->prefill(0, ids, 0);
-        const ttiom::engine::KvPolicy& policy = *f->kv_policy();
+        const ttiom::models::deepseek::Format1Policy& policy = *f->kv_policy();
         std::vector<std::byte> rows(policy.rows_bytes(0, 512));
         f->read_rows(0, 0, 512, rows);
         std::vector<std::byte> point(policy.point_bytes(600));

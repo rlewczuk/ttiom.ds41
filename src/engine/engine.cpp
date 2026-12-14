@@ -1703,7 +1703,8 @@ int Engine::run(Backend& backend, const Codec& codec) {
         const std::int64_t context_length = std::min(s.context_length, info.max_context);
         const grammar::Vocabulary vocabulary = detail::make_vocabulary(codec, info);  // in startup_ms
         std::optional<json> prompt_cache_ready;
-        if (const KvPolicy* policy = backend.kv_policy(); info.prompt_cache_host_bytes > 0 && policy != nullptr) {
+        if (const models::deepseek::Format1Policy* policy = backend.kv_policy();
+            info.prompt_cache_host_bytes > 0 && policy != nullptr) {
             const prompt_cache::Key ns = detail::prompt_cache_ns(info.kv_identity, s.salt, policy->format());
             const std::int32_t running = std::max<std::int32_t>(1, std::min(info.sessions, s.sessions));
             const std::int32_t extra = std::max<std::int32_t>(0, kv_sets(info) - info.sessions);

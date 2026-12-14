@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // segment_profile (docs/PERF.md § Segment profiles): runs the Traced Segments of the Model Directory's 40-layer stack
-// (Config{} or the options' sessions and context; the Model's target, profile_target.hpp: DeepSeek with a zero MoE
+// (Config{} or the options' sessions and context; DeepSeek's 40-layer ModelStack with a zero MoE
 // hook, Qwen with every Routed Expert Hot), one Session decoding alone at a chosen slot and position, or prefilling
 // eager chunks, under tt-metal's device profiler and writes a run directory for python -m ttiom.perf.segment_report.
 // It records what the profiler measures and does no timing analysis of its own.
@@ -59,12 +59,14 @@
 #include "dense/testing.hpp"
 #include "dense/trace.hpp"
 #include "git_commit.hpp"
+#include "golden.hpp"
 #include "model_stack.hpp"
-#include "profile_target.hpp"
+#include "models/deepseek/dense/layer_table.hpp"
+#include "models/deepseek/dense/model_args.hpp"
+#include "models/deepseek/model.hpp"
 #include "test_paths.hpp"
 #include "test_times.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/perf/breakdown.hpp"
 
 extern char** environ;  // NOLINT(readability-redundant-declaration): posix_spawn's envp
@@ -72,10 +74,35 @@ extern char** environ;  // NOLINT(readability-redundant-declaration): posix_spaw
 namespace {
 
 namespace dense = ttiom::test::dense;
+namespace ds = ttiom::models::deepseek;
 namespace tp = ttiom::test::perf;
 using ttiom::dense::SegmentId;
 using json = nlohmann::json;
 using clock_type = std::chrono::steady_clock;
+
+class ForwardingMoe : public ttiom::dense::MoeHook {
+public:
+    void wrap(ttiom::dense::MoeHook& inner) { inner_ = &inner; }
+
+    void prepare(const ttiom::dense::Context& ctx) override { inner().prepare(ctx); }
+    void begin(const ttiom::dense::Step& s) override { inner().begin(s); }
+    void end(const ttiom::dense::Step& s) override { inner().end(s); }
+    int route(const ttiom::dense::MoeInput& in) override { return inner().route(in); }
+    int variants(int layer) const override { return inner().variants(layer); }
+    void hot(const ttiom::dense::MoeDeviceInput& in) override { inner().hot(in); }
+    void cold(const ttiom::dense::MoeInput& in) override { inner().cold(in); }
+    void cold_sum(const ttiom::dense::MoeInput& in) override { inner().cold_sum(in); }
+    void combine(const ttiom::dense::MoeDeviceInput& in, ttnn::Tensor& out) override { inner().combine(in, out); }
+
+private:
+    ttiom::dense::MoeHook& inner() const {
+        if (inner_ == nullptr) {
+            throw std::logic_error("segment_profile: the MoE hook was used before wrapping the inner hook");
+        }
+        return *inner_;
+    }
+    ttiom::dense::MoeHook* inner_ = nullptr;
+};
 
 // all: both, then prefill.
 enum class RunMode : std::uint8_t { replay, step, both, prefill, all };
@@ -91,18 +118,13 @@ struct Options {
         20000;  // TT_METAL_PROFILER_PROGRAM_SUPPORT_COUNT: programs per core between reads (a step: 13,143)
     int sessions = 1, slot = 0, position = 0;  // the measured Session: its slot and its first Decode position
     std::int64_t context = ttiom::dense::Config{}.context_length;
-    bool zero_engram = false, jump = false;  // jump: --position-fill jump
+    bool zero_engram = false;
 };
 
 Options options;
-// The two-process fill (docs/PERF.md § Options --position): a profiled run at P > 0 whose target hands a Session
-// over (handover) has its fill run first by this program again with --profiler off (the fill child, marked by the
-// internal TTIOM_SEGMENT_PROFILE_FILL), which saves the Session at P into <out>/fill/state.bin; the profiled process
-// loads it instead of filling, so no fill program reaches the profiler.
-bool handover = false, fill_child = false;
 std::vector<std::string> args_seen;  // the runner's options as given, for config.json
-std::unique_ptr<tp::ProfileTarget> target;
-int n_layers = 0;  // target->layers()
+std::optional<ds::LayerTable> layer_table;
+constexpr int n_layers = 40;
 
 bool decodes() { return options.mode != RunMode::prefill; }
 bool prefills() { return options.mode == RunMode::prefill || options.mode == RunMode::all; }
@@ -151,10 +173,9 @@ std::vector<std::string> parse_options(const std::vector<std::string>& args) {
             options.chunks = to_int(a, value());
         } else if (a == "--position-fill") {
             const std::string v = value();
-            if (v != "prefill" && v != "jump") {
-                throw std::invalid_argument("--position-fill is prefill or jump, not '" + v + "'");
+            if (v != "prefill") {
+                throw std::invalid_argument("--position-fill is prefill, not '" + v + "'");
             }
-            options.jump = v == "jump";
         } else if (a == "--model-dir") {
             options.model_dir = value();
         } else if (a == "--segments") {
@@ -267,8 +288,35 @@ std::vector<SegmentId> parse_segments(std::string_view text) {
     return out;
 }
 
-// The target's kind; "head" for H.
-std::string layer_kind(SegmentId id) { return id.kind == SegmentId::Kind::H ? "head" : target->layer_kind(id.layer); }
+// window / ratio<r>, then +kv_src (owns a compressed KV), +idx_src (computes the top-k), +engram; "head" for H.
+std::string layer_kind(SegmentId id) {
+    if (id.kind == SegmentId::Kind::H) {
+        return "head";
+    }
+    const ds::LayerInfo& info = (*layer_table)[id.layer];
+    std::string kind = info.compress_ratio == 0 ? "window" : "ratio" + std::to_string(info.compress_ratio);
+    if (info.owns_kv) {
+        kind += "+kv_src";
+    }
+    if (info.computes_topk) {
+        kind += "+idx_src";
+    }
+    const auto& engram = layer_table->args().engram_layer_ids;
+    if (std::find(engram.begin(), engram.end(), id.layer) != engram.end()) {
+        kind += "+engram";
+    }
+    return kind;
+}
+
+// l1-inject's prompt ids: no score or replay depends on the token values.
+std::vector<std::int32_t> prompt_tokens(std::size_t n) {
+    const dense::Golden g = dense::Golden::open("l1-inject");
+    std::vector<std::int32_t> out(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        out[i] = g.tokens()[i % static_cast<std::size_t>(g.n_tokens())];
+    }
+    return out;
+}
 
 ttiom::dense::Config stack_config() { return {.context_length = options.context, .sessions = options.sessions}; }
 
@@ -286,14 +334,6 @@ std::int64_t decode_positions() {
 // The positions the prefill mode takes from --position: its chunks (a warm-up chunk runs at --position too).
 std::int64_t prefill_positions() {
     return prefills() ? static_cast<std::int64_t>(options.chunks) * stack_config().chunk_tokens : 0;
-}
-
-tp::TargetOptions target_options() {
-    return {
-        .sessions = options.sessions,
-        .context = options.context,
-        .zero_engram = options.zero_engram,
-        .jump = options.jump};
 }
 
 void check_session_options() {
@@ -314,28 +354,25 @@ void check_session_options() {
             "--position " + std::to_string(options.position) + " + " + std::to_string(prefill_positions()) +
             " prefill positions exceed --context " + std::to_string(options.context));
     }
-    target->check(target_options());
+    if (options.sessions > 1 && !options.zero_engram) {
+        throw std::invalid_argument("--sessions over 1 needs --engram zero (the real Engram takes no per-row steps)");
+    }
 }
 
-// The Model Directory's target, by its manifest's Model: the only place the runner names a Model. Exit 77 (ctest's
-// skip) while the directory holds no manifest.json, as dense::model_dir().
-std::unique_ptr<tp::ProfileTarget> make_target(const std::filesystem::path& dir) {
+void init_deepseek(const std::filesystem::path& dir) {
     if (!std::filesystem::exists(dir / "manifest.json")) {
         std::cerr << "skipped: no " << (dir / "manifest.json").string() << "\n";
         std::exit(77);
     }
     const std::string name = json::parse(std::ifstream(dir / "manifest.json")).at("model").get<std::string>();
-    const std::string_view id = ttiom::engine::model_for_manifest(name).id();
-    using Factory = std::unique_ptr<tp::ProfileTarget> (*)(const std::filesystem::path&, const tp::TargetOptions&);
-    constexpr std::array<std::pair<std::string_view, Factory>, 1> kTargets = {{
-        {"deepseek", &tp::make_deepseek_target},
-    }};
-    for (const auto& [model, make] : kTargets) {
-        if (model == id) {
-            return make(dir, target_options());
-        }
+    if (name != ds::kManifestName) {
+        throw std::invalid_argument("unknown manifest name \"" + name + "\"");
     }
-    throw std::invalid_argument("segment_profile: no target for the Model " + std::string(id));
+    ::setenv("TTIOM_MODEL_DIR", dir.c_str(), 1);  // dense::model_dir()'s
+    const ttiom::dense::Config config = stack_config();
+    const auto args = ds::ModelArgs::parse(
+        dense::model_dir().device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
+    layer_table.emplace(ds::LayerTable::build(args, config.context_length, config.chunk_tokens));
 }
 
 // The profiler's environment: set (on) or unset (off), before the first tt-metal call.
@@ -420,40 +457,6 @@ void close_sockets_on_exec() {
     }
 }
 
-// The fill child: this program with `args` and --profiler off into <out>/fill, waited for; std::runtime_error when it
-// fails. Before the re-exec, so the device is not open here; the child opens it and closes it before it exits.
-void run_fill_child(const std::vector<std::string>& args, const std::filesystem::path& out) {
-    std::vector<std::string> child = args;
-    child.insert(child.end(), {"--profiler", "off", "--out", (out / "fill").string()});  // last wins
-    std::vector<char*> argv = {const_cast<char*>("/proc/self/exe")};
-    for (std::string& s : child) {
-        argv.push_back(s.data());
-    }
-    argv.push_back(nullptr);
-    ::unsetenv("TTIOM_SEGMENT_PROFILE_ARGS");  // in args already
-    ::setenv("TTIOM_SEGMENT_PROFILE_FILL", "1", 1);
-    close_sockets_on_exec();
-    pid_t pid = 0;
-    const int rc = posix_spawn(&pid, "/proc/self/exe", nullptr, nullptr, argv.data(), environ);
-    ::unsetenv("TTIOM_SEGMENT_PROFILE_FILL");
-    if (rc != 0) {
-        throw std::runtime_error(std::string("cannot start the fill process: ") + std::strerror(rc));
-    }
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) {
-            throw std::runtime_error(std::string("waitpid on the fill process: ") + std::strerror(errno));
-        }
-    }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        throw std::runtime_error(
-            "the fill process failed (" +
-            (WIFEXITED(status) ? "exit " + std::to_string(WEXITSTATUS(status))
-                               : "signal " + std::to_string(WTERMSIG(status))) +
-            ")");
-    }
-}
-
 struct Run {
     std::filesystem::path out;
     json config;
@@ -469,7 +472,7 @@ Run run_setup;
 // program's runtime id at the run call (run_start, before LayerStack::run: a Session restarted at position 0 is reset
 // inside it) and at each boundary hook call (begin, route, cold, end), which bracket the segments, and opens a Tracy
 // zone ttiom.hook.<name> ("chunk:<c> layer:<L>") around each.
-class ProfileMoe final : public tp::ForwardingMoe {
+class ProfileMoe final : public ForwardingMoe {
 public:
     struct Mark {
         std::string hook;
@@ -734,7 +737,7 @@ TEST_CASE("segment_profile") {
     const std::int64_t first = options.position, n_positions = decode_positions();
     const int chunk_tokens = stack_config().chunk_tokens;
     const std::vector<std::int32_t> tokens =
-        target->tokens(static_cast<std::size_t>(first + std::max(n_positions, prefill_positions())));
+        prompt_tokens(static_cast<std::size_t>(first + std::max(n_positions, prefill_positions())));
     json config = r.config;
     config["load_start"] = dense::machine_state();
     if (decodes()) {
@@ -746,17 +749,15 @@ TEST_CASE("segment_profile") {
     // The Breakdown of the prefill chunks: the stack's only around a measured chunk; a target's MoE hook may time
     // into it throughout (Qwen's MoeStep, as the engine's).
     ttiom::perf::Breakdown breakdown(ttiom::perf::Breakdown::Options{.layer_events = true, .layers = n_layers});
+    dense::ZeroMoeHook zero_moe;
     ProfileMoe hook;
-    struct Close {  // the target's stack before the hook and the Breakdown it refers to, before the device closes
-        ~Close() { target.reset(); }
-    } close;
-    tp::TargetOptions target_opts = target_options();
-    target_opts.out = r.out;
-    target_opts.breakdown = &breakdown;
+    hook.wrap(zero_moe);
+    std::optional<dense::ModelStack> model;
 
     const auto open_start = clock_type::now();
     hook.reading = options.profiler;
-    ttiom::dense::LayerStack& stack = target->open(target_opts, hook);
+    model.emplace(dense::model_dir(), &hook, stack_config(), options.zero_engram);
+    ttiom::dense::LayerStack& stack = *model->stack;
     hook.reading = false;
     ttnn::MeshDevice& device = stack.device();
     auto& queue = device.mesh_command_queue(0);
@@ -829,32 +830,20 @@ TEST_CASE("segment_profile") {
         chunk_ran = chunk_ran || n == chunk_tokens;
     };
     // The Session at --position: its first P tokens in chunks, as alone (§ 8.2.5 rule 5: a tail of ≤ 32 rows is one
-    // short-prompt part), never recorded: with a handover, loaded from the fill child's file (the fill ran there with
-    // the profiler off); else in this process (UnrecordedFill: the profiler, if on, drained once after each chunk,
-    // none inside it); or, with --position-fill jump, the target's jump. `again`: the Session starts over first.
+    // short-prompt part), never recorded (UnrecordedFill: the profiler, if on, drained once after each chunk,
+    // none inside it). `again`: the Session starts over first.
     struct {
         int chunks = 0;
         double wall_ms = 0, drain_ms = 0;
         std::vector<double> chunk_wall_ms;
         std::uintmax_t report_bytes = 0;  // the unrecorded report's
-        int loads = 0;                    // handover: the Session loaded from the fill child's file
-        double load_ms = 0;
     } filled;
-    const std::filesystem::path state_file = r.out / (fill_child ? "" : "fill") / "state.bin";
     const auto fill = [&](bool again) {
         if (again) {
-            target->reset(options.slot);
-        }
-        if (options.jump) {
-            target->jump(options.slot, first, tokens);
-            return;
-        }
-        if (handover) {
-            const auto start = clock_type::now();
-            target->load(options.slot, first, state_file, tokens);
-            filled.load_ms += ms_since(start);
-            ++filled.loads;
-            return;
+            model->stack->reset(options.slot);
+            if (model->engram) {
+                model->engram->reset(options.slot);
+            }
         }
         const UnrecordedFill unrecorded(r.out, filled.report_bytes);
         std::int64_t pos = 0;
@@ -880,26 +869,6 @@ TEST_CASE("segment_profile") {
             pos += n;
         }
     };
-
-    if (fill_child) {  // the fill, then the Session at --position saved for the profiled process; nothing else
-        fill(false);
-        const auto save_start = clock_type::now();
-        const std::uint64_t state_bytes = target->save(options.slot, first, state_file);
-        const double save_ms = ms_since(save_start);
-        write_json(
-            r.out / "fill.json",
-            {{"chunks", filled.chunks},
-             {"wall_ms", filled.wall_ms},
-             {"chunk_wall_ms", filled.chunk_wall_ms},
-             {"open_ms", open_ms},
-             {"save_ms", save_ms},
-             {"state_bytes", state_bytes},
-             {"load_start", config["load_start"]},
-             {"load_end", dense::machine_state()}});
-        std::cout << "segment_profile: fill process: " << filled.chunks << " chunks, " << filled.wall_ms
-                  << " ms, saved " << state_bytes << " bytes in " << save_ms << " ms\n";
-        return;
-    }
 
     if (decodes()) {
         fill(false);
@@ -1011,24 +980,7 @@ TEST_CASE("segment_profile") {
             phases.push_back(p);
         }
     }
-    if (filled.loads > 0) {
-        std::filesystem::remove(state_file);
-        std::ifstream child_file(r.out / "fill" / "fill.json");
-        const json child = json::parse(child_file);
-        config["fill"] = {
-            {"process", "child"},
-            {"chunks", child["chunks"]},
-            {"wall_ms", child["wall_ms"]},
-            {"chunk_wall_ms", child["chunk_wall_ms"]},
-            {"open_ms", child["open_ms"]},
-            {"save_ms", child["save_ms"]},
-            {"state_bytes", child["state_bytes"]},
-            {"load_ms", filled.load_ms},
-            {"loads", filled.loads},
-            {"recorded", false}};
-        std::cout << "segment_profile: fill handed over: " << child["chunks"] << " chunks, " << filled.loads
-                  << " loads in " << filled.load_ms << " ms\n";
-    } else if (filled.chunks > 0) {
+    if (filled.chunks > 0) {
         config["fill"] = {
             {"process", "same"},
             {"chunks", filled.chunks},
@@ -1040,7 +992,7 @@ TEST_CASE("segment_profile") {
         std::cout << "segment_profile: fill " << filled.chunks << " chunks, " << filled.wall_ms << " ms, drains "
                   << filled.drain_ms << " ms, " << filled.report_bytes << " report bytes not recorded\n";
     }
-    config["moe"] = target->moe_record();
+    config["moe"] = nullptr;
     config["load_end"] = dense::machine_state();
     write_json(r.out / "config.json", config);
     write_json(r.out / "segments.json", {{"segments", segments}, {"variants", variants}, {"phases", phases}});
@@ -1059,10 +1011,9 @@ int main(int argc, char** argv) {
         if (!options.model_dir) {
             options.model_dir = ttiom::test::require_path("TTIOM_MODEL_DIR");
         }
-        target = make_target(*options.model_dir);
-        n_layers = target->layers();
+        init_deepseek(*options.model_dir);
         if (!options.segments) {
-            options.segments = target->default_segments();
+            options.segments = "layers=0,2,20";
         }
         parse_segments(*options.segments);
         check_session_options();
@@ -1089,17 +1040,12 @@ int main(int argc, char** argv) {
             r.out = std::filesystem::path(tmp) / "segment-profile" / stamp.data();
         }
         std::filesystem::create_directories(r.out);
-        fill_child = std::getenv("TTIOM_SEGMENT_PROFILE_FILL") != nullptr;
-        handover = options.profiler && !options.jump && options.position > 0 && target->hands_over();
-        if (handover && std::getenv("TTIOM_SEGMENT_PROFILE_REEXEC") == nullptr) {
-            run_fill_child(args, r.out);
-        }
         r.config = {
             {"ttiom_commit", tp::ttiom_commit(TTIOM_SOURCE_DIR, false)},
             {"tt_metal_version", tp::command_output("dpkg-query -W -f '${Version}' tt-metalium 2>/dev/null")},
             {"build_type", TTIOM_BUILD_TYPE},
             {"args", args_seen},
-            {"model", target->model()},
+            {"model", std::string(ds::kModelId)},
             {"model_dir", options.model_dir->string()},
             {"mode", kModeNames[static_cast<std::size_t>(options.mode)]},
             {"replays", options.replays},
@@ -1111,7 +1057,7 @@ int main(int argc, char** argv) {
             {"context_length", options.context},
             {"slot", options.slot},
             {"position", options.position},
-            {"position_fill", options.jump ? "jump" : "prefill"},
+            {"position_fill", "prefill"},
             {"engram", options.zero_engram ? "zero" : "real"},
             {"profiler", options.profiler},
             {"tracy", options.tracy},

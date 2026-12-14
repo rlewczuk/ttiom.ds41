@@ -26,8 +26,8 @@
 
 namespace ttiom::test::loader {
 
-// DeepSeek's file roles (src/models/deepseek/model.cpp's files()) with the given shape, written out so that the
-// fixture cases do not depend on the Model's choices. Real-directory cases use model_by_id("deepseek").files().
+// DeepSeek's file roles (model_files()) with the given shape, written out so that the
+// fixture cases do not depend on the Model's choices. Real-directory cases use ttiom::model_files().
 inline ModelFiles deepseek_files(const ModelShape& shape) {
     return {
         .required =

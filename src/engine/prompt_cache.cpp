@@ -171,7 +171,7 @@ std::optional<std::int64_t> pre_token_point(
     }
     const auto end = static_cast<std::size_t>(b);
     std::size_t a = end;
-    while (a > 0 && std::holds_alternative<std::string>(parts->parts[a - 1]) && (a == end || codec.joins_strings())) {
+    while (a > 0 && std::holds_alternative<std::string>(parts->parts[a - 1])) {
         --a;
     }
     if (a == end) {
@@ -206,12 +206,13 @@ const char* point_kind_name(pc::PointKind k) {
     return "?";
 }
 
-std::uint64_t point_payload_bytes(const KvPolicy& policy, std::int64_t R, std::int32_t block_tokens) {
+std::uint64_t point_payload_bytes(
+    const models::deepseek::Format1Policy& policy, std::int64_t R, std::int32_t block_tokens) {
     const std::int64_t tail = R / block_tokens * block_tokens;
     return policy.point_bytes(R) + (tail < R ? policy.rows_bytes(tail, R) : 0);
 }
 
-PromptCache::PromptCache(Options o, const KvPolicy& policy) :
+PromptCache::PromptCache(Options o, const models::deepseek::Format1Policy& policy) :
     policy_(policy),
     restore_ids_(o.restore_ids),
     warn_(o.warn),

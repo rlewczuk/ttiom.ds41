@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "models/deepseek/kv_policy.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/prompt_cache/key.hpp"
 #include "ttiom/prompt_cache/store.hpp"
@@ -83,7 +84,7 @@ struct CacheMatch {
 CacheMatch lookup(
     std::span<const std::int32_t> prompt,
     prompt_cache::Store&,
-    const KvPolicy&,
+    const models::deepseek::Format1Policy&,
     std::span<const Resident>,
     LookupMode,
     std::optional<std::string_view> entry = std::nullopt,

@@ -54,7 +54,6 @@
 #include "models/deepseek/model.hpp"
 #include "host/kernels.hpp"
 #include "synthetic.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/moe/moe_shape.hpp"
@@ -534,9 +533,9 @@ int mxfp4_mode(const std::vector<Pool>& pools, const std::string& cases_arg, dou
         std::fprintf(stderr, "hostexp_bench: --form mxfp4 needs --cases of decode,G,chunk,R\n");
         return 64;
     }
-    const ttiom::ModelDir dir = ttiom::ModelDir::open(model, ttiom::engine::model_by_id("deepseek").files());
+    const ttiom::ModelDir dir = ttiom::ModelDir::open(model, ttiom::model_files());
     const auto form =
-        ttiom::host::make_host_form(ttiom::host::FormKind::mxfp4, dir, ttiom::models::deepseek::model().moe_shape(dir));
+        ttiom::host::make_host_form(ttiom::host::FormKind::mxfp4, dir, ttiom::models::deepseek::moe_shape(dir));
     int max_rows = 1;
     for (const auto& g : groups) {
         for (const auto& c : g) {
@@ -992,9 +991,9 @@ int run(int argc, char** argv) {
         std::fprintf(stderr, "hostexp_bench: set TTIOM_MODEL_DIR\n");
         return 64;
     }
-    const ttiom::ModelDir dir = ttiom::ModelDir::open(model, ttiom::engine::model_by_id("deepseek").files());
-    const auto iq2 = ttiom::host::make_host_form(
-        ttiom::host::FormKind::iq2_xs, dir, ttiom::models::deepseek::model().moe_shape(dir));
+    const ttiom::ModelDir dir = ttiom::ModelDir::open(model, ttiom::model_files());
+    const auto iq2 =
+        ttiom::host::make_host_form(ttiom::host::FormKind::iq2_xs, dir, ttiom::models::deepseek::moe_shape(dir));
 
     std::vector<Case> cases{decode_case()};
     for (const int r : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 32, 48, 64, 128, 256}) {

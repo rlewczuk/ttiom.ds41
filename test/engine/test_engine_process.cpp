@@ -384,7 +384,6 @@ std::map<std::string, std::shared_future<Outcome>>& runs() {
                  generate("a", 4))},
             {"tier_frozen", plain({"--fake-backend", "--set", "moe.reproducible_tier=frozen"}, generate("a", 4))},
             {"skip_out_of_range", plain({"--fake-backend", "--set", "moe.skip.threshold=1.5"})},
-            {"fake_model_unknown", plain({"--fake-backend", "--set", "fake.model=llama"})},
             {"manifest_missing", [] { return manifest_scenario(nullptr); }},
             {"manifest_no_model", [] { return manifest_scenario(R"({"format": "ttiom-manifest"})"); }},
             {"manifest_unknown_model", [] { return manifest_scenario(R"({"model": "Llama-9"})"); }},
@@ -941,7 +940,6 @@ TEST_SUITE("process") {
         check_bad_config("wrong_type", "context_length");
         check_bad_config("out_of_range", "context_length");
         check_bad_config("skip_out_of_range", "moe.skip.threshold");
-        check_bad_config("fake_model_unknown", "fake.model");
         // The Model Directory's manifest names no known Model: exit 2 on model_dir, before the config event.
         check_bad_config("manifest_missing", "model_dir");
         check_bad_config("manifest_no_model", "model_dir");
@@ -961,7 +959,7 @@ TEST_SUITE("process") {
         CHECK(o.out[0].at("config").at("input.max_line_bytes") == 8388608);
     }
 
-    TEST_CASE("ready.model: fake.model's served name, deepseek-v4.1-flash by default") {
+    TEST_CASE("ready.model: deepseek-v4.1-flash") {
         const Outcome& o = run("eof");
         const auto ready = of_type(o.err, "ready");
         REQUIRE(ready.size() == 1);

@@ -12,7 +12,7 @@
 #include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
-#include "ttiom/engine/model.hpp"
+#include "models/deepseek/model.hpp"
 
 namespace ttiom::test::dense {
 
@@ -23,7 +23,7 @@ const ttiom::ModelDir& model_dir() {
             std::cerr << "skipped: no " << (path / "manifest.json").string() << "\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(path, ttiom::engine::model_by_id("deepseek").files());
+        return ttiom::ModelDir::open(path, ttiom::model_files());
     }();
     return dir;
 }
@@ -48,7 +48,7 @@ ttiom::dense::EngramHook* engram_hook(
     const ttiom::ModelDir& dir,
     std::unique_ptr<ttiom::engram::HashPolicy>& policy,
     std::optional<ttiom::engram::EngramStage>& engram) {
-    policy = ttiom::engine::model_by_id("deepseek").engram_policy(dir);
+    policy = ttiom::models::deepseek::engram_policy(dir);
     return &engram.emplace(dir.engram(), *policy, ttiom::engram::Config{});
 }
 

@@ -4,7 +4,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <span>
 #include <string>
 
@@ -46,9 +45,6 @@ struct Config {
     int sweep_tokens = 0;
     // prefill.layer_skip: open resolves the skip layout (skip_layout) and a chunk step may set Step::full_from.
     bool layer_skip = false;
-    // The run's Model's own config keys (engine::Config::model_keys, filled by device_params), which its recipe reads
-    // (docs/MODELS.md § 6.9); empty when a test builds the Config.
-    std::map<std::string, std::string, std::less<>> model_keys;
 };
 
 // Config::sweep_tokens resolved: chunk_tokens when 0.

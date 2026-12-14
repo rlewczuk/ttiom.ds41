@@ -5,33 +5,31 @@
 #include <cstdint>
 #include <vector>
 
-#include "ttiom/engine/kv_policy.hpp"
-
 // How far back a Session's window ring reaches (006-CACHE/KV-IO spec § Ring reach, docs/architecture.md § 8.2.10):
-// DeepSeek's KvReachRule, which both backends drive from their own calls, so read_point and an in-place restore are
-// refused where the device's ring no longer holds the exact rows.
+// DeepSeek's ring reach tracker, which both backends drive from their own calls, so read_point and an in-place restore
+// are refused where the device's ring no longer holds the exact rows.
 namespace ttiom::models::deepseek {
 
 // One entry per KV set (today: per Session). Several sets (sessions > 1) share one chunk ring.
-class KvReach final : public engine::KvReachRule {
+class KvReach {
 public:
     // ring_slots: S (LayerTable::ring_slots()); lag: T − 128 with prefill.layer_skip, 0 for none.
     KvReach(std::int32_t sessions, std::int64_t ring_slots, std::int64_t lag);
 
-    void reset(std::int32_t s) override;  // rule 1
+    void reset(std::int32_t s);  // rule 1
     // Rule 1: position R; with a point the own ring holds max(0, R − 127) .. R − 1, else (in place, R readable, else
     // std::invalid_argument) the own ring is unchanged; either way s gives up the chunk ring.
-    void restored(std::int32_t s, std::int64_t R, bool with_point) override;
+    void restored(std::int32_t s, std::int64_t R, bool with_point);
     // One call of s from position(s): rules 2–5. At several sets, rows > 32 is a chunk or a Prefill Sweep (rule 3),
     // else a window part (rule 4); `skipped`: full_from = rows (rule 5).
-    void fed(std::int32_t s, std::int64_t rows, bool skipped) override;
+    void fed(std::int32_t s, std::int64_t rows, bool skipped);
 
     std::int64_t position(std::int32_t s) const;
     // The reach bound: every even R from it up to position(s), and position(s), is readable when it is <= position(s).
-    std::int64_t point_reach(std::int32_t s) const override;
+    std::int64_t point_reach(std::int32_t s) const;
     // The KvRingSel of the ring holding R (src/models/deepseek/dense/kv_io.hpp); std::invalid_argument unless
     // readable.
-    std::uint32_t source(std::int32_t s, std::int64_t R) const override;
+    std::uint32_t source(std::int32_t s, std::int64_t R) const;
 
 private:
     enum class Ring : std::uint8_t { none, own, chunk };  // which ring holds the point at R

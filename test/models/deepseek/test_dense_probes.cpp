@@ -47,7 +47,6 @@
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/device_pack.hpp"
 #include "ttiom/loader/io.hpp"
 #include "ttiom/loader/model_dir.hpp"
@@ -480,7 +479,7 @@ const ModelDir& model_dir() {
                       << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::engine::model_by_id("deepseek").files());
+        return ModelDir::open(path, ttiom::model_files());
     }();
     return dir;
 }

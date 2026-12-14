@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek-V4.1-Flash's Model (docs/MODELS.md § 6.1).
+// DeepSeek-V4.1-Flash constants and factory helpers.
 
 #pragma once
 
@@ -11,58 +11,60 @@
 #include <utility>
 #include <vector>
 
+#include "engine/memory_ledger.hpp"
 #include "ttiom/engine/codec.hpp"
-#include "ttiom/engine/model.hpp"
+#include "ttiom/engine/config.hpp"
+#include "ttiom/engine/hardware_defaults.hpp"
+#include "ttiom/loader/model_dir.hpp"
 #include "ttiom/moe/moe_shape.hpp"
+
+namespace ttiom::dense {
+struct Config;
+}
+
+namespace ttiom::engram {
+class HashPolicy;
+}
 
 namespace ttiom::models::deepseek {
 
 struct ModelArgs;
+class Recipe;
+class Format1Policy;
+class FakeFormat1Policy;
+class KvReach;
+
+inline constexpr std::string_view kModelId = "deepseek";
+inline constexpr std::string_view kServedName = "deepseek-v4.1-flash";
+inline constexpr std::string_view kManifestName = "DeepSeek-V4.1-Flash-1017";
+inline constexpr std::int64_t kMaxContext = 131072;
+inline constexpr std::int64_t kChunkGranule = 32;
+inline constexpr std::int64_t kChunkGranuleAbove = 256;
+inline constexpr engine::ModelConstants kConstants{.layers = 40, .experts = 384, .k = 6, .restore_ids = 3};
 
 struct KvSources {
     std::vector<std::pair<int, int>> sources;  // (layer, ratio) in layer order
     int ring_layers, ring_positions;           // the window ring
 };
 
-class Model final : public engine::Model {
-public:
-    Model();
-    std::string_view id() const override;
-    std::string_view served_name() const override;
-    std::string_view manifest_name() const override;
-    const engine::ModelLimits& limits() const override { return limits_; }
-    const engine::ModelConstants& constants() const override { return constants_; }
-    const std::vector<engine::HardwareRow>& hardware_rows() const override { return rows_; }
-    ModelFiles files() const override;
-    std::vector<std::string> kv_files(std::string_view host_form) const override;
-    engine::LedgerModel ledger() const override;
-    std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir) const override;
-    std::vector<std::int32_t> end_ids(const engine::Codec& codec) const override;
-    const engine::FakeCodec& fake_codec() const override { return fake_; }
-    std::unique_ptr<dense::LayerRecipe> open_recipe(const ModelDir& dir, const dense::Config& config) const override;
-    // The MoeShape of the Model Directory's Device Pack (moe_shape_of), for the Host Form tools and tests that open
-    // no recipe.
-    moe::MoeShape moe_shape(const ModelDir& dir) const;
-    std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir) const override;
-    std::unique_ptr<engine::KvPolicy> kv_policy(const engine::Config& config) const override;
-    std::unique_ptr<engine::KvReachRule> reach_rule(
-        const engine::Config& config, std::int32_t sets, std::int64_t layer_skip_tail) const override;
-    std::unique_ptr<engine::FakeKvPolicy> fake_kv_policy() const override;
-    const KvSources& kv_sources() const { return kv_sources_; }  // for its kv_policy and its recipe's check
+const std::vector<engine::HardwareRow>& hardware_rows();
+const KvSources& kv_sources();
+ModelFiles model_files();
+std::vector<std::string> kv_files(std::string_view host_form);
+engine::LedgerModel ledger();
+std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir);
+std::vector<std::int32_t> end_ids(const engine::Codec& codec);
+const engine::FakeCodec& fake_codec();
+std::unique_ptr<Recipe> open_recipe(const ModelDir& dir, const dense::Config& config);
+moe::MoeShape moe_shape(const ModelDir& dir);
+std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir);
+std::unique_ptr<Format1Policy> kv_policy();
+std::unique_ptr<KvReach> reach_rule(const engine::Config& config, std::int32_t sets, std::int64_t layer_skip_tail);
+std::unique_ptr<FakeFormat1Policy> fake_kv_policy();
 
-private:
-    engine::ModelLimits limits_;
-    engine::ModelConstants constants_;
-    std::vector<engine::HardwareRow> rows_;
-    KvSources kv_sources_;
-    engine::FakeCodec fake_;
-};
-
-const Model& model();
-
-// DeepSeek's MoeShape: layers, experts and k from the description, which the Device Pack's n_layers, n_routed_experts
+// DeepSeek's MoeShape: layers, experts and k from constants, which the Device Pack's n_layers, n_routed_experts
 // and n_activated_experts must equal (std::invalid_argument naming the key and both numbers); dim, moe_inter_dim and
 // swiglu_limit from the pack.
-moe::MoeShape moe_shape_of(const ModelArgs& args, const engine::ModelConstants& constants);
+moe::MoeShape moe_shape_of(const ModelArgs& args, const engine::ModelConstants& constants = kConstants);
 
 }  // namespace ttiom::models::deepseek

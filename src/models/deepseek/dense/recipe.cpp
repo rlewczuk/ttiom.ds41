@@ -28,9 +28,9 @@ constexpr int kDim = 5120;  // its stages' width
 
 }  // namespace
 
-void check_recipe(const dense::Config& config, const ModelArgs& args, const Model& model) {
-    (void)moe_shape_of(args, model.constants());  // layers, routed experts and k
-    const KvSources& kv = model.kv_sources();
+void check_recipe(const dense::Config& config, const ModelArgs& args) {
+    (void)moe_shape_of(args, kConstants);  // layers, routed experts and k
+    const KvSources& kv = kv_sources();
     const auto refuse = [](const std::string& what) {
         return std::invalid_argument("deepseek: the Device Pack's " + what);
     };
@@ -69,26 +69,24 @@ void check_recipe(const dense::Config& config, const ModelArgs& args, const Mode
             "LayerStack: chunk_tokens " + std::to_string(config.chunk_tokens) + " over " +
             std::to_string(attn::kScoreBlockRows) + " is not a multiple of " + std::to_string(attn::kScoreBlockRows));
     }
-    const std::int64_t max_context = model.limits().max_context;
-    if (config.context_length > max_context) {
+    if (config.context_length > kMaxContext) {
         throw std::invalid_argument(
             "LayerStack: context_length " + std::to_string(config.context_length) + " is outside [1, " +
-            std::to_string(max_context) + "]");
+            std::to_string(kMaxContext) + "]");
     }
     if (config.layer_skip) {
         (void)skip_layout(args);
     }
 }
 
-Recipe::Recipe(ModelArgs args, const dense::Config& config, const Model& model, testing::OpenOptions options) :
+Recipe::Recipe(ModelArgs args, const dense::Config& config, testing::OpenOptions options) :
     args_(std::move(args)), options_(std::move(options)) {
-    check_recipe(config, args_, model);
-    shape_.moe = moe_shape_of(args_, model.constants());
-    shape_.vocab = args_.vocab_size;
+    check_recipe(config, args_);
+    moe_shape_ = moe_shape_of(args_, kConstants);
     if (config.layer_skip) {
         const SkipLayout skip = skip_layout(args_);  // the engine's T and the Runtime's S
-        shape_.skip_tail = skip.tail;
-        shape_.skip_source = skip.source;
+        skip_tail_ = skip.tail;
+        skip_source_ = skip.source;
     }
     layers_ = LayerTable::build(args_, config.context_length, config.chunk_tokens, config.sessions);
 }
@@ -126,8 +124,6 @@ SessionState& Recipe::session_state() {
     return *state_;
 }
 
-std::unique_ptr<dense::LayerProgram> Recipe::program(dense::ShapeEnv& env) {
-    return std::make_unique<Program>(env, *this);
-}
+std::unique_ptr<Program> Recipe::program(dense::ShapeEnv& env) { return std::make_unique<Program>(env, *this); }
 
 }  // namespace ttiom::models::deepseek

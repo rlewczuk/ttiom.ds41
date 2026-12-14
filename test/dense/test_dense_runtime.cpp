@@ -54,9 +54,8 @@
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
+#include "ttiom/dense/stage.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/device_pack.hpp"
 #include "ttiom/loader/io.hpp"
 #include "ttiom/loader/model_dir.hpp"
@@ -98,7 +97,7 @@ const ModelDir& model_dir() {
                       << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::engine::model_by_id("deepseek").files());
+        return ModelDir::open(path, ttiom::model_files());
     }();
     return dir;
 }
@@ -843,7 +842,7 @@ TEST_CASE("engram_rows: the hook's rows at an Engram layer, nullptr without a ho
     Shared& s = shared();
     const Config config{.context_length = 4'096, .chunk_tokens = 2'048};
     ttiom::dense::ShapeEnv env{.device = device(), .R = 32, .config = config};
-    ttiom::dense::LayerProgram& program = ttiom::dense::detail::program(*s.stack, 32);
+    ttiom::models::deepseek::Program& program = ttiom::dense::detail::program(*s.stack, 32);
     const std::vector<int> layers{1, 14};
     ttiom::dense::SegmentHooks without(s.moe, nullptr, env, program, layers);
     CHECK(without.engram_rows(1) == nullptr);

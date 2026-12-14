@@ -4,7 +4,6 @@
 # ttiom::models::<model>.
 target_sources(libttiom
     PRIVATE
-        registry.cpp
         deepseek/dense/eager_state.cpp
         deepseek/dense/eager_state.hpp
         deepseek/dense/dram_sharded_table.hpp
@@ -73,6 +72,4 @@ target_sources(libttiom
         deepseek/model.hpp
         deepseek/engram/ista_tables.cpp
         deepseek/engram/ista_tables.hpp
-        ${PROJECT_SOURCE_DIR}/include/ttiom/engine/kv_policy.hpp
-        ${PROJECT_SOURCE_DIR}/include/ttiom/engine/model.hpp
 )

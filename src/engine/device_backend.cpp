@@ -29,16 +29,18 @@
 #include "dense/cpu_mask.hpp"
 #include "engine/cache_reads.hpp"
 #include "engine/events.hpp"
-#include "ttiom/engine/kv_policy.hpp"
 #include "memory_ledger.hpp"
+#include "models/deepseek/dense/recipe.hpp"
+#include "models/deepseek/kv_policy.hpp"
+#include "models/deepseek/kv_reach.hpp"
+#include "models/deepseek/model.hpp"
 #include "moe/adapters.hpp"
 #include "ttiom/cache/expert_cache.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
 #include "ttiom/dense/layer_stack.hpp"
+#include "ttiom/dense/stage.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/config.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/engram/engram.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/placement/trace.hpp"
@@ -63,14 +65,12 @@ std::string_view form_name(host::FormKind form) {
 
 DeviceParams device_params(const Config& c) {
     DeviceParams p;
-    p.model = &c.model();
     p.model_dir = c.get_string("model_dir");
     p.sessions = static_cast<int>(c.get_int("sessions"));
     p.dense.sessions = kv_sets(c);
     p.dense.context_length = c.get_int("context_length");
     p.dense.chunk_tokens = static_cast<int>(c.get_int("prefill.chunk_tokens"));
     p.dense.layer_skip = c.get_bool("prefill.layer_skip");
-    p.dense.model_keys = c.model_keys();
     p.device.device_id = static_cast<int>(c.get_int("device.id"));
     p.device.trace_region_bytes = static_cast<std::size_t>(c.get_int("device.trace_region_mib")) << 20;
     p.device.command_queues = 2;
@@ -121,7 +121,7 @@ DeviceParams device_params(const Config& c) {
     skip.candidates = candidates == "cold"      ? SkipCandidates::cold
                       : candidates == "offline" ? SkipCandidates::offline
                                                 : SkipCandidates::off;
-    const ModelConstants& constants = c.model().constants();
+    const ModelConstants& constants = models::deepseek::kConstants;
     skip.threshold.assign(
         static_cast<std::size_t>(constants.layers), static_cast<float>(c.get_number("moe.skip.threshold")));
     for (const auto& [layer, v] : parse_layer_thresholds(c.get_string("moe.skip.layer_thresholds"), constants.layers)) {
@@ -198,7 +198,7 @@ LedgerInputs ledger_inputs(
         .promotion_staging_bytes = ExpertCache::staging_bytes(p.cache),
         .layers = static_cast<std::uint16_t>(layers),
         .experts = static_cast<std::uint16_t>(experts),
-        .model = p.model->ledger(),
+        .model = models::deepseek::ledger(),
         .slot_bytes = std::move(slot_bytes),
         .host_form_scratch = form.scratch_bytes(p.dense.chunk_tokens),
         .sweep_row_scratch = p.host_form == host::FormKind::iq2_xs ? kIq2xsSweepRowScratch : 0,
@@ -338,7 +338,7 @@ public:
             .timed = p_.breakdown,
             .sync_segments = p_.sync_segments,
             .layer_events = p_.layer_events,
-            .layers = p_.model->constants().layers}) {
+            .layers = models::deepseek::kConstants.layers}) {
         p_.dense.breakdown = &breakdown_;
         p_.engram.breakdown = &breakdown_;
         p_.moe.breakdown = &breakdown_;
@@ -565,7 +565,7 @@ public:
             .drives = std::move(drives)};
     }
 
-    const KvPolicy* kv_policy() const override { return kv_policy_.get(); }
+    const models::deepseek::Format1Policy* kv_policy() const override { return kv_policy_.get(); }
 
     std::int64_t point_reach(std::int32_t s) const override {
         check_session(s);
@@ -646,14 +646,13 @@ public:
 private:
     // Spec § Startup, steps 2-9 (PROCESS pinned this thread, step 1); docs/engine.md § Startup gives the order.
     void open(const Config& config) {
-        dir_ = at_step("model_dir", [&] { return ModelDir::open(p_.model_dir, p_.model->files()); });
-        // Before the device opens: a Device Pack unlike the Model's description, or a layout that does not qualify
+        dir_ = at_step("model_dir", [&] { return ModelDir::open(p_.model_dir, models::deepseek::model_files()); });
+        // Before the device opens: a Device Pack unlike DeepSeek's constants, or a layout that does not qualify
         // for prefill.layer_skip, refuses.
-        recipe_ = at_step("recipe", [&] { return p_.model->open_recipe(*dir_, p_.dense); });
-        const dense::RecipeShape& shape = recipe_->shape();
-        layer_skip_tail_ = shape.skip_tail;
-        logit_columns_ = shape.vocab;  // the head's width is the Device Pack's
-        moe_shape_ = shape.moe;
+        recipe_ = at_step("recipe", [&] { return models::deepseek::open_recipe(*dir_, p_.dense); });
+        layer_skip_tail_ = recipe_->layer_skip_tail();
+        logit_columns_ = recipe_->logits_width();  // the head's width is the Device Pack's
+        moe_shape_ = recipe_->moe_shape();
         form_ = open_host_form(*dir_, p_.host_form, moe_shape_);
         at_step("reader", [&] { open_reader(); });
         at_step("usage profile", [&] {
@@ -672,7 +671,7 @@ private:
             }
         });
         open_memory();
-        at_step("tokenizer", [&] { codec_ = p_.model->open_codec(*dir_); });
+        at_step("tokenizer", [&] { codec_ = models::deepseek::open_codec(*dir_); });
         at_step("thread pool", [&] { pool_ = make_cold_pool(p_.pool); });
         at_step("trace", [&] {
             trace_ = placement::open_trace(p_.placement, moe::pack_dims(dir_->coded_pack(), moe_shape_));
@@ -718,8 +717,13 @@ private:
                 p_.moe);
         });
         at_step("engram", [&] {
-            engram_policy_ = p_.model->engram_policy(*dir_);
-            check_engram_policy(*p_.model, engram_policy_.get());
+            engram_policy_ = models::deepseek::engram_policy(*dir_);
+            if (!engram_policy_ || engram_policy_->history() != models::deepseek::kConstants.restore_ids) {
+                throw std::invalid_argument(
+                    "deepseek: Engram policy history is " +
+                    std::to_string(engram_policy_ ? engram_policy_->history() : 0) + ", expected " +
+                    std::to_string(models::deepseek::kConstants.restore_ids));
+            }
             if (engram_policy_) {
                 engram_ = std::make_unique<engram::EngramStage>(dir_->engram(), *engram_policy_, p_.engram);
             }
@@ -736,11 +740,11 @@ private:
             stack_ = dense::LayerStack::open(*device_, *dir_, p_.dense, std::move(recipe_), *moe_, engram_.get());
         });
         at_step("kv_io", [&] {
-            kv_policy_ = p_.model->kv_policy(config);
-            reach_ = p_.model->reach_rule(config, p_.dense.sessions, layer_skip_tail_);
+            kv_policy_ = models::deepseek::kv_policy();
+            reach_ = models::deepseek::reach_rule(config, p_.dense.sessions, layer_skip_tail_);
         });
         const double kv_mib = static_cast<double>(stack_->memory().kv_all()) / static_cast<double>(1 << 20);
-        std::vector<std::uint32_t> slots(static_cast<std::size_t>(p_.model->constants().layers));
+        std::vector<std::uint32_t> slots(static_cast<std::size_t>(models::deepseek::kConstants.layers));
         for (std::size_t l = 0; l < slots.size(); ++l) {
             slots[l] = moe_->cache().slots(static_cast<int>(l)).count;
         }
@@ -777,7 +781,7 @@ private:
             }
             info_ = ModelInfo{
                 .vocab = logit_columns_,
-                .end_ids = p_.model->end_ids(*codec_),
+                .end_ids = models::deepseek::end_ids(*codec_),
                 .max_context = p_.dense.context_length,
                 .kv_mib = kv_mib,
                 .cache_slots = total,
@@ -785,8 +789,8 @@ private:
                 .chunk_tokens = p_.dense.chunk_tokens,
                 .sweep_tokens = dense::sweep_rows(p_.dense),
                 .layer_skip_tail = layer_skip_tail_,
-                .kv_identity =
-                    kv_identity(dir_->manifest(), p_.model->kv_files(form_name(p_.host_form)), form_name(p_.host_form)),
+                .kv_identity = kv_identity(
+                    dir_->manifest(), models::deepseek::kv_files(form_name(p_.host_form)), form_name(p_.host_form)),
                 .prompt_cache_host_bytes = prompt_cache_host_.bytes,
                 .prompt_cache_host_source =
                     prompt_cache_host_.bytes == 0 ? "" : prompt_cache_source_name(prompt_cache_host_.source),
@@ -798,8 +802,8 @@ private:
                         : static_cast<std::uint64_t>(p_.dense.sessions - p_.sessions) * stack_->memory().kv_session,
                 .prompt_cache_ssd_dirs =
                     prompt_cache_host_.bytes == 0 ? std::vector<PromptCacheDir>{} : prompt_cache_dirs_,
-                .model = std::string(p_.model->served_name()),
-                .restore_ids = p_.model->constants().restore_ids};
+                .model = std::string(models::deepseek::kServedName),
+                .restore_ids = models::deepseek::kConstants.restore_ids};
         });
     }
 
@@ -1076,13 +1080,13 @@ private:
     Notices& notices_;
     perf::Breakdown breakdown_;  // the stages' timers; before them, so it outlives them
     std::optional<ModelDir> dir_;
-    std::unique_ptr<dense::LayerRecipe> recipe_;     // from step recipe until step layer_stack takes it
-    moe::MoeShape moe_shape_{};                      // the recipe's, at step recipe
-    std::unique_ptr<host::HostForm> form_;           // refers into dir_
-    MemoryLedger ledger_;                            // MoeStep's Host Cache takes its classes from ledger_.host
-    PromptCacheHost prompt_cache_host_;              // bytes 0: the Prompt Cache is off
-    std::vector<PromptCacheDir> prompt_cache_dirs_;  // the usable prompt_cache.ssd.dirs, the reader's cache_dirs
-    std::atomic<bool> closing_{false};               // set first in close(): a late host_cache_loaded is dropped
+    std::unique_ptr<models::deepseek::Recipe> recipe_;  // from step recipe until step layer_stack takes it
+    moe::MoeShape moe_shape_{};                         // the recipe's, at step recipe
+    std::unique_ptr<host::HostForm> form_;              // refers into dir_
+    MemoryLedger ledger_;                               // MoeStep's Host Cache takes its classes from ledger_.host
+    PromptCacheHost prompt_cache_host_;                 // bytes 0: the Prompt Cache is off
+    std::vector<PromptCacheDir> prompt_cache_dirs_;     // the usable prompt_cache.ssd.dirs, the reader's cache_dirs
+    std::atomic<bool> closing_{false};                  // set first in close(): a late host_cache_loaded is dropped
     std::unique_ptr<Codec> codec_;
     std::unique_ptr<host::ThreadPool> pool_;
     std::unique_ptr<placement::UsageProfile> profile_;
@@ -1107,11 +1111,11 @@ private:
     std::vector<dense::Mode> row_modes_;
     std::vector<std::uint8_t> logit_rows_;
     std::vector<dense::RowSample> samples_;
-    std::vector<std::vector<dense::TokenCount>> sample_counts_;  // samples_[i]'s penalty counts
-    std::array<int, dense::kMaxSessions> last_row_{};            // each Session's row in the last step, -1 if none
-    std::unique_ptr<KvPolicy> kv_policy_;                        // the Model's, from step kv_io
-    std::unique_ptr<KvReachRule> reach_;                         // fed by every reset, prefill, window and restore
-    std::array<bool, dense::kMaxSessions> written_{};            // write_rows since the Session's last restore or reset
+    std::vector<std::vector<dense::TokenCount>> sample_counts_;   // samples_[i]'s penalty counts
+    std::array<int, dense::kMaxSessions> last_row_{};             // each Session's row in the last step, -1 if none
+    std::unique_ptr<models::deepseek::Format1Policy> kv_policy_;  // DeepSeek's, from step kv_io
+    std::unique_ptr<models::deepseek::KvReach> reach_;            // fed by every reset, prefill, window and restore
+    std::array<bool, dense::kMaxSessions> written_{};  // write_rows since the Session's last restore or reset
 };
 
 }  // namespace

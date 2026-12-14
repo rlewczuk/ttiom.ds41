@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The hardware-defaults table (docs/engine.md § Hardware defaults): one row per measured (cores, cap) of a Model
-// (engine::Model::hardware_rows), each holding the default Host Form and, per Host Form, the values selected for it. A
+// The hardware-defaults table (docs/engine.md § Hardware defaults): one row per measured (cores, cap) of DeepSeek,
+// each holding the default Host Form and, per Host Form, the values selected for it. A
 // row's values replace only built-in defaults (Config::finish).
 
 #pragma once

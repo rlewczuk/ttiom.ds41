@@ -61,7 +61,7 @@ private:
 
 }  // namespace
 
-ByteCodec::ByteCodec(const FakeCodec& fake) : specials_(fake.specials), joins_strings_(fake.joins_strings) {
+ByteCodec::ByteCodec(const FakeCodec& fake) : specials_(fake.specials) {
     const auto fail = [](const std::string& why) { throw std::invalid_argument("ByteCodec: " + why); };
     const tokenizer_detail::PreTokenizer* pre = tokenizer_detail::find_pre_tokenizer(fake.pre);
     if (pre == nullptr) {
@@ -159,8 +159,7 @@ std::unique_ptr<PieceDecoder> ByteCodec::decoder() const { return std::make_uniq
 
 std::size_t ByteCodec::join_start(std::string_view text) const { return join_start_(text); }
 
-TokenizerCodec::TokenizerCodec(Tokenizer tokenizer, bool joins_strings) :
-    tokenizer_(std::move(tokenizer)), joins_strings_(joins_strings) {}
+TokenizerCodec::TokenizerCodec(Tokenizer tokenizer) : tokenizer_(std::move(tokenizer)) {}
 
 std::vector<std::int32_t> TokenizerCodec::encode(std::string_view text) const { return tokenizer_.encode(text); }
 

@@ -38,9 +38,9 @@ std::int64_t next_target(const CacheTargets& t, std::int64_t at, std::int64_t pr
     return next;
 }
 
-const KvPolicy& policy_of(const CacheTargets& t) {
+const models::deepseek::Format1Policy& policy_of(const CacheTargets& t) {
     if (t.policy == nullptr) {
-        throw std::logic_error("CacheTargets: on without a KvPolicy");
+        throw std::logic_error("CacheTargets: on without a Format1Policy");
     }
     return *t.policy;
 }
@@ -68,7 +68,7 @@ PromptFeed cache_feed(
     if (!t.on) {
         return f;
     }
-    const KvPolicy& P = policy_of(t);
+    const models::deepseek::Format1Policy& P = policy_of(t);
     std::int64_t cut = at + f.rows;
     const auto mark = std::upper_bound(t.marks.begin(), t.marks.end(), at);
     if (mark != t.marks.end()) {
@@ -103,7 +103,7 @@ std::vector<PlannedPoint> call_points(
     if (!t.on) {
         return points;
     }
-    const KvPolicy& P = policy_of(t);
+    const models::deepseek::Format1Policy& P = policy_of(t);
     const auto in_reach = [&](std::int64_t r) { return r > first && r <= end && r >= lowest && r > t.start; };
     const auto add_exact = [&](std::int64_t r, PointKind kind) {  // a mark, H or Q: read where it lies, or not at all
         if (in_reach(r) && P.readable(r, end)) {

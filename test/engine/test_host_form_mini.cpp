@@ -16,7 +16,6 @@
 #include "mini_model_dir.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/config.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/engine/device_backend.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/model_dir.hpp"
@@ -32,7 +31,7 @@ const std::filesystem::path mini_dir{TTIOM_CONVERT_MINI_DIR};
 engine::DeviceParams params(const char* form, const char* cpus, const char* chunk = "prefill.chunk_tokens=512") {
     engine::ConfigOptions o;
     o.model_dir_env = "/env/model";
-    o.model = &engine::model_by_id("deepseek");  // model_dir is a placeholder: no manifest to read
+    o.check_manifest = false;  // model_dir is a placeholder: no manifest to read
     engine::Config c(o);
     c.apply_set(std::string("host.form=") + form);
     c.apply_set(cpus);

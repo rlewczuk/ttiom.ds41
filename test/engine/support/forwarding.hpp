@@ -57,7 +57,6 @@ public:
     std::unique_ptr<ttiom::engine::PieceDecoder> decoder() const override { return bytes_.decoder(); }
     std::size_t join_start(std::string_view text) const override { return bytes_.join_start(text); }
     std::int32_t vocab() const override { return bytes_.vocab(); }
-    bool joins_strings() const override { return bytes_.joins_strings(); }
 
     // True once an encode is blocked on the marker; false after the timeout.
     bool wait_entered(std::chrono::duration<double> timeout = std::chrono::seconds(5)) const {
@@ -147,7 +146,7 @@ public:
     ttiom::engine::Picks session_picks(std::int32_t session) const override { return fake_.session_picks(session); }
     bool save_profile() override { return fake_.save_profile(); }
     ttiom::reader::Reader* reader() override { return fake_.reader(); }
-    const ttiom::engine::KvPolicy* kv_policy() const override { return fake_.kv_policy(); }
+    const ttiom::models::deepseek::Format1Policy* kv_policy() const override { return fake_.kv_policy(); }
     std::int64_t point_reach(std::int32_t s) const override { return fake_.point_reach(s); }
     void read_rows(std::int32_t s, std::int64_t first, std::int64_t end, std::span<std::byte> out) override {
         fake_.read_rows(s, first, end, out);

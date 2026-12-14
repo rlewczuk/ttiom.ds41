@@ -23,7 +23,6 @@
 #include "host_test.hpp"
 #include "mxfp4_fixture.hpp"
 #include "test_paths.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
@@ -47,7 +46,7 @@ const ttiom::ModelDir& model_dir() {
             std::cerr << "skipped: no " << (p / "manifest.json").string() << "\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(p, ttiom::engine::model_by_id("deepseek").files());
+        return ttiom::ModelDir::open(p, ttiom::model_files());
     }();
     return dir;
 }
@@ -57,8 +56,7 @@ const ttiom::ModelDir& model_dir() {
 TEST_SUITE("mxfp4_model") {
     TEST_CASE("the MXFP4 kernel on real Coded Pack records: the ggml check at 1, 8 and 32 rows and the FFN rows") {
         const ttiom::ModelDir& dir = model_dir();
-        const auto form =
-            ttiom::host::make_host_form(FormKind::mxfp4, dir, ttiom::models::deepseek::model().moe_shape(dir));
+        const auto form = ttiom::host::make_host_form(FormKind::mxfp4, dir, ttiom::models::deepseek::moe_shape(dir));
         const ttiom::io::DirectReader& reader = dir.coded_pack().reader(0);
         ThreadPool pool(th::pool_options(16));
         const auto kernel = form->make_kernel(pool, 32);

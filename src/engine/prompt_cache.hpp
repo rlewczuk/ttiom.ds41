@@ -19,6 +19,7 @@
 
 #include "engine/cache_lookup.hpp"
 #include "engine/scheduler.hpp"
+#include "models/deepseek/kv_policy.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/prompt_cache/key.hpp"
@@ -79,7 +80,7 @@ std::optional<std::int64_t> pre_token_point(
 const char* point_kind_name(prompt_cache::PointKind);
 
 // A Restore Point's payload: read_point(R)'s bytes, then read_rows(⌊R/B⌋·B, R)'s (none when R is a multiple of B).
-std::uint64_t point_payload_bytes(const KvPolicy&, std::int64_t R, std::int32_t block_tokens);
+std::uint64_t point_payload_bytes(const models::deepseek::Format1Policy&, std::int64_t R, std::int32_t block_tokens);
 
 // A generate's arrival prefetch (SSD-READS): its chain up to the Restore Point held against eviction, the objects only
 // on SSD being read into the host Tier. Its Hold is freed only after the fetch's done ran or its cancel returned
@@ -117,7 +118,7 @@ private:
 };
 
 // Step Thread only, but residents(), resident(tokens, kv_tokens), prefetch() and the Store, which are thread-safe.
-// Made only while the Prompt Cache is on. The KvPolicy is the backend's (Backend::kv_policy), read only while
+// Made only while the Prompt Cache is on. The Format1Policy is the backend's (Backend::kv_policy), read only while
 // Engine::run serves: the Engine keeps the PromptCache past the backend for its tests' reads.
 class PromptCache {
 public:
@@ -131,9 +132,9 @@ public:
         std::vector<int> cpus;         // the Store's sweeper and the SSD Tier's writer; empty: the creating thread's
         std::int32_t restore_ids = 0;  // ModelInfo::restore_ids: restore()'s tail
     };
-    PromptCache(Options, const KvPolicy&);
+    PromptCache(Options, const models::deepseek::Format1Policy&);
 
-    const KvPolicy& policy() const { return policy_; }
+    const models::deepseek::Format1Policy& policy() const { return policy_; }
 
     prompt_cache::Key ns() const { return store_->ns(); }
     std::int32_t device_sessions() const { return device_sessions_; }
@@ -271,7 +272,7 @@ private:
     std::function<void()> ssd_closing_;
     bool ssd_arrival_first_ = false;  // SsdSettings::arrival_first
     std::shared_ptr<Prefetch::Link> link_ = std::make_shared<Prefetch::Link>();
-    const KvPolicy& policy_;
+    const models::deepseek::Format1Policy& policy_;
     std::int32_t restore_ids_;
     std::function<void(std::string_view, std::string_view)> warn_;
     std::vector<int> cpus_;  // Options::cpus

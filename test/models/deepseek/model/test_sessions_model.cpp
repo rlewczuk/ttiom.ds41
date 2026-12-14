@@ -29,7 +29,6 @@
 #include "stack_hooks.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 using ttiom::dense::Config;
@@ -137,8 +136,8 @@ std::vector<std::int64_t> check_plan(const Plan& plan) {
 }
 
 const ttiom::ModelDir& model_dir() {
-    static const ttiom::ModelDir dir = ttiom::ModelDir::open(
-        ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
+    static const ttiom::ModelDir dir =
+        ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::model_files());
     return dir;
 }
 

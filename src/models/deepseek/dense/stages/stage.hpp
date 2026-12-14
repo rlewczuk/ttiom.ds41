@@ -22,7 +22,7 @@
 #include "dense/sampling.hpp"
 #include "models/deepseek/dense/step_tables.hpp"
 #include "dense/weights.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
+#include "ttiom/dense/stage.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 
 namespace ttiom::models::deepseek {

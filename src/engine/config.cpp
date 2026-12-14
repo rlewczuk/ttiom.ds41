@@ -17,9 +17,9 @@
 #include <utility>
 
 #include "engine/build_info.hpp"
-#include "ttiom/engine/hardware_defaults.hpp"
-#include "ttiom/engine/model.hpp"
 #include "engine/memory_ledger.hpp"
+#include "models/deepseek/model.hpp"
+#include "ttiom/engine/hardware_defaults.hpp"
 #include "ttiom/protocol/event.hpp"
 #include "ttiom/protocol/version.hpp"
 #include "ttiom/host/thread_pool.hpp"
@@ -66,7 +66,6 @@ struct Config::KeyDef {
     bool non_empty = false;                        // cpulist
     const char* (*check)(std::int64_t) = nullptr;  // an integer's extra rule: the reason it fails, or nullptr
     double num_min = 0.0, num_max = 1.0;           // number
-    std::string_view owner = {};                   // the Model id that owns the key; empty: shared
 };
 
 namespace {
@@ -98,7 +97,7 @@ const std::vector<KeyDef>& engine_keys() {
         {"prefill.stream_slots", Kind::budget, "auto", 2},
         {"prefill.sweep_tokens", Kind::budget, "auto", 32},
         // 005-SSD-STREAMING/LAYER-SKIP; docs/engine.md. Needs DeepSeek's ratio-1 KV source.
-        {"prefill.layer_skip", Kind::boolean, false, 0, int32_max, {}, false, nullptr, 0.0, 1.0, "deepseek"},
+        {"prefill.layer_skip", Kind::boolean, false},
         {"threads.step_cpu", Kind::integer, nullptr, 0, 1023},
         {"threads.aux_cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
         {"host.cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
@@ -177,7 +176,6 @@ const std::vector<KeyDef>& fake_keys() {
         {"fake.cache_read_ms", Kind::integer, 0},
         {"fake.ssd_disk_gib", Kind::integer, 0},
         {"fake.cache_arrival_first", Kind::boolean, false},
-        {"fake.model", Kind::string, "deepseek"},  // a Model id (engine::model_by_id), checked in finish
     };
     return keys;
 }
@@ -604,7 +602,7 @@ Config::Config(const ConfigOptions& options) :
     fake_(options.fake),
     memory_limits_(options.memory_limits),
     hardware_rows_(options.hardware_rows),
-    model_(options.model) {
+    check_manifest_(options.check_manifest) {
     const auto add = [&](const KeyDef& def) {
         entries_[std::string(def.key)] = {&def, def.def, Source::default_value};
     };
@@ -797,9 +795,13 @@ void Config::apply_hardware_row() {
             throw ConfigError("memory.cap_mib", std::string("\"auto\": ") + e.what());
         }
     }
-    const HardwareRow* row = hardware_row(hardware_rows_ ? *hardware_rows_ : model_->hardware_rows(), cores_, cap_mib);
+    const HardwareRow* row =
+        hardware_row(hardware_rows_ ? *hardware_rows_ : models::deepseek::hardware_rows(), cores_, cap_mib);
     hardware_ = {
-        {"cores", cores_}, {"cap", cap_mib}, {"model", model_->id()}, {"row", row ? json(row->name) : json(nullptr)}};
+        {"cores", cores_},
+        {"cap", cap_mib},
+        {"model", models::deepseek::kModelId},
+        {"row", row ? json(row->name) : json(nullptr)}};
     if (row == nullptr) {
         return;
     }
@@ -815,22 +817,13 @@ void Config::apply_hardware_row() {
     }
 }
 
-// The Model: ConfigOptions::model, else fake.model under --fake-backend, else model_dir's manifest.json "model"
-// (docs/MODELS.md § 6.1 item 2; no other file opens).
-void Config::resolve_model() {
+// Checks model_dir and (unless fake or check_manifest == false) manifest.json's "model" field.
+void Config::check_manifest() const {
     const std::string dir = entries_.at("model_dir").value.get<std::string>();
     if (!fake_ && dir.empty()) {
         throw ConfigError("model_dir", "empty: give --model-dir, --set model_dir=DIR or TTIOM_MODEL_DIR");
     }
-    if (model_ != nullptr) {
-        return;
-    }
-    if (fake_) {
-        try {
-            model_ = &model_by_id(entries_.at("fake.model").value.get<std::string>());
-        } catch (const std::invalid_argument& e) {
-            throw ConfigError("fake.model", e.what());
-        }
+    if (!check_manifest_ || fake_) {
         return;
     }
     const std::string file = (std::filesystem::path(dir) / "manifest.json").string();
@@ -845,58 +838,56 @@ void Config::resolve_model() {
     if (!manifest.is_object() || !manifest.contains("model") || !manifest["model"].is_string()) {
         throw ConfigError("model_dir", file + ": no string \"model\" naming the Model");
     }
-    try {
-        model_ = &model_for_manifest(manifest["model"].get<std::string>());
-    } catch (const std::invalid_argument& e) {
-        throw ConfigError("model_dir", file + ": " + e.what());
+    const std::string found = manifest["model"].get<std::string>();
+    if (found != models::deepseek::kManifestName) {
+        throw ConfigError(
+            "model_dir",
+            file + ": unknown manifest name \"" + found + "\" (expected \"" +
+                std::string(models::deepseek::kManifestName) + "\")");
     }
 }
 
-// The Model's key owners and ranges (docs/MODELS.md § 6.9), after the hardware row.
-void Config::check_model_keys() const {
-    const std::string_view id = model_->id();
-    for (const auto& [key, e] : entries_) {
-        if (!e.def->owner.empty() && e.def->owner != id && e.source != Source::default_value) {
-            throw ConfigError(
-                key,
-                std::format(
-                    "a {} key; {} {}", e.def->owner, fake_ ? "fake.model is" : "the Model Directory holds", id));
-        }
-    }
-    const ModelLimits& limits = model_->limits();
-    if (const std::int64_t n = entries_.at("context_length").value.get<std::int64_t>(); n > limits.max_context) {
-        throw ConfigError("context_length", std::format("out of range 1..{}", limits.max_context));
+// DeepSeek's key ranges, after the hardware row.
+void Config::check_ranges() const {
+    if (const std::int64_t n = entries_.at("context_length").value.get<std::int64_t>();
+        n > models::deepseek::kMaxContext) {
+        throw ConfigError("context_length", std::format("out of range 1..{}", models::deepseek::kMaxContext));
     }
     for (const char* key : {"prefill.chunk_tokens", "prefill.shared_chunk_tokens"}) {
         const std::int64_t n = entries_.at(key).value.get<std::int64_t>();
-        if (n % limits.chunk_granule != 0) {
-            throw ConfigError(key, std::format("must be a multiple of {}", limits.chunk_granule));
+        if (n % models::deepseek::kChunkGranule != 0) {
+            throw ConfigError(key, std::format("must be a multiple of {}", models::deepseek::kChunkGranule));
         }
-        if (const std::int64_t above = limits.chunk_granule_above; above != 0 && n > above && n % above != 0) {
-            throw ConfigError(key, std::format("must be a multiple of {} above {}", above, above));
+        if (n > models::deepseek::kChunkGranuleAbove && n % models::deepseek::kChunkGranuleAbove != 0) {
+            throw ConfigError(
+                key,
+                std::format(
+                    "must be a multiple of {} above {}",
+                    models::deepseek::kChunkGranuleAbove,
+                    models::deepseek::kChunkGranuleAbove));
         }
     }
     const std::string form = entries_.at("host.form").value.get<std::string>();
-    if (std::find(limits.host_forms.begin(), limits.host_forms.end(), form) == limits.host_forms.end()) {
-        throw ConfigError("host.form", std::format("{} is not a Host Form of {}", form, id));
+    if (form != "iq2_xs" && form != "mxfp4") {
+        throw ConfigError("host.form", std::format("{} is not a Host Form of {}", form, models::deepseek::kModelId));
     }
 }
 
 void Config::finish() {
     check_mutable("finish");
     state_ = State::broken;
-    resolve_model();
-    // The Model's built-in defaults, before the hardware row (which replaces only built-in defaults).
+    check_manifest();
+    // DeepSeek's built-in defaults, before the hardware row (which replaces only built-in defaults).
     if (Entry& form = entries_.at("host.form"); form.source == Source::default_value) {
-        form.value = model_->limits().host_forms.at(0);
+        form.value = "iq2_xs";
     }
     if (Entry& context = entries_.at("context_length"); context.source == Source::default_value) {
-        context.value = std::min<std::int64_t>(context.def->def.get<std::int64_t>(), model_->limits().max_context);
+        context.value = std::min<std::int64_t>(context.def->def.get<std::int64_t>(), models::deepseek::kMaxContext);
     }
     apply_hardware_row();
-    check_model_keys();
+    check_ranges();
     check_skip_bounds(
-        model_->constants(),
+        models::deepseek::kConstants,
         entries_.at("moe.skip.min_keep").value.get<std::int64_t>(),
         entries_.at("moe.skip.substitute_top").value.get<std::int64_t>(),
         entries_.at("moe.skip.layer_thresholds").value.get<std::string>());
@@ -950,13 +941,6 @@ void Config::finish() {
             "prompt_cache.ssd.dirs", "set with prompt_cache.host.mib 0: the SSD Tier loads through the host Tier");
     }
     state_ = State::finished;
-}
-
-const Model& Config::model() const {
-    if (state_ != State::finished) {
-        throw std::logic_error("Config::model before finish()");
-    }
-    return *model_;
 }
 
 const Config::Entry& Config::entry(std::string_view key, const char* getter) const {
@@ -1075,19 +1059,6 @@ const placement::Config& Config::placement() const {
     return placement_;
 }
 
-std::map<std::string, std::string, std::less<>> Config::model_keys() const {
-    if (state_ != State::finished) {
-        throw std::logic_error("Config::model_keys before finish()");
-    }
-    std::map<std::string, std::string, std::less<>> keys;
-    for (const auto& [key, e] : entries_) {
-        if (!e.def->owner.empty() && e.def->owner == model_->id()) {
-            keys.emplace(key, e.value.is_string() ? e.value.get<std::string>() : e.value.dump());
-        }
-    }
-    return keys;
-}
-
 void Config::write_config_event(std::ostream& os, double t) const {
     if (state_ != State::finished) {
         throw std::logic_error("Config::write_config_event before finish()");
@@ -1096,9 +1067,6 @@ void Config::write_config_event(std::ostream& os, double t) const {
     json config = json::object();
     json source = json::object();
     for (const auto& [key, e] : entries_) {
-        if (!e.def->owner.empty() && e.def->owner != model_->id()) {
-            continue;  // another Model's key
-        }
         config[key] = e.value;
         source[key] = source_name(e.source);
     }

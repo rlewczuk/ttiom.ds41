@@ -17,8 +17,8 @@
 #include <vector>
 
 #include "engine/scheduler.hpp"
-#include "ttiom/engine/kv_policy.hpp"
-#include "ttiom/engine/model.hpp"
+#include "models/deepseek/kv_policy.hpp"
+#include "models/deepseek/model.hpp"
 
 using ttiom::engine::PartKind;
 using ttiom::engine::detail::cache_feed;
@@ -45,9 +45,9 @@ using Sizes = std::vector<std::int64_t>;
 namespace {
 
 // DeepSeek's cut rule (R even or R = position): the fake's policy, with no pack.
-const ttiom::engine::KvPolicy& policy() {
-    static const std::unique_ptr<ttiom::engine::FakeKvPolicy> p =
-        ttiom::engine::model_by_id("deepseek").fake_kv_policy();
+const ttiom::models::deepseek::Format1Policy& policy() {
+    static const std::unique_ptr<ttiom::models::deepseek::FakeFormat1Policy> p =
+        ttiom::models::deepseek::fake_kv_policy();
     return *p;
 }
 

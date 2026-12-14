@@ -64,11 +64,6 @@ PromptCheck check_prompt(
                     run_start = i;
                 }
                 run += *str;
-                if (!codec.joins_strings()) {
-                    if (auto error = flush()) {
-                        return bad(std::move(*error));
-                    }
-                }
                 continue;
             }
             if (auto error = flush()) {

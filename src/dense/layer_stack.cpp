@@ -35,9 +35,11 @@
 #include "dense/testing.hpp"
 #include "dense/trace.hpp"
 #include "dense/weights.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
-#include "ttiom/dense/session_state.hpp"
-#include "ttiom/engine/model.hpp"
+#include "models/deepseek/dense/program.hpp"
+#include "models/deepseek/dense/recipe.hpp"
+#include "models/deepseek/dense/session_state.hpp"
+#include "models/deepseek/model.hpp"
+#include "ttiom/dense/stage.hpp"
 
 namespace ttiom::dense {
 
@@ -69,7 +71,7 @@ struct Shape {
     Shape(
         ttnn::MeshDevice& device,
         const Config& config,
-        LayerRecipe& recipe,
+        models::deepseek::Recipe& recipe,
         MoeHook& moe,
         EngramHook* engram,
         const std::vector<int>& engram_layers,
@@ -79,14 +81,14 @@ struct Shape {
         env{.device = device, .R = R, .config = config},
         program(recipe.program(env)),
         hooks(moe, engram, env, *program, engram_layers),
-        row_bytes(static_cast<std::size_t>(recipe.shape().moe.dim) * 2),
-        staging_width(static_cast<std::size_t>((recipe.shape().moe.dim / 2) + recipe.shape().moe.experts)),
+        row_bytes(static_cast<std::size_t>(recipe.moe_shape().dim) * 2),
+        staging_width(static_cast<std::size_t>((recipe.moe_shape().dim / 2) + recipe.moe_shape().experts)),
         e0_host(R * row_bytes),
         zero_host(R * row_bytes),
         staging_host(R * staging_width),
-        experts(static_cast<std::size_t>(recipe.shape().moe.experts)),
-        x_host(static_cast<std::size_t>(R) * recipe.shape().moe.dim),
-        picks(static_cast<std::size_t>(R) * recipe.shape().moe.k),
+        experts(static_cast<std::size_t>(recipe.moe_shape().experts)),
+        x_host(static_cast<std::size_t>(R) * recipe.moe_shape().dim),
+        picks(static_cast<std::size_t>(R) * recipe.moe_shape().k),
         weights(picks.size()),
         alternates(static_cast<std::size_t>(R) * static_cast<std::size_t>(alternates_per_row)),
         alternate_weights(alternates.size()) {
@@ -107,7 +109,7 @@ struct Shape {
 
     int R;
     ShapeEnv env;
-    std::unique_ptr<LayerProgram> program;
+    std::unique_ptr<models::deepseek::Program> program;
     SegmentHooks hooks;
 
     // Host buffers that non-blocking writes read: rewritten only after the next step's blocking readbacks.
@@ -135,7 +137,7 @@ struct Runtime {
         ttnn::MeshDevice& device,
         const ModelDir& model_dir,
         const Config& config,
-        std::unique_ptr<LayerRecipe> recipe,
+        std::unique_ptr<models::deepseek::Recipe> recipe,
         MoeHook& moe,
         EngramHook* engram,
         std::shared_ptr<const EmbeddingTable> embedding);
@@ -145,9 +147,8 @@ struct Runtime {
     Config config;
     MoeHook& moe;
     EngramHook* engram;
-    std::unique_ptr<LayerRecipe> recipe;  // before shapes: their programs refer into it
-    const RecipeShape& dims;              // recipe's
-    std::vector<int> engram_layers;       // recipe's; Context::engram_layers only with an Engram hook
+    std::unique_ptr<models::deepseek::Recipe> recipe;  // before shapes: their programs refer into it
+    std::vector<int> engram_layers;                    // recipe's; Context::engram_layers only with an Engram hook
     std::shared_ptr<const EmbeddingTable> embedding;
     std::vector<std::unique_ptr<Shape>> shapes;
     std::optional<Context> context;
@@ -165,10 +166,11 @@ struct Runtime {
     bool last_skipped = false;  // the last step stopped after the skip source's segment A: no head ran
     bool replay_on = true;
     std::vector<Step> chunk_steps;  // a sweep's chunk steps for its program's tables: views of its Step, that call only
-    Traces traces{device, dims.moe.layers};  // last: its destructor releases the traces before any buffer goes
+    Traces traces{
+        device, recipe->moe_shape().layers};  // last: its destructor releases the traces before any buffer goes
 
     Shape& shape(int R);
-    SessionState& state() { return recipe->state(); }
+    models::deepseek::SessionState& state() { return recipe->state(); }
     bool engram_layer(int layer) const {
         return engram != nullptr && std::find(engram_layers.begin(), engram_layers.end(), layer) != engram_layers.end();
     }
@@ -208,7 +210,7 @@ Runtime::Runtime(
     ttnn::MeshDevice& device_,
     const ModelDir& model_dir_,
     const Config& config_,
-    std::unique_ptr<LayerRecipe> recipe_,
+    std::unique_ptr<models::deepseek::Recipe> recipe_,
     MoeHook& moe_,
     EngramHook* engram_,
     std::shared_ptr<const EmbeddingTable> embedding_) :
@@ -218,10 +220,9 @@ Runtime::Runtime(
     moe(moe_),
     engram(engram_),
     recipe(std::move(recipe_)),
-    dims(recipe->shape()),
     engram_layers(recipe->engram_layers()) {
     const DevicePack& pack = model_dir.device_pack();
-    check_config(config, dims.moe.experts, dims.moe.k);
+    check_config(config, recipe->moe_shape().experts, recipe->moe_shape().k);
     embedding =
         embedding_ ? std::move(embedding_) : std::make_shared<const EmbeddingTable>(pack, model_dir.embedding());
     context.emplace(Context{
@@ -298,7 +299,7 @@ void Runtime::capture() {
         chunk->program->tables(std::span(&zero, 1));
         chunk->program->write_tables(0);
         state().begin_call(0, 0, 0);
-        for (const SegmentId id : segment_order(dims.moe.layers)) {
+        for (const SegmentId id : segment_order(recipe->moe_shape().layers)) {
             segment(*chunk, id);
         }
         state().end_call(0);
@@ -423,7 +424,7 @@ void Runtime::segment(Shape& s, SegmentId id) {
 }
 
 void Runtime::run(const Step& step) {
-    const int R = check_step(step, positions, config, dims.vocab);
+    const int R = check_step(step, positions, config, recipe->logits_width());
     const std::vector<int> restarted = restarted_sessions(step);
     for (std::size_t i = 0; i < step.tokens.size(); ++i) {
         const int session = step.sessions.empty() ? 0 : step.sessions[i];
@@ -477,7 +478,7 @@ void Runtime::run(const Step& step) {
         // segment A, which writes its ring, compressed KV, index keys and candidates; nothing reads its FFN, the
         // later layers or H. A_S's router stage runs with the captured segment, its output unread.
         const bool skips = step.full_from != 0;
-        for (int layer = 0; layer < dims.moe.layers; ++layer) {
+        for (int layer = 0; layer < recipe->moe_shape().layers; ++layer) {
             if (engram_layer(layer)) {
                 engram->upload(step, layer);
             }
@@ -485,7 +486,7 @@ void Runtime::run(const Step& step) {
             if (layer > 0) {
                 perf::mark(bd, layer - 1, perf::Event::a_next_enqueued);
             }
-            if (skips && layer == dims.skip_source) {
+            if (skips && layer == recipe->skip_source()) {
                 break;
             }
             read_staging(s, rows);
@@ -499,8 +500,8 @@ void Runtime::run(const Step& step) {
             moe.cold(in);
         }
         if (!skips) {
-            run_segment(s, {.kind = SegmentId::Kind::H, .layer = dims.moe.layers}, replay);
-            perf::mark(bd, dims.moe.layers - 1, perf::Event::a_next_enqueued);
+            run_segment(s, {.kind = SegmentId::Kind::H, .layer = recipe->moe_shape().layers}, replay);
+            perf::mark(bd, recipe->moe_shape().layers - 1, perf::Event::a_next_enqueued);
         }
         if (call_session >= 0) {
             state().end_call(call_session);
@@ -561,7 +562,7 @@ void Runtime::run_segment(Shape& s, SegmentId id, bool replay) {
 
 void Runtime::route_rows(Shape& s, int layer, int rows) {
     const perf::Scope routing(config.breakdown, perf::Part::routing);
-    const std::size_t p = static_cast<std::size_t>(rows) * static_cast<std::size_t>(dims.moe.k);
+    const std::size_t p = static_cast<std::size_t>(rows) * static_cast<std::size_t>(recipe->moe_shape().k);
     const std::size_t alts = static_cast<std::size_t>(rows) * static_cast<std::size_t>(config.alternates);
     s.program->router(layer).pick(
         layer,
@@ -576,14 +577,14 @@ void Runtime::route_rows(Shape& s, int layer, int rows) {
 
 MoeInput Runtime::moe_input(
     const Step& step, Shape& s, int layer, int rows, bool picked, int chunk_, int chunks_, int first_row) {
-    const int k = dims.moe.k;
+    const int k = recipe->moe_shape().k;
     const std::size_t p = picked ? static_cast<std::size_t>(rows) * static_cast<std::size_t>(k) : 0;
     const std::size_t alts = picked ? static_cast<std::size_t>(rows) * static_cast<std::size_t>(config.alternates) : 0;
     std::function<std::span<const bfloat16>()> x_host;
     if (picked) {
         // The staged x rows, copied out of the readback on first use (valid until the next readback); after a
         // scores-only readback the whole rows are read first: the staging tensor holds them until the next segment A.
-        x_host = [this, &s, rows, dim = static_cast<std::size_t>(dims.moe.dim)] {
+        x_host = [this, &s, rows, dim = static_cast<std::size_t>(recipe->moe_shape().dim)] {
             if (!s.x_host_ready) {
                 if (s.scores_only) {
                     read_staging_rows(s, rows);
@@ -659,7 +660,7 @@ void Runtime::sweep(const Step& step, Shape& s, int call_session) {
         return moe_input(step, s, layer, ch.rows, picked, c, W, ch.first_row);
     };
 
-    for (int layer = 0; layer < dims.moe.layers; ++layer) {
+    for (int layer = 0; layer < recipe->moe_shape().layers; ++layer) {
         for (int c = 0; c < W; ++c) {
             const SweepChunk& ch = cut[static_cast<std::size_t>(c)];
             bind(c);
@@ -699,9 +700,9 @@ void Runtime::sweep(const Step& step, Shape& s, int call_session) {
     }
     // The other chunks' layer-39 output reaches nothing: no logits, and attention wrote their KV rows.
     bind(W - 1);
-    moe.cold_sum(chunk_input(dims.moe.layers - 1, W - 1, false));
-    run_segment(s, {.kind = SegmentId::Kind::H, .layer = dims.moe.layers}, false);
-    perf::mark(bd, dims.moe.layers - 1, perf::Event::a_next_enqueued);
+    moe.cold_sum(chunk_input(recipe->moe_shape().layers - 1, W - 1, false));
+    run_segment(s, {.kind = SegmentId::Kind::H, .layer = recipe->moe_shape().layers}, false);
+    perf::mark(bd, recipe->moe_shape().layers - 1, perf::Event::a_next_enqueued);
     state().end_call(call_session);
     last_first_row = cut.back().first_row;
 }
@@ -726,17 +727,16 @@ std::unique_ptr<LayerStack> LayerStack::open(
     ttnn::MeshDevice& device,
     const ModelDir& model_dir,
     const Config& config,
-    std::unique_ptr<LayerRecipe> recipe,
+    std::unique_ptr<models::deepseek::Recipe> recipe,
     MoeHook& moe,
     EngramHook* engram) {
     return detail::open(device, model_dir, config, std::move(recipe), moe, engram, nullptr);
 }
 
-// The recipe of the Model the Model Directory's manifest names.
+// Opens DeepSeek's recipe from the Model Directory.
 std::unique_ptr<LayerStack> LayerStack::open(
     ttnn::MeshDevice& device, const ModelDir& model_dir, const Config& config, MoeHook& moe, EngramHook* engram) {
-    const engine::Model& model = engine::model_for_manifest(model_dir.manifest().at("model").get<std::string>());
-    return open(device, model_dir, config, model.open_recipe(model_dir, config), moe, engram);
+    return open(device, model_dir, config, models::deepseek::open_recipe(model_dir, config), moe, engram);
 }
 
 void LayerStack::run(const Step& step) { runtime_->run(step); }
@@ -763,7 +763,7 @@ std::vector<int32_t> LayerStack::sample(std::span<const RowSample> entries) {
     if (r.last_skipped) {
         throw std::logic_error("LayerStack::sample: the last step skipped the layers past the source (full_from)");
     }
-    const std::size_t words = (static_cast<std::size_t>(r.dims.vocab) + 63) / 64;
+    const std::size_t words = (static_cast<std::size_t>(r.recipe->logits_width()) + 63) / 64;
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const std::span<const std::uint64_t> allowed = entries[i].allowed;
         if (!allowed.empty() && allowed.size() != words) {
@@ -772,7 +772,7 @@ std::vector<int32_t> LayerStack::sample(std::span<const RowSample> entries) {
                 ") has a mask of " + std::to_string(allowed.size()) + " words; the vocabulary takes " +
                 std::to_string(words));
         }
-        check_penalties(entries[i].penalties, static_cast<std::size_t>(r.dims.vocab));
+        check_penalties(entries[i].penalties, static_cast<std::size_t>(r.recipe->logits_width()));
     }
     const auto rows = static_cast<int>(r.last_step.tokens.size());
     const int h_row = r.last_first_row + r.last_shape->program->head_row();
@@ -909,7 +909,7 @@ std::unique_ptr<LayerStack> open(
     ttnn::MeshDevice& device,
     const ModelDir& model_dir,
     const Config& config,
-    std::unique_ptr<LayerRecipe> recipe,
+    std::unique_ptr<models::deepseek::Recipe> recipe,
     MoeHook& moe,
     EngramHook* engram,
     std::shared_ptr<const EmbeddingTable> embedding) {
@@ -917,9 +917,9 @@ std::unique_ptr<LayerStack> open(
         std::make_unique<Runtime>(device, model_dir, config, std::move(recipe), moe, engram, std::move(embedding)));
 }
 
-LayerRecipe& recipe(LayerStack& stack) { return *Access::runtime(stack).recipe; }
-const LayerRecipe& recipe(const LayerStack& stack) { return *Access::runtime(stack).recipe; }
-LayerProgram& program(LayerStack& stack, int R) { return *Access::runtime(stack).shape(R).program; }
+models::deepseek::Recipe& recipe(LayerStack& stack) { return *Access::runtime(stack).recipe; }
+const models::deepseek::Recipe& recipe(const LayerStack& stack) { return *Access::runtime(stack).recipe; }
+models::deepseek::Program& program(LayerStack& stack, int R) { return *Access::runtime(stack).shape(R).program; }
 
 }  // namespace detail
 

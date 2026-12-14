@@ -20,7 +20,6 @@
 #include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/engine/codec.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/tokenizer.hpp"
 
@@ -36,31 +35,31 @@ std::string model_dir() {
 
 TEST_SUITE("pack") {
     TEST_CASE("DeepSeek's constants and KV sources equal the Device Pack's ModelArgs and LayerTable") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir(), ttiom::engine::model_by_id("deepseek").files());
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir(), ttiom::model_files());
         const auto args = ttiom::models::deepseek::ModelArgs::parse(
             dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
-        const ttiom::models::deepseek::Model& m = ttiom::models::deepseek::model();
-        CHECK(m.constants().layers == args.n_layers);
-        CHECK(m.constants().experts == args.n_routed_experts);
-        CHECK(m.constants().k == args.n_activated_experts);
-        const auto table = ttiom::models::deepseek::LayerTable::build(args, 131'072, 2'048);
+        namespace ds = ttiom::models::deepseek;
+        CHECK(ds::kConstants.layers == args.n_layers);
+        CHECK(ds::kConstants.experts == args.n_routed_experts);
+        CHECK(ds::kConstants.k == args.n_activated_experts);
+        const auto table = ds::LayerTable::build(args, 131'072, 2'048);
         std::vector<std::pair<int, int>> sources;
-        for (const auto& s : ttiom::models::deepseek::kv_io::sources(table)) {
+        for (const auto& s : ds::kv_io::sources(table)) {
             sources.emplace_back(s.layer, s.ratio);
         }
-        CHECK(m.kv_sources().sources == sources);
-        CHECK(m.kv_sources().ring_layers == table.num_layers());
-        CHECK(m.kv_sources().ring_positions == ttiom::models::deepseek::kv_io::kRingPositions);
+        CHECK(ds::kv_sources().sources == sources);
+        CHECK(ds::kv_sources().ring_layers == table.num_layers());
+        CHECK(ds::kv_sources().ring_positions == ds::kv_io::kRingPositions);
     }
 
     TEST_CASE("DeepSeek's open_codec on the Model Directory: 129,280 ids, end ids [1], the tokenizer's EOS") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir(), ttiom::engine::model_by_id("deepseek").files());
-        const ttiom::models::deepseek::Model& m = ttiom::models::deepseek::model();
-        const std::unique_ptr<ttiom::engine::Codec> codec = m.open_codec(dir);
+        const ttiom::ModelDir dir = ttiom::ModelDir::open(model_dir(), ttiom::model_files());
+        namespace ds = ttiom::models::deepseek;
+        const std::unique_ptr<ttiom::engine::Codec> codec = ds::open_codec(dir);
         CHECK(codec->vocab() == 129'280);
-        CHECK(m.end_ids(*codec) == std::vector<std::int32_t>{1});
+        CHECK(ds::end_ids(*codec) == std::vector<std::int32_t>{1});
         const ttiom::Tokenizer tok(dir.ista().metadata());
-        CHECK(m.end_ids(*codec) == std::vector<std::int32_t>{tok.eos()});
+        CHECK(ds::end_ids(*codec) == std::vector<std::int32_t>{tok.eos()});
     }
 
     TEST_CASE("build/ttiom --print-config on the Model Directory: exit 0, hardware.model deepseek") {

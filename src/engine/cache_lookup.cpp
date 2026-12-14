@@ -52,7 +52,7 @@ std::vector<pc::EntryInfo> referring(const pc::Store& store, pc::ObjectKind kind
 CacheMatch lookup(
     std::span<const std::int32_t> prompt,
     pc::Store& store,
-    const KvPolicy& policy,
+    const models::deepseek::Format1Policy& policy,
     std::span<const Resident> residents,
     LookupMode mode,
     std::optional<std::string_view> entry,

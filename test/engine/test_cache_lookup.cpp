@@ -15,9 +15,9 @@
 #include <vector>
 
 #include "engine/cache_lookup.hpp"
+#include "models/deepseek/kv_policy.hpp"
+#include "models/deepseek/model.hpp"
 #include "ttiom/engine/backend.hpp"
-#include "ttiom/engine/kv_policy.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/prompt_cache/key.hpp"
 #include "ttiom/prompt_cache/store.hpp"
 #include "ttiom/protocol/event.hpp"
@@ -61,9 +61,9 @@ Resident resident(const Ids& tokens, std::int64_t reach, std::int64_t last_used 
 Resident never_used() { return {}; }
 
 // DeepSeek's cut rule (R even or R = position, row_align 2): the fake's policy, with no pack.
-const ttiom::engine::KvPolicy& policy() {
-    static const std::unique_ptr<ttiom::engine::FakeKvPolicy> p =
-        ttiom::engine::model_by_id("deepseek").fake_kv_policy();
+const ttiom::models::deepseek::Format1Policy& policy() {
+    static const std::unique_ptr<ttiom::models::deepseek::FakeFormat1Policy> p =
+        ttiom::models::deepseek::fake_kv_policy();
     return *p;
 }
 

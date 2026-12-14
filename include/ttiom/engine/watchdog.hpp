@@ -80,7 +80,7 @@ public:
     perf::Totals breakdown() const override { return inner_.breakdown(); }
     std::vector<perf::SegmentTimes> take_segments() override { return inner_.take_segments(); }
     reader::Reader* reader() override { return inner_.reader(); }
-    const KvPolicy* kv_policy() const override { return inner_.kv_policy(); }
+    const models::deepseek::Format1Policy* kv_policy() const override { return inner_.kv_policy(); }
     std::int64_t point_reach(std::int32_t session) const override { return inner_.point_reach(session); }
     void read_rows(std::int32_t session, std::int64_t first, std::int64_t end, std::span<std::byte> out) override;
     void write_rows(std::int32_t session, std::int64_t first, std::int64_t end, std::span<const std::byte> in) override;

@@ -11,7 +11,7 @@
 #include <ttnn/tensor/tensor.hpp>
 
 #include "dense/sampling.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
+#include "ttiom/dense/stage.hpp"
 
 // The host part of a Model's head (dense::HeadStage's logits, sample and warm; docs/architecture.md § 3.6), over the
 // head's device buffers: logits_rm [1,1,32,vocab] fp32 ROW_MAJOR (32 rows at R = 32, row 0 the head row after a

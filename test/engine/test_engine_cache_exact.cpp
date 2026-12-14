@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "dense/cpu_mask.hpp"
+#include "models/deepseek/kv_policy.hpp"
 #include "ttiom/dense/device.hpp"
 #include "support/engine_harness.hpp"
 #include "support/passage.hpp"
@@ -185,7 +186,7 @@ TEST_CASE("cache_exact") {
     ttiom::engine::Backend& b = *backend;
     const std::int64_t P = b.position(0);
     REQUIRE(b.position(1) == P);
-    const ttiom::engine::KvPolicy& policy = *b.kv_policy();
+    const ttiom::models::deepseek::Format1Policy& policy = *b.kv_policy();
     Bytes rows0(policy.rows_bytes(0, P)), rows1(rows0.size());
     b.read_rows(0, 0, P, rows0);
     b.read_rows(1, 0, P, rows1);

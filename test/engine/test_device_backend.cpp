@@ -28,7 +28,7 @@
 #include "moe/adapters.hpp"
 #include "ttiom/cache/expert_cache.hpp"
 #include "ttiom/engine/config.hpp"
-#include "ttiom/engine/model.hpp"
+#include "models/deepseek/model.hpp"
 #include "ttiom/engine/backend.hpp"
 #include "ttiom/engine/device_backend.hpp"
 #include "ttiom/host/thread_pool.hpp"
@@ -69,7 +69,7 @@ Config with_sets(std::initializer_list<const char*> sets) {
     ConfigOptions o;
     o.topology = smt16();
     o.model_dir_env = "/env/model";
-    o.model = &ttiom::engine::model_by_id("deepseek");  // model_dir is a placeholder: no manifest to read
+    o.check_manifest = false;  // model_dir is a placeholder: no manifest to read
     o.hardware_rows = &no_rows;
     Config c(o);
     for (const char* s : sets) {
@@ -84,7 +84,7 @@ constexpr std::size_t kMiB = std::size_t{1} << 20;
 // The loader fixtures' Model Directories (loader_fixtures), for make_backend: nothing is bound, so no device opens.
 ModelDir open_fixture(const char* name) {
     const auto& s = record()["modeldir"]["shape"];
-    ModelFiles files = ttiom::engine::model_by_id("deepseek").files();
+    ModelFiles files = ttiom::model_files();
     files.shape = {
         .layers = s["layers"].get<int>(),
         .experts = s["experts"].get<int>(),
@@ -610,9 +610,8 @@ TEST_SUITE("device") {
             FAIL("no ", role, " in the fixture's manifest");
             return std::string();
         };
-        const ttiom::engine::Model& deepseek = ttiom::engine::model_by_id("deepseek");
         const auto identity = [&](const std::string& form) {
-            return ttiom::engine::kv_identity(dir.manifest(), deepseek.kv_files(form), form);
+            return ttiom::engine::kv_identity(dir.manifest(), ttiom::models::deepseek::kv_files(form), form);
         };
         const std::string iq2 = identity("iq2_xs");
         const std::string mx = identity("mxfp4");

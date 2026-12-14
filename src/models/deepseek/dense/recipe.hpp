@@ -22,28 +22,32 @@
 #include "dense/weights.hpp"
 #include "models/deepseek/dense/engram_add.hpp"
 #include "models/deepseek/dense/session_state.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
+#include "ttiom/dense/stage.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 
 namespace ttiom::models::deepseek {
 
-class Model;
+class Program;
 
 // The recipe's checks at open, before any device work: std::invalid_argument for a Device Pack whose layers, routed
-// experts, k or KV sources differ from the Model's description (naming the value and both numbers), a dim other
+// experts, k or KV sources differ from DeepSeek's constants (naming the value and both numbers), a dim other
 // than its stages' 5,120, chunk_tokens over 256 and not a multiple of 256 (the indexer's score blocks),
-// context_length over the Model's max_context, and under Config::layer_skip a layout skip_layout refuses.
-void check_recipe(const dense::Config&, const ModelArgs&, const Model&);
+// context_length over kMaxContext, and under Config::layer_skip a layout skip_layout refuses.
+void check_recipe(const dense::Config&, const ModelArgs&);
 
-class Recipe final : public dense::LayerRecipe {
+class Recipe {
 public:
     // Runs check_recipe and builds the layer table; host only. options as testing::open's (embedding unused).
-    Recipe(ModelArgs, const dense::Config&, const Model&, testing::OpenOptions options);
+    Recipe(ModelArgs, const dense::Config&, testing::OpenOptions options);
 
-    const dense::RecipeShape& shape() const override { return shape_; }
-    std::vector<int> engram_layers() const override { return args_.engram_layer_ids; }
-    void load(const dense::Context&, dense::MemoryReport&) override;
-    std::unique_ptr<dense::LayerProgram> program(dense::ShapeEnv&) override;
-    dense::SessionState& state() override { return session_state(); }  // std::logic_error before load
+    const moe::MoeShape& moe_shape() const { return moe_shape_; }
+    int logits_width() const { return args_.vocab_size; }
+    std::int64_t layer_skip_tail() const { return skip_tail_; }
+    int skip_source() const { return skip_source_; }
+    std::vector<int> engram_layers() const { return args_.engram_layer_ids; }
+    void load(const dense::Context&, dense::MemoryReport&);
+    std::unique_ptr<Program> program(dense::ShapeEnv&);
+    SessionState& state() { return session_state(); }  // std::logic_error before load
 
     const ModelArgs& args() const { return args_; }
     const LayerTable& layers() const { return layers_; }
@@ -59,7 +63,9 @@ private:
     SessionState& session_state();
 
     ModelArgs args_;
-    dense::RecipeShape shape_;
+    moe::MoeShape moe_shape_{};
+    std::int64_t skip_tail_ = 0;
+    int skip_source_ = -1;
     testing::OpenOptions options_;
     LayerTable layers_;
     std::shared_ptr<const dense::Weights> weights_;  // OpenOptions::weights, or this recipe's own

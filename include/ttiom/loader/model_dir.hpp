@@ -34,6 +34,9 @@ struct ModelFiles {
     ModelShape shape;                          // what ModelDir::open checks the files against
 };
 
+// DeepSeek-V4.1-Flash's file roles and shape for ModelDir::open.
+ModelFiles model_files();
+
 // The Model Directory (docs/formats.md § Model Directory): its manifest, checked
 // at open by the quick check, and the readers of its files. Move-only; immutable
 // after open and safe to share across threads. References it hands out survive a move.

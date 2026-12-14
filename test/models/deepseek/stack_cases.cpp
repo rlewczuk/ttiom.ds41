@@ -38,7 +38,6 @@
 #include "ref_report.hpp"
 #include "replay_check.hpp"
 #include "test_paths.hpp"
-#include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/dense/device.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
@@ -81,8 +80,8 @@ void configure_stack() { configure_blocks(BlocksConfig{.layers = stack_layers(),
 
 std::shared_ptr<const ttiom::dense::Weights> stack_weights() {
     static std::shared_ptr<const ttiom::dense::Weights> weights = [] {
-        static const ttiom::ModelDir dir = ttiom::ModelDir::open(
-            ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
+        static const ttiom::ModelDir dir =
+            ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::model_files());
         const auto t0 = std::chrono::steady_clock::now();
         auto w = std::make_shared<const ttiom::dense::Weights>(
             device(),
@@ -152,8 +151,8 @@ std::size_t kv_alignment(ttiom::dense::LayerStack& stack) {
 
 void check_open(Blocks& b, double seconds) {
     {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(
-            ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::engine::model_by_id("deepseek").files());
+        const ttiom::ModelDir dir =
+            ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::model_files());
         const WeightBytes w = weight_bytes(b.stack, dir.device_pack());
         const std::size_t report = testing::memory_report(b.stack).weights;
         std::clog << std::format(

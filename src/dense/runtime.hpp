@@ -12,8 +12,10 @@
 
 #include "dense/embedding.hpp"
 #include "dense/memory_report.hpp"
-#include "ttiom/dense/layer_recipe.hpp"
+#include "models/deepseek/dense/program.hpp"
+#include "models/deepseek/dense/recipe.hpp"
 #include "ttiom/dense/layer_stack.hpp"
+#include "ttiom/dense/stage.hpp"
 
 namespace ttiom::dense::detail {
 
@@ -22,14 +24,14 @@ std::unique_ptr<LayerStack> open(
     ttnn::MeshDevice&,
     const ModelDir&,
     const Config&,
-    std::unique_ptr<LayerRecipe> recipe,
+    std::unique_ptr<models::deepseek::Recipe> recipe,
     MoeHook&,
     EngramHook*,
     std::shared_ptr<const EmbeddingTable> embedding);
 
-LayerRecipe& recipe(LayerStack&);
-const LayerRecipe& recipe(const LayerStack&);
-LayerProgram& program(LayerStack&, int R);  // std::out_of_range for a shape the stack lacks
+models::deepseek::Recipe& recipe(LayerStack&);
+const models::deepseek::Recipe& recipe(const LayerStack&);
+models::deepseek::Program& program(LayerStack&, int R);  // std::out_of_range for a shape the stack lacks
 
 // The Runtime's checks of a Config: std::invalid_argument for one the Runtime does not run (chunk_tokens a multiple
 // of 32 of at least 32, context_length >= 1, sessions in [1, kMaxSessions], the sweep rules, alternates in
