@@ -318,6 +318,13 @@ https://github.com/ggml-org/llama.cpp
     `quantize_row_q8_K_ref` from `ggml/src/ggml-quants.c`, unchanged; only the
     includes and the helpers' `#if` guards differ. `iq_vec_dot.h` declares them
     for C++.
+  - `iq_extra_vec_dot.c`: `ggml_vec_dot_{iq3_s,iq1_s,iq1_m,iq4_xs}_q8_K` and
+    `ggml_vec_dot_iq4_nl_q8_0` (L3448-4172) with `MM256_SET_M128I` (L26),
+    `hsum_float_8` (L43-49), and `mul_add_epi8` (L69-73) from
+    `ggml/src/ggml-cpu/arch/x86/quants.c`, unchanged; only the includes and the
+    helpers' `#if` guards differ. `iq_extra_vec_dot.h` declares them from
+    `ggml/src/ggml-cpu/quants.h` with C linkage and void pointers for the
+    blocks.
   - `tiled.cpp` and `tiled.h` from `ggml/src/ggml-cpu/tiled/tiled.{cpp,h}`: the
     four IQ unpackers (IQ3_XXS reading its unaligned scale word with `memcpy`),
     the Q8_K activation unpack, the narrow K extent and the scatter store; the
@@ -332,6 +339,11 @@ https://github.com/ggml-org/llama.cpp
 - `test/host/ggml/ref_dequant.c` copies `dequantize_row_{iq2_xxs,iq2_xs,iq2_s,iq3_xxs}`
   from `ggml/src/ggml-quants.c` at the same commit, unchanged, as the test
   oracle's weights; `test/host/ggml/ref_dequant.h` declares them from
+  `ggml/src/ggml-quants.h`, with C linkage and void pointers for the blocks.
+- `test/host/ggml/ref_dequant_i.c` copies
+  `dequantize_row_{iq3_s,iq1_s,iq1_m,iq4_nl,iq4_xs}` (L2608-2765) from
+  `ggml/src/ggml-quants.c` at the same commit, unchanged, as the test oracle's
+  weights; `test/host/ggml/ref_dequant_i.h` declares them from
   `ggml/src/ggml-quants.h`, with C linkage and void pointers for the blocks.
 - `test/host/ggml/ref_mxfp4.c` copies `quantize_row_q8_0_ref` from
   `ggml/src/ggml-quants.c` and `ggml_vec_dot_mxfp4_q8_0_generic` from

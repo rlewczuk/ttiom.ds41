@@ -14,6 +14,7 @@
 #include "host/cpu_features.hpp"
 #include "host/kernels.hpp"
 #include "host/mxfp4_kernels.hpp"
+#include "host/quant_i.hpp"
 
 namespace ttiom::host {
 
@@ -152,6 +153,7 @@ QuantRegistry::QuantRegistry() {
         .missing_cpu_feature = &detail::missing_mxfp4_cpu_feature,
         .matmul_rows = &detail::mxfp4::block_matmul_rows,
     });
+    detail::register_quant_i_kernels(*this);
 }
 
 QuantRegistry& QuantRegistry::instance() {

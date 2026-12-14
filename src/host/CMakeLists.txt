@@ -21,6 +21,8 @@ target_sources(libttiom
         mxfp4_form.hpp
         mxfp4_kernels.cpp
         mxfp4_kernels.hpp
+        quant_i.cpp
+        quant_i.hpp
         quant_registry.cpp
         sweep.cpp
         sweep.hpp
@@ -31,6 +33,8 @@ target_sources(libttiom
         ${PROJECT_SOURCE_DIR}/include/ttiom/host/thread_pool.hpp
         ggml/ggml-common.h
         ggml/ggml-shim.h
+        ggml/iq_extra_vec_dot.c
+        ggml/iq_extra_vec_dot.h
         ggml/iq_vec_dot.c
         ggml/iq_vec_dot.h
         ggml/tiled.cpp
@@ -45,6 +49,7 @@ target_sources(libttiom
 # rounding, whatever the C dialect.
 set(ttiom_host_isa -mavx2 -mfma -mf16c -mavx512f -mavx512bw -mavx512dq -mavx512vl -mavx512vnni -ffp-contract=off)
 set(ttiom_host_kernel_sources
+    ${CMAKE_CURRENT_SOURCE_DIR}/ggml/iq_extra_vec_dot.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ggml/iq_vec_dot.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ggml/tiled.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ggml/tiled-kernel.cpp

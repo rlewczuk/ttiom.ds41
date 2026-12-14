@@ -452,4 +452,50 @@ std::unique_ptr<HostForm> make_gguf_host_form(
     return std::make_unique<GgufHostForm>(source, shape, is_lossless_main);
 }
 
+std::unique_ptr<HostKernel> make_uniform_gguf_kernel(
+    gguf::Type type, const moe::MoeShape& shape, ThreadPool& pool, int max_rows) {
+    if (shape.layers < 1 || shape.experts < 1 || shape.k < 1 || shape.dim < 1 || shape.inter < 1 ||
+        !(shape.swiglu_limit > 0.0F)) {
+        invalid("invalid MoeShape");
+    }
+    const QuantKernel& kern = QuantRegistry::instance().require(type);
+    const auto tr = gguf::traits(type);
+    const int k_req =
+        std::lcm(std::lcm(kern.min_k_multiple, act_block_elems(kern.act_format)), static_cast<int>(tr.block_elems));
+    if (shape.dim % k_req != 0 || shape.inter % k_req != 0) {
+        invalid("MoeShape dims are not divisible by " + std::string(gguf::type_name(type)) + " block requirements");
+    }
+    const int gu_cols = std::lcm(kern.col_block, act_block_elems(kern.act_format));
+    const int down_cols = kern.col_block;
+    if (shape.inter % gu_cols != 0 || shape.dim % down_cols != 0) {
+        invalid("MoeShape dims are not divisible by unified sweep block sizes");
+    }
+
+    GgufLayout layout;
+    layout.shape = shape;
+    layout.gate_up_cols = gu_cols;
+    layout.down_cols = down_cols;
+    layout.max_workspace_bytes = kern.workspace_bytes;
+    const std::size_t fi = format_index(kern.act_format);
+    layout.used_x_formats[fi] = true;
+    layout.x_row_bytes[fi] = act_bytes(kern.act_format, shape.dim);
+    layout.max_h_row_bytes = act_bytes(kern.act_format, shape.inter);
+
+    LayerMeta lm;
+    lm.kernels = {&kern, &kern, &kern};
+    lm.row_bytes[0] = static_cast<std::size_t>(shape.dim / static_cast<int>(tr.block_elems)) * tr.block_bytes;
+    lm.row_bytes[1] = lm.row_bytes[0];
+    lm.row_bytes[2] = static_cast<std::size_t>(shape.inter / static_cast<int>(tr.block_elems)) * tr.block_bytes;
+    lm.slice_bytes[0] = static_cast<std::size_t>(shape.inter) * lm.row_bytes[0];
+    lm.slice_bytes[1] = lm.slice_bytes[0];
+    lm.slice_bytes[2] = static_cast<std::size_t>(shape.dim) * lm.row_bytes[2];
+    lm.up_offset = lm.slice_bytes[0];
+    lm.down_offset = lm.slice_bytes[0] + lm.slice_bytes[1];
+    const std::uint64_t payload = lm.slice_bytes[0] + lm.slice_bytes[1] + lm.slice_bytes[2];
+    lm.slot_bytes = (payload + 4095) / 4096 * 4096;
+    layout.layers.assign(static_cast<std::size_t>(shape.layers), lm);
+
+    return std::make_unique<GgufHostKernel>(layout, pool, max_rows);
+}
+
 }  // namespace ttiom::host::detail

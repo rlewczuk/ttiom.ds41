@@ -16,6 +16,8 @@ add_library(ttiom_host_records OBJECT
         sweep_harness.hpp
         ggml/ref_dequant.c
         ggml/ref_dequant.h
+        ggml/ref_dequant_i.c
+        ggml/ref_dequant_i.h
         oracle.cpp
         oracle.hpp
 )
@@ -48,12 +50,13 @@ add_executable(test_hostexp
         test_kernels.cpp
         test_mxfp4.cpp
         test_mxfp4_model.cpp
+        test_quant_i.cpp
         test_quant_registry.cpp
         test_thread_pool.cpp
 )
 
 # The oracle's copied dequantizers and the MXFP4 check's reference use src/host/ggml's ggml-common.h and shim.
-set_source_files_properties(ggml/ref_dequant.c ggml/ref_mxfp4.c
+set_source_files_properties(ggml/ref_dequant.c ggml/ref_dequant_i.c ggml/ref_mxfp4.c
     PROPERTIES INCLUDE_DIRECTORIES ${PROJECT_SOURCE_DIR}/src/host/ggml
 )
 
@@ -80,6 +83,7 @@ ttiom_add_test(NAME host_isa_static_init
     LABEL host)
 ttiom_add_test(NAME host_hostexp_pool COMMAND test_hostexp --test-suite=pool LABEL host)
 ttiom_add_test(NAME host_hostexp_quant_registry COMMAND test_hostexp --test-suite=quant_registry LABEL host)
+ttiom_add_test(NAME host_hostexp_quant_i COMMAND test_hostexp --test-suite=quant_i LABEL host)
 ttiom_add_test(NAME host_hostexp_kernels COMMAND test_hostexp --test-suite=kernels LABEL host)
 # ffn and determinism take ~10 and ~8 s, ~10x that under TSan; 300 x fullcheck tsan's
 # factor 3 = 900 s.
