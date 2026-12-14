@@ -17,6 +17,7 @@
 #include "host/quant_i.hpp"
 #include "host/quant_ista.hpp"
 #include "host/quant_k.hpp"
+#include "host/quant_legacy.hpp"
 
 namespace ttiom::host {
 
@@ -158,6 +159,7 @@ QuantRegistry::QuantRegistry() {
     detail::register_quant_i_kernels(*this);
     detail::register_ista_kernels(*this);
     detail::register_k_quant_kernels(*this);
+    detail::register_quant_legacy_kernels(*this);
 }
 
 QuantRegistry& QuantRegistry::instance() {

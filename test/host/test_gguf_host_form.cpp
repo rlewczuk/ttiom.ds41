@@ -432,7 +432,7 @@ TEST_SUITE("gguf_hostform") {
         constexpr int dim = 64;
         constexpr int inter = 64;
 
-        // 1. Unregistered type (Q4_0 not registered here)
+        // 1. Unregistered type (F16 is never registered as a Cold Expert quant kernel)
         {
             const fs::path p = dir.path / "unreg.gguf";
             GgufWriter w;
@@ -442,7 +442,7 @@ TEST_SUITE("gguf_hostform") {
             w.add_u32("deepseek41.expert_count", 1);
             w.add_u32("deepseek41.embedding_length", dim);
             w.add_u32("deepseek41.expert_feed_forward_length", inter);
-            w.add_tensor("blk.0.ffn_gate_exps.weight", gguf::Type::Q4_0, {dim, inter, 1});
+            w.add_tensor("blk.0.ffn_gate_exps.weight", gguf::Type::F16, {dim, inter, 1});
             w.add_tensor("blk.0.ffn_up_exps.weight", gguf::Type::MXFP4, {dim, inter, 1});
             w.add_tensor("blk.0.ffn_down_exps.weight", gguf::Type::MXFP4, {inter, dim, 1});
             w.write(p);
@@ -452,9 +452,9 @@ TEST_SUITE("gguf_hostform") {
                 .layers = 1, .experts = 1, .k = 1, .dim = dim, .inter = inter, .swiglu_limit = 10.0F};
             try {
                 (void)make_host_form(gs, shape, false);
-                FAIL("expected std::runtime_error for unregistered Q4_0");
+                FAIL("expected std::runtime_error for unregistered F16");
             } catch (const std::runtime_error& e) {
-                CHECK(std::string(e.what()).find("Q4_0") != std::string::npos);
+                CHECK(std::string(e.what()).find("F16") != std::string::npos);
             }
         }
 

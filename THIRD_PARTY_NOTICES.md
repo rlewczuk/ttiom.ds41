@@ -334,6 +334,17 @@ https://github.com/ggml-org/llama.cpp
     `#if` guards differ. `k_vec_dot.h` declares them from
     `ggml/src/ggml-cpu/quants.h` with C linkage and void pointers for the
     blocks.
+  - `legacy_vec_dot.c`: `ggml_vec_dot_q4_0_q8_0` (L765-921),
+    `ggml_vec_dot_q4_1_q8_1` (L923-980), `ggml_vec_dot_q5_0_q8_0`
+    (L1206-1284), `ggml_vec_dot_q5_1_q8_1` (L1286-1370), and
+    `ggml_vec_dot_q8_0_q8_0` (L1372-1438) with `MM256_SET_M128I` (L25-26),
+    `hsum_float_8` (L42-49), `bytes_from_bits_32` (L75-86),
+    `bytes_from_nibbles_32` (L88-96), `sum_i16_pairs_float` (L98-103),
+    `mul_sum_us8_pairs_float` (L105-119), and `mul_sum_i8_pairs_float`
+    (L121-134) from `ggml/src/ggml-cpu/arch/x86/quants.c`, unchanged; only the
+    includes and the helpers' `#if` guards differ. `legacy_vec_dot.h` declares
+    them from `ggml/src/ggml-cpu/quants.h` with C linkage and void pointers
+    for the blocks.
   - `tiled.cpp` and `tiled.h` from `ggml/src/ggml-cpu/tiled/tiled.{cpp,h}`: the
     four IQ unpackers (IQ3_XXS reading its unaligned scale word with `memcpy`),
     the Q8_K activation unpack, the narrow K extent and the scatter store; the
@@ -360,6 +371,11 @@ https://github.com/ggml-org/llama.cpp
   `8642541b255bfb5dc39cd351a178be09013a55d6`, unchanged (only the includes use
   `src/host/ggml`'s `ggml-common.h` and `ggml-shim.h`), as the K-quant test
   oracle's weights; `test/host/ggml/ref_dequant_k.h` declares them from
+  `ggml/src/ggml-quants.h`, with C linkage and void pointers for the blocks.
+- `test/host/ggml/ref_dequant_legacy.c` copies
+  `dequantize_row_{q4_0,q4_1,q5_0,q5_1,q8_0}` (L459-567) from
+  `ggml/src/ggml-quants.c` at the same commit, unchanged, as the test oracle's
+  weights; `test/host/ggml/ref_dequant_legacy.h` declares them from
   `ggml/src/ggml-quants.h`, with C linkage and void pointers for the blocks.
 - `test/host/ggml/ref_mxfp4.c` copies `quantize_row_q8_0_ref` from
   `ggml/src/ggml-quants.c` and `ggml_vec_dot_mxfp4_q8_0_generic` from

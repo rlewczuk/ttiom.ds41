@@ -731,7 +731,8 @@ int distinct_of(const std::vector<ColdPick>& p, int experts) {
 }
 
 struct SynthShape {
-    std::string form;  // mxfp4, iq1_s, iq1_m, iq3_s, iq4_xs, iq4_nl, q2_k, q3_k, q4_k, q5_k, q6_k
+    // mxfp4, q4_0, q4_1, q5_0, q5_1, q8_0, iq1_s, iq1_m, iq3_s, iq4_xs, iq4_nl, q2_k, q3_k, q4_k, q5_k, q6_k
+    std::string form;
     int dim = 0, inter = 0, k = 0, experts = 0;
 };
 
@@ -739,6 +740,21 @@ std::optional<ttiom::gguf::Type> parse_synthetic_gguf_type(const std::string& fo
     std::string low = form;
     for (char& ch : low) {
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    if (low == "q4_0") {
+        return ttiom::gguf::Type::Q4_0;
+    }
+    if (low == "q4_1") {
+        return ttiom::gguf::Type::Q4_1;
+    }
+    if (low == "q5_0") {
+        return ttiom::gguf::Type::Q5_0;
+    }
+    if (low == "q5_1") {
+        return ttiom::gguf::Type::Q5_1;
+    }
+    if (low == "q8_0") {
+        return ttiom::gguf::Type::Q8_0;
     }
     if (low == "iq1_s") {
         return ttiom::gguf::Type::IQ1_S;
@@ -802,6 +818,8 @@ void fill_synthetic_gguf_blocks(ttiom::gguf::Type type, std::byte* dst, std::siz
                 break;
             }
             case ttiom::gguf::Type::Q3_K: std::memcpy(blk + 108, &d16, sizeof(d16)); break;
+            case ttiom::gguf::Type::Q4_1:
+            case ttiom::gguf::Type::Q5_1:
             case ttiom::gguf::Type::Q4_K:
             case ttiom::gguf::Type::Q5_K: {
                 const std::uint16_t dmin16 = kFiniteScales[rng.below(8)];
@@ -1127,8 +1145,8 @@ int run(int argc, char** argv) {
             "                     [--cpus LIST | --unpinned N]... [--seconds S]\n"
             "       hostexp_bench --form mxfp4 [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds "
             "S] [--stream]\n"
-            "       hostexp_bench --form mxfp4|iq1_s|iq1_m|iq3_s|iq4_xs|iq4_nl|q2_k|q3_k|q4_k|q5_k|q6_k --synthetic "
-            "--dim D --inter I --k K --experts E\n"
+            "       hostexp_bench --form mxfp4|q4_0|q4_1|q5_0|q5_1|q8_0|iq1_s|iq1_m|iq3_s|iq4_xs|iq4_nl|"
+            "q2_k|q3_k|q4_k|q5_k|q6_k --synthetic --dim D --inter I --k K --experts E\n"
             "                     [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds S] "
             "[--stream]\n");
         return 64;
