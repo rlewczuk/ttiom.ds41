@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -14,8 +15,10 @@
 
 #include <ttnn/device.hpp>
 #include <ttnn/tensor/tensor.hpp>
+#include <ttnn/types.hpp>
 
 #include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::dense {
 
@@ -51,6 +54,42 @@ struct UploadRule {
     std::function<bool(std::string_view)> split;
 };
 
+// Orientation of a row-major GGUF dense tensor before tilization.
+enum class Orientation : std::uint8_t { nk, kn };
+
+// How one GGUF tensor maps to an internal Weights key and transforms on the fly for device upload.
+struct GgufTensorRule {
+    std::string internal_name;  // e.g. "layers.0.attn.wq_a.weight", "head.weight", "norm.weight"
+    int layer = -1;             // >= 0 for per-layer tensors, -1 for top tensors
+    Orientation orientation = Orientation::nk;
+    ttnn::DataType dtype = ttnn::DataType::BFLOAT16;  // target device dtype (F32 norms narrow to BFLOAT16)
+    int groups = 1;                                   // > 1 for wo_a ([o_groups, K, N / o_groups])
+    bool split_bf16 = false;                          // true for hc_attn_fn / hc_ffn_fn (uploaded as .hi / .lo BF16)
+    bool in_weights = true;                           // false for hook-uploaded tensors (engram.*)
+};
+
+// Which GGUF tensors dense::Weights uploads and how each is mapped and transformed.
+struct GgufUploadRule {
+    // Returns the tensor's upload rule, or nullopt if dense::Weights does not upload it.
+    std::function<std::optional<GgufTensorRule>(std::string_view gguf_name)> resolve;
+    std::vector<std::string> top;  // internal top names has_top() requires, whole or in chunks
+};
+
+// Uploads one GGUF dense tensor as a DRAM-interleaved TILE tensor, transforming on the fly per `rule`.
+// Throws std::out_of_range if `gguf_name` is absent; std::invalid_argument on dtype/rank/shape mismatch or split_bf16.
+ttnn::Tensor upload_gguf_tensor(
+    ttnn::MeshDevice&, const GgufSet&, std::string_view gguf_name, const GgufTensorRule& rule);
+
+// Uploads a width-sharded GGUF tensor (by its internal table key) as its chunk tensors, [K, chunk_tiles·32] each,
+// reading and tilizing one chunk at a time with double-buffered async prep overlapped with CQ0 upload.
+// Throws std::out_of_range if `gguf_name` is absent; std::invalid_argument for non-table or non-BF16/non-kn tensors.
+std::vector<ttnn::Tensor> upload_sharded(
+    ttnn::MeshDevice&,
+    const GgufSet&,
+    std::span<const ds::Entry> table,
+    std::string_view gguf_name,
+    const GgufTensorRule& rule);
+
 // "layers.L.<rest>": L and rest; nullopt for any other name.
 std::optional<std::pair<int, std::string_view>> pack_layer(std::string_view name);
 
@@ -67,6 +106,16 @@ public:
         const DevicePack&,
         std::span<const ds::Entry> table,
         const UploadRule& rule,
+        const std::optional<std::vector<int>>& layers,
+        bool top);
+
+    // On-the-fly GGUF dense weight loader: maps GGUF tensors via `rule`, transforms row-major tensors to TILED_NFACES
+    // on host with double-buffered async prep overlapped with CQ0 upload, and indexes them under internal keys.
+    Weights(
+        ttnn::MeshDevice&,
+        const GgufSet&,
+        std::span<const ds::Entry> table,
+        const GgufUploadRule& rule,
         const std::optional<std::vector<int>>& layers,
         bool top);
 

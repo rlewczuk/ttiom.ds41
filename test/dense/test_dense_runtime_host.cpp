@@ -23,8 +23,11 @@
 #include "models/deepseek/dense/stages/layer_stages.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "dense_model_config.hpp"
+#include "gguf_writer.hpp"
 #include "loader_test.hpp"
 #include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/gguf.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/io.hpp"
 
 using ttiom::DevicePack;
@@ -94,6 +97,241 @@ TEST_CASE("ModelArgs parses RUNTIME's, FFN's and HC's keys") {
     }
 }
 
+namespace {
+
+// Populates a GgufWriter with all 31 deepseek41.* ModelArgs keys matching kModelConfigJson
+// (docs/formats.md § ModelArgs hyperparameter keys), optionally skipping one key or mutating via a callback.
+void add_model_args_kv(
+    ttiom::test::GgufWriter& w,
+    std::string_view skip_key = {},
+    std::string_view wrong_type_key = {},
+    bool short_compress = false,
+    bool non_uniform_swiglu = false,
+    bool zero_layers = false) {
+    const auto want = [&](std::string_view k) -> bool {
+        if (k == skip_key) {
+            return false;
+        }
+        if (k == wrong_type_key) {
+            w.add_string(std::string(k), "wrong");
+            return false;
+        }
+        return true;
+    };
+    if (want("deepseek41.vocab_size")) {
+        w.add_u32("deepseek41.vocab_size", 129280);
+    }
+    if (want("deepseek41.embedding_length")) {
+        w.add_u32("deepseek41.embedding_length", 5120);
+    }
+    if (want("deepseek41.block_count")) {
+        w.add_u32("deepseek41.block_count", zero_layers ? 0U : 40U);
+    }
+    if (want("deepseek41.attention.key_length")) {
+        w.add_u32("deepseek41.attention.key_length", 512);
+    }
+    if (want("deepseek41.attention.indexer.key_length")) {
+        w.add_u32("deepseek41.attention.indexer.key_length", 128);
+    }
+    if (want("deepseek41.attention.sliding_window")) {
+        w.add_u32("deepseek41.attention.sliding_window", 128);
+    }
+    if (want("deepseek41.attention.compress_ratios")) {
+        std::vector<std::int32_t> ratios{0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1,
+                                         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0};
+        if (short_compress) {
+            ratios.resize(10);
+        }
+        w.add_array_i32("deepseek41.attention.compress_ratios", ratios);
+    }
+    if (want("deepseek41.kv_source_layer_ids")) {
+        w.add_array_i32("deepseek41.kv_source_layer_ids", {2, 8, 14, 20});
+    }
+    if (want("deepseek41.index_source_layer_ids")) {
+        w.add_array_i32("deepseek41.index_source_layer_ids", {2, 8, 14, 20, 24, 28, 32, 36});
+    }
+    if (want("deepseek41.attention.candidate_source_layer_id")) {
+        w.add_u32("deepseek41.attention.candidate_source_layer_id", 20);
+    }
+    if (want("deepseek41.expert_used_count")) {
+        w.add_u32("deepseek41.expert_used_count", 6);
+    }
+    if (want("deepseek41.expert_weights_scale")) {
+        w.add_f32("deepseek41.expert_weights_scale", 1.5f);
+    }
+    if (want("deepseek41.expert_count")) {
+        w.add_u32("deepseek41.expert_count", 384);
+    }
+    if (want("deepseek41.expert_feed_forward_length")) {
+        w.add_u32("deepseek41.expert_feed_forward_length", 2304);
+    }
+    if (want("deepseek41.swiglu_clamp_shexp")) {
+        std::vector<float> clamp(40, 10.0f);
+        if (non_uniform_swiglu) {
+            clamp[17] = 12.0f;
+        }
+        w.add_array_f32("deepseek41.swiglu_clamp_shexp", clamp);
+    }
+    if (want("deepseek41.engram.layer_ids")) {
+        w.add_array_i32("deepseek41.engram.layer_ids", {1, 14});
+    }
+    if (want("deepseek41.attention.layer_norm_rms_epsilon")) {
+        w.add_f32("deepseek41.attention.layer_norm_rms_epsilon", 1e-20f);
+    }
+    if (want("deepseek41.hyper_connection.epsilon")) {
+        w.add_f32("deepseek41.hyper_connection.epsilon", 1e-6f);
+    }
+    if (want("deepseek41.hyper_connection.count")) {
+        w.add_u32("deepseek41.hyper_connection.count", 4);
+    }
+    if (want("deepseek41.hyper_connection.sinkhorn_iterations")) {
+        w.add_u32("deepseek41.hyper_connection.sinkhorn_iterations", 20);
+    }
+    if (want("deepseek41.attention.head_count")) {
+        w.add_u32("deepseek41.attention.head_count", 64);
+    }
+    if (want("deepseek41.attention.q_lora_rank")) {
+        w.add_u32("deepseek41.attention.q_lora_rank", 1280);
+    }
+    if (want("deepseek41.rope.dimension_count")) {
+        w.add_u32("deepseek41.rope.dimension_count", 64);
+    }
+    if (want("deepseek41.attention.output_group_count")) {
+        w.add_u32("deepseek41.attention.output_group_count", 8);
+    }
+    if (want("deepseek41.attention.output_lora_rank")) {
+        w.add_u32("deepseek41.attention.output_lora_rank", 1024);
+    }
+    if (want("deepseek41.rope.scaling.original_context_length")) {
+        w.add_u32("deepseek41.rope.scaling.original_context_length", 65536);
+    }
+    if (want("deepseek41.rope.freq_base")) {
+        w.add_f32("deepseek41.rope.freq_base", 10000.0f);
+    }
+    if (want("deepseek41.attention.compress_rope_freq_base")) {
+        w.add_f32("deepseek41.attention.compress_rope_freq_base", 160000.0f);
+    }
+    if (want("deepseek41.rope.scaling.factor")) {
+        w.add_f32("deepseek41.rope.scaling.factor", 16.0f);
+    }
+    if (want("deepseek41.rope.scaling.yarn_beta_fast")) {
+        w.add_f32("deepseek41.rope.scaling.yarn_beta_fast", 32.0f);
+    }
+    if (want("deepseek41.rope.scaling.yarn_beta_slow")) {
+        w.add_f32("deepseek41.rope.scaling.yarn_beta_slow", 1.0f);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("ModelArgs::from_gguf matches ModelArgs::parse on all 31 keys and rejects malformed headers") {
+    const auto dir = ttiom::test::loader::scratch_dir() / "model_args_gguf";
+    const ModelArgs want = ModelArgs::parse(kModelConfigJson);
+
+    {
+        ttiom::test::GgufWriter w;
+        add_model_args_kv(w);
+        const auto path = dir / "valid.gguf";
+        w.write(path);
+        const ttiom::gguf::Reader reader(path);
+        const ModelArgs got = ModelArgs::from_gguf(reader);
+
+        CHECK(got.vocab_size == want.vocab_size);
+        CHECK(got.dim == want.dim);
+        CHECK(got.n_layers == want.n_layers);
+        CHECK(got.head_dim == want.head_dim);
+        CHECK(got.index_head_dim == want.index_head_dim);
+        CHECK(got.window_size == want.window_size);
+        CHECK(got.compress_ratios == want.compress_ratios);
+        CHECK(got.kv_source_layers == want.kv_source_layers);
+        CHECK(got.index_source_layers == want.index_source_layers);
+        CHECK(got.candidate_source_layer == want.candidate_source_layer);
+        CHECK(got.n_activated_experts == want.n_activated_experts);
+        CHECK(got.route_scale == want.route_scale);
+        CHECK(got.n_routed_experts == want.n_routed_experts);
+        CHECK(got.moe_inter_dim == want.moe_inter_dim);
+        CHECK(got.swiglu_limit == want.swiglu_limit);
+        CHECK(got.engram_layer_ids == want.engram_layer_ids);
+        CHECK(static_cast<float>(got.norm_eps) == static_cast<float>(want.norm_eps));
+        CHECK(static_cast<float>(got.hc_eps) == static_cast<float>(want.hc_eps));
+        CHECK(got.hc_mult == want.hc_mult);
+        CHECK(got.hc_sinkhorn_iters == want.hc_sinkhorn_iters);
+        CHECK(got.n_heads == want.n_heads);
+        CHECK(got.q_lora_rank == want.q_lora_rank);
+        CHECK(got.rope_head_dim == want.rope_head_dim);
+        CHECK(got.o_groups == want.o_groups);
+        CHECK(got.o_lora_rank == want.o_lora_rank);
+        CHECK(got.original_seq_len == want.original_seq_len);
+        CHECK(got.rope_theta == want.rope_theta);
+        CHECK(got.compress_rope_theta == want.compress_rope_theta);
+        CHECK(got.rope_factor == want.rope_factor);
+        CHECK(got.beta_fast == want.beta_fast);
+        CHECK(got.beta_slow == want.beta_slow);
+    }
+
+    // Missing key and wrong type throw std::invalid_argument naming the offending key.
+    for (const char* key :
+         {"deepseek41.vocab_size",
+          "deepseek41.embedding_length",
+          "deepseek41.block_count",
+          "deepseek41.attention.compress_ratios",
+          "deepseek41.swiglu_clamp_shexp",
+          "deepseek41.rope.scaling.yarn_beta_slow"}) {
+        CAPTURE(key);
+        {
+            ttiom::test::GgufWriter w;
+            add_model_args_kv(w, /*skip_key=*/key);
+            const auto path = dir / "missing.gguf";
+            w.write(path);
+            const ttiom::gguf::Reader reader(path);
+            CHECK_THROWS_WITH_AS(ModelArgs::from_gguf(reader), doctest::Contains(key), std::invalid_argument);
+        }
+        {
+            ttiom::test::GgufWriter w;
+            add_model_args_kv(w, /*skip_key=*/{}, /*wrong_type_key=*/key);
+            const auto path = dir / "wrong_type.gguf";
+            w.write(path);
+            const ttiom::gguf::Reader reader(path);
+            CHECK_THROWS_WITH_AS(ModelArgs::from_gguf(reader), doctest::Contains(key), std::invalid_argument);
+        }
+    }
+
+    // n_layers < 1
+    {
+        ttiom::test::GgufWriter w;
+        add_model_args_kv(w, {}, {}, false, false, /*zero_layers=*/true);
+        const auto path = dir / "zero_layers.gguf";
+        w.write(path);
+        const ttiom::gguf::Reader reader(path);
+        CHECK_THROWS_WITH_AS(
+            ModelArgs::from_gguf(reader), doctest::Contains("deepseek41.block_count"), std::invalid_argument);
+    }
+
+    // Short compress_ratios
+    {
+        ttiom::test::GgufWriter w;
+        add_model_args_kv(w, {}, {}, /*short_compress=*/true);
+        const auto path = dir / "short_compress.gguf";
+        w.write(path);
+        const ttiom::gguf::Reader reader(path);
+        CHECK_THROWS_WITH_AS(
+            ModelArgs::from_gguf(reader),
+            doctest::Contains("deepseek41.attention.compress_ratios"),
+            std::invalid_argument);
+    }
+
+    // Non-uniform swiglu_clamp_shexp
+    {
+        ttiom::test::GgufWriter w;
+        add_model_args_kv(w, {}, {}, false, /*non_uniform_swiglu=*/true);
+        const auto path = dir / "non_uniform_swiglu.gguf";
+        w.write(path);
+        const ttiom::gguf::Reader reader(path);
+        CHECK_THROWS_WITH_AS(
+            ModelArgs::from_gguf(reader), doctest::Contains("deepseek41.swiglu_clamp_shexp"), std::invalid_argument);
+    }
+}
+
 TEST_CASE("EmbeddingTable::gather returns each token's row of the Pack") {
     const DevicePack& pack = synthetic_pack();
     const auto& rec = record_tensor("embed.weight");
@@ -121,6 +359,84 @@ TEST_CASE("EmbeddingTable::gather returns each token's row of the Pack") {
     CHECK_THROWS_AS(table.gather(std::vector<std::int32_t>{vocab}, std::span(out).first(row)), std::out_of_range);
     CHECK_THROWS_AS(table.gather(std::vector<std::int32_t>{-1}, std::span(out).first(row)), std::out_of_range);
     CHECK_THROWS_AS(table.gather(tokens, std::span(out).first(row)), std::out_of_range);
+}
+
+TEST_CASE("EmbeddingTable::load(GgufSet) matches DevicePack gather bitwise and rejects malformed tensors") {
+    const auto dir = ttiom::test::loader::scratch_dir() / "embedding_gguf";
+    const DevicePack& pack = synthetic_pack();
+    const ttiom::PackTensor& pack_emb = *pack.find("embed.weight");
+    const EmbeddingTable pack_table(pack, pack_emb);
+    const auto width = static_cast<std::uint64_t>(pack_table.width());
+    const auto vocab = static_cast<std::uint64_t>(pack_table.vocab());
+
+    ttiom::io::AlignedBuffer pack_buf;
+    const auto pack_bytes = pack.read(pack_emb.bytes, pack_buf);
+    std::vector<std::byte> emb_payload(pack_bytes.begin(), pack_bytes.end());
+
+    const auto make_base = [&](ttiom::test::GgufWriter& w) {
+        w.set_alignment(4096);
+        w.add_string("general.architecture", "deepseek41");
+        w.add_u32("deepseek41.block_count", 1);
+        w.add_u32("deepseek41.expert_count", 1);
+        w.add_u32("deepseek41.embedding_length", static_cast<std::uint32_t>(width));
+        w.add_u32("deepseek41.expert_feed_forward_length", 32);
+        w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::MXFP4, {width, 32, 1});
+        w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::MXFP4, {width, 32, 1});
+        w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::MXFP4, {32, width, 1});
+    };
+
+    // Valid token_embd.weight: bitwise identical gather() vs DevicePack and raw bytes.
+    {
+        ttiom::test::GgufWriter w;
+        make_base(w);
+        w.add_tensor("token_embd.weight", ttiom::gguf::Type::BF16, {width, vocab}, emb_payload);
+        const auto path = dir / "valid.gguf";
+        w.write(path);
+
+        const ttiom::GgufSet gguf(path);
+        const EmbeddingTable table = EmbeddingTable::load(gguf);
+        CHECK(table.vocab() == pack_table.vocab());
+        CHECK(table.width() == pack_table.width());
+
+        const std::vector<std::int32_t> tokens{0, 7, pack_table.vocab() - 1, 7, 513};
+        std::vector<std::byte> got(tokens.size() * table.row_bytes());
+        std::vector<std::byte> want(tokens.size() * pack_table.row_bytes());
+        table.gather(tokens, got);
+        pack_table.gather(tokens, want);
+        CHECK(got == want);
+    }
+
+    // Missing token_embd.weight
+    {
+        ttiom::test::GgufWriter w;
+        make_base(w);
+        const auto path = dir / "missing.gguf";
+        w.write(path);
+        const ttiom::GgufSet gguf(path);
+        CHECK_THROWS_AS(EmbeddingTable::load(gguf), std::invalid_argument);
+    }
+
+    // Wrong dtype (F32 instead of BF16)
+    {
+        ttiom::test::GgufWriter w;
+        make_base(w);
+        w.add_tensor("token_embd.weight", ttiom::gguf::Type::F32, {width, 4});
+        const auto path = dir / "wrong_dtype.gguf";
+        w.write(path);
+        const ttiom::GgufSet gguf(path);
+        CHECK_THROWS_AS(EmbeddingTable::load(gguf), std::invalid_argument);
+    }
+
+    // Wrong rank (1-D instead of 2-D)
+    {
+        ttiom::test::GgufWriter w;
+        make_base(w);
+        w.add_tensor("token_embd.weight", ttiom::gguf::Type::BF16, {width});
+        const auto path = dir / "wrong_rank.gguf";
+        w.write(path);
+        const ttiom::GgufSet gguf(path);
+        CHECK_THROWS_AS(EmbeddingTable::load(gguf), std::invalid_argument);
+    }
 }
 
 TEST_CASE("The E0 region plan zeroes the rows that turned into padding") {

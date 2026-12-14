@@ -26,6 +26,9 @@ std::vector<float> to_columns(std::span<const float> v, int n);
 // v's size is a multiple of 32n.
 std::vector<float> from_columns(std::span<const float> v, int n);
 
+// Host: fp32 → bf16 bits, round to nearest even; NaN stays a quiet NaN.
+std::uint16_t to_bf16(float v);
+
 // Host: hi = bf16(v) and lo = bf16(v − hi), each rounded to nearest even, as bf16 bit patterns; v − hi is exact in
 // fp32, so hi + lo carries 16 of v's 24 significand bits and lo's rounding the rest.
 void split_bf16(std::span<const float> v, std::span<std::uint16_t> hi, std::span<std::uint16_t> lo);

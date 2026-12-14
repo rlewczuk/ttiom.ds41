@@ -237,6 +237,41 @@ target_link_libraries(test_dense_dram_sharded_host
 
 ttiom_add_test(NAME dense_dram_sharded_host COMMAND test_dense_dram_sharded_host LABEL host)
 
+# On-the-fly host TILED_NFACES transforms and DeepSeek GGUF tensor mapping.
+add_executable(test_dense_tilize_host
+        test_dense_tilize_host.cpp
+)
+
+target_include_directories(test_dense_tilize_host
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(test_dense_tilize_host
+    PRIVATE
+        libttiom
+        ttiom_test_main
+)
+
+ttiom_add_test(NAME host_dense_tilize COMMAND test_dense_tilize_host LABEL host)
+
+# Device bitwise-equivalence test: GgufSet on-the-fly dense upload vs pre-tilized DevicePack upload.
+add_executable(test_dense_gguf_device
+        test_dense_gguf_device.cpp
+)
+
+target_include_directories(test_dense_gguf_device
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(test_dense_gguf_device
+    PRIVATE
+        ttiom_dense_test_support
+)
+
+ttiom_add_test(NAME device_dense_gguf COMMAND test_dense_gguf_device LABEL device)
+
 # SWEEP-DENSE: a Prefill Sweep against the chunk steps it replaces, bitwise, with fake hooks (R = 128, W = 3-4): the
 # store's bytes, the phase order, dense_blocks' layers, a sink that skips layers, identity_stages; exits 77 while
 # $TTIOM_MODEL_DIR holds no manifest.json. Writes nothing. dense_sweep_sessions is the same binary's 4-Session

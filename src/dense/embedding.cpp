@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -24,6 +25,27 @@ EmbeddingTable::EmbeddingTable(const DevicePack& pack, const PackTensor& t) {
         throw std::invalid_argument("embedding: " + t.name + " has a payload of another size than its shape");
     }
     rows_ = pack.read(t.bytes, buf_);
+}
+
+EmbeddingTable::EmbeddingTable(const GgufSet& gguf) {
+    const auto loc = gguf.find("token_embd.weight");
+    if (!loc) {
+        throw std::invalid_argument("embedding: missing token_embd.weight in GGUF");
+    }
+    const gguf::TensorInfo& t = *loc->info;
+    if (t.type != gguf::Type::BF16 || t.ne.size() != 2) {
+        throw std::invalid_argument("embedding: token_embd.weight is not a 2-D BF16 tensor");
+    }
+    const auto max_int = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+    if (t.ne[0] == 0 || t.ne[1] == 0 || t.ne[0] > max_int || t.ne[1] > max_int) {
+        throw std::invalid_argument("embedding: token_embd.weight has invalid dimensions");
+    }
+    width_ = static_cast<int>(t.ne[0]);
+    vocab_ = static_cast<int>(t.ne[1]);
+    if (t.size != static_cast<std::uint64_t>(vocab_) * row_bytes()) {
+        throw std::invalid_argument("embedding: token_embd.weight has a payload of another size than its shape");
+    }
+    rows_ = gguf.read({.file = loc->shard, .offset = t.offset, .size = t.size}, buf_);
 }
 
 void EmbeddingTable::gather(std::span<const std::int32_t> tokens, std::span<std::byte> out) const {

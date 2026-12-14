@@ -5,6 +5,10 @@
 #include <string_view>
 #include <vector>
 
+namespace ttiom::gguf {
+class Reader;
+}  // namespace ttiom::gguf
+
 namespace ttiom::models::deepseek {
 
 // The inference/config.json keys DENSE reads, named as there; parts add fields they need.
@@ -42,6 +46,10 @@ struct ModelArgs {
 
     // A missing key, or one of the wrong type: std::invalid_argument naming it.
     static ModelArgs parse(std::string_view json);
+    // Reads all 31 deepseek41.* metadata keys from shard 0's GGUF header (docs/formats.md § ModelArgs).
+    // Missing keys, wrong GGUF value types, n_layers < 1, short compress_ratios, or non-uniform
+    // swiglu_clamp_shexp throw std::invalid_argument naming the offending key.
+    static ModelArgs from_gguf(const gguf::Reader& reader);
 };
 
 }  // namespace ttiom::models::deepseek

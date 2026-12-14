@@ -38,6 +38,16 @@ public:
 
     void add_i32(std::string key, std::int32_t value) { add_scalar(std::move(key), gguf::ValueType::INT32, value); }
 
+    void add_f32(std::string key, float value) { add_scalar(std::move(key), gguf::ValueType::FLOAT32, value); }
+
+    void add_array_i32(std::string key, const std::vector<std::int32_t>& values) {
+        add_array(std::move(key), gguf::ValueType::INT32, values);
+    }
+
+    void add_array_f32(std::string key, const std::vector<float>& values) {
+        add_array(std::move(key), gguf::ValueType::FLOAT32, values);
+    }
+
     void add_tensor(
         std::string name, gguf::Type type, std::vector<std::uint64_t> ne, std::vector<std::byte> payload = {}) {
         const auto tr = gguf::traits(type);
@@ -124,6 +134,17 @@ private:
         std::vector<std::byte> raw;
         append_val<T>(raw, value);
         kvs_.push_back({std::move(key), type, std::move(raw)});
+    }
+
+    template <class T>
+    void add_array(std::string key, gguf::ValueType elem_type, const std::vector<T>& values) {
+        std::vector<std::byte> raw;
+        append_val<std::uint32_t>(raw, static_cast<std::uint32_t>(elem_type));
+        append_val<std::uint64_t>(raw, values.size());
+        for (const T& v : values) {
+            append_val<T>(raw, v);
+        }
+        kvs_.push_back({std::move(key), gguf::ValueType::ARRAY, std::move(raw)});
     }
 
     template <class T>

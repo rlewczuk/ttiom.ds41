@@ -18,7 +18,10 @@ namespace ttiom::dense {
 
 namespace {
 
-// fp32 → bf16 bits, round to nearest even; NaN stays a quiet NaN.
+float from_bf16(std::uint16_t h) { return std::bit_cast<float>(std::uint32_t{h} << 16); }
+
+}  // namespace
+
 std::uint16_t to_bf16(float v) {
     const std::uint32_t b = std::bit_cast<std::uint32_t>(v);
     if (std::isnan(v)) {
@@ -26,10 +29,6 @@ std::uint16_t to_bf16(float v) {
     }
     return static_cast<std::uint16_t>((b + 0x7FFFU + ((b >> 16) & 1U)) >> 16);
 }
-
-float from_bf16(std::uint16_t h) { return std::bit_cast<float>(std::uint32_t{h} << 16); }
-
-}  // namespace
 
 void split_bf16(std::span<const float> v, std::span<std::uint16_t> hi, std::span<std::uint16_t> lo) {
     if (hi.size() != v.size() || lo.size() != v.size()) {

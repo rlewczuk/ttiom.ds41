@@ -59,6 +59,8 @@ add_library(libttiom STATIC
         src/dense/step_checks.hpp
         src/dense/tensor_helpers.cpp
         src/dense/tensor_helpers.hpp
+        src/dense/tilize.cpp
+        src/dense/tilize.hpp
         src/dense/weights.cpp
         src/dense/weights.hpp
         src/dense/buffers.cpp
