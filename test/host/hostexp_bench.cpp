@@ -14,7 +14,7 @@
 //                 [--path auto|vec_dot|tiled|both] [--stream]
 //   hostexp_bench --idle-us N [--spin-us N] [--cpus LIST | --unpinned N]... [--seconds S]
 //   hostexp_bench --form mxfp4 [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds S] [--stream]
-//   hostexp_bench --form bfp8_b|mxfp4 --synthetic --dim D --inter I --k K --experts E [--cases ...] [--cpus ...]...
+//   hostexp_bench --form mxfp4 --synthetic --dim D --inter I --k K --experts E [--cases ...] [--cpus ...]...
 //                 [--seconds S] [--stream]
 //
 // Without --cpus or --unpinned: the core sets 0-15 (16 threads) and 2-15 (one worker per core from the third). --cpus:
@@ -27,7 +27,7 @@
 // its share of a 2 GiB buffer with 512-bit loads, best of 5, printed as GB/s.
 // The records are read by O_DIRECT from $TTIOM_MODEL_DIR/host-pack.gguf (only the cases' experts, at most 16 GB).
 // --form mxfp4: the MXFP4 HostKernel on $TTIOM_MODEL_DIR/coded-pack.gguf's records instead (mxfp4_mode).
-// --synthetic: the BFP8_b or MXFP4 kernel on synthetic records in RAM at the given dims, no model (synthetic_mode).
+// --synthetic: the MXFP4 kernel on synthetic records in RAM at the given dims, no model (synthetic_mode).
 
 #include <immintrin.h>
 #include <sys/mman.h>
@@ -49,9 +49,7 @@
 #include <thread>
 #include <vector>
 
-#include "bfp8.hpp"
 #include "coded.hpp"
-#include "host/bfp8_form.hpp"
 #include "host/mxfp4_form.hpp"
 #include "models/deepseek/model.hpp"
 #include "host/kernels.hpp"
@@ -636,12 +634,11 @@ int mxfp4_mode(const std::vector<Pool>& pools, const std::string& cases_arg, dou
     std::printf("end: %s\n", machine_load().c_str());
     return 0;
 }
-// --synthetic: the BFP8_b (--form bfp8_b) or MXFP4 (--form mxfp4) kernel on one layer of E synthetic records in RAM
-// at the given dims: gate, up and down pages from make_bfp8_pages or make_coded_pages, expert e's rotated by e tile
-// rows, each record at a 4 KiB-aligned stride. The MXFP4 mode's cases at k picks a row: decode, 1 row of k experts
-// spread over E (E / k pick sets rotated per run, so the runs read every record and not one L3's worth); G=8 / G=32
-// spread, rows of k distinct uniform experts (4 seeds rotated); chunk, 2,048 such rows; R=r, 64 experts (every
-// E/64-th) × r rows.
+// --synthetic: the MXFP4 (--form mxfp4) kernel on one layer of E synthetic records in RAM at the given dims: gate, up
+// and down pages from make_coded_pages, expert e's rotated by e tile rows, each record at a 4 KiB-aligned stride. The
+// MXFP4 mode's cases at k picks a row: decode, 1 row of k experts spread over E (E / k pick sets rotated per run, so
+// the runs read every record and not one L3's worth); G=8 / G=32 spread, rows of k distinct uniform experts (4 seeds
+// rotated); chunk, 2,048 such rows; R=r, 64 experts (every E/64-th) × r rows.
 struct SynthCase {
     std::string name;
     int n_rows;
@@ -675,7 +672,7 @@ int distinct_of(const std::vector<ColdPick>& p, int experts) {
 }
 
 struct SynthShape {
-    std::string form;  // bfp8_b or mxfp4
+    std::string form;  // mxfp4
     int dim = 0, inter = 0, k = 0, experts = 0;
 };
 
@@ -683,12 +680,11 @@ int synthetic_mode(
     const std::vector<Pool>& pools, const SynthShape& s, const std::string& cases_arg, double seconds, bool stream) {
     namespace devexp = ttiom::test::devexp;
     namespace hd = ttiom::host::detail;
-    const bool bfp8 = s.form == "bfp8_b";
     if (s.dim <= 0 || s.inter <= 0 || s.k <= 0 || s.experts < 64 || s.k > s.experts || s.dim % 32 != 0 ||
-        s.inter % (bfp8 ? 32 : 64) != 0) {
+        s.inter % 64 != 0) {
         std::fprintf(
             stderr,
-            "hostexp_bench: --synthetic needs --dim (a multiple of 32), --inter (of 32; mxfp4: 64), --k and --experts "
+            "hostexp_bench: --synthetic needs --dim (a multiple of 32), --inter (of 64), --k and --experts "
             "(at least 64 and k)\n");
         return 64;
     }
@@ -737,10 +733,8 @@ int synthetic_mode(
 
     // The records: one page set per matrix, rotated by e tile rows for expert e.
     const int dims[3][2] = {{s.inter, s.dim}, {s.inter, s.dim}, {s.dim, s.inter}};  // N, K
-    const std::size_t matrix_bytes =
-        bfp8 ? hd::bfp8_matrix_bytes(s.inter, s.dim) : hd::mxfp4_matrix_bytes(s.inter, s.dim);
-    const std::size_t matrix_stride =
-        bfp8 ? hd::bfp8_matrix_stride(s.inter, s.dim) : hd::mxfp4_matrix_stride(s.inter, s.dim);
+    const std::size_t matrix_bytes = hd::mxfp4_matrix_bytes(s.inter, s.dim);
+    const std::size_t matrix_stride = hd::mxfp4_matrix_stride(s.inter, s.dim);
     const std::size_t record_bytes = 3 * matrix_stride;
     const std::size_t stride = (record_bytes + 4095) / 4096 * 4096;
     const std::size_t total = stride * static_cast<std::size_t>(s.experts);
@@ -752,8 +746,7 @@ int synthetic_mode(
     const auto t0 = std::chrono::steady_clock::now();
     for (int m = 0; m < 3; ++m) {
         const int N = dims[m][0], K = dims[m][1];
-        const auto pages = bfp8 ? devexp::make_bfp8_pages(N, K, 0x5EED00ULL + static_cast<std::uint64_t>(m))
-                                : devexp::make_coded_pages(N, K, 0x5EED00ULL + static_cast<std::uint64_t>(m));
+        const auto pages = devexp::make_coded_pages(N, K, 0x5EED00ULL + static_cast<std::uint64_t>(m));
         const int rt = N / 32;
         const std::size_t row_bytes = matrix_bytes / static_cast<std::size_t>(rt);
         for (int e = 0; e < s.experts; ++e) {
@@ -796,10 +789,8 @@ int synthetic_mode(
         if (stream && ceiling.count(p.set) == 0) {
             ceiling[p.set] = stream_gbps(pool);
         }
-        const ttiom::moe::MoeShape shape{1, s.experts, s.k, s.dim, s.inter, 0.0F, false};
-        const auto kernel = bfp8 ? hd::make_bfp8_kernel(shape, pool, max_rows)
-                                 : hd::make_mxfp4_kernel(
-                                       hd::Mxfp4Layout{1, s.experts, s.k, 0.0F, s.dim, s.inter, false}, pool, max_rows);
+        const auto kernel =
+            hd::make_mxfp4_kernel(hd::Mxfp4Layout{1, s.experts, s.k, 10.0F, s.dim, s.inter}, pool, max_rows);
         for (auto c : cases) {
             std::vector<int> experts_of;  // distinct experts per set
             for (auto& set : c.sets) {
@@ -909,8 +900,7 @@ int run(int argc, char** argv) {
     }
     if ((kernels != "ggml" && kernels != "own" && kernels != "both") ||
         (path != "auto" && path != "vec_dot" && path != "tiled" && path != "both") ||
-        (form != "records" && form != "mxfp4" && !(synthetic && form == "bfp8_b")) ||
-        (synthetic && form == "records")) {
+        (form != "records" && form != "mxfp4") || (synthetic && form == "records")) {
         std::fprintf(
             stderr,
             "usage: hostexp_bench [--cpus LIST | --unpinned N]... [--seconds S] [--kernels ggml|own|both]\n"
@@ -918,7 +908,7 @@ int run(int argc, char** argv) {
             "       hostexp_bench --idle-us N [--spin-us N] [--cpus LIST | --unpinned N]... [--seconds S]\n"
             "       hostexp_bench --form mxfp4 [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds "
             "S] [--stream]\n"
-            "       hostexp_bench --form bfp8_b|mxfp4 --synthetic --dim D --inter I --k K --experts E\n"
+            "       hostexp_bench --form mxfp4 --synthetic --dim D --inter I --k K --experts E\n"
             "                     [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds S] "
             "[--stream]\n");
         return 64;

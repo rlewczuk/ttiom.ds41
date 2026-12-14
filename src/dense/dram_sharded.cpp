@@ -28,29 +28,13 @@ using tt::tt_metal::ShardSpec;
 using tt::tt_metal::TensorMemoryLayout;
 
 constexpr std::uint32_t kTile = 32;
-constexpr std::uint64_t kBf16Tile = 2048, kFp32Tile = 4096, kBfp8Tile = 1088;
+constexpr std::uint64_t kBf16Tile = 2048, kFp32Tile = 4096;
 
 std::uint64_t tile_bytes(ttnn::DataType t) {
     switch (t) {
         case ttnn::DataType::BFLOAT16: return kBf16Tile;
         case ttnn::DataType::FLOAT32: return kFp32Tile;
         default: throw std::invalid_argument("ds: only bf16 and fp32 outputs are planned");
-    }
-}
-
-std::uint64_t in1_tile_bytes(ttnn::DataType t) {
-    switch (t) {
-        case ttnn::DataType::BFLOAT16: return kBf16Tile;
-        case ttnn::DataType::BFLOAT8_B: return kBfp8Tile;
-        default: throw std::invalid_argument("ds: only bf16 and bfp8_b weights are planned");
-    }
-}
-
-std::uint64_t in0_tile_bytes(ttnn::DataType t) {
-    switch (t) {
-        case ttnn::DataType::BFLOAT16: return kBf16Tile;
-        case ttnn::DataType::FLOAT32: return kFp32Tile;
-        default: throw std::invalid_argument("ds: only bf16 and fp32 x is planned");
     }
 }
 
@@ -72,16 +56,11 @@ std::uint32_t whole_tiles(std::uint32_t n, const char* what) {
 
 // The circular buffers of the DRAM-sharded factories ($TT_METAL_SRC/ttnn/cpp/ttnn/operations/matmul/device/factory/
 // matmul_multicore_reuse_mcast_dram_sharded_program_factory.cpp, sizes before the DataflowBufferSpecs): in0 double-
-// buffered (at x's tile size), in1 triple-buffered (at the weight's own tile size), the output block, and the fp32
-// partials (fp32_dest_acc, packer_l1_acc) unless the output is fp32 itself.
-std::uint64_t cb_bytes(
-    std::uint32_t in0_block_w,
-    std::uint32_t per_worker_n,
-    std::uint64_t out_tile,
-    std::uint64_t in1_tile,
-    std::uint64_t in0_tile = kBf16Tile) {
-    const std::uint64_t in0 = 2ULL * in0_block_w * in0_tile;
-    const std::uint64_t in1 = 3ULL * in0_block_w * per_worker_n * in1_tile;
+// buffered (bf16), in1 triple-buffered (bf16), the output block, and the fp32 partials (fp32_dest_acc, packer_l1_acc)
+// unless the output is fp32 itself.
+std::uint64_t cb_bytes(std::uint32_t in0_block_w, std::uint32_t per_worker_n, std::uint64_t out_tile) {
+    const std::uint64_t in0 = 2ULL * in0_block_w * kBf16Tile;
+    const std::uint64_t in1 = 3ULL * in0_block_w * per_worker_n * kBf16Tile;
     const std::uint64_t out = per_worker_n * out_tile;
     const std::uint64_t interm = out_tile == kFp32Tile ? 0 : per_worker_n * kFp32Tile;
     return in0 + in1 + out + interm;
@@ -153,9 +132,7 @@ Plan plan(
     std::uint32_t readers,
     std::uint32_t chunks,
     const Device& d,
-    ttnn::DataType out,
-    ttnn::DataType in1,
-    ttnn::DataType in0) {
+    ttnn::DataType out) {
     const std::string what = "[" + std::to_string(K) + ", " + std::to_string(N) + "] at " + std::to_string(readers) +
                              " readers, " + std::to_string(chunks) + " chunks";
     if (readers == 0 || chunks == 0 || d.banks == 0) {
@@ -182,14 +159,13 @@ Plan plan(
     p.per_core_n = p.chunk_tiles / p.in0_cores;
     const std::uint32_t shard_w = p.k_tiles / p.in0_cores;
     p.in0_block_w = largest_divisor_le(shard_w, std::max<std::uint32_t>(1, shard_w / 4));
-    p.cb_bytes =
-        cb_bytes(p.in0_block_w, p.chunk_tiles / unit, tile_bytes(out), in1_tile_bytes(in1), in0_tile_bytes(in0));
+    p.cb_bytes = cb_bytes(p.in0_block_w, p.chunk_tiles / unit, tile_bytes(out));
     check_budget(p.cb_bytes, what);
     return p;
 }
 
-Plan plan(const Entry& e, std::uint32_t K, std::uint32_t N, const Device& d, ttnn::DataType in1, ttnn::DataType in0) {
-    const Plan p = plan(K, N, e.readers, e.chunks, d, e.out, in1, in0);
+Plan plan(const Entry& e, std::uint32_t K, std::uint32_t N, const Device& d) {
+    const Plan p = plan(K, N, e.readers, e.chunks, d, e.out);
     if (!e.pads && p.chunk_tiles * p.chunks != p.n_tiles) {
         throw std::invalid_argument(
             "ds: " + std::string(e.name) + " [" + std::to_string(K) + ", " + std::to_string(N) + "] would pad to " +
@@ -214,7 +190,7 @@ BatchedPlan plan_batched(std::uint32_t G, std::uint32_t K, std::uint32_t N, cons
     if (p.k_tiles % p.in0_block_w != 0) {
         throw std::invalid_argument("ds: " + what + ": K tiles not a multiple of in0_block_w 4");
     }
-    p.cb_bytes = cb_bytes(p.in0_block_w, p.n_tiles, kBf16Tile, kBf16Tile);
+    p.cb_bytes = cb_bytes(p.in0_block_w, p.n_tiles, kBf16Tile);
     check_budget(p.cb_bytes, what);
     return p;
 }
@@ -284,16 +260,18 @@ Linear Linear::of(
     const ttnn::Tensor& weight,
     std::uint32_t rows,
     tt::tt_metal::MathFidelity fidelity,
-    std::optional<ttnn::DataType> out,
-    ttnn::DataType in0) {
+    std::optional<ttnn::DataType> out) {
     const Entry* e = entry(table, name);
     if (e == nullptr || e->readers == 0) {
         throw std::invalid_argument("ds::Linear: " + std::string(name) + " is not a width-sharded entry");
     }
+    if (weight.dtype() != ttnn::DataType::BFLOAT16) {
+        throw std::invalid_argument("ds::Linear: " + std::string(name) + " weight must be bf16");
+    }
     const auto& s = weight.logical_shape();
     // A chunk's tensor holds chunk_tiles of N; the plan of one chunk is the plan of the padded whole.
     const ttnn::DataType dt = out.value_or(e->out);
-    const Plan p = ds::plan(s[-2], s[-1], e->readers, 1, device_facts(dev), dt, weight.dtype(), in0);
+    const Plan p = ds::plan(s[-2], s[-1], e->readers, 1, device_facts(dev), dt);
     return {dev, p, rows, fidelity, dt};
 }
 
@@ -303,6 +281,9 @@ void Linear::run(const ttnn::Tensor& x, const ttnn::Tensor& weight, const ttnn::
 
 void Linear::run(
     const ttnn::Tensor& x, std::span<const ttnn::Tensor> weights, std::span<const ttnn::Tensor> outs) const {
+    if (x.dtype() != ttnn::DataType::BFLOAT16) {
+        throw std::invalid_argument("ds::Linear: x must be bf16");
+    }
     if (outs.size() != weights.size()) {
         throw std::invalid_argument(
             "ds::Linear: " + std::to_string(weights.size()) + " weights, " + std::to_string(outs.size()) + " outputs");

@@ -259,28 +259,3 @@ if(UV_EXECUTABLE)
 else()
     message(STATUS "uv not found: the mxfp4_matmul fixture and its host tests are not registered")
 endif()
-
-# bfp8_slot_matmul (007-QWEN4-35B/OP-BFP8-SLOT-MATMUL): the BFP8_b page decode on hand-built bytes, the K block, and
-# the op on the device; no Python fixture.
-add_executable(test_ops_bfp8_slot_matmul
-        test_bfp8_slot_matmul.cpp
-)
-
-target_include_directories(test_ops_bfp8_slot_matmul
-    PRIVATE
-        ${PROJECT_SOURCE_DIR}/src
-)
-
-target_link_libraries(test_ops_bfp8_slot_matmul
-    PRIVATE
-        ttiom_dense_test_support
-        ttiom_devexp_testkit
-)
-
-# < 1 s, writes nothing.
-ttiom_add_test(NAME op_bfp8_slot_matmul_host COMMAND test_ops_bfp8_slot_matmul --test-suite=host LABEL host)
-# 8.6 s with its kernels compiled in the run, each case <= 2.1 s (2026-12-05, load 5.6-3.5, io full avg60 2.4-2.9);
-# writes 0.3 MiB, tt-metal's logs 1.3 MiB, its kernel cache 45 MiB when cold. TIMEOUT 180 so that a hang holds the
-# device for minutes.
-ttiom_add_test(NAME op_bfp8_slot_matmul_device COMMAND test_ops_bfp8_slot_matmul --test-suite=device LABEL device
-               TIMEOUT 180)

@@ -87,7 +87,7 @@ class DeepSeekRules:
     manifest_name = MODEL_NAME
     # docs/formats.md § Model Directory, in manifest order; the Host Pack is optional.
     files = (
-        FileRole("device-pack.gguf", "device-pack", "ttiom-pack", 3, PACK_D, oldest=2),
+        FileRole("device-pack.gguf", "device-pack", "ttiom-pack", 2, PACK_D),
         FileRole("engram.gguf", "engram", "ttiom-engram", 1, ENGRAM_D),
         *(FileRole(shard_name(i), "ista-shard", "gguf", 3, 0) for i in range(SHARDS)),
         FileRole(

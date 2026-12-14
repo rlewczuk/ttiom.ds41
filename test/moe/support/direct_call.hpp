@@ -24,7 +24,6 @@
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/coded_pack.hpp"
 #include "ttiom/moe/moe_shape.hpp"
-#include "ttiom/ops/mxfp4_matmul.hpp"
 
 namespace ttiom::test::moe {
 
@@ -101,20 +100,13 @@ DirectCalls& direct_calls(int dim, int k, const std::vector<int>& Rs);
 // naming `who`).
 ttiom::dense::Context direct_context(const ModelDir& dir, int decode_rows, int chunk_tokens, const std::string& who);
 
-// A HotExpertFfn at the shape for max_rows rows on `hot` (the kit's DeviceForm's kernel) with its scan outputs
-// allocated for `slots` per layer (allocate_scan needs each layer's exact count); made before the placement's first
-// prepare().
+// A HotExpertFfn at the shape for max_rows rows with its scan outputs allocated for `slots` per layer (allocate_scan
+// needs each layer's exact count); made before the placement's first prepare().
 std::unique_ptr<HotExpertFfn> scan_ffn(
-    const ttiom::moe::MoeShape& shape,
-    int max_rows,
-    std::span<const std::uint16_t> slots,
-    ttiom::moe::HotKernel hot = &ttiom::ops::mxfp4_matmul);
+    const ttiom::moe::MoeShape& shape, int max_rows, std::span<const std::uint16_t> slots);
 // The same for a placement's per-layer Hot experts (MoeOptions::forced's form): slots[l] = hot[l].size().
 std::unique_ptr<HotExpertFfn> scan_ffn(
-    const ttiom::moe::MoeShape& shape,
-    int max_rows,
-    const std::vector<std::vector<int>>& hot,
-    ttiom::moe::HotKernel kernel = &ttiom::ops::mxfp4_matmul);
+    const ttiom::moe::MoeShape& shape, int max_rows, const std::vector<std::vector<int>>& hot);
 
 // Per call: DEVEXP's fp32 emulation of the routed output of all its picks at `layer` (on x_device, else x), on the
 // Coded Pack's exact FP4 weights at the shape's dims, clamp and FP8 rounding; the experts the calls pick decoded

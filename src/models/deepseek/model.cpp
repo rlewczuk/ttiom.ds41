@@ -210,8 +210,7 @@ moe::MoeShape moe_shape_of(const ModelArgs& args, const engine::ModelConstants& 
         .k = constants.k,
         .dim = args.dim,
         .inter = args.moe_inter_dim,
-        .swiglu_limit = static_cast<float>(args.swiglu_limit),
-        .round_fp8 = true};
+        .swiglu_limit = static_cast<float>(args.swiglu_limit)};
 }
 
 const Model& model() {

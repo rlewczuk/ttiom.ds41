@@ -79,7 +79,6 @@
 #include "models/deepseek/dense/step_tables.hpp"
 #include "dense_model_config.hpp"
 #include "act_quant.hpp"
-#include "bfp8.hpp"
 #include "coded.hpp"
 #include "git_commit.hpp"
 #include "hc_reference.hpp"
@@ -91,7 +90,6 @@
 #include "ttiom/ops/hc_post.hpp"
 #include "ttiom/ops/hc_pre.hpp"
 #include "ttiom/ops/index_candidates.hpp"
-#include "ttiom/ops/bfp8_slot_matmul.hpp"
 #include "ttiom/ops/mxfp4_matmul.hpp"
 #include "ttiom/ops/rounding.hpp"
 #include "ttiom/ops/sinkhorn.hpp"
@@ -1459,23 +1457,17 @@ struct MxShape {
 };
 constexpr MxShape kMxShapes[] = {{"gate", 2304, 5120}, {"up", 2304, 5120}, {"down", 5120, 2304}};
 constexpr std::uint32_t kMxSlots = 20;  // S_l
-constexpr double kMxPageBytes = 1088;   // a Coded Form page: 2,048 weights (MXFP4) or 1,024 (BFP8_b)
-
-// The page form of the slots: MXFP4 (make_coded_pages) or BFP8_b (make_bfp8_pages, bfp8_slot_matmul/*).
-enum class MxForm : std::uint8_t { mxfp4, bfp8 };
+constexpr double kMxPageBytes = 1088;   // a Coded Form page: 2,048 weights (MXFP4)
 
 struct MxWeights {
     std::vector<std::byte> pages;
     ttiom::test::devexp::Matrix w;
 };
 
-// The slots' pages of a matrix in a form and their decode, made once per run, in parallel (~0.2 s a slot at
-// DeepSeek's shapes).
-const std::vector<MxWeights>& mx_weights(
-    const MxShape& m, MxForm form = MxForm::mxfp4, std::uint32_t count = kMxSlots) {
+// The slots' pages of a matrix and their decode, made once per run, in parallel (~0.2 s a slot at DeepSeek's shapes).
+const std::vector<MxWeights>& mx_weights(const MxShape& m, std::uint32_t count = kMxSlots) {
     static std::map<std::string, std::vector<MxWeights>> cache;
-    const std::string key =
-        std::format("{}-{}x{}-{}-s{}", m.name, m.n, m.k, form == MxForm::bfp8 ? "bfp8" : "mx", count);
+    const std::string key = std::format("{}-{}x{}-mx-s{}", m.name, m.n, m.k, count);
     auto it = cache.find(key);
     if (it == cache.end()) {
         std::vector<MxWeights> slots(count);
@@ -1486,13 +1478,8 @@ const std::vector<MxWeights>& mx_weights(
                 const std::uint64_t seed = (std::uint64_t{m.n} * 31) + m.k + (std::uint64_t{1000} * s) +
                                            (std::string_view(m.name) == "up" ? 7 : 0);
                 const int n = static_cast<int>(m.n), k = static_cast<int>(m.k);
-                if (form == MxForm::bfp8) {
-                    slots[s].pages = ttiom::test::devexp::make_bfp8_pages(n, k, seed);
-                    slots[s].w = ttiom::test::devexp::decode_bfp8_pages(slots[s].pages, n, k);
-                } else {
-                    slots[s].pages = ttiom::test::devexp::make_coded_pages(n, k, seed);
-                    slots[s].w = ttiom::test::devexp::decode_coded(slots[s].pages, n, k);
-                }
+                slots[s].pages = ttiom::test::devexp::make_coded_pages(n, k, seed);
+                slots[s].w = ttiom::test::devexp::decode_coded(slots[s].pages, n, k);
             }));
         }
         for (auto& j : jobs) {
@@ -1507,10 +1494,9 @@ tt::tt_metal::TensorSpec mx_spec(DataType dt, Layout layout, const std::vector<s
     return {shape(d), tt::tt_metal::TensorLayout(dt, tt::tt_metal::PageConfig(layout), MemoryConfig{})};
 }
 
-// The slot tensor [1, S, P, 272] UINT32 (as test_mxfp4_matmul.cpp's slot_tensor); P = N·K / 2048 (MXFP4) or
-// N·K / 1024 (BFP8_b).
-Tensor mx_slots(ttnn::MeshDevice& dev, const MxShape& m, MxForm form = MxForm::mxfp4, std::uint32_t count = kMxSlots) {
-    const auto& slots = mx_weights(m, form, count);
+// The slot tensor [1, S, P, 272] UINT32 (as test_mxfp4_matmul.cpp's slot_tensor); P = N·K / 2048.
+Tensor mx_slots(ttnn::MeshDevice& dev, const MxShape& m, std::uint32_t count = kMxSlots) {
+    const auto& slots = mx_weights(m, count);
     const std::size_t bytes = slots.front().pages.size();
     std::vector<std::uint32_t> v(slots.size() * bytes / 4);
     for (std::size_t s = 0; s < slots.size(); ++s) {
@@ -1593,7 +1579,6 @@ double mx_check(
     const std::vector<std::uint32_t>& blocks,
     const std::vector<std::uint32_t>& x_blocks,
     const std::vector<std::uint32_t>& slots,
-    MxForm form = MxForm::mxfp4,
     std::uint32_t count = kMxSlots) {
     const bool fp32 = out.dtype() == DataType::FLOAT32;
     const std::vector<float> got = out.to_vector<float>();
@@ -1602,7 +1587,7 @@ double mx_check(
     for (std::size_t i = 0; i < blocks.size(); ++i) {
         const auto xs =
             std::span<const float>(x).subspan(std::size_t{x_blocks[i]} * rows * m.k, std::size_t{rows} * m.k);
-        const std::vector<float> want = mx_host_mm(xs, rows, mx_weights(m, form, count)[slots[i]].w);
+        const std::vector<float> want = mx_host_mm(xs, rows, mx_weights(m, count)[slots[i]].w);
         for (std::size_t j = 0; j < block; ++j) {
             const double w = fp32 ? want[j] : ttiom::test::devexp::round_bf16(want[j]);
             const double d = double(got[(blocks[i] * block) + j]) - w;
@@ -1636,7 +1621,7 @@ Case mx_grouped_case(
     std::uint32_t seed) {
     using ttiom::ops::Mxfp4Mode;
     const auto G = static_cast<std::uint32_t>(slots.size());
-    const Tensor w = mx_slots(d, m, MxForm::mxfp4, count);
+    const Tensor w = mx_slots(d, m, count);
     const std::vector<std::uint16_t> idx(slots.begin(), slots.end());
     const Tensor it = Tensor::from_vector(idx, mx_spec(DataType::UINT16, Layout::ROW_MAJOR, {1, 1, 1, G}), &d);
     const std::size_t block = std::size_t{R} * m.k;
@@ -1696,14 +1681,14 @@ Case mx_grouped_case(
                         return std::numeric_limits<double>::infinity();
                     }
                 }
-                return mx_check(out, x, m, R, real, real_x, real_slots, MxForm::mxfp4, count);
+                return mx_check(out, x, m, R, real, real_x, real_slots, count);
             },
         .against = "fp64 host, bitwise scan",
         .bound = mx_bound(odt)};
 }
 
 // The groups' slots of a compact call with `distinct` picked slots i · count / distinct, padded to G groups by
-// repeating the last (devexp::CompactStage under bfp8_slot_matmul, and before OP-MXFP4-MATMUL-COMPACT) or with the
+// repeating the last (before OP-MXFP4-MATMUL-COMPACT) or with the
 // padding index (pad).
 std::vector<std::uint32_t> mx_padded(std::uint32_t distinct, std::uint32_t G, std::uint32_t count, bool pad = false) {
     std::vector<std::uint32_t> v = mx_spread(distinct, count);
@@ -1833,101 +1818,6 @@ void add_mxfp4_matmul(Table& t) {
     }
 }
 
-// ---- bfp8_slot_matmul: ttiom::ops::bfp8_slot_matmul on BFP8_b pages (make_bfp8_pages) in S = 64 slots at Qwen's
-// expert dims, gate [512, 2048] (up is gate's shape) and down [2048, 512]; each case beside its twin mx-<case>,
-// mxfp4_matmul at the same dims, x and picks on make_coded_pages. <m>-scan-n<n>: decode, 32 rows on n of the 64
-// slots (i · 64 / n), shared x and bf16 out for gate, per-slot h and fp32 out for down; <m>-grouped-mg<Mg>-g<n>:
-// prefill, n groups of Mg rows on slots i · 64 / n. x: random bf16 (sigma 1.0 gate, 0.05 down), no FP8 rounding for
-// bfp8 (HiFi4: exact products); the mx twins' rounded to FP8 as the Hot path's (LoFi drops bf16 x's low bits, over
-// the bounds).
-// check: rel L2 against an fp64 host matmul on the decoded pages, with the op tests' bounds. GB/s: the active pages'
-// read rate.
-
-void add_bfp8_slot_matmul(Table& t) {
-    using ttiom::ops::SlotMode;
-    constexpr std::uint32_t kSlots = 64;
-    constexpr MxShape kShapes[] = {{"gate", 512, 2048}, {"down", 2048, 512}};
-    const auto bf16_rows = [](MxForm form, std::size_t rows, std::size_t cols, std::uint32_t seed, float sigma) {
-        if (form == MxForm::mxfp4) {
-            return mx_fp8_rows(rows, cols, seed, sigma);
-        }
-        std::mt19937 gen(seed);
-        std::normal_distribution<float> nd(0.0F, sigma);
-        std::vector<float> x(rows * cols);
-        for (auto& v : x) {
-            v = ttiom::test::devexp::round_bf16(nd(gen));
-        }
-        return x;
-    };
-    std::array<Table, 2> forms;  // bfp8, then the mx twins in the same order
-    for (const MxForm form : {MxForm::bfp8, MxForm::mxfp4}) {
-        Table& f = forms[form == MxForm::bfp8 ? 0 : 1];
-        const auto op = form == MxForm::bfp8 ? &ttiom::ops::bfp8_slot_matmul : &ttiom::ops::mxfp4_matmul;
-        const std::string prefix = form == MxForm::bfp8 ? "" : "mx-";
-        const double page_elems = form == MxForm::bfp8 ? 1024 : 2048;
-        const auto bytes = [=](const MxShape& m, std::uint32_t n) {
-            return n * (double(m.n) * m.k / page_elems) * kMxPageBytes;
-        };
-        for (const MxShape& m : kShapes) {
-            const bool down = m.n > m.k;
-            const DataType odt = down ? DataType::FLOAT32 : DataType::BFLOAT16;
-            const float sigma = down ? 0.05F : 1.0F;
-            for (const std::uint32_t n : {1U, 8U, 64U}) {
-                const auto make = [=](ttnn::MeshDevice& d) {
-                    const Tensor w = mx_slots(d, m, form, kSlots);
-                    const std::vector<std::uint32_t> active = mx_spread(n, kSlots);
-                    const Tensor mask = mx_mask_tensor(d, active, kSlots);
-                    const std::uint32_t xs = down ? kSlots : 1;  // down: per-slot h
-                    const std::vector<float> x = bf16_rows(form, std::size_t{xs} * R, m.k, 7 + m.n, sigma);
-                    const Tensor xt = mx_x(d, x, {1, xs, R, m.k});
-                    const Tensor out = zeros(d, {1, kSlots, R, m.n}, odt);
-                    return Case{
-                        .run = [=] { op(SlotMode::scan, xt, w, mask, out); },
-                        .check =
-                            [=] {
-                                const std::vector<std::uint32_t> xb = down ? active : std::vector<std::uint32_t>(n, 0);
-                                return mx_check(out, x, m, R, active, xb, active, form, kSlots);
-                            },
-                        .against = "fp64 host",
-                        .bound = mx_bound(odt)};
-                };
-                f.push_back({std::format("bfp8_slot_matmul/{}{}-scan-n{}", prefix, m.name, n), 20, bytes(m, n), make});
-            }
-            for (const std::uint32_t mg : {32U, 64U, 128U}) {
-                for (const std::uint32_t n : {1U, 8U}) {
-                    const auto make = [=](ttnn::MeshDevice& d) {
-                        const Tensor w = mx_slots(d, m, form, kSlots);
-                        const std::vector<std::uint32_t> slots = mx_spread(n, kSlots);
-                        const std::vector<std::uint16_t> idx(slots.begin(), slots.end());
-                        const Tensor it =
-                            Tensor::from_vector(idx, mx_spec(DataType::UINT16, Layout::ROW_MAJOR, {1, 1, 1, n}), &d);
-                        const std::vector<float> x = bf16_rows(form, std::size_t{n} * mg, m.k, 11 + mg + n, sigma);
-                        const Tensor xt = mx_x(d, x, {1, n, mg, m.k});
-                        const Tensor out = zeros(d, {1, n, mg, m.n}, odt);
-                        std::vector<std::uint32_t> groups(n);
-                        std::iota(groups.begin(), groups.end(), 0U);
-                        return Case{
-                            .run = [=] { op(SlotMode::grouped, xt, w, it, out); },
-                            .check = [=] { return mx_check(out, x, m, mg, groups, groups, slots, form, kSlots); },
-                            .against = "fp64 host",
-                            .bound = mx_bound(odt)};
-                    };
-                    f.push_back(
-                        {std::format("bfp8_slot_matmul/{}{}-grouped-mg{}-g{}", prefix, m.name, mg, n),
-                         20,
-                         bytes(m, n),
-                         make,
-                         n * mg});
-                }
-            }
-        }
-    }
-    for (std::size_t i = 0; i < forms[0].size(); ++i) {  // each case beside its twin
-        t.push_back(forms[0][i]);
-        t.push_back(forms[1][i]);
-    }
-}
-
 Table benches() {
     Table t;
     add_weight_matmuls(t);
@@ -1949,7 +1839,6 @@ Table benches() {
     add_attn_glue(t);
     add_sdpa_glue(t);
     add_mxfp4_matmul(t);
-    add_bfp8_slot_matmul(t);
     return t;
 }
 

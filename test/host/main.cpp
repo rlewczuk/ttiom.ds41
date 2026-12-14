@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // test_hostexp's main: the kernel suites exit 77 (ctest's skip) when the CPU lacks
-// an instruction set the kernels need, e.g. under valgrind: the mxfp4* and bfp8 suites the
+// an instruction set the kernels need, e.g. under valgrind: the mxfp4* suites the
 // MXFP4 kernel's set, the others the IQ2_XS kernels'. The check runs here, in baseline code,
 // before doctest runs a case that could raise SIGILL.
 
@@ -20,8 +20,7 @@ int main(int argc, char** argv) {
     bool mxfp4 = false;
     for (int i = 1; i < argc; ++i) {
         pool_only = pool_only || std::strcmp(argv[i], "--test-suite=pool") == 0;
-        mxfp4 = mxfp4 || std::strncmp(argv[i], "--test-suite=mxfp4", 18) == 0 ||
-                std::strcmp(argv[i], "--test-suite=bfp8") == 0;
+        mxfp4 = mxfp4 || std::strncmp(argv[i], "--test-suite=mxfp4", 18) == 0;
     }
     if (!pool_only) {
         const hd::CpuFeatures f = hd::detect_cpu_features();

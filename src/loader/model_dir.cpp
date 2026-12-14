@@ -38,7 +38,6 @@ constexpr std::string_view manifest_name = "manifest.json";
 constexpr std::string_view profile_name = "usage-profile.shipped";
 constexpr std::string_view learned_name = "usage-profile.learned";
 constexpr std::string_view host_name = "host-pack.gguf";
-constexpr std::string_view coded_bfp8_name = "coded-pack-bfp8.gguf";
 constexpr std::uint64_t pack_d = std::uint64_t{16} * 1024 * 1024;  // docs/formats.md § Byte order and GGUF rules
 
 // One files[] entry of the manifest; unknown fields and sources are not read.
@@ -51,13 +50,13 @@ struct Entry {
     std::uint64_t header_bytes = 0;  // covers_header only
 };
 
-constexpr std::size_t role_count = 7;
+constexpr std::size_t role_count = 6;
 
 std::size_t role_index(FileRole role) { return static_cast<std::size_t>(role); }
 
 std::string role_text(FileRole role) {
     constexpr std::array<std::string_view, role_count> names{
-        "device_pack", "coded_pack", "engram", "usage_profile", "ista_shards", "host_pack", "coded_pack_bfp8"};
+        "device_pack", "coded_pack", "engram", "usage_profile", "ista_shards", "host_pack"};
     return "FileRole::" + std::string(names[role_index(role)]);
 }
 
@@ -86,13 +85,11 @@ const std::vector<RoleRow>& role_table() {
             shards.push_back(IstaGguf::shard_name(i).string());
         }
         return std::vector<RoleRow>{
-            {FileRole::device_pack, {"device-pack.gguf"}, "device-pack", "ttiom-pack", 3, pack_d, 2},
+            {FileRole::device_pack, {"device-pack.gguf"}, "device-pack", "ttiom-pack", 2, pack_d},
             {FileRole::engram, {"engram.gguf"}, "engram", "ttiom-engram", 2, engram_data_offset, 1},
             {FileRole::ista_shards, shards, "ista-shard", "gguf", 3, 0},
             {FileRole::usage_profile, {std::string(profile_name)}, "usage-profile", "ttiom-usage-profile", 1, 0},
-            {FileRole::coded_pack, {"coded-pack.gguf"}, "coded-pack", "ttiom-coded", 2, pack_d, 1},
-            // Version 2 only: a version 1 Coded Pack is MXFP4.
-            {FileRole::coded_pack_bfp8, {std::string(coded_bfp8_name)}, "coded-pack-bfp8", "ttiom-coded", 2, pack_d},
+            {FileRole::coded_pack, {"coded-pack.gguf"}, "coded-pack", "ttiom-coded", 1, pack_d},
             {FileRole::host_pack, {std::string(host_name)}, "host-pack", "ttiom-host", 1, pack_d},
         };
     }();
@@ -405,18 +402,6 @@ void check_host_sources(
     }
 }
 
-// The form a Coded Pack role holds: coded_pack mxfp4, coded_pack_bfp8 bfp8_b. Throws LoadError naming the file.
-void check_coded_form(const CodedPack& coded, FileRole role) {
-    const CodedForm want = role == FileRole::coded_pack_bfp8 ? CodedForm::bfp8_b : CodedForm::mxfp4;
-    if (coded.form() != want) {
-        throw LoadError(
-            coded.metadata().path(),
-            "ttiom-coded.form " + std::string(loader::detail::coded_form_name(coded.form())) +
-                ", but the manifest role " + row_of(role).manifest_role + " holds " +
-                std::string(loader::detail::coded_form_name(want)));
-    }
-}
-
 // Quick check step 3: every entry is a regular file of its size, at least its header long.
 void check_files(const std::filesystem::path& dir, const std::vector<Entry>& entries) {
     for (const Entry& e : entries) {
@@ -608,7 +593,6 @@ struct ModelDir::State {
     std::unique_ptr<IstaGguf> ista;
     std::unique_ptr<EngramFile> engram;
     std::unique_ptr<CodedPack> coded_pack;
-    std::unique_ptr<CodedPack> coded_pack_bfp8;
     std::unique_ptr<HostPack> host_pack;
     const PackTensor* embedding = nullptr;
 
@@ -643,18 +627,12 @@ ModelDir ModelDir::open(const std::filesystem::path& dir, const ModelFiles& file
     check_header_checksum(dir / pack.name, pack);
     s->pack = std::make_unique<DevicePack>(DevicePack::open(dir / pack.name));
     check_version_major(s->pack->metadata(), "ttiom-pack", pack);
-    // The Coded Pack, then the BFP8_b Coded Pack, as verify.py checks them.
-    for (const auto& [role, slot] :
-         {std::pair{FileRole::coded_pack, &s->coded_pack}, std::pair{FileRole::coded_pack_bfp8, &s->coded_pack_bfp8}}) {
-        if (!s->holds(role)) {
-            continue;
-        }
-        const Entry& coded = s->entry(role);
+    if (s->holds(FileRole::coded_pack)) {
+        const Entry& coded = s->entry(FileRole::coded_pack);
         check_header_checksum(dir / coded.name, coded);
-        *slot = std::make_unique<CodedPack>(CodedPack::open(dir / coded.name, *s->pack));
-        check_coded_form(**slot, role);
-        check_version_major((*slot)->metadata(), "ttiom-coded", coded);
-        check_coded_sources(r, s->manifest, s->first(role), s->first(FileRole::device_pack));
+        s->coded_pack = std::make_unique<CodedPack>(CodedPack::open(dir / coded.name, *s->pack));
+        check_version_major(s->coded_pack->metadata(), "ttiom-coded", coded);
+        check_coded_sources(r, s->manifest, s->first(FileRole::coded_pack), s->first(FileRole::device_pack));
     }
     if (s->holds(FileRole::engram)) {
         const Entry& engram = s->entry(FileRole::engram);
@@ -667,10 +645,8 @@ ModelDir ModelDir::open(const std::filesystem::path& dir, const ModelFiles& file
     }
 
     s->embedding = &check_pack_shape(*s->pack, shape);
-    for (const auto* coded : {s->coded_pack.get(), s->coded_pack_bfp8.get()}) {
-        if (coded != nullptr) {
-            check_coded_shape(*coded, shape);
-        }
+    if (s->coded_pack) {
+        check_coded_shape(*s->coded_pack, shape);
     }
     if (s->ista) {
         check_ista_shape(*s->ista, shape);
@@ -698,12 +674,7 @@ void ModelDir::verify_full(
     const State& s = *state_;
     // The held ttiom files, whose tensors are hashed one by one.
     std::vector<std::size_t> ttiom_files;
-    for (const FileRole role :
-         {FileRole::device_pack,
-          FileRole::engram,
-          FileRole::coded_pack,
-          FileRole::coded_pack_bfp8,
-          FileRole::host_pack}) {
+    for (const FileRole role : {FileRole::device_pack, FileRole::engram, FileRole::coded_pack, FileRole::host_pack}) {
         if (s.holds(role)) {
             ttiom_files.push_back(s.first(role));
         }
@@ -728,13 +699,10 @@ void ModelDir::verify_full(
     for (const PackTensor& t : s.pack->tensors()) {
         items.push_back({s.first(FileRole::device_pack), t.name, t.bytes.offset, t.bytes.size, t.checksum});
     }
-    for (const auto& [role, coded] :
-         {std::pair{FileRole::coded_pack, s.coded_pack.get()},
-          std::pair{FileRole::coded_pack_bfp8, s.coded_pack_bfp8.get()}}) {
-        if (coded != nullptr) {
-            for (const CodedMatrix& t : coded->tensors()) {
-                items.push_back({s.first(role), t.name, t.bytes.offset, t.bytes.size, t.checksum});
-            }
+    if (s.coded_pack) {
+        const std::size_t coded_file = s.first(FileRole::coded_pack);
+        for (const CodedMatrix& t : s.coded_pack->tensors()) {
+            items.push_back({coded_file, t.name, t.bytes.offset, t.bytes.size, t.checksum});
         }
     }
     if (s.host_pack) {  // each record's rec(L) bytes, not its padding (§ Full check)
@@ -886,13 +854,6 @@ const CodedPack& ModelDir::coded_pack() const {
         state_->not_held(FileRole::coded_pack);
     }
     return *state_->coded_pack;
-}
-bool ModelDir::has_coded_pack_bfp8() const { return state_->coded_pack_bfp8 != nullptr; }
-const CodedPack& ModelDir::coded_pack_bfp8() const {
-    if (!state_->coded_pack_bfp8) {
-        throw LoadError(state_->dir / coded_bfp8_name, "not in manifest.json; run ttiom-convert coded-pack-bfp8");
-    }
-    return *state_->coded_pack_bfp8;
 }
 bool ModelDir::has_host_pack() const { return state_->host_pack != nullptr; }
 const HostPack& ModelDir::host_pack() const {

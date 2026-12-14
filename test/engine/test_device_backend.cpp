@@ -25,7 +25,6 @@
 #include "engine/memory_ledger.hpp"
 #include "engine/prompt_cache.hpp"
 #include "loader_test.hpp"
-#include "host/bfp8_form.hpp"
 #include "moe/adapters.hpp"
 #include "ttiom/cache/expert_cache.hpp"
 #include "ttiom/engine/config.hpp"
@@ -35,9 +34,6 @@
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 #include "ttiom/loader/model_dir.hpp"
-#include "ttiom/moe/device_form.hpp"
-#include "ttiom/ops/bfp8_slot_matmul.hpp"
-#include "ttiom/ops/mxfp4_matmul.hpp"
 #include "reader/calibration.hpp"
 #include "temp_dir.hpp"
 #include "ttiom/reader/reader.hpp"
@@ -97,23 +93,6 @@ ModelDir open_fixture(const char* name) {
         .ista_tensors = s["ista_tensors"].get<std::uint32_t>()};
     return ModelDir::open(fixture(name), files);
 }
-
-// The converter's mini Qwen Model Directories (record.json's qwen4): "qwen4-model" with both Coded Packs,
-// "qwen4-model-bf16" without the BFP8_b pack.
-ModelDir open_qwen_fixture(const char* name) {
-    const auto& s = record()["qwen4"]["shape"];
-    return ModelDir::open(
-        fixture(name),
-        ttiom::test::loader::qwen4_files(
-            {.layers = s["layers"].get<int>(),
-             .experts = s["experts"].get<int>(),
-             .hidden = s["hidden"].get<std::uint32_t>(),
-             .intermediate = s["intermediate"].get<std::uint32_t>(),
-             .ista_tensors = 0}));
-}
-
-// The mini Qwen's MoeShape: 4 layers of 4 experts, k 2, dim and inter 64.
-constexpr ttiom::moe::MoeShape kMiniQwen{4, 4, 2, 64, 64, 0.0F, false};
 
 // One unpinned worker on the process's first CPU: the Backend only keeps the pool.
 ttiom::host::ThreadPool& fixture_pool() {
@@ -658,101 +637,17 @@ TEST_SUITE("device") {
         CHECK(ttiom::engine::detail::prompt_cache_ns(iq2, "", 2) != base);  // kv_format
     }
 
-    TEST_CASE("make_host_form bfp8_b: the BFP8_b pack's regions, one 24,576-B slot size, coded slots, its scratch") {
-        const ModelDir dir = open_qwen_fixture("qwen4-model");
-        const auto form = ttiom::engine::open_host_form(dir, ttiom::host::FormKind::bfp8_b, kMiniQwen);
-        CHECK(form->kind() == ttiom::host::FormKind::bfp8_b);
-        CHECK(form->slots_hold_coded_form());
-        const ttiom::CodedPack& pack = dir.coded_pack_bfp8();
-        for (int l = 0; l < pack.layers(); ++l) {
-            for (int e = 0; e < pack.experts(); ++e) {
-                const ttiom::FileRange r = form->locate(l, e);
-                CHECK(r.file == static_cast<std::uint32_t>(ttiom::reader::Pack::coded));
-                CHECK(r.offset == pack.expert(l, e).bytes.offset);
-                CHECK(r.size == pack.expert(l, e).bytes.size);
-                CHECK(r.size == 2 * 8192 + 4352);  // gate and up at the 4 KiB stride, then down's pages
-                CHECK(form->slot_bytes(l, e) == 24576);
-            }
-        }
-        CHECK(form->scratch_bytes(32) == ttiom::host::detail::bfp8_scratch_bytes(kMiniQwen, 32));
-        CHECK(form->make_kernel(fixture_pool(), 32) != nullptr);
-        // A MoeShape of other dims than the pack's matrices.
-        ttiom::moe::MoeShape wide = kMiniQwen;
-        wide.inter = 128;
-        const auto other = ttiom::engine::open_host_form(dir, ttiom::host::FormKind::bfp8_b, wide);
-        CHECK_THROWS_WITH_AS(
-            (void)other->make_kernel(fixture_pool(), 32),
-            doctest::Contains("layer 0 expert 0's gate is [64, 64]"),
-            std::invalid_argument);
-    }
-
-    TEST_CASE("make_host_form bfp8_b: a Model Directory without coded-pack-bfp8.gguf names the converter step") {
-        const ModelDir dir = open_qwen_fixture("qwen4-model-bf16");
-        CHECK_THROWS_WITH_AS(
-            (void)ttiom::engine::open_host_form(dir, ttiom::host::FormKind::bfp8_b, kMiniQwen),
-            doctest::Contains("ttiom-convert coded-pack-bfp8"),
-            ttiom::engine::DeviceError);
-    }
-
-    TEST_CASE("make_device_form: the pack and Hot kernel of each host.form on the mini Qwen and DeepSeek") {
-        using ttiom::host::FormKind;
-        const ModelDir qwen = open_qwen_fixture("qwen4-model");
-        const ModelDir deepseek = open_fixture("model");
-        for (const ModelDir* dir : {&qwen, &deepseek}) {
-            for (const FormKind kind : {FormKind::iq2_xs, FormKind::mxfp4}) {
-                const ttiom::moe::DeviceForm f = ttiom::moe::make_device_form(kind, *dir);
-                CHECK(f.pack == &dir->coded_pack());
-                CHECK(f.hot == &ttiom::ops::mxfp4_matmul);
-            }
-        }
-        const ttiom::moe::DeviceForm f = ttiom::moe::make_device_form(FormKind::bfp8_b, qwen);
-        CHECK(f.pack == &qwen.coded_pack_bfp8());
-        CHECK(f.hot == &ttiom::ops::bfp8_slot_matmul);
-        CHECK_THROWS_WITH(
-            (void)ttiom::moe::make_device_form(FormKind::bfp8_b, deepseek),
-            doctest::Contains("ttiom-convert coded-pack-bfp8"));
-        CHECK_THROWS_WITH(
-            (void)ttiom::moe::make_device_form(FormKind::bfp8_b, open_qwen_fixture("qwen4-model-bf16")),
-            doctest::Contains("ttiom-convert coded-pack-bfp8"));
-    }
-
-    TEST_CASE("Replicas::open at bfp8_b: Pack::coded is coded-pack-bfp8.gguf, in the directory and in a Replica") {
-        namespace fs = std::filesystem;
-        const ModelDir dir = open_qwen_fixture("qwen4-model");
-        const ttiom::CodedPack& bfp8 = dir.coded_pack_bfp8();
-        const ttiom::test::TempDir tmp;
-        const fs::path with = tmp.path("with"), without = tmp.path("without"), sys = tmp.path("sys");
-        fs::create_directories(with);
-        fs::create_directories(without);
-        fs::create_symlink(fs::absolute(bfp8.reader(0).path()), with / "coded-pack-bfp8.gguf");
-        fs::create_symlink(fs::absolute(dir.coded_pack().reader(0).path()), without / "coded-pack.gguf");
-        const auto disk_of = [&](const fs::path& p) { return p.parent_path() == with ? "fake1n1" : "fake0n1"; };
-        {
-            const std::vector<fs::path> dirs{with};
-            const auto reps = ttiom::reader::Replicas::open(dir, bfp8, dirs, sys, disk_of);
-            const auto copies = reps.copies(ttiom::reader::Pack::coded);
-            REQUIRE(copies.size() == 2);
-            CHECK(copies[0].path == bfp8.reader(0).path());
-            CHECK(copies[1].path == with / "coded-pack-bfp8.gguf");
-        }
-        const std::vector<fs::path> dirs{without};
-        CHECK_THROWS_WITH(
-            (void)ttiom::reader::Replicas::open(dir, bfp8, dirs, sys, disk_of),
-            ("replica " + without.string() + ": holds no pack the manifest lists (coded-pack-bfp8.gguf)").c_str());
-    }
-
     TEST_CASE("make_backend: constructs") {
         const ModelDir dir = open_fixture("model");
         const auto form =
             ttiom::engine::open_host_form(dir, ttiom::host::FormKind::iq2_xs, ttiom::test::kDeepSeekShape);
-        const ttiom::moe::DeviceForm device_form = ttiom::moe::make_device_form(ttiom::host::FormKind::iq2_xs, dir);
         ttiom::reader::Reader reader(dir, {});
         const ttiom::HostCacheConfig host_config;
         CHECK(
             ttiom::moe::make_backend(
                 ttiom::test::kDeepSeekShape,
                 *form,
-                device_form,
+                dir.coded_pack(),
                 fixture_pool(),
                 ExpertCacheConfig{},
                 reader,

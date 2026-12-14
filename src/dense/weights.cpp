@@ -214,8 +214,10 @@ std::vector<ttnn::Tensor> upload_sharded(
     if (e == nullptr || e->readers == 0) {
         throw std::invalid_argument("upload_sharded: " + t.name + " is not a width-sharded weight of the table");
     }
-    return upload_chunks(
-        device, pack, t, ds::plan(*e, t.shape[1], t.shape[2], ds::device_facts(device), to_data_type(t.format)));
+    if (t.format != TensixFormat::bf16) {
+        throw std::invalid_argument("upload_sharded: " + t.name + " must be bf16");
+    }
+    return upload_chunks(device, pack, t, ds::plan(*e, t.shape[1], t.shape[2], ds::device_facts(device)));
 }
 
 Weights::Weights(
@@ -252,12 +254,18 @@ Weights::Weights(
         if (const ds::Entry* e = ds::entry(table, table_name(t.name)); e != nullptr && e->readers == 0) {
             // Batched: one group per bank where the groups divide over the banks, else interleaved.
             if (t.shape[0] % facts.banks == 0) {
+                if (t.format != TensixFormat::bf16) {
+                    throw std::invalid_argument("weights: sharded weight " + t.name + " must be bf16");
+                }
                 mc = ds::batched_weight_memory_config(
                     ds::plan_batched(t.shape[0], t.shape[1], t.shape[2], facts), device);
             }
         } else if (e != nullptr) {
+            if (t.format != TensixFormat::bf16) {
+                throw std::invalid_argument("weights: sharded weight " + t.name + " must be bf16");
+            }
             // Throws where only a pads entry may pad.
-            const ds::Plan p = ds::plan(*e, t.shape[1], t.shape[2], facts, to_data_type(t.format));
+            const ds::Plan p = ds::plan(*e, t.shape[1], t.shape[2], facts);
             if (p.chunks > 1 || p.chunk_tiles != p.n_tiles) {
                 padded.emplace_back(&t, p);
                 continue;

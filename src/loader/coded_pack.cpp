@@ -22,7 +22,7 @@ using loader::detail::nk_text;
 using loader::detail::PerTensorArray;
 
 constexpr std::string_view arch = "ttiom-coded";
-constexpr std::uint32_t version_major = 2, oldest_major = 1;
+constexpr std::uint32_t version_major = 1;
 
 // docs/formats.md § Coded Pack, Keys: the arrays of 2n, n, n and 2n elements.
 constexpr std::array<PerTensorArray, 4> per_tensor_arrays{{
@@ -75,29 +75,7 @@ std::vector<CodedExpert> assemble_experts(
     return experts;
 }
 
-// Version 1 is mxfp4; version 2 names its form in ttiom-coded.form. Throws LoadError(path).
-CodedForm read_form(const gguf::Reader& metadata, std::uint32_t major) {
-    if (major == 1) {
-        return CodedForm::mxfp4;
-    }
-    const std::string key = std::string(arch) + ".form";
-    if (!metadata.has(key)) {
-        throw LoadError(metadata.path(), key + ": missing; version 2 names its form, mxfp4 or bfp8_b");
-    }
-    const auto value = metadata.get<std::string>(key);
-    for (const CodedForm form : {CodedForm::mxfp4, CodedForm::bfp8_b}) {
-        if (value == loader::detail::coded_form_name(form)) {
-            return form;
-        }
-    }
-    throw LoadError(metadata.path(), key + ": \"" + value + "\", this reader knows mxfp4 and bfp8_b");
-}
-
 }  // namespace
-
-std::string_view loader::detail::coded_form_name(CodedForm form) {
-    return form == CodedForm::bfp8_b ? "bfp8_b" : "mxfp4";
-}
 
 struct CodedPack::State : loader::detail::PackIndex<CodedMatrix> {
     State(
@@ -105,15 +83,12 @@ struct CodedPack::State : loader::detail::PackIndex<CodedMatrix> {
         std::vector<CodedMatrix> records,
         std::vector<CodedExpert> expert_records,
         int layer_count,
-        int expert_count,
-        CodedForm coded_form) :
+        int expert_count) :
         PackIndex("CodedPack", "the Coded Pack", std::move(header), std::move(records)),
-        form(coded_form),
         experts(std::move(expert_records)),
         layers(layer_count),
         count(expert_count) {}
 
-    const CodedForm form;
     const std::vector<CodedExpert> experts;  // layer * count + expert
     const int layers;
     const int count;
@@ -131,11 +106,10 @@ CodedPack CodedPack::open(const std::filesystem::path& path, const DevicePack& d
     const gguf::Reader& pack = device_pack.metadata();
     const std::string pack_path = pack.path().string();
 
-    // 1. Architecture, major version and form, then the same-model keys against the Device Pack
+    // 1. Architecture, major version, then the same-model keys against the Device Pack
     // (§ Coded Pack, Keys), then alignment and data offset.
     loader::detail::check_architecture(metadata, arch);
-    const CodedForm form =
-        read_form(metadata, loader::detail::check_major(metadata, arch, version_major, oldest_major));
+    (void)loader::detail::check_major(metadata, arch, version_major);
     if (const auto name = metadata.get<std::string>("general.name"), want = pack.get<std::string>("general.name");
         name != want) {
         fail("general.name: " + name + ", but the Device Pack " + pack_path + " has " + want);
@@ -147,16 +121,7 @@ CodedPack CodedPack::open(const std::filesystem::path& path, const DevicePack& d
         }
     };
     check_config("config.hf");
-    // config.inference: present iff the Device Pack has it.
-    if (const bool in_pack = pack.has("ttiom-pack.config.inference");
-        metadata.has(key("config.inference")) != in_pack) {
-        fail(
-            key("config.inference") +
-            (in_pack ? ": missing, but the Device Pack " : ": present, but the Device Pack ") + pack_path +
-            (in_pack ? " has ttiom-pack.config.inference" : " has none"));
-    } else if (in_pack) {
-        check_config("config.inference");
-    }
+    check_config("config.inference");
     const auto layers = metadata.get<std::uint32_t>(key("expert.layers"));
     const auto count = metadata.get<std::uint32_t>(key("expert.count"));
     for (const auto& [k, found, want] :
@@ -184,10 +149,7 @@ CodedPack CodedPack::open(const std::filesystem::path& path, const DevicePack& d
     const auto checksums = metadata.get_array<std::uint64_t>(key("tensor.checksum"));
     const auto source_file_count = metadata.get_array<std::string>(key("source.files")).size();
 
-    // 3. Per tensor: I8 [P, 1088] of its [N, K], P = N·K / 2048 (mxfp4) or N·K / 1024 (bfp8_b).
-    const bool bfp8 = form == CodedForm::bfp8_b;
-    const std::uint32_t k_multiple = bfp8 ? 32 : 64;
-    const std::uint64_t elements_per_page = bfp8 ? 1024 : 2048;
+    // 3. Per tensor: I8 [P, 1088] of its [N, K], P = N·K / 2048.
     std::vector<CodedMatrix> tensors;
     tensors.reserve(n);
     for (std::size_t i = 0; i < n; ++i) {
@@ -196,13 +158,10 @@ CodedPack CodedPack::open(const std::filesystem::path& path, const DevicePack& d
             fail((k.empty() ? std::string() : key(k) + ": ") + "tensor " + info.name + ": " + reason);
         };
         const std::uint32_t rows = shapes[2 * i], cols = shapes[2 * i + 1];
-        if (rows == 0 || cols == 0 || rows % 32 != 0 || cols % k_multiple != 0) {
-            tensor_fail(
-                "tensor.shape",
-                nk_text(rows, cols) + (bfp8 ? ": N and K must be positive multiples of 32 (form bfp8_b)"
-                                            : ": N must be a positive multiple of 32, K of 64"));
+        if (rows == 0 || cols == 0 || rows % 32 != 0 || cols % 64 != 0) {
+            tensor_fail("tensor.shape", nk_text(rows, cols) + ": N must be a positive multiple of 32, K of 64");
         }
-        const std::uint64_t pages = std::uint64_t{rows} * cols / elements_per_page;
+        const std::uint64_t pages = std::uint64_t{rows} * cols / 2048;
         if (info.type != gguf::Type::I8 || info.ne.size() != 2 || info.ne[0] != page_bytes || info.ne[1] != pages ||
             info.size != pages * page_bytes) {
             std::string ne;
@@ -236,11 +195,10 @@ CodedPack CodedPack::open(const std::filesystem::path& path, const DevicePack& d
     const int layer_count = device_pack.layers(), expert_count = device_pack.experts();
     auto experts = assemble_experts(path, tensors, layer_count, expert_count);
     return CodedPack(std::make_unique<State>(
-        std::move(metadata), std::move(tensors), std::move(experts), layer_count, expert_count, form));
+        std::move(metadata), std::move(tensors), std::move(experts), layer_count, expert_count));
 }
 
 const gguf::Reader& CodedPack::metadata() const { return state_->metadata; }
-CodedForm CodedPack::form() const { return state_->form; }
 int CodedPack::layers() const { return state_->layers; }
 int CodedPack::experts() const { return state_->count; }
 std::span<const CodedMatrix> CodedPack::tensors() const { return state_->tensors; }

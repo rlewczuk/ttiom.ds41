@@ -174,10 +174,6 @@ struct PassViews {
     const ShapeViews* buffers = nullptr;    // State::shape_views' entry
 };
 
-// The Hot kernel's grouped mode takes one shared x [1, 1, 32, K] for every group and a padding index (mxfp4_matmul),
-// so the compact variant needs no copies of x and its padding groups read no W; bfp8_slot_matmul's grouped mode reads
-// x's row block g for group g and a slot for every group.
-bool mxfp4_hot(moe::HotKernel hot) { return hot == &ops::mxfp4_matmul; }
 static_assert(devexp::kCompactPad == ops::kMxfp4Pad);
 
 }  // namespace
@@ -185,7 +181,6 @@ static_assert(devexp::kCompactPad == ops::kMxfp4Pad);
 struct HotExpertFfn::State {
     ttnn::MeshDevice& device;
     moe::MoeShape shape;
-    moe::HotKernel hot;        // the DeviceForm's kernel over the slot tensors' pages
     std::uint32_t dim, inter;  // shape's: K of gate and up, N of down; N of gate and up, K of down
     int max_rows;
     std::uint32_t banks;  // DRAM banks: a view starts at a multiple of them in pages
@@ -195,12 +190,6 @@ struct HotExpertFfn::State {
     std::map<int, FfnViews> views;     // per distinct slot count
     std::vector<ttnn::Tensor> y_slot;  // [1, 1, 32, dim] views of y, per slot, when dim / 32 pages are whole bank rows
     ttnn::Tensor y_one;                // else: [1, 1, 32, dim], each slot's y copied there in turn
-    // The compact variant's x, copied into each of its G groups ([1, G, 32, dim] bf16), and its per-group views, under
-    // a Hot kernel without a shared-x grouped mode (bfp8_slot_matmul); mxfp4_matmul's gate and up read the layer's x
-    // [1, 1, 32, dim] itself (mxfp4_hot). The variant's other buffers are make_views(G) of the scan's. Allocated where
-    // a layer has the variant.
-    ttnn::Tensor group_x_buf;
-    std::vector<ttnn::Tensor> group_x;
     std::vector<LayerTables> layers;
     // The cores of the 32-row scan's slot-sum adds (S + 1 a layer, in every traced MoE segment): binary_ng puts its
     // kernels and runtime args on every core of its grid, so a traced add's bytes grow with the grid (18.9 KB on the
@@ -237,10 +226,9 @@ struct HotExpertFfn::State {
     };
     std::vector<PrefillSet> sets;
 
-    State(ttnn::MeshDevice& d, const moe::MoeShape& s, moe::HotKernel k, int rows) :
+    State(ttnn::MeshDevice& d, const moe::MoeShape& s, int rows) :
         device(d),
         shape(s),
-        hot(k),
         dim(static_cast<std::uint32_t>(s.dim)),
         inter(static_cast<std::uint32_t>(s.inter)),
         max_rows(rows),
@@ -446,7 +434,7 @@ struct HotExpertFfn::State {
     }
 
     // The Numerics (Spec § Numerics) over one pass's buffers, into v.y: the gate and up GEMMs, the SiLU-GLU and the
-    // routing weight in fp32, bf16 and FP8 rounding (shape.round_fp8), the down GEMM. Scan mode (no indices) reads all
+    // routing weight in fp32, bf16 and FP8 rounding, the down GEMM. Scan mode (no indices) reads all
     // of x against every slot, the mask selecting the active ones (inactive places +0 on every call); grouped mode
     // reads x as the pass's groups, group g against slot indices[g], padding groups included (their zero rows and
     // weights make their rows 0). Both shapes run this one chain, so prefill adds each row's picks with the bits of the
@@ -460,28 +448,20 @@ struct HotExpertFfn::State {
         const std::optional<ttnn::Tensor>& indices) const {
         const ops::SlotMode mode = indices ? ops::SlotMode::grouped : ops::SlotMode::scan;
         const ttnn::Tensor& select = indices ? *indices : mask;
-        hot(mode, x, slots.gate, select, v.gate);
-        hot(mode, x, slots.up, select, v.up);
+        ops::mxfp4_matmul(mode, x, slots.gate, select, v.gate);
+        ops::mxfp4_matmul(mode, x, slots.up, select, v.up);
         ttnn::typecast(v.gate, DataType::FLOAT32, std::nullopt, v.gate32);
         ttnn::typecast(v.up, DataType::FLOAT32, std::nullopt, v.up32);
-        // ttnn::clamped_silu_glu's multiply, here with an output: silu(min(gate, L)) * clamp(up, -L, L), fp32; L 0
-        // (no clamp): silu(gate) * up.
+        // ttnn::clamped_silu_glu's multiply, here with an output: silu(min(gate, L)) * clamp(up, -L, L), fp32.
         const float limit = shape.swiglu_limit;
-        if (limit > 0.0F) {
-            const EltwiseUnaryWithParam gate_acts[] = {{UnaryOpType::MINIMUM, limit}, {UnaryOpType::SILU}};
-            const EltwiseUnaryWithParam up_acts[] = {{UnaryOpType::CLAMP_TSS, -limit, limit}};
-            ttnn::multiply(v.gate32, v.up32, DataType::FLOAT32, std::nullopt, v.gate32, {}, gate_acts, up_acts);
-        } else {
-            const EltwiseUnaryWithParam gate_acts[] = {{UnaryOpType::SILU}};
-            ttnn::multiply(v.gate32, v.up32, DataType::FLOAT32, std::nullopt, v.gate32, {}, gate_acts, {});
-        }
+        const EltwiseUnaryWithParam gate_acts[] = {{UnaryOpType::MINIMUM, limit}, {UnaryOpType::SILU}};
+        const EltwiseUnaryWithParam up_acts[] = {{UnaryOpType::CLAMP_TSS, -limit, limit}};
+        ttnn::multiply(v.gate32, v.up32, DataType::FLOAT32, std::nullopt, v.gate32, {}, gate_acts, up_acts);
         // The routing weight before w2, as REF: a row without a pick in the slot gets exactly 0 there.
         ttnn::multiply(v.gate32, weights, DataType::FLOAT32, std::nullopt, v.gate32);
         ttnn::typecast(v.gate32, DataType::BFLOAT16, std::nullopt, v.h);
-        if (shape.round_fp8) {
-            ops::round_fp8_e4m3(v.h, v.h);
-        }
-        hot(mode, v.h, slots.down, select, v.y);
+        ops::round_fp8_e4m3(v.h, v.h);
+        ops::mxfp4_matmul(mode, v.h, slots.down, select, v.y);
     }
 
     // ARCH § 5.2's grouped rows, pass by pass, each pass's y rows written to their planes of yall; then the planes
@@ -656,38 +636,29 @@ struct HotExpertFfn::State {
             return;
         }
         const FfnViews& f = views.at(devexp::kCompactGroups);
-        if (mxfp4_hot(hot)) {
-            ffn(f, slots, t.mask, x, t.group_weights, t.idx);
-        } else {
-            for (const ttnn::Tensor& g : group_x) {
-                ttnn::copy(x, g);
-            }
-            ffn(f, slots, t.mask, group_x_buf, t.group_weights, t.idx);
-        }
+        ffn(f, slots, t.mask, x, t.group_weights, t.idx);
         slot_sum(f, devexp::kCompactGroups, out);
     }
 };
 
-HotExpertFfn::HotExpertFfn(ttnn::MeshDevice& device, const moe::MoeShape& shape, moe::HotKernel hot, int max_rows) {
-    if (hot == nullptr) {
-        throw std::invalid_argument(std::string(kWho) + ": no Hot kernel");
-    }
+HotExpertFfn::HotExpertFfn(ttnn::MeshDevice& device, const moe::MoeShape& shape, int max_rows) {
     if (max_rows < static_cast<int>(kTile) || max_rows % kTile != 0) {
         throw std::invalid_argument(std::string(kWho) + ": max_rows must be a positive multiple of 32");
     }
-    // The Hot kernels' K and N for gate and up (K dim, N inter) and down (K inter, N dim): the MXFP4 kernel's K % 64
-    // and N % 32 (the BFP8_b kernel's 32 and 32); both Models' dims are multiples of 64.
     if (shape.dim < 64 || shape.dim % 64 != 0 || shape.inter < 64 || shape.inter % 64 != 0 || shape.k < 1) {
         throw std::invalid_argument(
             std::string(kWho) + ": dim " + std::to_string(shape.dim) + " and inter " + std::to_string(shape.inter) +
             " must be multiples of 64, k at least 1");
     }
-    state_ = std::make_unique<State>(device, shape, hot, max_rows);
+    if (!(shape.swiglu_limit > 0.0F)) {
+        throw std::invalid_argument(std::string(kWho) + ": swiglu_limit must be positive");
+    }
+    state_ = std::make_unique<State>(device, shape, max_rows);
 }
 
 HotExpertFfn::~HotExpertFfn() = default;
 
-std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots, moe::HotKernel hot) {
+std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots) {
     if (slots < 0) {
         throw std::invalid_argument(std::string(kWho) + "::scan_bytes: negative slots");
     }
@@ -697,8 +668,7 @@ std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots, mo
     // allocate_scan()'s buffers as State lays them out, at the p150a's 8 DRAM banks (docs/architecture.md § 4.3;
     // static: no device here), each in the budget's unit: its pages rounded up to whole bank rows, as bank_bytes counts
     // them. gate, up, h bf16 of S × inter / 32 pages; y fp32 of S × dim / 32 pages, or more where gate's and up's fp32
-    // copies need it (y_spec); y_one when dim / 32 is not whole bank rows; the compact variant's G copies of x, bf16 of
-    // G × dim / 32 pages, where a layer of `slots` has the variant and the Hot kernel has no shared-x grouped mode.
+    // copies need it (y_spec); y_one when dim / 32 is not whole bank rows.
     constexpr std::uint64_t kBanks = 8, kBf16Page = std::uint64_t{kTile} * kTile * 2, kFp32Page = 2 * kBf16Page;
     const auto whole_rows = [](std::uint64_t pages) { return (pages + kBanks - 1) / kBanks * kBanks; };
     const auto S = static_cast<std::uint64_t>(slots);
@@ -708,10 +678,6 @@ std::uint64_t HotExpertFfn::scan_bytes(const moe::MoeShape& shape, int slots, mo
     std::uint64_t bytes = (3 * whole_rows(inter_pages) * kBf16Page) + (whole_rows(y_pages) * kFp32Page);
     if (dim_pages % kBanks != 0) {
         bytes += whole_rows(dim_pages) * kFp32Page;
-    }
-    constexpr int G = devexp::kCompactGroups;
-    if (!mxfp4_hot(hot) && devexp::compact_groups(G, slots, dim_pages % kBanks == 0) > 0) {
-        bytes += std::uint64_t{G} * dim_pages * kBf16Page;
     }
     return bytes;
 }
@@ -753,15 +719,6 @@ void HotExpertFfn::allocate_scan(std::span<const std::uint16_t> slots, int prefi
     const bool aligned = (s.dim / kTile) % s.banks == 0;
     const auto has_compact = [&](int count) { return devexp::compact_groups(G, count, aligned) > 0; };
     if (has_compact(largest)) {
-        if (!mxfp4_hot(s.hot)) {
-            s.group_x_buf = s.zeros(tile_spec(DataType::BFLOAT16, {1, G, kTile, s.dim}));
-            for (std::uint32_t g = 0; g < G; ++g) {
-                s.group_x.push_back(view(
-                    s.group_x_buf,
-                    tile_spec(DataType::BFLOAT16, {1, 1, kTile, s.dim}),
-                    std::uint64_t{g} * (s.dim / kTile)));
-            }
-        }
         if (!s.views.contains(G)) {
             s.views.emplace(G, s.make_views(G));
         }
@@ -780,7 +737,7 @@ void HotExpertFfn::allocate_scan(std::span<const std::uint16_t> slots, int prefi
         }
         if (has_compact(count)) {
             t.variants = 2;
-            t.compact = devexp::CompactStage(count, mxfp4_hot(s.hot));
+            t.compact = devexp::CompactStage(count);
             t.idx =
                 ttnn::Tensor::from_vector(t.compact.idx(), row_major_spec(DataType::UINT16, {1, 1, 1, G}), &s.device);
             t.group_weights = s.zeros(tile_spec(DataType::FLOAT32, {1, G, kTile, 1}));

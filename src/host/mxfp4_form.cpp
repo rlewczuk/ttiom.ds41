@@ -4,11 +4,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 
-#include "host/coded_pack_form.hpp"
 #include "host/cpu_features.hpp"
 #include "host/mxfp4_kernels.hpp"
 #include "host/sweep.hpp"
@@ -46,6 +46,9 @@ PickTable table_of(const Mxfp4Layout& layout, int max_rows) {
     if (layout.experts < 1) {
         invalid("no experts");
     }
+    if (!(layout.limit > 0.0F)) {
+        invalid("limit must be positive");
+    }
     if (layout.dim < 32 || layout.dim % 32 != 0 || layout.inter < 64 || layout.inter % 64 != 0) {
         invalid(
             "dim " + std::to_string(layout.dim) + " and inter " + std::to_string(layout.inter) +
@@ -64,7 +67,6 @@ public:
         x_bytes_(x_bytes_of(layout)),
         h_bytes_(h_bytes_of(layout)),
         matrix_stride_(mxfp4_matrix_stride(layout.inter, layout.dim)),
-        quantize_(layout.round_fp8 ? &mxfp4::quantize_row : &mxfp4::round_row),
         xa_(static_cast<std::size_t>(max_rows) * x_bytes_),
         ha_(static_cast<std::size_t>(table_.max_picks()) * h_bytes_),
         sweep_(pool, units(), layout.experts) {}
@@ -134,7 +136,7 @@ private:
         const Mxfp4Kernel& m = *static_cast<const Mxfp4Kernel*>(ctx);
         const int r1 = std::min(m.n_rows_, static_cast<int>(task + 1) * quantize_rows);
         for (int r = static_cast<int>(task) * quantize_rows; r < r1; ++r) {
-            m.quantize_(
+            mxfp4::quantize_row(
                 m.x_data_ + static_cast<std::size_t>(r) * m.hidden_, m.hidden_, const_cast<std::byte*>(m.x_row(r)));
         }
     }
@@ -169,7 +171,7 @@ private:
                 mxfp4::rows_dot(up, k_tiles, tr, n, acts, up_);
                 for (int i = 0; i < n; ++i) {
                     mxfp4::h_block(g[i], u[i], t.slot_weight()[s0 + i], limit, h);
-                    m.quantize_(h, 32, m.h_slot(s0 + i) + mxfp4::act_bytes(32 * tr));
+                    mxfp4::quantize_row(h, 32, m.h_slot(s0 + i) + mxfp4::act_bytes(32 * tr));
                 }
             }
         }
@@ -215,9 +217,8 @@ private:
     int hidden_;  // K of gate and up, N of down
     int inter_;   // N of gate and up, K of down
     std::size_t x_bytes_, h_bytes_, matrix_stride_;
-    void (*quantize_)(const float*, int, std::byte*);  // x and h to the activation form: act_quant or bf16 only
-    Scratch xa_;                                       // max_rows × x_bytes_: x in the kernel's form
-    Scratch ha_;                                       // max_picks × h_bytes_: h per slot
+    Scratch xa_;  // max_rows × x_bytes_: x in the kernel's form
+    Scratch ha_;  // max_picks × h_bytes_: h per slot
     JobTimes times_;
     std::chrono::steady_clock::time_point started_;
 
@@ -229,20 +230,36 @@ private:
     Sweep sweep_;  // last: its destructor waits for a job before the scratch goes
 };
 
-class Mxfp4Form final : public CodedPackForm {
+// n with thousands grouped: 5,120.
+std::string grouped(int n) {
+    std::string s = std::to_string(n);
+    for (auto at = static_cast<std::ptrdiff_t>(s.size()) - 3; at > 0; at -= 3) {
+        s.insert(static_cast<std::size_t>(at), ",");
+    }
+    return s;
+}
+
+class Mxfp4Form final : public HostForm {
 public:
-    Mxfp4Form(const CodedPack& pack, const moe::MoeShape& shape) : CodedPackForm(pack, "HostForm (mxfp4)") {
+    Mxfp4Form(const CodedPack& pack, const moe::MoeShape& shape) : pack_(pack) {
+        require_mxfp4_cpu_features("HostForm (mxfp4)");
         layout_ = Mxfp4Layout{
             .layers = pack.layers(),
             .experts = pack.experts(),
             .expert_used_count = shape.k,
             .limit = shape.swiglu_limit,
             .dim = shape.dim,
-            .inter = shape.inter,
-            .round_fp8 = shape.round_fp8};
+            .inter = shape.inter};
     }
 
     FormKind kind() const override { return FormKind::mxfp4; }
+    FileRange locate(int layer, int expert) const override {
+        const FileRange& r = pack_.expert(layer, expert).bytes;
+        return {static_cast<std::uint32_t>(reader::Pack::coded), r.offset, r.size};
+    }
+    std::uint64_t slot_bytes(int layer, int expert) const override {
+        return (locate(layer, expert).size + 4095) / 4096 * 4096;
+    }
     std::uint64_t scratch_bytes(int max_rows) const override { return mxfp4_scratch_bytes(layout_, max_rows); }
     std::unique_ptr<HostKernel> make_kernel(ThreadPool& pool, int max_rows) const override {
         require_mxfp4_cpu_features(who);
@@ -256,6 +273,35 @@ public:
     }
 
 private:
+    void check_regions(int dim, int inter, std::size_t stride, std::size_t record_bytes, const char* caller) const {
+        const auto d32 = static_cast<std::uint32_t>(dim), i32 = static_cast<std::uint32_t>(inter);
+        const std::uint32_t shapes[3][2] = {{i32, d32}, {i32, d32}, {d32, i32}};  // n, k
+        for (int l = 0; l < pack_.layers(); ++l) {
+            for (int e = 0; e < pack_.experts(); ++e) {
+                const CodedExpert& x = pack_.expert(l, e);
+                bool fits = x.bytes.size == record_bytes;
+                for (int m = 0; m < 3; ++m) {
+                    const CodedMatrix& t = x.matrices[static_cast<std::size_t>(m)];
+                    fits = fits && t.n == shapes[m][0] && t.k == shapes[m][1] &&
+                           t.bytes.offset == x.bytes.offset + static_cast<std::uint64_t>(m) * stride;
+                }
+                if (!fits) {
+                    const CodedMatrix& g = x.matrices[0];
+                    const std::string d = grouped(dim), i = grouped(inter);
+                    throw std::invalid_argument(
+                        std::string(caller) + ": layer " + std::to_string(l) + " expert " + std::to_string(e) +
+                        "'s gate is [" + std::to_string(g.n) + ", " + std::to_string(g.k) +
+                        "]: the kernel needs gate and up [" + i + ", " + d + "] and down [" + d + ", " + i + "] (" + d +
+                        " × " + i + "), " + std::to_string(stride) + " B apart (its region " +
+                        std::to_string(x.bytes.size) + " B, its matrices at +" +
+                        std::to_string(x.matrices[1].bytes.offset - x.bytes.offset) + " and +" +
+                        std::to_string(x.matrices[2].bytes.offset - x.bytes.offset) + ")");
+                }
+            }
+        }
+    }
+
+    const CodedPack& pack_;
     Mxfp4Layout layout_;
 };
 

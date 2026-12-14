@@ -62,7 +62,7 @@ const Model& model();
 
 // DeepSeek's MoeShape: layers, experts and k from the description, which the Device Pack's n_layers, n_routed_experts
 // and n_activated_experts must equal (std::invalid_argument naming the key and both numbers); dim, moe_inter_dim and
-// swiglu_limit from the pack; round_fp8 (its QAT) always.
+// swiglu_limit from the pack.
 moe::MoeShape moe_shape_of(const ModelArgs& args, const engine::ModelConstants& constants);
 
 }  // namespace ttiom::models::deepseek

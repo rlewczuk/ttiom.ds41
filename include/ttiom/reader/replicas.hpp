@@ -29,7 +29,7 @@ struct Copy {
 
 class Replicas {
 public:
-    // Pack::coded is `coded`, the run's Coded Pack (the DeviceForm's: coded-pack.gguf or coded-pack-bfp8.gguf),
+    // Pack::coded is `coded` (coded-pack.gguf),
     // one of the Model Directory's. Checks each directory in order, the first failure throwing
     // std::runtime_error("replica <file or directory>: <why>"): it must open and hold at least one pack the manifest
     // lists (the file of `coded`'s name, host-pack.gguf when listed); each such pack must have the manifest's size and

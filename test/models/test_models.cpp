@@ -92,7 +92,6 @@ TEST_CASE("DeepSeek: the MoeShape of its ModelArgs and fixed values") {
     CHECK(s.dim == 5120);
     CHECK(s.inter == 2304);
     CHECK(s.swiglu_limit == 10.0F);
-    CHECK(s.round_fp8);
 }
 
 TEST_CASE("DeepSeek: a ModelArgs value unequal to its fixed value is an invalid_argument naming both") {

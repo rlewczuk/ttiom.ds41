@@ -45,14 +45,6 @@ inline ModelFiles deepseek_files() {
     return deepseek_files({.layers = 40, .experts = 384, .hidden = 5120, .intermediate = 2304, .ista_tensors = 1008});
 }
 
-// Qwen's file roles (src/models/qwen4/model.cpp's files()) with the given shape, written out as deepseek_files.
-inline ModelFiles qwen4_files(const ModelShape& shape) {
-    return {
-        .required = {FileRole::device_pack, FileRole::coded_pack, FileRole::engram, FileRole::usage_profile},
-        .optional = {FileRole::coded_pack_bfp8},
-        .shape = shape};
-}
-
 // A path under the fixture directory.
 inline std::filesystem::path fixture(const std::filesystem::path& relative) {
     return std::filesystem::path(TTIOM_LOADER_FIXTURES) / relative;

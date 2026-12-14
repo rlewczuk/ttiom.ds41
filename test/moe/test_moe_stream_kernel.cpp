@@ -71,7 +71,7 @@ Form mxfp4() {
         th::mxfp4_record_bytes,
         [](int e) { return th::Mxfp4Records::get().record(0, e); },
         [](ttiom::host::ThreadPool& p, int rows) {
-            return hd::make_mxfp4_kernel({th::mxfp4_layers, th::mxfp4_experts, kK, 10.0F, 5120, 2304, true}, p, rows);
+            return hd::make_mxfp4_kernel({th::mxfp4_layers, th::mxfp4_experts, kK, 10.0F, 5120, 2304}, p, rows);
         }};
 }
 

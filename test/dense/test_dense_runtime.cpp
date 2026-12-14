@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -687,6 +688,63 @@ TEST_CASE("ds::Linear at a 256-row chunk: wq_a and w1 as today's interleaved cal
             ttiom::dense::matmul_config(lofi));
         CHECK(host(out) == host(want));  // the same call on the same pages
     }
+}
+
+TEST_CASE("ds::Linear / upload_sharded / Weights reject non-bf16 inputs") {
+    namespace ds = ttiom::dense::ds;
+    Shared& s = shared();
+    const ttnn::Tensor& w_bf16 = testing::weights(*s.stack).at(2, "attn.wq_a.weight");
+    const std::uint32_t K = w_bf16.logical_shape()[-2], N = w_bf16.logical_shape()[-1];
+    const auto lofi = tt::tt_metal::MathFidelity::LoFi;
+
+    const ttnn::Tensor fp32_tile = ttnn::zeros(
+        ttnn::Shape({1, 1, 32, 32}),
+        ttnn::DataType::FLOAT32,
+        ttnn::Layout::TILE,
+        std::ref(device()),
+        tt::tt_metal::MemoryConfig{});
+    CHECK_THROWS_WITH_AS(
+        ds::Linear::of(device(), ttiom::models::deepseek::kDramShardedTable, "attn.wq_a.weight", fp32_tile, 32, lofi),
+        doctest::Contains("weight must be bf16"),
+        std::invalid_argument);
+
+    const ds::Linear linear =
+        ds::Linear::of(device(), ttiom::models::deepseek::kDramShardedTable, "attn.wq_a.weight", w_bf16, 32, lofi);
+    const ttnn::Tensor x_fp32 = ttnn::zeros(
+        ttnn::Shape({1, 1, 32, K}),
+        ttnn::DataType::FLOAT32,
+        ttnn::Layout::TILE,
+        std::ref(device()),
+        tt::tt_metal::MemoryConfig{});
+    const ttnn::Tensor out = ttnn::zeros(
+        ttnn::Shape({1, 1, 32, N}),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Layout::TILE,
+        std::ref(device()),
+        tt::tt_metal::MemoryConfig{});
+    CHECK_THROWS_WITH_AS(linear.run(x_fp32, w_bf16, out), doctest::Contains("x must be bf16"), std::invalid_argument);
+
+    const PackTensor& fp32_pack = pack_tensor("layers.0.hc_attn_scale");
+    REQUIRE(fp32_pack.format == ttiom::TensixFormat::fp32);
+    static constexpr std::array<ds::Entry, 1> fp32_table{{
+        {.name = "hc_attn_scale", .readers = 1, .chunks = 1, .out = ttnn::DataType::BFLOAT16, .pads = false},
+    }};
+    CHECK_THROWS_WITH_AS(
+        ttiom::dense::upload_sharded(device(), pack(), fp32_table, fp32_pack),
+        doctest::Contains("must be bf16"),
+        std::invalid_argument);
+
+    const ttiom::dense::UploadRule rule{
+        .layer = [](std::string_view name) -> std::optional<int> {
+            return name == "layers.0.hc_attn_scale" ? std::optional<int>{0} : std::nullopt;
+        },
+        .top = {},
+        .split = {},
+    };
+    CHECK_THROWS_WITH_AS(
+        ttiom::dense::Weights(device(), pack(), fp32_table, rule, std::vector<int>{0}, false),
+        doctest::Contains("must be bf16"),
+        std::invalid_argument);
 }
 
 // DeepSeek's attention.cpp's o at R = 32 in L1: its wo_a groups and dense::rope's ROW_MAJOR rows are page views of it.

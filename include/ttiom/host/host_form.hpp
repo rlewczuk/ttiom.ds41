@@ -21,7 +21,7 @@ class ModelDir;
 
 namespace ttiom::host {
 
-enum class FormKind : std::uint8_t { iq2_xs, mxfp4, bfp8_b };  // host.form
+enum class FormKind : std::uint8_t { iq2_xs, mxfp4 };  // host.form
 
 struct ColdPick {
     std::int32_t row;        // row of x
@@ -86,11 +86,10 @@ public:
 };
 
 // The one choice point: host.form, once at startup, right after ModelDir::open, at the Model's MoeShape. The form
-// refers into dir, which must outlive it. iq2_xs: the Host Pack; mxfp4: coded-pack.gguf; bfp8_b: coded-pack-bfp8.gguf
-// (the Coded Pack the device reads, so a slot holds the expert's region as the Expert Cache does). Throws
-// std::runtime_error for iq2_xs without the Host Pack, ModelDir's LoadError for bfp8_b without the BFP8_b pack, and,
-// for mxfp4 and bfp8_b, on a CPU without the kernels' set (AVX-512 F, BW, DQ, VL and AVX512_BF16), naming the first
-// missing one.
+// refers into dir, which must outlive it. iq2_xs: the Host Pack; mxfp4: coded-pack.gguf (the Coded Pack the device
+// reads, so a slot holds the expert's region as the Expert Cache does). Throws std::runtime_error for iq2_xs without
+// the Host Pack, and, for mxfp4, on a CPU without the kernel's set (AVX-512 F, BW, DQ, VL and AVX512_BF16), naming the
+// first missing one.
 std::unique_ptr<HostForm> make_host_form(FormKind kind, const ModelDir& dir, const moe::MoeShape& shape);
 
 }  // namespace ttiom::host

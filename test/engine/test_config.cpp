@@ -1169,7 +1169,7 @@ TEST_SUITE("config") {
         CHECK(
             std::string(set_error("prefill.chunk_tokens=288").what()) ==
             "prefill.chunk_tokens: must be a multiple of 256 above 256");
-        CHECK(std::string(set_error("host.form=q4").what()) == "host.form: must be one of iq2_xs, mxfp4, bfp8_b");
+        CHECK(std::string(set_error("host.form=q4").what()) == "host.form: must be one of iq2_xs, mxfp4");
     }
 
     TEST_CASE("the Model: model_dir's manifest.json names it; a missing or bad manifest is a model_dir error") {

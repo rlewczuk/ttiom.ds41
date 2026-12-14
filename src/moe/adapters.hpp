@@ -14,7 +14,7 @@
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 #include "ttiom/loader/coded_pack.hpp"
-#include "ttiom/moe/device_form.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 #include "ttiom/reader/reader.hpp"
 
 namespace ttiom::moe {
@@ -43,14 +43,13 @@ private:
 // its key for k is not read here): the real Backend's dims(), and the engine's routing trace's.
 placement::TraceDims pack_dims(const CodedPack&, const MoeShape&);
 
-// The real Backend: HotExpertFfn at the MoeShape on the DeviceForm's Hot kernel and the ExpertCache on its Coded Pack
+// The real Backend: HotExpertFfn at the MoeShape on ops::mxfp4_matmul and the ExpertCache on its Coded Pack
 // (docs/architecture.md § 5), the Host Form's kernel over the HostCache's slots (records: HostForm::locate) and MOE's
-// TTNN buffers ([R, dim]) on the device that bind() gives; both caches read through the Reader, whose Pack::coded is
-// the DeviceForm's pack. References outlive it.
+// TTNN buffers ([R, dim]) on the device that bind() gives; both caches read through the Reader. References outlive it.
 std::unique_ptr<Backend> make_backend(
     const MoeShape&,
     const host::HostForm&,
-    const DeviceForm&,
+    const CodedPack&,
     host::ThreadPool&,
     const ExpertCacheConfig&,
     reader::Reader&,

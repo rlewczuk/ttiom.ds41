@@ -499,15 +499,22 @@ TEST_SUITE("host") {
         CHECK(ttiom::devexp::distinct_slots(twelve) == 8);
     }
 
-    TEST_CASE("compact stage: idx are the picked slots ascending, padded with the last; weights per (group, row)") {
+    TEST_CASE("pick_outputs refuses non-positive swiglu limit") {
+        const std::vector<float> x(64, 0.0F);
+        CHECK_THROWS_AS((void)pick_outputs(x, {}, 64, 0.0F), std::invalid_argument);
+        CHECK_THROWS_AS((void)pick_outputs(x, {}, 64, -1.0F), std::invalid_argument);
+    }
+
+    TEST_CASE("compact stage: idx are the picked slots ascending, padded with kCompactPad; weights per (group, row)") {
         using ttiom::HotPick;
         using ttiom::devexp::CompactStage;
+        constexpr std::uint16_t kPad = ttiom::devexp::kCompactPad;
         CompactStage stage(16);
-        CHECK(stage.idx() == std::vector<std::uint16_t>(8, 0));  // as allocated
+        CHECK(stage.idx() == std::vector<std::uint16_t>(8, kPad));  // as allocated: no W read before any pick
         REQUIRE(stage.weight_tiles().size() == std::size_t{8} * 32 * 32);
         const std::vector<HotPick> picks{{0, 40, 11, 0.25F}, {5, 7, 3, 0.5F}, {0, 7, 3, 1.5F}, {17, 9, 6, 2.0F}};
         CHECK(stage.update(picks) == CompactStage::Changed{.idx = true, .weights = true});
-        CHECK(stage.idx() == std::vector<std::uint16_t>{3, 6, 11, 11, 11, 11, 11, 11});
+        CHECK(stage.idx() == std::vector<std::uint16_t>{3, 6, 11, kPad, kPad, kPad, kPad, kPad});
         const auto at = [&](std::size_t g, std::size_t r) {
             return stage.weight_tiles()[(g * 32 * 32) + (r < 16 ? r * 16 : 512 + ((r - 16) * 16))];
         };
@@ -533,26 +540,10 @@ TEST_SUITE("host") {
         CHECK(stage.idx() == std::vector<std::uint16_t>{8, 9, 10, 11, 12, 13, 14, 15});
     }
 
-    TEST_CASE("compact stage with the padding index: padding groups and the allocation take 0xFFFF") {
-        using ttiom::HotPick;
-        using ttiom::devexp::CompactStage;
-        constexpr std::uint16_t kPad = ttiom::devexp::kCompactPad;
-        CompactStage stage(16, true);
-        CHECK(stage.idx() == std::vector<std::uint16_t>(8, kPad));  // as allocated: no W read before any pick
-        const std::vector<HotPick> picks{{0, 40, 11, 0.25F}, {5, 7, 3, 0.5F}, {17, 9, 6, 2.0F}};
-        CHECK(stage.update(picks) == CompactStage::Changed{.idx = true, .weights = true});
-        CHECK(stage.idx() == std::vector<std::uint16_t>{3, 6, 11, kPad, kPad, kPad, kPad, kPad});
-        std::vector<HotPick> eight;
-        for (int s = 0; s < 8; ++s) {
-            eight.push_back({0, 1, static_cast<std::int16_t>(s), 1.0F});
-        }
-        CHECK(stage.update(eight).idx);
-        CHECK(stage.idx() == std::vector<std::uint16_t>{0, 1, 2, 3, 4, 5, 6, 7});
-    }
-
     TEST_CASE("compact stage refuses 0 or more than 8 distinct slots and bad picks, before any change") {
         using ttiom::HotPick;
         using ttiom::devexp::CompactStage;
+        constexpr std::uint16_t kPad = ttiom::devexp::kCompactPad;
         CompactStage stage(16);
         const std::vector<HotPick> one{{2, 1, 4, 1.0F}};
         stage.update(one);
@@ -564,7 +555,7 @@ TEST_SUITE("host") {
         CHECK_THROWS_AS(stage.update({}), std::invalid_argument);
         CHECK_THROWS_AS(stage.update(std::vector<HotPick>{{0, 1, 16, 1.0F}}), std::invalid_argument);
         CHECK_THROWS_AS(stage.update(std::vector<HotPick>{{32, 1, 1, 1.0F}}), std::invalid_argument);
-        CHECK(stage.idx() == std::vector<std::uint16_t>(8, 4));
+        CHECK(stage.idx() == std::vector<std::uint16_t>{4, kPad, kPad, kPad, kPad, kPad, kPad, kPad});
         CHECK(stage.update(one) == CompactStage::Changed{.idx = false, .weights = false});
     }
 
@@ -842,7 +833,7 @@ TEST_SUITE("host") {
             double uniform_2k, skewed_2k, uniform_8k, skewed_8k;
         };
         for (const Shape& m :
-             {Shape{"qwen4", 256, 8, 1.35, 1.35, 1.35, 1.35},
+             {Shape{"wide-256", 256, 8, 1.35, 1.35, 1.35, 1.35},
               Shape{"deepseek", 26, 6, 1.0859, 1.1667, 1.0365, 1.0365}}) {
             for (const int R : {2048, 8192}) {
                 for (const char* routing : {"uniform", "skewed", "one pick"}) {
@@ -1042,7 +1033,7 @@ TEST_SUITE("host") {
             int slots, k;
             std::vector<int> rows;
         };
-        for (const Shape& m : {Shape{"qwen4", 256, 8, {2048, 512}}, Shape{"deepseek", 26, 6, {8192, 2048, 64}}}) {
+        for (const Shape& m : {Shape{"wide-256", 256, 8, {2048, 512}}, Shape{"deepseek", 26, 6, {8192, 2048, 64}}}) {
             for (const int R : m.rows) {
                 for (const char* routing : {"uniform", "skewed", "one pick"}) {
                     CAPTURE(m.model);

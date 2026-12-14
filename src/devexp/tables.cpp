@@ -132,11 +132,8 @@ int distinct_slots(std::span<const HotPick> picks) {
     return n;
 }
 
-CompactStage::CompactStage(int slots, bool pad_index) :
-    slots_(slots),
-    pad_index_(pad_index),
-    idx_(kCompactGroups, pad_index ? kCompactPad : 0),
-    tiles_(std::size_t{kCompactGroups} * kTileElems, 0.0F) {}
+CompactStage::CompactStage(int slots) :
+    slots_(slots), idx_(kCompactGroups, kCompactPad), tiles_(std::size_t{kCompactGroups} * kTileElems, 0.0F) {}
 
 CompactStage::Changed CompactStage::update(std::span<const HotPick> picks) {
     check_picks(slots_, kScanRows, picks);
@@ -151,7 +148,7 @@ CompactStage::Changed CompactStage::update(std::span<const HotPick> picks) {
             "HotExpertFfn: the compact tables take 1 to " + std::to_string(kCompactGroups) + " picked slots, not " +
             std::to_string(used.size()));
     }
-    std::vector<std::uint16_t> idx(kCompactGroups, pad_index_ ? kCompactPad : used.back());
+    std::vector<std::uint16_t> idx(kCompactGroups, kCompactPad);
     std::copy(used.begin(), used.end(), idx.begin());
     std::vector<float> tiles(tiles_.size(), 0.0F);
     for (const HotPick& p : picks) {

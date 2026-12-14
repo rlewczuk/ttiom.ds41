@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 
 namespace ttiom::host::detail::mxfp4 {
 
@@ -268,18 +269,6 @@ void quantize_row(const float* v, int n_vals, std::byte* out) {
     }
 }
 
-void round_row(const float* v, int n_vals, std::byte* out) {
-    for (int b = 0; b < n_vals / 32; ++b) {
-        auto* o = reinterpret_cast<std::uint16_t*>(out) + std::ptrdiff_t{32} * b;
-        for (int i = 0; i < 32; i += 16) {
-            const __m512 y = bf16_round(_mm512_loadu_ps(v + std::ptrdiff_t{32} * b + i));
-            _mm256_storeu_si256(
-                reinterpret_cast<__m256i*>(o + i),
-                _mm512_cvtepi32_epi16(_mm512_srli_epi32(_mm512_castps_si512(y), 16)));
-        }
-    }
-}
-
 void act_values(const std::byte* act, int n_vals, float* dst) {
     const auto* h = reinterpret_cast<const std::uint16_t*>(act);
     for (int i = 0; i < n_vals; ++i) {
@@ -288,26 +277,18 @@ void act_values(const std::byte* act, int n_vals, float* dst) {
 }
 
 void h_block(const float* g, const float* u, float weight, float limit, float* h) {
-    const auto block = [&](auto clamp) {
-        for (int i = 0; i < 32; i += 16) {
-            __m512 gb = bf16_round(_mm512_loadu_ps(g + i));
-            __m512 ub = bf16_round(_mm512_loadu_ps(u + i));
-            clamp(gb, ub);
-            const __m512 silu =
-                _mm512_div_ps(gb, _mm512_add_ps(_mm512_set1_ps(1.0F), exp512(_mm512_sub_ps(_mm512_setzero_ps(), gb))));
-            _mm512_storeu_ps(h + i, bf16_round(_mm512_mul_ps(_mm512_set1_ps(weight), _mm512_mul_ps(silu, ub))));
-        }
-    };
-    if (limit == 0.0F) {
-        block([](__m512&, __m512&) {});
-        return;
+    if (!(limit > 0.0F)) {
+        throw std::invalid_argument("mxfp4::h_block: limit must be positive");
     }
     const __m512 lim = _mm512_set1_ps(limit);
     const __m512 neg = _mm512_set1_ps(-limit);
-    block([&](__m512& gb, __m512& ub) {
-        gb = _mm512_min_ps(gb, lim);
-        ub = _mm512_max_ps(_mm512_min_ps(ub, lim), neg);
-    });
+    for (int i = 0; i < 32; i += 16) {
+        __m512 gb = _mm512_min_ps(bf16_round(_mm512_loadu_ps(g + i)), lim);
+        __m512 ub = _mm512_max_ps(_mm512_min_ps(bf16_round(_mm512_loadu_ps(u + i)), lim), neg);
+        const __m512 silu =
+            _mm512_div_ps(gb, _mm512_add_ps(_mm512_set1_ps(1.0F), exp512(_mm512_sub_ps(_mm512_setzero_ps(), gb))));
+        _mm512_storeu_ps(h + i, bf16_round(_mm512_mul_ps(_mm512_set1_ps(weight), _mm512_mul_ps(silu, ub))));
+    }
 }
 
 void rows_dot(const std::byte* mat, int ct, int tr, int n_rows, const std::byte* const* acts, float* const* out) {

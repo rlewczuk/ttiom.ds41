@@ -22,7 +22,6 @@ from fixtures import (
     modeldir,
     pack,
     qwen4,
-    qwen4_coded,
 )
 
 PARTS = [
@@ -34,7 +33,6 @@ PARTS = [
     host,
     modeldir,
     qwen4,
-    qwen4_coded,
 ]
 
 

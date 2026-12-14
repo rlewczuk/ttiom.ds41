@@ -187,14 +187,13 @@ MoeStepKit::MoeStepKit(const ModelDir& dir, const KitForm& kf, const MoeStepOpti
          .learned = placement_.profile.learned,
          .read_only = true,
          .shipped_only = true})),
-    device_form_(ttiom::moe::make_device_form(kf.kind, dir)),
-    reader_(reader::Replicas::open(dir, *device_form_.pack, {}).files(), reader::ReaderConfig{.cpus = {1}}),
+    reader_(reader::Replicas::open(dir, dir.coded_pack(), {}).files(), reader::ReaderConfig{.cpus = {1}}),
     host_config_(kit_host_config(dir)),
     form_(host::make_host_form(kf.kind, dir, shape_)),
     host_(o.host),
     host_budget_(kit_budget(o.host, dir, *form_, reader_, static_cast<std::size_t>(pool_->size()), profile_)),
     step_(ttiom::moe::testing::make(
-        ttiom::moe::make_backend(shape_, *form_, device_form_, *pool_, cache_, reader_, host_config_),
+        ttiom::moe::make_backend(shape_, *form_, dir.coded_pack(), *pool_, cache_, reader_, host_config_),
         shape_,
         ttiom::moe::make_policy(placement_, o.moe),
         profile_,
@@ -208,7 +207,6 @@ MoeStep& MoeStepKit::step() { return *step_; }
 host::ThreadPool& MoeStepKit::pool() { return *pool_; }
 placement::UsageProfile& MoeStepKit::profile() { return profile_; }
 const host::HostForm& MoeStepKit::form() { return *form_; }
-const ttiom::moe::DeviceForm& MoeStepKit::device_form() const { return device_form_; }
 KitHost MoeStepKit::host() const { return host_; }
 void MoeStepKit::wait_host_cache_loaded() { loaded_future_.wait(); }
 const std::byte* MoeStepKit::record(int layer, int expert) {
@@ -216,7 +214,7 @@ const std::byte* MoeStepKit::record(int layer, int expert) {
     if (!map_) {
         map_ = HostPackMap::file(
             r.file == static_cast<std::uint32_t>(reader::Pack::host) ? dir_.host_pack().reader(0).path()
-                                                                     : device_form_.pack->reader(0).path());
+                                                                     : dir_.coded_pack().reader(0).path());
     }
     return map_->at(r.offset);
 }

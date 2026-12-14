@@ -29,9 +29,9 @@ namespace {
 
 class RealHot final : public HotSeam {
 public:
-    RealHot(ttnn::MeshDevice& device, const MoeShape& shape, HotKernel hot, int max_rows) :
-        shape_(shape), hot_(hot), ffn_(device, shape, hot, max_rows) {}
-    std::uint64_t scan_bytes(int slots) const override { return HotExpertFfn::scan_bytes(shape_, slots, hot_); }
+    RealHot(ttnn::MeshDevice& device, const MoeShape& shape, int max_rows) :
+        shape_(shape), ffn_(device, shape, max_rows) {}
+    std::uint64_t scan_bytes(int slots) const override { return HotExpertFfn::scan_bytes(shape_, slots); }
     std::uint64_t table_bytes(int slots) const override { return ffn_.prefill_table_bytes(slots); }
     void allocate_scan(std::span<const std::uint16_t> slots, int sets) override { ffn_.allocate_scan(slots, sets); }
     int write_picks(int layer, int R, std::span<const HotPick> picks, int set) override {
@@ -46,7 +46,6 @@ public:
 
 private:
     MoeShape shape_;
-    HotKernel hot_;
     HotExpertFfn ffn_;
 };
 
@@ -263,14 +262,14 @@ private:
     std::vector<std::byte> zero_host_;
 };
 
-// HotExpertFfn over the DeviceForm's Coded Pack's pages on its Hot kernel (docs/architecture.md § 5.4), the Host Form's
-// kernel over the Host Cache's slots and MOE's own device work.
+// HotExpertFfn over the Coded Pack's pages on ops::mxfp4_matmul (docs/architecture.md § 5.4), the Host Form's kernel
+// over the Host Cache's slots and MOE's own device work.
 class RealBackend final : public Backend {
 public:
     RealBackend(
         const MoeShape& shape,
         const host::HostForm& form,
-        const DeviceForm& device_form,
+        const CodedPack& pack,
         host::ThreadPool& pool,
         const ExpertCacheConfig& config,
         reader::Reader& reader,
@@ -281,14 +280,13 @@ public:
         config_(config),
         reader_(reader),
         host_config_(host_config),
-        hot_(device_form.hot),
-        pack_(*device_form.pack),
+        pack_(pack),
         reads_(reader),
         demand_reads_(reads_) {}
     void bind(ttnn::MeshDevice& device) override { device_ = &device; }
     placement::TraceDims dims() const override { return pack_dims(pack_, shape_); }
     std::unique_ptr<HotSeam> make_hot(int max_rows) override {
-        return std::make_unique<RealHot>(device(), shape_, hot_, max_rows);
+        return std::make_unique<RealHot>(device(), shape_, max_rows);
     }
     std::unique_ptr<ColdSeam> make_cold(int max_rows) override {
         return make_cold_seam(form_.make_kernel(pool_, max_rows));
@@ -326,7 +324,6 @@ private:
     const ExpertCacheConfig& config_;
     reader::Reader& reader_;
     const HostCacheConfig& host_config_;
-    HotKernel hot_;
     const CodedPack& pack_;
     ReaderReads reads_;
     DemandReads demand_reads_;  // the Host Cache's reads; outlives it (MoeStep drops it first)
@@ -374,12 +371,12 @@ placement::TraceDims pack_dims(const CodedPack& pack, const MoeShape& shape) {
 std::unique_ptr<Backend> make_backend(
     const MoeShape& shape,
     const host::HostForm& form,
-    const DeviceForm& device_form,
+    const CodedPack& pack,
     host::ThreadPool& pool,
     const ExpertCacheConfig& config,
     reader::Reader& reader,
     const HostCacheConfig& host_config) {
-    return std::make_unique<RealBackend>(shape, form, device_form, pool, config, reader, host_config);
+    return std::make_unique<RealBackend>(shape, form, pack, pool, config, reader, host_config);
 }
 
 }  // namespace ttiom::moe

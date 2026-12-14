@@ -22,8 +22,7 @@ namespace {
 using loader::detail::PerTensorArray;
 
 constexpr std::string_view arch = "ttiom-pack";
-constexpr std::uint32_t oldest_major = 2, newest_major = 3;
-constexpr std::uint32_t bfp8_b_major = 3;  // the first major with format code 2
+constexpr std::uint32_t pack_major = 2;
 
 // docs/formats.md § Keys: the arrays of n, 4n, 3n and 2n elements.
 constexpr std::array<PerTensorArray, 8> per_tensor_arrays{{
@@ -38,7 +37,7 @@ constexpr std::array<PerTensorArray, 8> per_tensor_arrays{{
 }};
 
 std::string_view format_name(TensixFormat format) {
-    static constexpr std::array<std::string_view, 3> names{"bf16", "fp32", "bfp8_b"};
+    static constexpr std::array<std::string_view, 2> names{"bf16", "fp32"};
     return names.at(static_cast<std::size_t>(format));
 }
 
@@ -65,7 +64,6 @@ tt::tt_metal::DataType to_data_type(TensixFormat format) {
     switch (format) {
         case TensixFormat::bf16: return DataType::BFLOAT16;
         case TensixFormat::fp32: return DataType::FLOAT32;
-        case TensixFormat::bfp8_b: return DataType::BFLOAT8_B;
     }
     throw std::invalid_argument("to_data_type: format code " + std::to_string(static_cast<int>(format)));
 }
@@ -74,7 +72,6 @@ std::uint32_t tile_bytes(TensixFormat format) {
     switch (format) {
         case TensixFormat::bf16: return 2048;
         case TensixFormat::fp32: return 4096;
-        case TensixFormat::bfp8_b: return 1088;  // 64 exponent bytes, 1,024 sign|magnitude bytes
     }
     throw std::invalid_argument("tile_bytes: format code " + std::to_string(static_cast<int>(format)));
 }
@@ -104,8 +101,7 @@ DevicePack DevicePack::open(const std::filesystem::path& path) {
 
     // 1. Architecture, major version, alignment, data offset.
     loader::detail::check_architecture(metadata, arch);
-    const auto major = loader::detail::check_major(metadata, arch, newest_major, oldest_major);
-    const std::uint8_t codes = major >= bfp8_b_major ? 3 : 2;
+    const auto major = loader::detail::check_major(metadata, arch, pack_major);
     loader::detail::check_alignment_and_offset(metadata, loader::detail::pack_data_offset);
 
     // 2. The per-tensor arrays: element i of each describes tensor info i.
@@ -136,11 +132,8 @@ DevicePack DevicePack::open(const std::filesystem::path& path) {
                 "GGUF type " + std::string(gguf::type_name(info.type)) + " with " + std::to_string(info.ne.size()) +
                     " dimensions, expected I8 with 2");
         }
-        if (formats[i] >= codes) {
-            tensor_fail(
-                "tensor.format",
-                "code " + std::to_string(formats[i]) + " in a version " + std::to_string(major) + " Pack, expected " +
-                    (codes == 3 ? "0, 1 or 2" : "0 or 1"));
+        if (formats[i] > 1) {
+            tensor_fail("tensor.format", "code " + std::to_string(formats[i]) + ", expected 0 or 1");
         }
         const auto format = static_cast<TensixFormat>(formats[i]);
         if (orientations[i] > 1) {
@@ -156,9 +149,6 @@ DevicePack DevicePack::open(const std::filesystem::path& path) {
         const bool row_major = layout.tile_h == 0 && layout.tile_w == 0 && layout.face_h == 0 && layout.face_w == 0;
         if (!tiled && !row_major) {
             tensor_fail("tensor.tile", tile_text(layout) + ", expected 32, 32, 16, 16 or 0, 0, 0, 0");
-        }
-        if (row_major && format == TensixFormat::bfp8_b) {
-            tensor_fail("tensor.tile", "a bfp8_b tensor is row-major; bfp8_b is tiled only");
         }
         const auto shape_span = std::span(shapes).subspan(3 * i, 3);
         const auto padded_span = std::span(padded_shapes).subspan(3 * i, 3);

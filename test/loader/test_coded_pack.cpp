@@ -19,13 +19,11 @@
 #include <utility>
 #include <vector>
 
-#include "bfp8.hpp"
 #include "loader_test.hpp"
 #include "ttiom/loader/coded_pack.hpp"
 #include "ttiom/loader/device_pack.hpp"
 #include "ttiom/loader/error.hpp"
 
-using ttiom::CodedForm;
 using ttiom::CodedPack;
 using ttiom::DevicePack;
 using ttiom::test::loader::fixture;
@@ -49,8 +47,6 @@ const CodedPack& coded() {
     static const CodedPack opened = CodedPack::open(coded_path(), device_pack());
     return opened;
 }
-
-std::string form_name(CodedForm form) { return form == CodedForm::bfp8_b ? "bfp8_b" : "mxfp4"; }
 
 std::vector<std::byte> read_file(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t size) {
     std::ifstream f(path, std::ios::binary);
@@ -86,8 +82,6 @@ TEST_SUITE("host") {
         CHECK(
             coded().metadata().get<std::uint32_t>("ttiom-coded.version_major") ==
             coded_record()["version"].get<std::uint32_t>());
-        CHECK(form_name(coded().form()) == coded_record()["form"].get<std::string>());
-        CHECK(coded().form() == CodedForm::mxfp4);
         CHECK(coded().metadata().path() == coded_path());
         CHECK(coded().metadata().data_offset() == data_offset_d);
         REQUIRE(coded().layers() == coded_record()["layers"].get<int>());
@@ -184,86 +178,38 @@ TEST_SUITE("host") {
     }
 
     TEST_CASE("coded: variants throw LoadError naming the file and the item") {
-        // DeepSeek's mini Device Pack's 10 version 1 and 4 version 2 cases, and the Qwen Pack's one.
-        REQUIRE(coded_record()["variants"].size() == 14);
-        REQUIRE(record()["qwen4_coded"]["variants"].size() == 1);
-        for (const json* variants : {&coded_record()["variants"], &record()["qwen4_coded"]["variants"]}) {
-            for (const auto& [name, variant] : variants->items()) {
-                SUBCASE(name.c_str()) {
-                    const auto path = fixture(variant["file"].get<std::string>());
-                    const auto pack = DevicePack::open(fixture(variant["pack"].get<std::string>()));
-                    const auto message = variant["message"].get<std::string>();
-                    if (variant["opens"].get<bool>()) {
-                        const CodedPack opened = CodedPack::open(path, pack);
-                        CHECK(form_name(opened.form()) == variant["form"].get<std::string>());
-                        CHECK(
-                            opened.metadata().get<std::uint32_t>("ttiom-coded.version_major") ==
-                            variant["version"].get<std::uint32_t>());
-                        const auto& pages = variant["pages"];
-                        REQUIRE(opened.tensors().size() == pages.size());
-                        for (std::size_t i = 0; i < pages.size(); ++i) {
-                            const auto& t = opened.tensors()[i];
-                            CAPTURE(t.name);
-                            CHECK(t.pages == pages[i].get<std::uint64_t>());
-                            CHECK(t.bytes.size == t.pages * CodedPack::page_bytes);
-                        }
-                    } else {
-                        try {
-                            (void)CodedPack::open(path, pack);
-                            FAIL_CHECK("opened");
-                        } catch (const ttiom::LoadError& e) {
-                            const std::string what = e.what();
-                            CAPTURE(what);
-                            CHECK(what.find(path.string()) != std::string::npos);
-                            CHECK(what.find(message) != std::string::npos);
-                        }
+        const auto& variants = coded_record()["variants"];
+        REQUIRE(variants.size() == 10);
+        for (const auto& [name, variant] : variants.items()) {
+            SUBCASE(name.c_str()) {
+                const auto path = fixture(variant["file"].get<std::string>());
+                const auto pack = DevicePack::open(fixture(variant["pack"].get<std::string>()));
+                const auto message = variant["message"].get<std::string>();
+                if (variant["opens"].get<bool>()) {
+                    const CodedPack opened = CodedPack::open(path, pack);
+                    CHECK(
+                        opened.metadata().get<std::uint32_t>("ttiom-coded.version_major") ==
+                        variant["version"].get<std::uint32_t>());
+                    const auto& pages = variant["pages"];
+                    REQUIRE(opened.tensors().size() == pages.size());
+                    for (std::size_t i = 0; i < pages.size(); ++i) {
+                        const auto& t = opened.tensors()[i];
+                        CAPTURE(t.name);
+                        CHECK(t.pages == pages[i].get<std::uint64_t>());
+                        CHECK(t.bytes.size == t.pages * CodedPack::page_bytes);
+                    }
+                } else {
+                    try {
+                        (void)CodedPack::open(path, pack);
+                        FAIL_CHECK("opened");
+                    } catch (const ttiom::LoadError& e) {
+                        const std::string what = e.what();
+                        CAPTURE(what);
+                        CHECK(what.find(path.string()) != std::string::npos);
+                        CHECK(what.find(message) != std::string::npos);
                     }
                 }
             }
         }
-    }
-
-    TEST_CASE(
-        "coded: both version 2 packs of the mini Qwen directory open against its Pack, which has no config.inference") {
-        const json& q = record()["qwen4_coded"];
-        const auto dir = fixture(q["dir"].get<std::string>());
-        const auto pack = DevicePack::open(dir / "device-pack.gguf");
-        REQUIRE_FALSE(pack.metadata().has("ttiom-pack.config.inference"));
-        REQUIRE(q["packs"].size() == 2);
-        for (const auto& [name, described] : q["packs"].items()) {
-            CAPTURE(name);
-            const CodedPack opened = CodedPack::open(dir / name, pack);
-            CHECK(form_name(opened.form()) == described["form"].get<std::string>());
-            CHECK(opened.metadata().get<std::uint32_t>("ttiom-coded.version_major") == 2);
-            CHECK_FALSE(opened.metadata().has("ttiom-coded.config.inference"));
-            const auto& tensors = described["tensors"];
-            REQUIRE(opened.tensors().size() == tensors.size());
-            for (std::size_t i = 0; i < tensors.size(); ++i) {
-                const auto& t = opened.tensors()[i];
-                check_matrix(t, tensors[i]);
-                CHECK(t.pages == std::uint64_t{t.n} * t.k / (opened.form() == CodedForm::bfp8_b ? 1024 : 2048));
-                CHECK(t.bytes.size == t.pages * CodedPack::page_bytes);
-            }
-        }
-    }
-
-    TEST_CASE("coded: the version 2 BFP8_b variant's gate decodes to the generator's values bit for bit") {
-        const auto& variant = coded_record()["variants"]["v2"];
-        const auto& decode = variant["decode"];
-        const auto pack = DevicePack::open(fixture(variant["pack"].get<std::string>()));
-        const CodedPack opened = CodedPack::open(fixture(variant["file"].get<std::string>()), pack);
-        REQUIRE(opened.form() == CodedForm::bfp8_b);
-        const auto* gate = opened.find(decode["tensor"].get<std::string>());
-        REQUIRE(gate != nullptr);
-        const int rows = decode["rows"].get<int>(), cols = decode["cols"].get<int>();
-        REQUIRE(rows == 256);
-        REQUIRE(cols == 512);
-        CHECK(gate->pages == 128);
-        ttiom::io::AlignedBuffer buf;
-        const auto decoded = ttiom::test::devexp::decode_bfp8_pages(opened.read(gate->bytes, buf), rows, cols);
-        const auto expected_bytes =
-            read_file(fixture(decode["file"].get<std::string>()), 0, std::uint64_t{4} * rows * cols);
-        REQUIRE(decoded.data->size() == static_cast<std::size_t>(rows) * cols);
-        CHECK(std::memcmp(decoded.data->data(), expected_bytes.data(), expected_bytes.size()) == 0);
     }
 }

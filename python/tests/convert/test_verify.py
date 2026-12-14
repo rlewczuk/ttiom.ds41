@@ -212,7 +212,7 @@ def test_quick_check_names_manifest_json_for_a_wrong_header_field(copy, shape, f
 
 # (file, the entry's major, the majors this reader knows); a Pack entry [1, 0] is an old Pack.
 @pytest.mark.parametrize(
-    ("name", "major", "known"), [(PACK, 1, "2–3"), (PACK, 4, "2–3"), (ENGRAM, 2, 1), (PROFILE, 2, 1), (CODED, 2, 1)]
+    ("name", "major", "known"), [(PACK, 1, 2), (PACK, 4, 2), (ENGRAM, 2, 1), (PROFILE, 2, 1), (CODED, 2, 1)]
 )
 def test_quick_check_names_the_entry_of_an_unknown_major(copy, shape, name, major, known):
     edit_manifest(copy, lambda m: entry(m, name).update(version=[major, 0]))
@@ -232,7 +232,7 @@ def test_quick_check_names_an_old_pack_header_behind_a_2_0_entry_and_both_majors
     assert (copy / PACK).read_bytes()[value] == 2
     set_byte(copy / PACK, value, 1)
     refresh_entry(copy, PACK)  # the header checksum passes: the GGUF major check is the one reached
-    raises(lambda: quick_check(copy, shape=shape), PACK, "ttiom-pack.version_major: 1, this reader knows 2–3")
+    raises(lambda: quick_check(copy, shape=shape), PACK, "ttiom-pack.version_major: 1, this reader knows 2")
 
 
 def test_quick_check_names_each_fixed_file_missing_from_the_manifest(copy, shape, record):
@@ -355,8 +355,7 @@ def test_quick_check_names_a_pack_whose_architecture_differs(copy, shape):
 
 # LOADER's broken Packs (test/loader/fixtures/pack.py variants()) and Engram Files (engram.py BAD), at the mini shape.
 PACK_CASES = ("minor", "arch", "major", "offset", "alignment", "length", "code", "code3", "tile", "padded")
-PACK_CASES += ("size", "source", "truncated", "major4", "major3", "bfp8", "bfp8_major2", "bfp8_row_major")
-PACK_CASES += ("code3_major3",)
+PACK_CASES += ("size", "source", "truncated", "major4")
 ENGRAM_BAD = ("major3.gguf", "row-bytes.gguf", "short-table.gguf")
 
 
@@ -366,9 +365,7 @@ def test_quick_check_names_the_pack_and_the_item_of_each_of_loaders_broken_packs
     variant = record["pack"]["variants"][case]
     use_instead(copy, PACK, out / variant["file"])
     file = PACK
-    if case in ("major3", "bfp8"):  # every item opens; then the header's 3.0 is not the directory's [2, 0] entry
-        parts = ["ttiom-pack.version_major 3, manifest 2"]
-    elif variant["opens"]:  # every item opens; then the Coded Pack, of the directory's model, is not of the variant's
+    if variant["opens"]:  # every item opens; then the Coded Pack, of the directory's model, is not of the variant's
         file, parts = CODED, ["differs from the Device Pack's"]
     elif variant["message"] == Path(variant["file"]).name:  # LOADER names the path: here device-pack.gguf
         parts = []

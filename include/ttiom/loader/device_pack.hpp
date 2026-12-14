@@ -20,12 +20,12 @@ enum class DataType;  // <tt-metalium/tensor/tensor_types.hpp>
 
 namespace ttiom {
 
-// The ttiom-pack.tensor.format codes (docs/formats.md § Keys); bfp8_b from version 3.
-enum class TensixFormat : std::uint8_t { bf16 = 0, fp32 = 1, bfp8_b = 2 };
+// The ttiom-pack.tensor.format codes (docs/formats.md § Keys).
+enum class TensixFormat : std::uint8_t { bf16 = 0, fp32 = 1 };
 
-// BFLOAT16, FLOAT32, BFLOAT8_B. Throw std::invalid_argument outside TensixFormat.
+// BFLOAT16, FLOAT32. Throw std::invalid_argument outside TensixFormat.
 tt::tt_metal::DataType to_data_type(TensixFormat format);
-std::uint32_t tile_bytes(TensixFormat format);  // 2048, 4096, 1088
+std::uint32_t tile_bytes(TensixFormat format);  // 2048, 4096
 
 // The ttiom-pack.tensor.orientation codes (docs/formats.md § Layout).
 enum class Orientation : std::uint8_t { nk = 0, kn = 1 };
@@ -64,7 +64,7 @@ public:
     ~DevicePack();
 
     const gguf::Reader& metadata() const;
-    std::uint32_t version_major() const;                       // 2 or 3
+    std::uint32_t version_major() const;                       // 2
     int layers() const;                                        // ttiom-pack.expert.layers: the model's MoE shape,
     int experts() const;                                       // ttiom-pack.expert.count: CodedPack::open compares it
     std::span<const PackTensor> tensors() const;               // file order

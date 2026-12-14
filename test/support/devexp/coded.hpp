@@ -21,9 +21,8 @@ namespace ttiom::test::devexp {
 // std::invalid_argument unless rows % 32 == 0, cols % 64 == 0 (both > 0) and pages.size() == rows · cols / 2048 · 1088.
 Matrix decode_coded(std::span<const std::byte> pages, int rows, int cols);
 
-// The listed experts of one layer, each matrix decoded from its pages in `pack` (decode_coded, or decode_bfp8_pages
-// for a BFP8_b pack), keyed by expert id. On up to 16
-// threads: one-threaded, decode_coded held devexp_full_a at one core (199 s).
+// The listed experts of one layer, each matrix decoded from its pages in `pack` (decode_coded), keyed by expert id.
+// On up to 16 threads: one-threaded, decode_coded held devexp_full_a at one core (199 s).
 std::map<int, Expert> decode_coded_experts(const CodedPack& pack, int layer, std::span<const int> experts);
 
 // Deterministic random Coded Form pages of W [rows, cols]: stored codes uniform over the 15 nibbles other than 8,

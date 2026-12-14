@@ -31,7 +31,6 @@
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "act_quant.hpp"
-#include "bfp8.hpp"
 #include "alloc_check.hpp"
 #include "coded.hpp"
 #include "deepseek_shape.hpp"
@@ -42,8 +41,6 @@
 #include "golden.hpp"
 #include "ttiom/dense/step.hpp"
 #include "ttiom/devexp/hot_expert_ffn.hpp"
-#include "ttiom/ops/bfp8_slot_matmul.hpp"
-#include "ttiom/ops/mxfp4_matmul.hpp"
 
 using namespace ttiom;
 using namespace ttiom::test::devexp;
@@ -108,7 +105,7 @@ struct Layer {
 
 // S slots; slot s holds expert order[s] (s when order is empty): expert j's matrices are the bases rotated by
 // rotation(j) tile rows, and its id is id(j); [1, S, P, 272] UINT32 ROW_MAJOR tensors, P the base's 1,088-B pages
-// (N·K / 2048 MXFP4, N·K / 1024 BFP8_b). base(m): matrix m's packing (coded_base's by default).
+// (N·K / 2048). base(m): matrix m's packing (coded_base's by default).
 Layer make_layer(int S, int seed, std::vector<int> order = {}, const Base& (*base)(int) = coded_base) {
     if (order.empty()) {
         for (int s = 0; s < S; ++s) {
@@ -148,43 +145,26 @@ Layer make_layer(int S, int seed, std::vector<int> order = {}, const Base& (*bas
     return layer;
 }
 
-// A Qwen-like MoeShape (docs/MODELS.md § 6.11): dims 2,048 / 512, k 8, no clamp, no FP8 rounding of h.
-constexpr ttiom::moe::MoeShape kQwenLike{
-    .layers = 1, .experts = 64, .k = 8, .dim = 2048, .inter = 512, .swiglu_limit = 0.0F, .round_fp8 = false};
+// A synthetic wide-k MoeShape: dims 2,048 / 512, k 8, clamped and FP8-rounded.
+constexpr ttiom::moe::MoeShape kWideShape{
+    .layers = 1, .experts = 64, .k = 8, .dim = 2048, .inter = 512, .swiglu_limit = 10.0F};
 
-// The three packings at kQwenLike's dims, built once.
-const Base& qwen_base(int matrix) {
+// The three packings at kWideShape's dims, built once.
+const Base& wide_base(int matrix) {
     static const std::vector<Base> bases = [] {
         std::vector<Base> out;
         for (int m = 0; m < 3; ++m) {
-            out.push_back(make_coded_base(m, kQwenLike.dim, kQwenLike.inter));
+            out.push_back(make_coded_base(m, kWideShape.dim, kWideShape.inter));
         }
         return out;
     }();
     return bases[static_cast<std::size_t>(matrix)];
 }
 
-// The BFP8_b pages of the three matrices at kQwenLike's dims (make_bfp8_pages) and their exact decode, built once.
-const Base& qwen_bfp8_base(int matrix) {
-    static const std::vector<Base> bases = [] {
-        std::vector<Base> out;
-        for (int m = 0; m < 3; ++m) {
-            const int rows = m == 2 ? kQwenLike.dim : kQwenLike.inter;
-            const int cols = m == 2 ? kQwenLike.inter : kQwenLike.dim;
-            std::vector<std::byte> pages = make_bfp8_pages(rows, cols, 0xB8F00ULL + static_cast<std::uint64_t>(m));
-            Matrix w = decode_bfp8_pages(pages, rows, cols);
-            out.push_back(Base{std::move(pages), std::move(w), rows / 32});
-        }
-        return out;
-    }();
-    return bases[static_cast<std::size_t>(matrix)];
-}
-
-// The mini Qwen directory's MoeShape (LOADER's qwen4-model/): dims 64 / 64, k 2, no clamp, no FP8 rounding. Its
-// buffers' pages per slot (2) are not a multiple of the DRAM banks, and gate's and up's fp32 copies (2 × 64 columns)
-// do not fit in y's 64.
+// A small MoeShape: dims 64 / 64, k 2. Its buffers' pages per slot (2) are not a multiple of the DRAM banks, and
+// gate's and up's fp32 copies (2 × 64 columns) do not fit in y's 64.
 constexpr ttiom::moe::MoeShape kMiniShape{
-    .layers = 1, .experts = 4, .k = 2, .dim = 64, .inter = 64, .swiglu_limit = 0.0F, .round_fp8 = false};
+    .layers = 1, .experts = 4, .k = 2, .dim = 64, .inter = 64, .swiglu_limit = 10.0F};
 
 const Base& mini_base(int matrix) {
     static const std::vector<Base> bases = [] {
@@ -214,8 +194,7 @@ Model& model() {
         m->layers.push_back(make_layer(6, 3));
         m->layers.emplace_back();
         m->layers.push_back(make_layer(6, 2, {5, 3, 1, 4, 0, 2}));
-        m->ffn =
-            std::make_unique<HotExpertFfn>(device(), ttiom::test::kDeepSeekShape, &ttiom::ops::mxfp4_matmul, kMaxRows);
+        m->ffn = std::make_unique<HotExpertFfn>(device(), ttiom::test::kDeepSeekShape, kMaxRows);
         std::vector<std::uint16_t> slots;
         for (const Layer& l : m->layers) {
             slots.push_back(l.slots.count);
@@ -573,19 +552,22 @@ namespace {
 // in the budget's unit. The layer's mask and weights tables are measured by allocating tensors of their specs; the rest
 // of allocate_scan's allocation is the scan buffers. A first allocate_scan at the same shape and slots, unmeasured,
 // leaves its new programs' binaries behind (4-6 KiB a bank when the case runs alone), so they are not counted.
-std::uint64_t scan_taken(
-    const ttiom::moe::MoeShape& shape, std::uint32_t slots, ttiom::moe::HotKernel hot = &ttiom::ops::mxfp4_matmul) {
+std::uint64_t scan_taken(const ttiom::moe::MoeShape& shape, std::uint32_t slots) {
     auto& d = device();
-    HotExpertFfn(d, shape, hot, 32).allocate_scan(std::vector<std::uint16_t>{static_cast<std::uint16_t>(slots)});
+    HotExpertFfn(d, shape, 32).allocate_scan(std::vector<std::uint16_t>{static_cast<std::uint16_t>(slots)});
     std::size_t scan_alloc = 0;
     {
-        HotExpertFfn ffn(d, shape, hot, 32);
+        HotExpertFfn ffn(d, shape, 32);
         const auto [b, a] = test::dense::allocation_around(
             d,
             [&] { ffn.allocate_scan(std::vector<std::uint16_t>{static_cast<std::uint16_t>(slots)}); },
             "allocate_scan");
         scan_alloc = a.dram - b.dram;
     }
+    const std::size_t banks = d.allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
+    const bool has_compact =
+        ttiom::devexp::compact_groups(
+            ttiom::devexp::kCompactGroups, static_cast<int>(slots), (shape.dim / 32) % banks == 0) > 0;
     std::size_t tables = 0;
     {
         std::vector<ttnn::Tensor> held;
@@ -608,13 +590,31 @@ std::uint64_t scan_taken(
                             tt::tt_metal::PageConfig(ttnn::Layout::TILE),
                             tt::tt_metal::MemoryConfig{})),
                     &d));
+                if (has_compact) {
+                    constexpr std::uint32_t G = ttiom::devexp::kCompactGroups;
+                    held.push_back(ttnn::create_device_tensor(
+                        tt::tt_metal::TensorSpec(
+                            ttnn::Shape({1, 1, 1, G}),
+                            tt::tt_metal::TensorLayout(
+                                ttnn::DataType::UINT16,
+                                tt::tt_metal::PageConfig(ttnn::Layout::ROW_MAJOR),
+                                tt::tt_metal::MemoryConfig{})),
+                        &d));
+                    held.push_back(ttnn::create_device_tensor(
+                        tt::tt_metal::TensorSpec(
+                            ttnn::Shape({1, G, 32, 1}),
+                            tt::tt_metal::TensorLayout(
+                                ttnn::DataType::FLOAT32,
+                                tt::tt_metal::PageConfig(ttnn::Layout::TILE),
+                                tt::tt_metal::MemoryConfig{})),
+                        &d));
+                }
             },
             "the tables");
         tables = a.dram - b.dram;
     }
     // The allocator's unit, measured: total_allocated_bytes may count one bank's share of an interleaved buffer (it
     // does here: its fullest bank's pages), so the scan buffers come out in whole bank rows, as scan_bytes counts them.
-    const std::size_t banks = d.allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
     std::size_t unit = 0;
     {
         ttnn::Tensor probe;
@@ -642,20 +642,24 @@ std::uint64_t scan_taken(
 }  // namespace
 
 TEST_SUITE("device") {
-    TEST_CASE("scan_bytes equals what allocate_scan takes for a layer of 7 slots") {
-        CHECK(
-            scan_taken(ttiom::test::kDeepSeekShape, 7) ==
-            HotExpertFfn::scan_bytes(ttiom::test::kDeepSeekShape, 7, &ttiom::ops::mxfp4_matmul));
+    TEST_CASE("HotExpertFfn refuses non-positive swiglu_limit") {
+        ttiom::moe::MoeShape bad = ttiom::test::kDeepSeekShape;
+        bad.swiglu_limit = 0.0F;
+        CHECK_THROWS_AS(HotExpertFfn(device(), bad, 32), std::invalid_argument);
+        bad.swiglu_limit = -1.0F;
+        CHECK_THROWS_AS(HotExpertFfn(device(), bad, 32), std::invalid_argument);
     }
 
-    // MOE/MINI: the mini's buffers are not whole bank rows (6 and 8 bf16 pages, y_one) and y holds more than S × dim;
-    // the formula rounds each up to whole bank rows, as the allocator does, so it is exact here too, and the header's
-    // "144 KiB at the mini Qwen's" holds at 3 and 4 slots.
+    TEST_CASE("scan_bytes equals what allocate_scan takes for a layer of 7 slots") {
+        CHECK(scan_taken(ttiom::test::kDeepSeekShape, 7) == HotExpertFfn::scan_bytes(ttiom::test::kDeepSeekShape, 7));
+    }
+
+    // The mini's buffers are not whole bank rows (6 and 8 bf16 pages, y_one) and y holds more than S × dim;
+    // the formula rounds each up to whole bank rows, as the allocator does, so it is exact here too.
     TEST_CASE("scan_bytes equals what allocate_scan takes at the mini shape, 3 and 4 slots") {
         for (const std::uint32_t S : {3U, 4U}) {
             CAPTURE(S);
-            const std::uint64_t taken = scan_taken(kMiniShape, S),
-                                bound = HotExpertFfn::scan_bytes(kMiniShape, S, &ttiom::ops::mxfp4_matmul);
+            const std::uint64_t taken = scan_taken(kMiniShape, S), bound = HotExpertFfn::scan_bytes(kMiniShape, S);
             MESSAGE("mini, ", S, " slots: allocate_scan takes ", taken, " B, scan_bytes ", bound, " B");
             CHECK(taken == bound);
             CHECK(bound == 147456);
@@ -669,20 +673,18 @@ TEST_SUITE("device") {
         auto& d = device();
         const std::size_t banks = d.allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
         const auto taken = [&](int sets) {
-            HotExpertFfn ffn(d, ttiom::test::kDeepSeekShape, &ttiom::ops::mxfp4_matmul, kMaxRows);
+            HotExpertFfn ffn(d, ttiom::test::kDeepSeekShape, kMaxRows);
             const auto [b, a] = test::dense::allocation_around(
                 d, [&] { ffn.allocate_scan(std::vector<std::uint16_t>{kSlots, 3}, sets); }, "allocate_scan");
             return a.dram - b.dram;
         };
         (void)taken(1);  // a first zeros_like in the process compiles its program, whose binary stays in DRAM
         const std::size_t one = taken(1), three = taken(3);
-        HotExpertFfn ffn(d, ttiom::test::kDeepSeekShape, &ttiom::ops::mxfp4_matmul, kMaxRows);
+        HotExpertFfn ffn(d, ttiom::test::kDeepSeekShape, kMaxRows);
         MESSAGE("one set ", one, ", three sets ", three, ", a set ", ffn.prefill_table_bytes(kSlots));
         CHECK((three - one) * banks == 2 * ffn.prefill_table_bytes(kSlots));
         CHECK(ffn.prefill_table_bytes(0) == 0);
-        CHECK(
-            HotExpertFfn(d, ttiom::test::kDeepSeekShape, &ttiom::ops::mxfp4_matmul, 32).prefill_table_bytes(kSlots) ==
-            0);
+        CHECK(HotExpertFfn(d, ttiom::test::kDeepSeekShape, 32).prefill_table_bytes(kSlots) == 0);
     }
 }
 
@@ -693,7 +695,7 @@ TEST_SUITE("device") {
         constexpr int kSets = 3;
         Model& m = model();
         const Layer& layer = m.layers[0];
-        HotExpertFfn ffn(device(), ttiom::test::kDeepSeekShape, &ttiom::ops::mxfp4_matmul, kMaxRows);
+        HotExpertFfn ffn(device(), ttiom::test::kDeepSeekShape, kMaxRows);
         std::vector<std::uint16_t> slots;
         for (const Layer& l : m.layers) {
             slots.push_back(l.slots.count);
@@ -828,26 +830,26 @@ TEST_SUITE("device") {
     // and the bytes per slot (S + 1 slot-sum adds a layer), bounded: the slot sum on its small grid takes 5,888 B a
     // slot (18,688 on the full grid, which overflowed the trace region with Qwen's 256 slots a layer;
     // RUNTIME/MOE-TRACE-SIZE). The time is printed, not bounded.
-    TEST_CASE("scan slot sum: trace bytes per slot of a Qwen-like 32-row call at 8 and 40 slots") {
+    TEST_CASE("scan slot sum: trace bytes per slot of a wide 32-row call at 8 and 40 slots") {
         auto& d = device();
         static std::unique_ptr<HotExpertFfn> ffn;
         static std::vector<Layer> layers;
-        ffn = std::make_unique<HotExpertFfn>(d, kQwenLike, &ttiom::ops::mxfp4_matmul, 32);
+        ffn = std::make_unique<HotExpertFfn>(d, kWideShape, 32);
         layers.clear();
-        layers.push_back(make_layer(8, 5, {}, qwen_base));
-        layers.push_back(make_layer(40, 6, {}, qwen_base));
+        layers.push_back(make_layer(8, 5, {}, wide_base));
+        layers.push_back(make_layer(40, 6, {}, wide_base));
         test::dense::before_device_close([] {
             ffn.reset();
             layers.clear();
         });
         ffn->allocate_scan(std::vector<std::uint16_t>{8, 40});
-        const ttnn::Tensor x = device_x(std::vector<float>(kQwenLike.dim, 0.5F), 32, kQwenLike.dim);
-        ttnn::Tensor out = device_out(32, kQwenLike.dim);
+        const ttnn::Tensor x = device_x(std::vector<float>(kWideShape.dim, 0.5F), 32, kWideShape.dim);
+        ttnn::Tensor out = device_out(32, kWideShape.dim);
         double bytes[2] = {}, us[2] = {};
         for (const int layer : {0, 1}) {
             const Layer& l = layers[static_cast<std::size_t>(layer)];
             // 2 rows of 8 picks: 9 distinct slots, so the scan (variant 0, the one captured below) compiles first.
-            ffn->run(layer, l.slots, x, picks_for(l, 2, kQwenLike.k, 0), out);
+            ffn->run(layer, l.slots, x, picks_for(l, 2, kWideShape.k, 0), out);
             const std::size_t before = d.get_trace_buffers_size();
             const auto trace = ttnn::operations::trace::begin_trace_capture(&d, ttnn::QueueId(0));
             ffn->enqueue(layer, l.slots, x, out);
@@ -864,7 +866,7 @@ TEST_SUITE("device") {
             ttnn::operations::trace::release_trace(&d, trace);
         }
         MESSAGE(
-            "Qwen-like 32-row call: ",
+            "wide 32-row call: ",
             bytes[0],
             " B and ",
             us[0],
@@ -882,14 +884,13 @@ TEST_SUITE("device") {
 }
 
 TEST_SUITE("device") {
-    // A Qwen-like shape (docs/MODELS.md § 6.11): dims 2,048 / 512, k 8, no clamp, h not FP8-rounded, x bf16 as the
-    // recipe gives it. Its own HotExpertFfn over 10 synthetic slots (one layer), released before the device closes.
-    TEST_CASE("a Qwen-like shape at 32 rows and at the chunk shape: 8 picks a row, a row without picks is 0") {
-        const ttiom::moe::MoeShape& qwen = kQwenLike;
+    // A wide synthetic shape: dims 2,048 / 512, k 8, clamped and FP8-rounded.
+    TEST_CASE("a wide shape (2048 / 512, k 8) at 32 rows and at the chunk shape: a row without picks is 0") {
+        const ttiom::moe::MoeShape& wide = kWideShape;
         static std::unique_ptr<HotExpertFfn> ffn;
         static std::unique_ptr<Layer> layer;
-        ffn = std::make_unique<HotExpertFfn>(device(), qwen, &ttiom::ops::mxfp4_matmul, kMaxRows);
-        layer = std::make_unique<Layer>(make_layer(10, 4, {}, qwen_base));
+        ffn = std::make_unique<HotExpertFfn>(device(), wide, kMaxRows);
+        layer = std::make_unique<Layer>(make_layer(10, 4, {}, wide_base));
         test::dense::before_device_close([] {
             ffn.reset();
             layer.reset();
@@ -897,23 +898,24 @@ TEST_SUITE("device") {
         ffn->allocate_scan(std::vector<std::uint16_t>{layer->slots.count});
         for (const int R : {32, kMaxRows}) {
             CAPTURE(R);
-            // bf16-exact N(0, 1) rows; the last row has no picks.
+            // FP8-rounded N(0, 1) rows; the last row has no picks.
             std::mt19937 rng(static_cast<unsigned>(R));
             std::normal_distribution<float> normal(0.0F, 1.0F);
-            std::vector<float> x(static_cast<std::size_t>(R) * qwen.dim);
+            std::vector<float> x(static_cast<std::size_t>(R) * wide.dim);
             for (float& v : x) {
                 v = round_bf16(normal(rng));
             }
-            const std::vector<HotPick> picks = picks_for(*layer, R - 1, qwen.k, R);
+            x = act_quant_fp8(x);
+            const std::vector<HotPick> picks = picks_for(*layer, R - 1, wide.k, R);
             const std::vector<Pick> emu = emulation_picks(picks, layer->experts);
             const std::vector<float> want =
-                row_sums(R, emu, pick_outputs(x, emu, qwen.dim, qwen.swiglu_limit, qwen.round_fp8), qwen.dim);
-            ttnn::Tensor out = device_out(R, qwen.dim);
-            ffn->run(0, layer->slots, device_x(x, R, qwen.dim), picks, out);
+                row_sums(R, emu, pick_outputs(x, emu, wide.dim, wide.swiglu_limit), wide.dim);
+            ttnn::Tensor out = device_out(R, wide.dim);
+            ffn->run(0, layer->slots, device_x(x, R, wide.dim), picks, out);
             const std::vector<float> got = to_host(out);
-            check_out(0, got, want, picks.size(), qwen.dim);
-            const auto last = got.begin() + static_cast<std::ptrdiff_t>(R - 1) * qwen.dim;
-            CHECK(std::all_of(last, last + qwen.dim, [](float v) { return v == 0.0F; }));
+            check_out(0, got, want, picks.size(), wide.dim);
+            const auto last = got.begin() + static_cast<std::ptrdiff_t>(R - 1) * wide.dim;
+            CHECK(std::all_of(last, last + wide.dim, [](float v) { return v == 0.0F; }));
         }
         ffn.reset();
         layer.reset();
@@ -921,68 +923,16 @@ TEST_SUITE("device") {
 }
 
 TEST_SUITE("device") {
-    // 007-QWEN4-35B/QWEN-RUNS/8BIT: the BFP8_b DeviceForm's Hot kernel, bfp8_slot_matmul, over 10 synthetic BFP8_b
-    // slots
-    // ([1, S, N·K / 1024, 272]) at the Qwen-like shape, against the emulation on the pages' exact decode.
-    TEST_CASE(
-        "bfp8_b: a Qwen-like shape on bfp8_slot_matmul at 32 rows and the chunk shape, a row without picks is 0") {
-        const ttiom::moe::MoeShape& qwen = kQwenLike;
-        static std::unique_ptr<HotExpertFfn> ffn;
-        static std::unique_ptr<Layer> layer;
-        ffn = std::make_unique<HotExpertFfn>(device(), qwen, &ttiom::ops::bfp8_slot_matmul, kMaxRows);
-        layer = std::make_unique<Layer>(make_layer(10, 4, {}, qwen_bfp8_base));
-        test::dense::before_device_close([] {
-            ffn.reset();
-            layer.reset();
-        });
-        ffn->allocate_scan(std::vector<std::uint16_t>{layer->slots.count});
-        for (const int R : {32, kMaxRows}) {
-            CAPTURE(R);
-            std::mt19937 rng(static_cast<unsigned>(R + 8));
-            std::normal_distribution<float> normal(0.0F, 1.0F);
-            std::vector<float> x(static_cast<std::size_t>(R) * qwen.dim);
-            for (float& v : x) {
-                v = round_bf16(normal(rng));
-            }
-            const std::vector<HotPick> picks = picks_for(*layer, R - 1, qwen.k, R);
-            const std::vector<Pick> emu = emulation_picks(picks, layer->experts);
-            const std::vector<float> want =
-                row_sums(R, emu, pick_outputs(x, emu, qwen.dim, qwen.swiglu_limit, qwen.round_fp8), qwen.dim);
-            ttnn::Tensor out = device_out(R, qwen.dim);
-            ffn->run(0, layer->slots, device_x(x, R, qwen.dim), picks, out);
-            const std::vector<float> got = to_host(out);
-            check_out(0, got, want, picks.size(), qwen.dim);
-            const auto last = got.begin() + static_cast<std::ptrdiff_t>(R - 1) * qwen.dim;
-            CHECK(std::all_of(last, last + qwen.dim, [](float v) { return v == 0.0F; }));
-            if (R == 32) {
-                // Row 0's picks alone (8 distinct slots of 10): the compact variant (docs/architecture.md § 5.4), the
-                // scan call's row 0 bitwise.
-                CHECK(ffn->variant(0) == 0);
-                std::vector<HotPick> row0;
-                std::copy_if(
-                    picks.begin(), picks.end(), std::back_inserter(row0), [](const HotPick& p) { return p.row == 0; });
-                ttnn::Tensor out0 = device_out(R, qwen.dim);
-                ffn->run(0, layer->slots, device_x(x, R, qwen.dim), row0, out0);
-                CHECK(ffn->variant(0) == 1);
-                const std::vector<float> got0 = to_host(out0);
-                // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison): bit-exact rows wanted
-                CHECK(std::memcmp(got0.data(), got.data(), static_cast<std::size_t>(qwen.dim) * sizeof(float)) == 0);
-            }
-        }
-        ffn.reset();
-        layer.reset();
-    }
-
-    // Regression (007-QWEN4-35B/QWEN-STACK/MOE/MINI): the scan buffers' per-slot views and the fp32 copies of gate and
-    // up assumed DeepSeek-sized dims (whole multiples of the DRAM banks in pages, 2 · inter ≤ dim); allocate_scan threw
-    // at the mini's 64 / 64. 3 and 4 slots (6 and 8 pages), at 32 rows and the chunk shape, against the emulation.
+    // Regression: the scan buffers' per-slot views and the fp32 copies of gate and up assumed DeepSeek-sized dims
+    // (whole multiples of the DRAM banks in pages, 2 · inter <= dim); allocate_scan threw at 64 / 64. 3 and 4 slots
+    // (6 and 8 pages), at 32 rows and the chunk shape, against the emulation.
     TEST_CASE("the mini shape (64 / 64, k 2) at 3 and 4 slots, 32 rows and the chunk shape") {
         const ttiom::moe::MoeShape& mini = kMiniShape;
         for (const int S : {3, 4}) {
             CAPTURE(S);
             static std::unique_ptr<HotExpertFfn> ffn;
             static std::unique_ptr<Layer> layer;
-            ffn = std::make_unique<HotExpertFfn>(device(), mini, &ttiom::ops::mxfp4_matmul, kMaxRows);
+            ffn = std::make_unique<HotExpertFfn>(device(), mini, kMaxRows);
             layer = std::make_unique<Layer>(make_layer(S, 2, {}, mini_base));
             test::dense::before_device_close([] {
                 ffn.reset();
@@ -997,10 +947,11 @@ TEST_SUITE("device") {
                 for (float& v : x) {
                     v = round_bf16(normal(rng));
                 }
+                x = act_quant_fp8(x);
                 const std::vector<HotPick> picks = picks_for(*layer, R - 1, mini.k, R);
                 const std::vector<Pick> emu = emulation_picks(picks, layer->experts);
                 const std::vector<float> want =
-                    row_sums(R, emu, pick_outputs(x, emu, mini.dim, mini.swiglu_limit, mini.round_fp8), mini.dim);
+                    row_sums(R, emu, pick_outputs(x, emu, mini.dim, mini.swiglu_limit), mini.dim);
                 ttnn::Tensor out = device_out(R, mini.dim);
                 ffn->run(0, layer->slots, device_x(x, R, mini.dim), picks, out);
                 const std::vector<float> got = to_host(out);
@@ -1119,11 +1070,11 @@ TEST_SUITE("device") {
             check_blocks(
                 *model().ffn, 0, layer, golden_x(0, kMaxRows), uneven_picks(layer, kMaxRows, 6, 6000 + kDim), kDim);
         }
-        SUBCASE("Qwen-like shape, k 8") {
+        SUBCASE("wide shape, k 8") {
             static std::unique_ptr<HotExpertFfn> ffn;
             static std::unique_ptr<Layer> layer;
-            ffn = std::make_unique<HotExpertFfn>(device(), kQwenLike, &ttiom::ops::mxfp4_matmul, kMaxRows);
-            layer = std::make_unique<Layer>(make_layer(16, 7, {}, qwen_base));
+            ffn = std::make_unique<HotExpertFfn>(device(), kWideShape, kMaxRows);
+            layer = std::make_unique<Layer>(make_layer(16, 7, {}, wide_base));
             test::dense::before_device_close([] {
                 ffn.reset();
                 layer.reset();
@@ -1131,19 +1082,19 @@ TEST_SUITE("device") {
             ffn->allocate_scan(std::vector<std::uint16_t>{layer->slots.count});
             std::mt19937 rng(11);
             std::normal_distribution<float> normal(0.0F, 1.0F);
-            std::vector<float> x(static_cast<std::size_t>(kMaxRows) * kQwenLike.dim);
+            std::vector<float> x(static_cast<std::size_t>(kMaxRows) * kWideShape.dim);
             for (float& v : x) {
                 v = round_bf16(normal(rng));
             }
-            const int k = kQwenLike.k;
+            const int k = kWideShape.k;
             check_blocks(
-                *ffn, 0, *layer, x, uneven_picks(*layer, kMaxRows, k, (k * 1000) + kQwenLike.dim), kQwenLike.dim);
+                *ffn, 0, *layer, x, uneven_picks(*layer, kMaxRows, k, (k * 1000) + kWideShape.dim), kWideShape.dim);
             // Every size class, a slot split into 64 + 32 and tail passes; then every row with k picks (the combine
             // buffer's zero fill skipped: every plane row is written) and again rows with fewer, after it: a skipped
             // fill there would leave the full call's values in their unwritten planes.
-            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, false, 31), kQwenLike.dim);
-            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, true, 32), kQwenLike.dim);
-            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, false, 33), kQwenLike.dim);
+            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, false, 31), kWideShape.dim);
+            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, true, 32), kWideShape.dim);
+            check_blocks(*ffn, 0, *layer, x, skewed_picks(*layer, k, false, 33), kWideShape.dim);
             ffn.reset();
             layer.reset();
         }
@@ -1152,12 +1103,12 @@ TEST_SUITE("device") {
 
 namespace {
 
-// The compact variant's fixture (docs/architecture.md § 5.4): a small Qwen-like shape whose dim / 32 pages (8) are
-// whole DRAM bank rows, k 8; layer 0 of 12 slots (it has the variant), layer 1 of none. Its compact output is checked
-// against the scan's bitwise through row independence: the same rows among a filler row that picks every slot (12
-// distinct, so the scan), and against the emulation.
+// The compact variant's fixture (docs/architecture.md § 5.4): a small shape whose dim / 32 pages (8) are whole DRAM
+// bank rows, k 8; layer 0 of 12 slots (it has the variant), layer 1 of none. Its compact output is checked against
+// the scan's bitwise through row independence: the same rows among a filler row that picks every slot (12 distinct,
+// so the scan), and against the emulation.
 constexpr ttiom::moe::MoeShape kCompactShape{
-    .layers = 2, .experts = 64, .k = 8, .dim = 256, .inter = 128, .swiglu_limit = 0.0F, .round_fp8 = false};
+    .layers = 2, .experts = 64, .k = 8, .dim = 256, .inter = 128, .swiglu_limit = 10.0F};
 constexpr int kFillerRow = 31;
 
 const Base& compact_base(int matrix) {
@@ -1181,7 +1132,7 @@ CompactFixture& compact() {
     static std::unique_ptr<CompactFixture> f;
     if (!f) {
         f = std::make_unique<CompactFixture>();
-        f->ffn = std::make_unique<HotExpertFfn>(device(), kCompactShape, &ttiom::ops::mxfp4_matmul, 32);
+        f->ffn = std::make_unique<HotExpertFfn>(device(), kCompactShape, 32);
         f->layer = make_layer(12, 7, {}, compact_base);
         f->ffn->allocate_scan(std::vector<std::uint16_t>{12, 0});
         std::mt19937 rng(11);
@@ -1190,6 +1141,7 @@ CompactFixture& compact() {
         for (float& v : f->x) {
             v = round_bf16(normal(rng));
         }
+        f->x = act_quant_fp8(f->x);
         test::dense::before_device_close([] { f.reset(); });
     }
     return *f;
@@ -1232,10 +1184,7 @@ void check_compact(std::span<const HotPick> picks) {
     CHECK(same_rows(c.out, scan.out, kFillerRow));
     const std::vector<Pick> emu = emulation_picks(picks, compact().layer.experts);
     const std::vector<float> want = row_sums(
-        32,
-        emu,
-        pick_outputs(compact().x, emu, kCompactShape.dim, kCompactShape.swiglu_limit, kCompactShape.round_fp8),
-        kCompactShape.dim);
+        32, emu, pick_outputs(compact().x, emu, kCompactShape.dim, kCompactShape.swiglu_limit), kCompactShape.dim);
     check_out(0, c.out, want, picks.size(), kCompactShape.dim);
 }
 
@@ -1253,17 +1202,8 @@ std::vector<HotPick> row_picks(int row, std::initializer_list<int> slots, float 
 
 // The compact variant against the scan, bitwise, on the small fixture: ~1 s in all.
 TEST_SUITE("device") {
-    TEST_CASE("scan_bytes equals what allocate_scan takes where a layer has the compact variant, both Hot kernels") {
-        // 12 slots at kCompactShape: the variant's 8 copies of x (8 dim / 32 pages each) only under bfp8_slot_matmul;
-        // mxfp4_matmul's gate and up read the layer's x. scan_taken leaves out only the scan's tables, so it also
-        // counts the variant's own (idx and weights, from the reserve, not in scan_bytes) under both kernels alike:
-        // the two kernels' takes differ by the copies, as their scan_bytes do.
-        constexpr std::uint64_t kCopies =
-            std::uint64_t{ttiom::devexp::kCompactGroups} * (kCompactShape.dim / 32) * 2048;
-        const std::uint64_t mx = HotExpertFfn::scan_bytes(kCompactShape, 12, &ttiom::ops::mxfp4_matmul);
-        const std::uint64_t b8 = HotExpertFfn::scan_bytes(kCompactShape, 12, &ttiom::ops::bfp8_slot_matmul);
-        CHECK(b8 == mx + kCopies);
-        CHECK(scan_taken(kCompactShape, 12, &ttiom::ops::bfp8_slot_matmul) - scan_taken(kCompactShape, 12) == b8 - mx);
+    TEST_CASE("scan_bytes equals what allocate_scan takes where a layer has the compact variant") {
+        CHECK(scan_taken(kCompactShape, 12) == HotExpertFfn::scan_bytes(kCompactShape, 12));
     }
 
     TEST_CASE("compact: variants per layer, and 1 row with 8 then 1 to 7 picks (padding groups)") {
@@ -1371,7 +1311,7 @@ TEST_SUITE("long") {
     TEST_CASE("prefill chunk of DENSE's prefill rows (2,048) with 6 picks each") {
         Model& m = model();
         const int R = dense::Config{}.chunk_tokens;
-        HotExpertFfn ffn(device(), ttiom::test::kDeepSeekShape, &ttiom::ops::mxfp4_matmul, R);
+        HotExpertFfn ffn(device(), ttiom::test::kDeepSeekShape, R);
         std::vector<std::uint16_t> slots;
         slots.reserve(m.layers.size());
         for (const Layer& l : m.layers) {
