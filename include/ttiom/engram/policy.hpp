@@ -16,13 +16,12 @@
 
 #include <tt-metalium/bfloat16.hpp>
 
-#include "ttiom/loader/engram_file.hpp"
 #include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::engram {
 
 inline constexpr int kHistory = 3;             // lookbacks: n-grams of up to 4 ids
-inline constexpr int kEngramLayers = 2;        // Engram layers (tables), in EngramFile::layers()' order
+inline constexpr int kEngramLayers = 2;        // Engram layers (tables), in deepseek41.engram.layer_ids order
 inline constexpr int kColumns = 24;            // row ids per token and layer: 3 n-gram sizes × 8 heads
 inline constexpr int kMultipliers = 4;         // one per n-gram position
 inline constexpr int kRowValues = 256;         // bf16 values per stored row
@@ -46,7 +45,6 @@ struct HashTables {
     // id the policy gives is in its table. Errors throw std::runtime_error naming `path` and the item.
     void validate(const std::filesystem::path& path) const;
 
-    static HashTables from(const EngramFile&);
     static HashTables from(const GgufSet&);
 };
 
@@ -54,9 +52,6 @@ struct HashTables {
 class HashPolicy {
 public:
     explicit HashPolicy(HashTables);
-    // The policy of an Engram File: version 1 with 264-B rows, else std::runtime_error naming the file and its
-    // version; then HashTables::from(file).
-    static std::unique_ptr<HashPolicy> open(const EngramFile&);
     static std::unique_ptr<HashPolicy> open(const GgufSet&);
 
     int history() const { return kHistory; }

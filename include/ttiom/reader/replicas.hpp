@@ -15,9 +15,7 @@
 #include "ttiom/reader/reader.hpp"
 
 namespace ttiom {
-class CodedPack;
 class GgufSet;
-class ModelDir;
 }  // namespace ttiom
 
 namespace ttiom::reader {
@@ -31,19 +29,6 @@ struct Copy {
 
 class Replicas {
 public:
-    // Pack::coded is `coded` (coded-pack.gguf),
-    // one of the Model Directory's. Checks each directory in order, the first failure throwing
-    // std::runtime_error("replica <file or directory>: <why>"): it must open and hold at least one pack the manifest
-    // lists (the file of `coded`'s name, host-pack.gguf when listed); each such pack must have the manifest's size and
-    // header checksum. A copy on a disk that already has one is checked, then left out. The disk is disk_of(path) (a
-    // test seam, ReaderFiles::disk_of) or the disk of stat(path), which follows a symlink.
-    static Replicas open(
-        const ModelDir&,
-        const CodedPack& coded,
-        std::span<const std::filesystem::path> dirs,
-        const std::filesystem::path& sysfs = "/sys",
-        std::function<std::string(const std::filesystem::path&)> disk_of = {});
-
     // Multi-shard GGUF overload: matches replicated shard filenames by exact file size + GGUF header checksum against
     // the primary shards, deduplicating copies per whole disk per (pack, shard), and collecting Engram table shards.
     static Replicas open(

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The host decode, packer and random writer of Coded Form pages (docs/formats.md § Coded Pack, Page layout): the
-// reference values of mxfp4_matmul's tests, the synthetic Coded Form slots of HotExpertFfn's, and the Coded
-// Pack's experts for DEVEXP's and MOE's emulations. Host code that reads a CodedPack; no tt-metal packer, no cluster.
+// reference values of mxfp4_matmul's tests, the synthetic Coded Form slots of HotExpertFfn's, and the GgufSet
+// experts for DEVEXP's and MOE's emulations. Host code; no tt-metal packer, no cluster.
 
 #pragma once
 
@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "emulation.hpp"
-#include "ttiom/loader/coded_pack.hpp"
 
 namespace ttiom {
 class GgufSet;
@@ -24,10 +23,6 @@ namespace ttiom::test::devexp {
 // W [rows, cols] = [N, K] in fp32 from one matrix's Coded Form pages, the exact FP4 values, -0 as +0. Throws
 // std::invalid_argument unless rows % 32 == 0, cols % 64 == 0 (both > 0) and pages.size() == rows · cols / 2048 · 1088.
 Matrix decode_coded(std::span<const std::byte> pages, int rows, int cols);
-
-// The listed experts of one layer, each matrix decoded from its pages in `pack` (decode_coded), keyed by expert id.
-// On up to 16 threads: one-threaded, decode_coded held devexp_full_a at one core (199 s).
-std::map<int, Expert> decode_coded_experts(const CodedPack& pack, int layer, std::span<const int> experts);
 
 // The listed experts of one layer, each MXFP4 matrix decoded from its stacked tensor slice in `model`, keyed by expert
 // id, returning exact FP4 values (-0 as +0) on up to 16 threads. Throws std::invalid_argument if any expert matrix is

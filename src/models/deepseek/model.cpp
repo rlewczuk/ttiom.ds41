@@ -18,7 +18,6 @@
 #include "models/deepseek/kv_reach.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engram/policy.hpp"
-#include "ttiom/loader/model_dir.hpp"
 #include "ttiom/tokenizer.hpp"
 
 namespace ttiom::models::deepseek {
@@ -96,8 +95,6 @@ const KvSources& kv_sources() {
     return kv;
 }
 
-ModelFiles model_files() { return ttiom::model_files(); }
-
 // The Host Pack is the IQ2_XS Host Form's source; MXFP4's is the Coded Pack.
 std::vector<std::string> kv_files(std::string_view host_form) {
     if (host_form == "iq2_xs") {
@@ -127,10 +124,6 @@ engine::LedgerModel ledger() {
         .session_token_bytes = 239};
 }
 
-std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir) {
-    return std::make_unique<engine::TokenizerCodec>(Tokenizer(dir.ista().metadata()));
-}
-
 std::unique_ptr<engine::Codec> open_codec(const GgufSet& gguf) {
     return std::make_unique<engine::TokenizerCodec>(Tokenizer(gguf.metadata()));
 }
@@ -148,26 +141,10 @@ const engine::FakeCodec& fake_codec() {
     return fake;
 }
 
-moe::MoeShape moe_shape(const ModelDir& dir) {
-    return moe_shape_of(
-        ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")), kConstants);
-}
-
 moe::MoeShape moe_shape(const GgufSet& gguf) { return moe_shape_of(ModelArgs::from_gguf(gguf.metadata()), kConstants); }
-
-std::unique_ptr<Recipe> open_recipe(const ModelDir& dir, const dense::Config& config) {
-    return std::make_unique<Recipe>(
-        ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
-        config,
-        testing::OpenOptions{});
-}
 
 std::unique_ptr<Recipe> open_recipe(const GgufSet& gguf, const dense::Config& config) {
     return std::make_unique<Recipe>(ModelArgs::from_gguf(gguf.metadata()), config, testing::OpenOptions{});
-}
-
-std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir) {
-    return ttiom::engram::HashPolicy::open(dir.engram());
 }
 
 std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const GgufSet& gguf) {

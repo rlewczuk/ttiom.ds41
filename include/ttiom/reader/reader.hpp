@@ -22,7 +22,6 @@
 
 namespace ttiom {
 class GgufSet;
-class ModelDir;
 }  // namespace ttiom
 
 namespace ttiom::reader {
@@ -129,8 +128,6 @@ struct ReaderStats {
 
 class Reader {
 public:
-    // Reads Replicas::open(dir, cfg.replica_dirs).files(): throws its check failures.
-    Reader(const ModelDir&, const ReaderConfig&);
     // Reads Replicas::open(main, host, cfg.replica_dirs).files(): throws its check failures.
     Reader(const GgufSet& main, const GgufSet* host, const ReaderConfig&);
     // Opens each drive's first copy of each pack, groups them in one pool per whole disk, reads the calibration file

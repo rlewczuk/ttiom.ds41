@@ -170,35 +170,6 @@ Matrix decode_coded(std::span<const std::byte> pages, int rows, int cols) {
     return Matrix{std::move(w), rows, cols};
 }
 
-std::map<int, Expert> decode_coded_experts(const CodedPack& pack, int layer, std::span<const int> experts) {
-    std::vector<Expert> decoded(experts.size());
-    std::atomic<std::size_t> next{0};
-    std::vector<std::thread> threads;
-    for (std::size_t t = 0; t < std::min<std::size_t>(16, experts.size()); ++t) {
-        threads.emplace_back([&] {
-            for (std::size_t i = next++; i < experts.size(); i = next++) {
-                const CodedExpert& e = pack.expert(layer, experts[i]);
-                for (int m = 0; m < 3; ++m) {
-                    const CodedMatrix& t = e.matrices[m];
-                    io::AlignedBuffer buf;
-                    const auto pages = pack.read(t.bytes, buf);
-                    const int n = static_cast<int>(t.n), k = static_cast<int>(t.k);
-                    Matrix w = decode_coded(pages, n, k);
-                    (m == 0 ? decoded[i].gate : m == 1 ? decoded[i].up : decoded[i].down) = std::move(w);
-                }
-            }
-        });
-    }
-    for (std::thread& t : threads) {
-        t.join();
-    }
-    std::map<int, Expert> out;
-    for (std::size_t i = 0; i < experts.size(); ++i) {
-        out.emplace(experts[i], std::move(decoded[i]));
-    }
-    return out;
-}
-
 namespace {
 
 Matrix decode_mxfp4_slice(std::span<const std::byte> raw, int rows, int cols) {

@@ -66,7 +66,7 @@ struct HostClass {                // one Host Cache size class (docs/architectur
     std::uint32_t reserve_floor;  // reader lanes + CPU workers (§ 10.4)
 };
 struct HostBudget {
-    bool copies_feed_promotions = false;     // HostForm::slots_hold_coded_form(): a Host copy uploads as it is
+    bool copies_feed_promotions = false;     // HostForm::copies_feed_promotions(): a Host copy feeds Promotions
     std::uint64_t bytes = 0;                 // the ledger's Host Cache entry (§ 10.8)
     std::vector<HostClass> classes;          // ascending slot_bytes; empty: every Host Variant resident (v1)
     std::vector<std::uint8_t> record_class;  // per (layer, expert), layer-major: an index into classes

@@ -38,7 +38,7 @@ private:
     SyntheticModel();
     ttiom::gguf::Reader metadata_;
     std::vector<std::byte> buffers_[4][3];
-    std::vector<IstaExperts> experts_;
+    std::vector<ttiom::host::detail::StackedExperts> experts_;
     std::vector<const std::byte*> data_;  // experts_[i]'s first byte
 };
 

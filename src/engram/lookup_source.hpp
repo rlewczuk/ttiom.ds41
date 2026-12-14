@@ -13,8 +13,6 @@ namespace ttiom::engram::detail {
 // stays no RowSource).
 class LookupSource final : public RowSource {
 public:
-    LookupSource(const EngramFile& file, const HashPolicy& policy, const Config& config) :
-        lookup_(file, policy, config) {}
     LookupSource(const GgufSet& set, const HashPolicy& policy, const Config& config) : lookup_(set, policy, config) {}
     void begin(const dense::Step& step) override { lookup_.begin(step); }
     std::span<const bfloat16> wait(int layer) override { return lookup_.wait(layer); }

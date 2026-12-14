@@ -105,22 +105,6 @@ void HashTables::validate(const std::filesystem::path& path) const {
     }
 }
 
-HashTables HashTables::from(const EngramFile& file) {
-    HashTables h;
-    for (int t = 0; t < kEngramLayers; ++t) {
-        auto& table = h.tables[t];
-        table.layer = file.layers()[t];
-        table.rows = file.rows(table.layer);
-        std::ranges::copy(file.primes(table.layer), table.primes.begin());
-        std::ranges::copy(file.offsets(table.layer), table.offsets.begin());
-        std::ranges::copy(file.multipliers(table.layer), table.multipliers.begin());
-    }
-    h.token_map.assign(file.token_map().begin(), file.token_map().end());
-    h.pad_id = file.pad_id();
-    h.validate(file.path());
-    return h;
-}
-
 namespace detail {
 
 std::array<GgufEmbedTable, kEngramLayers> gguf_engram_tables(const GgufSet& set) {
@@ -237,21 +221,6 @@ HashTables HashTables::from(const GgufSet& set) {
 }
 
 HashPolicy::HashPolicy(HashTables tables) : tables_(std::move(tables)) {}
-
-std::unique_ptr<HashPolicy> HashPolicy::open(const EngramFile& file) {
-    const auto version = file.version();
-    if (version != 1) {
-        fail(file.path(), "Engram File version " + std::to_string(version) + "; deepseek reads version 1");
-    }
-    const auto row_bytes = file.metadata().get<std::uint32_t>("ttiom-engram.row_bytes");
-    if (row_bytes != kRowBytes) {
-        fail(
-            file.path(),
-            "Engram File version " + std::to_string(version) + " has rows of " + std::to_string(row_bytes) +
-                " B; deepseek reads rows of " + std::to_string(kRowBytes) + " B");
-    }
-    return std::make_unique<HashPolicy>(HashTables::from(file));
-}
 
 std::unique_ptr<HashPolicy> HashPolicy::open(const GgufSet& set) {
     return std::make_unique<HashPolicy>(HashTables::from(set));

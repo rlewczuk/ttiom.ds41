@@ -51,7 +51,7 @@ struct LedgerInputs {  // all plain numbers; the last three keep their defaults 
     // scratch is in host_form_scratch): the prefill-sweep entry counts it for the sweep's rows past R.
     std::uint64_t sweep_row_scratch = 0;
     std::uint32_t reserve_floor = 0;       // reader lanes + CPU workers
-    bool copies_feed_promotions = false;   // HostForm::slots_hold_coded_form(); into MemoryLedger::host
+    bool copies_feed_promotions = false;   // HostForm::copies_feed_promotions(); into MemoryLedger::host
     std::uint64_t prompt_cache_bytes = 0;  // the Prompt Cache's host Tier; 0: no entry
 };
 

@@ -65,35 +65,6 @@ private:
     BlockMxfp4Records();
 };
 
-// Temporary compatibility Coded Form fixtures for test/moe/ until TEST-MOE and REMOVE-LEGACY-OVERLOADS finish.
-// layers × experts records at (dim, inter): per layer one page set per matrix from devexp::make_coded_pages (scale
-// bytes 117-127); expert e's matrices are those pages rotated by 3e mod Rt whole tile rows (devexp::Matrix::shifted by
-// 32 times that), its record gate | up | down back to back in 4 KiB-aligned memory.
-class Mxfp4RecordSet {
-public:
-    Mxfp4RecordSet(int layers, int experts, int dim, int inter);
-    const std::byte* record(int layer, int expert) const;
-    // Expert e's fp32 weights (devexp's decode of the same pages).
-    const ttiom::test::devexp::Expert& expert(int layer, int e) const;
-    int dim() const { return dim_; }
-    int inter() const { return inter_; }
-
-private:
-    int experts_per_layer_, dim_, inter_;
-    std::size_t record_bytes_;
-    std::unique_ptr<AlignedBytes> records_;
-    std::vector<ttiom::test::devexp::Expert> experts_;  // layer × experts
-};
-
-// 2 layers × 16 experts, real dimensions (5,120 × 2,304), built once per process (≈ 0.9 GB).
-class Mxfp4Records : public Mxfp4RecordSet {
-public:
-    static const Mxfp4Records& get();
-
-private:
-    Mxfp4Records();
-};
-
 // Seeded bf16-exact rows of K values: normal times scale, times 2^(b mod 13 − 6) per block b of 32.
 std::vector<float> mxfp4_rows(int n_rows, int K, double scale, std::uint64_t seed);
 

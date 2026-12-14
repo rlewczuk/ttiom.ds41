@@ -46,25 +46,8 @@ EngramStage::EngramStage(RowSource& source, int width) : source_(source), state_
     state_->width = static_cast<std::uint32_t>(width);
 }
 
-namespace {
-template <class Source>
-std::unique_ptr<detail::LookupSource> lookup_source(
-    const Source& source, const HashPolicy& policy, const Config& config) {
-    return std::make_unique<detail::LookupSource>(source, policy, config);
-}
-}  // namespace
-
-EngramStage::EngramStage(const EngramFile& file, const HashPolicy& policy, const Config& config) :
-    owned_(lookup_source(file, policy, config)),
-    source_(*owned_),
-    lookup_(&static_cast<detail::LookupSource&>(*owned_).lookup()),
-    state_(std::make_unique<detail::State>()) {
-    state_->width = static_cast<std::uint32_t>(kTokenValues);
-    state_->breakdown = config.breakdown;
-}
-
 EngramStage::EngramStage(const GgufSet& set, const HashPolicy& policy, const Config& config) :
-    owned_(lookup_source(set, policy, config)),
+    owned_(std::make_unique<detail::LookupSource>(set, policy, config)),
     source_(*owned_),
     lookup_(&static_cast<detail::LookupSource&>(*owned_).lookup()),
     state_(std::make_unique<detail::State>()) {

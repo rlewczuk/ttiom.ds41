@@ -26,20 +26,6 @@ void check_open(const dense::Config& config, const ModelArgs& args) {
 
 std::unique_ptr<dense::LayerStack> open(
     ttnn::MeshDevice& device,
-    const ModelDir& model_dir,
-    const dense::Config& config,
-    dense::MoeHook& moe,
-    dense::EngramHook* engram,
-    const OpenOptions& options) {
-    const ModelArgs args =
-        ModelArgs::parse(model_dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
-    check_open(config, args);
-    auto recipe = std::make_unique<Recipe>(args, config, options);
-    return dense::detail::open(device, model_dir, config, std::move(recipe), moe, engram, options.embedding);
-}
-
-std::unique_ptr<dense::LayerStack> open(
-    ttnn::MeshDevice& device,
     const GgufSet& gguf,
     const dense::Config& config,
     dense::MoeHook& moe,

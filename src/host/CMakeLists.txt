@@ -14,11 +14,7 @@ target_sources(libttiom
         host_form.cpp
         iq_avx512.cpp
         iq_avx512.hpp
-        iq2xs_form.cpp
-        iq2xs_form.hpp
         kernels.hpp
-        mxfp4_form.cpp
-        mxfp4_form.hpp
         mxfp4_kernels.cpp
         mxfp4_kernels.hpp
         quant_i.cpp

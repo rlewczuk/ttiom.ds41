@@ -434,8 +434,6 @@ public:
         copies_feed_promotions_ = is_lossless_main && all_mxfp4;
     }
 
-    FormKind kind() const override { return copies_feed_promotions_ ? FormKind::mxfp4 : FormKind::iq2_xs; }
-
     FileRange locate(int layer, int expert) const override {
         const auto slices = locate_slices(layer, expert);
         return slices[0];

@@ -25,7 +25,7 @@ double ms_since(Clock::time_point t0) { return std::chrono::duration<double, std
 
 struct Lookup::State {
     const HashPolicy& policy;
-    std::vector<int> layer_ids_of;      // model layer id of each Engram layer index, EngramFile::layers()' order
+    std::vector<int> layer_ids_of;      // model layer id of each Engram layer index, deepseek41.engram.layer_ids order
     std::size_t columns, token_values;  // per token and layer: row ids, values
     SessionHashers hashers;
     RowReader reader;
@@ -40,8 +40,7 @@ struct Lookup::State {
     Path path = Path::Decode;  // of the last begin's reads
     Timings timings{};
 
-    template <class Source>
-    State(const Source& src, const HashPolicy& p, const Config& config) :
+    State(const GgufSet& src, const HashPolicy& p, const Config& config) :
         policy(p),
         layer_ids_of(checked_layers(src, p)),
         columns(static_cast<std::size_t>(p.columns())),
@@ -56,16 +55,6 @@ struct Lookup::State {
         timings.wait_ms.assign(layer_ids_of.size(), 0.0);
         reader.reserve(std::size_t{kChunkRows} * columns);  // no allocation in a step of up to kChunkRows rows
         reserve(kChunkRows);
-    }
-
-    static std::vector<int> checked_layers(const EngramFile& f, const HashPolicy& p) {
-        const auto layers = f.layers();
-        if (p.layers() != static_cast<int>(layers.size()) || p.layers() > RowReader::kSlots) {
-            throw std::invalid_argument(
-                "Lookup: the Engram policy has " + std::to_string(p.layers()) + " layers, the Engram File " +
-                std::to_string(layers.size()) + " (at most " + std::to_string(RowReader::kSlots) + ")");
-        }
-        return {layers.begin(), layers.end()};
     }
 
     static std::vector<int> checked_layers(const GgufSet& set, const HashPolicy& p) {
@@ -109,9 +98,6 @@ struct Lookup::State {
         throw std::out_of_range("Lookup::wait: layer " + std::to_string(layer) + " has no Engram table");
     }
 };
-
-Lookup::Lookup(const EngramFile& file, const HashPolicy& policy, const Config& config) :
-    state_(std::make_unique<State>(file, policy, config)) {}
 
 Lookup::Lookup(const GgufSet& set, const HashPolicy& policy, const Config& config) :
     state_(std::make_unique<State>(set, policy, config)) {}

@@ -6,6 +6,7 @@
 // ffn_fixture's, held twice over the same bytes: stacked per matrix (an ExpertSource for ColdExpertFfn) and as Host
 // Pack records (gate | up | down back to back, each expert at a 4 KiB-aligned pad(rec) stride) for the HostKernel.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -13,7 +14,6 @@
 
 #include "ffn_fixture.hpp"
 #include "host/expert_weights.hpp"
-#include "host/iq2xs_form.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/loader/gguf.hpp"
 
@@ -37,7 +37,6 @@ public:
     static const RecordModel& get();  // built once per process (≈ 1.4 GB)
 
     ttiom::host::detail::ExpertSource source() const;
-    const ttiom::host::detail::RecordLayout& layout() const { return layout_; }
     std::unique_ptr<ttiom::host::HostKernel> make_kernel(
         ttiom::host::ThreadPool& pool, int max_rows, int experts = record_experts) const;
     const std::byte* record(int layer, int expert) const;
@@ -48,9 +47,9 @@ private:
     RecordModel();
     ttiom::gguf::Reader metadata_;
     std::vector<std::byte> buffers_[4][3];
-    std::vector<IstaExperts> experts_;
+    std::vector<ttiom::host::detail::StackedExperts> experts_;
     std::vector<const std::byte*> data_;  // experts_[i]'s first byte
-    ttiom::host::detail::RecordLayout layout_;
+    std::array<std::uint64_t, 4> rec_{};
     std::vector<std::uint64_t> layer_start_;
     std::unique_ptr<AlignedBytes> records_;
 };

@@ -12,13 +12,12 @@
 #include <vector>
 
 #include "dense/runtime.hpp"
+#include "models/deepseek/dense/dram_sharded_table.hpp"
+#include "models/deepseek/dense/program.hpp"
 #include "models/deepseek/dense/stages/attention/indexer.hpp"
 #include "models/deepseek/dense/stages/layer_stages.hpp"
-#include "models/deepseek/dense/program.hpp"
-#include "models/deepseek/model.hpp"
-#include "ttiom/loader/model_dir.hpp"
-#include "models/deepseek/dense/dram_sharded_table.hpp"
 #include "models/deepseek/dense/upload_rule.hpp"
+#include "models/deepseek/model.hpp"
 
 namespace ttiom::models::deepseek {
 
@@ -95,20 +94,13 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
     ttnn::MeshDevice& device = ctx.device;
     report.weights = dense::detail::measure(device, [&] {
         weights_ = options_.weights ? options_.weights
-                                    : (ctx.gguf != nullptr ? std::make_shared<const dense::Weights>(
-                                                                 device,
-                                                                 *ctx.gguf,
-                                                                 kDramShardedTable,
-                                                                 gguf_upload_rule(args_.o_groups),
-                                                                 options_.weight_layers,
-                                                                 options_.top_weights)
-                                                           : std::make_shared<const dense::Weights>(
-                                                                 device,
-                                                                 ctx.model_dir->device_pack(),
-                                                                 kDramShardedTable,
-                                                                 upload_rule(),
-                                                                 options_.weight_layers,
-                                                                 options_.top_weights));
+                                    : std::make_shared<const dense::Weights>(
+                                          device,
+                                          *ctx.gguf,
+                                          kDramShardedTable,
+                                          gguf_upload_rule(args_.o_groups),
+                                          options_.weight_layers,
+                                          options_.top_weights);
         if (!ctx.engram_layers.empty() && options_.engram == testing::EngramChoice::wkv) {
             engram_.emplace(ctx, args_, ctx.engram_layers);
         }

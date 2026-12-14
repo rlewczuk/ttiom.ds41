@@ -88,25 +88,6 @@ std::optional<std::pair<int, std::string_view>> blk_layer(std::string_view name)
 
 }  // namespace
 
-std::optional<int> uploaded_layer(std::string_view name) {
-    if (name == "head.weight" || name == "norm.weight") {
-        return -1;
-    }
-    const auto layer = dense::pack_layer(name);
-    if (!layer || layer->second.starts_with("ffn.experts.") || layer->second.starts_with("engram.")) {
-        return std::nullopt;
-    }
-    return layer->first;
-}
-
-const dense::UploadRule& upload_rule() {
-    static const dense::UploadRule rule{
-        .layer = uploaded_layer, .top = {"head.weight", "norm.weight"}, .split = [](std::string_view name) {
-            return name.ends_with(".hc_attn_fn") || name.ends_with(".hc_ffn_fn");
-        }};
-    return rule;
-}
-
 std::optional<dense::GgufTensorRule> resolve_gguf_tensor(std::string_view gguf_name, int o_groups) {
     if (gguf_name == "output.weight") {
         return dense::GgufTensorRule{.internal_name = "head.weight", .layer = -1, .orientation = kKn, .dtype = kBf16};

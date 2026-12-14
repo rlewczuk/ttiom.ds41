@@ -19,7 +19,6 @@
 #include "host/cpu_features.hpp"
 #include "host/expert_weights.hpp"
 #include "host/kernels.hpp"
-#include "ttiom/loader/ista.hpp"
 
 namespace ttiom::host {
 
@@ -68,11 +67,11 @@ private:
 };
 
 struct Matrix3 {
-    IstaExperts m[3];          // gate, up, down
-    const std::byte* data[3];  // each tensor's first byte
+    detail::StackedExperts m[3];  // gate, up, down
+    const std::byte* data[3];     // each tensor's first byte
 };
 
-int type_id(const IstaExperts& t) { return static_cast<int>(t.type); }
+int type_id(const detail::StackedExperts& t) { return static_cast<int>(t.type); }
 
 bool supported(gguf::Type t) {
     return t == gguf::Type::IQ2_XXS || t == gguf::Type::IQ2_XS || t == gguf::Type::IQ2_S || t == gguf::Type::IQ3_XXS;
@@ -177,7 +176,8 @@ struct ColdExpertFfn::Impl {
         for (int l = 0; l < n_layers; ++l) {
             auto& lm = layers[static_cast<std::size_t>(l)];
             for (int m = 0; m < 3; ++m) {
-                const IstaExperts& t = source.experts[3 * static_cast<std::size_t>(l) + static_cast<std::size_t>(m)];
+                const detail::StackedExperts& t =
+                    source.experts[3 * static_cast<std::size_t>(l) + static_cast<std::size_t>(m)];
                 const std::string name = "layer " + std::to_string(l) + " " +
                                          (m == 0   ? "gate"
                                           : m == 1 ? "up"
@@ -408,8 +408,8 @@ struct ColdExpertFfn::Impl {
         const int e = m.active.as<int>()[task / blocks];
         const int b = static_cast<int>(task % blocks);
         const int c0 = b * gate_up_cols;
-        const IstaExperts& gate = m.lm->m[0];
-        const IstaExperts& up = m.lm->m[1];
+        const detail::StackedExperts& gate = m.lm->m[0];
+        const detail::StackedExperts& up = m.lm->m[1];
         const std::byte* gate_w = m.lm->data[0] + static_cast<std::size_t>(e) * gate.slice_size;
         const std::byte* up_w = m.lm->data[1] + static_cast<std::size_t>(e) * up.slice_size;
         const std::size_t gate_row = gate.slice_size / m.inter;
@@ -478,7 +478,7 @@ struct ColdExpertFfn::Impl {
         for (int r = 0; r < m.n_rows; ++r) {
             std::fill_n(m.y_data + static_cast<std::size_t>(r) * hidden + c0, down_cols, 0.0F);
         }
-        const IstaExperts& down = m.lm->m[2];
+        const detail::StackedExperts& down = m.lm->m[2];
         const std::size_t down_row = down.slice_size / hidden;
         float** y_rows = w.y_rows.as<float*>();
         for (int a = 0; a < m.n_active; ++a) {

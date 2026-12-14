@@ -369,7 +369,7 @@ HostBudget host_of(Setup& s, const sw::Settings& keys) {
         s.host_slot_bytes,
         static_cast<std::uint32_t>(floor == keys.end() ? kDefaultFloor : floor->second.get<double>()),
         s.profile);
-    h.copies_feed_promotions = s.copies_feed_promotions;  // HostForm::slots_hold_coded_form()
+    h.copies_feed_promotions = s.copies_feed_promotions;  // HostForm::copies_feed_promotions()
     return h;
 }
 

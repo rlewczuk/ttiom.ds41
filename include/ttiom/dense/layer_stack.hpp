@@ -18,7 +18,6 @@
 #include "ttiom/dense/memory_report.hpp"
 #include "ttiom/dense/step.hpp"
 #include "ttiom/loader/gguf_set.hpp"
-#include "ttiom/loader/model_dir.hpp"
 
 namespace ttiom::models::deepseek {
 class Recipe;
@@ -32,7 +31,6 @@ struct Entry;  // src/dense/dram_sharded.hpp
 
 struct Context {  // given to hooks once, after the dense weights are uploaded
     ttnn::MeshDevice& device;
-    const ttiom::ModelDir* model_dir = nullptr;
     const ttiom::GgufSet* gguf = nullptr;
     int decode_rows;                                            // 32
     int chunk_tokens;                                           // Config::chunk_tokens
@@ -161,19 +159,8 @@ struct Access;  // src/dense/testing.hpp
 
 class LayerStack {
 public:
-    // Loads DeepSeek's recipe, then shapes, hooks and traces (docs/architecture.md § 4.3). Owns the
+    // Loads DeepSeek's recipe from GgufSet, then shapes, hooks and traces (docs/architecture.md § 4.3). Owns the
     // recipe; its traces go first at close, its recipe last.
-    static std::unique_ptr<LayerStack> open(
-        ttnn::MeshDevice&,
-        const ttiom::ModelDir&,
-        const Config&,
-        std::unique_ptr<models::deepseek::Recipe>,
-        MoeHook&,
-        EngramHook*);
-    // Opens DeepSeek's recipe from the Model Directory.
-    static std::unique_ptr<LayerStack> open(
-        ttnn::MeshDevice&, const ttiom::ModelDir&, const Config&, MoeHook&, EngramHook*);
-    // Portable GGUF overloads: load dense weights and embeddings on the fly from GgufSet.
     static std::unique_ptr<LayerStack> open(
         ttnn::MeshDevice&,
         const ttiom::GgufSet&,

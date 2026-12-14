@@ -12,8 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "cache/mxfp4_coded.hpp"
 #include "ttiom/loader/checksum.hpp"
-#include "ttiom/loader/coded_pack.hpp"
 #include "ttiom/loader/io.hpp"
 
 namespace ttiom {
@@ -32,18 +32,17 @@ struct MatrixSource {
 
 struct ExpertSource {
     std::array<MatrixSource, 3> matrices;  // gate, up, down
-    FileRange region;                      // CodedPack: gate's start to down's payload end
     std::uint64_t copy_bytes = 0;          // expected HostCopy::bytes size
 };
 
 // One (layer, matrix)'s slot, the same for every expert of the layer: P pages of
-// CodedPack::page_bytes, the unit of reads and write calls.
+// kCodedPageBytes, the unit of reads and write calls.
 struct MatrixKind {
     std::uint32_t pages = 0;
     std::uint32_t rows = 0;  // N (nonzero when raw_mxfp4 is true)
     std::uint32_t cols = 0;  // K (nonzero when raw_mxfp4 is true)
 
-    std::uint64_t bytes() const { return std::uint64_t{pages} * CodedPack::page_bytes; }
+    std::uint64_t bytes() const { return std::uint64_t{pages} * kCodedPageBytes; }
     std::uint64_t strip_bytes() const { return std::uint64_t{17} * cols; }
 };
 
@@ -59,8 +58,6 @@ struct ExpertTable {
     }
 };
 
-// Throws std::runtime_error when a (layer, matrix)'s experts differ in page count or size.
-ExpertTable make_table(const CodedPack&);
 // Throws std::runtime_error when any routed expert tensor is not MXFP4, has N % 32 != 0 or K % 64 != 0,
 // or has non-uniform slice sizes.
 ExpertTable make_table(const GgufSet&);

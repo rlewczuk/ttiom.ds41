@@ -136,8 +136,7 @@ struct Shape {
 struct Runtime {
     Runtime(
         ttnn::MeshDevice& device,
-        const ModelDir* model_dir,
-        const GgufSet* gguf,
+        const GgufSet& gguf,
         const Config& config,
         std::unique_ptr<models::deepseek::Recipe> recipe,
         MoeHook& moe,
@@ -145,8 +144,7 @@ struct Runtime {
         std::shared_ptr<const EmbeddingTable> embedding);
 
     ttnn::MeshDevice& device;
-    const ModelDir* model_dir = nullptr;
-    const GgufSet* gguf = nullptr;
+    const GgufSet& gguf;
     Config config;
     MoeHook& moe;
     EngramHook* engram;
@@ -211,15 +209,13 @@ struct Access {
 
 Runtime::Runtime(
     ttnn::MeshDevice& device_,
-    const ModelDir* model_dir_,
-    const GgufSet* gguf_,
+    const GgufSet& gguf_,
     const Config& config_,
     std::unique_ptr<models::deepseek::Recipe> recipe_,
     MoeHook& moe_,
     EngramHook* engram_,
     std::shared_ptr<const EmbeddingTable> embedding_) :
     device(device_),
-    model_dir(model_dir_),
     gguf(gguf_),
     config(config_),
     moe(moe_),
@@ -227,70 +223,39 @@ Runtime::Runtime(
     recipe(std::move(recipe_)),
     engram_layers(recipe->engram_layers()) {
     check_config(config, recipe->moe_shape().experts, recipe->moe_shape().k);
-    if (gguf != nullptr) {
-        embedding = embedding_ ? std::move(embedding_) : std::make_shared<const EmbeddingTable>(*gguf);
-        const int o_groups = recipe->args().o_groups;
-        context.emplace(Context{
-            .device = device,
-            .model_dir = nullptr,
-            .gguf = gguf,
-            .decode_rows = kDecodeRows,
-            .chunk_tokens = config.chunk_tokens,
-            .upload =
-                [&device = device, gguf = gguf, o_groups](std::string_view name) {
-                    const auto gguf_name = models::deepseek::gguf_name_for_internal(name);
-                    if (!gguf_name) {
-                        throw std::out_of_range("upload: unknown internal tensor name " + std::string(name));
-                    }
-                    const auto rule = models::deepseek::resolve_gguf_tensor(*gguf_name, o_groups);
-                    if (!rule) {
-                        throw std::out_of_range("upload: no GGUF upload rule for " + *gguf_name);
-                    }
-                    return upload_gguf_tensor(device, *gguf, *gguf_name, *rule);
-                },
-            .upload_sharded =
-                [&device = device, gguf = gguf, o_groups](std::span<const ds::Entry> table, std::string_view name) {
-                    const auto gguf_name = models::deepseek::gguf_name_for_internal(name);
-                    if (!gguf_name) {
-                        throw std::out_of_range("upload_sharded: unknown internal tensor name " + std::string(name));
-                    }
-                    const auto rule = models::deepseek::resolve_gguf_tensor(*gguf_name, o_groups);
-                    if (!rule) {
-                        throw std::out_of_range("upload_sharded: no GGUF upload rule for " + *gguf_name);
-                    }
-                    return upload_sharded(device, *gguf, table, *gguf_name, *rule);
-                },
-            .sweep_tokens = sweep_rows(config),
-            .engram_layers = engram != nullptr ? engram_layers : std::vector<int>{}});
-    } else {
-        const DevicePack& pack = model_dir->device_pack();
-        embedding =
-            embedding_ ? std::move(embedding_) : std::make_shared<const EmbeddingTable>(pack, model_dir->embedding());
-        context.emplace(Context{
-            .device = device,
-            .model_dir = model_dir,
-            .gguf = nullptr,
-            .decode_rows = kDecodeRows,
-            .chunk_tokens = config.chunk_tokens,
-            .upload =
-                [&device = device, &pack](std::string_view name) {
-                    const PackTensor* t = pack.find(name);
-                    if (t == nullptr) {
-                        throw std::out_of_range("upload: the Device Pack has no tensor " + std::string(name));
-                    }
-                    return upload_pack_tensor(device, pack, *t);
-                },
-            .upload_sharded =
-                [&device = device, &pack](std::span<const ds::Entry> table, std::string_view name) {
-                    const PackTensor* t = pack.find(name);
-                    if (t == nullptr) {
-                        throw std::out_of_range("upload_sharded: the Device Pack has no tensor " + std::string(name));
-                    }
-                    return upload_sharded(device, pack, table, *t);
-                },
-            .sweep_tokens = sweep_rows(config),
-            .engram_layers = engram != nullptr ? engram_layers : std::vector<int>{}});
-    }
+    embedding = embedding_ ? std::move(embedding_) : std::make_shared<const EmbeddingTable>(gguf);
+    const int o_groups = recipe->args().o_groups;
+    context.emplace(Context{
+        .device = device,
+        .gguf = &gguf,
+        .decode_rows = kDecodeRows,
+        .chunk_tokens = config.chunk_tokens,
+        .upload =
+            [&device = device, &gguf = gguf, o_groups](std::string_view name) {
+                const auto gguf_name = models::deepseek::gguf_name_for_internal(name);
+                if (!gguf_name) {
+                    throw std::out_of_range("upload: unknown internal tensor name " + std::string(name));
+                }
+                const auto rule = models::deepseek::resolve_gguf_tensor(*gguf_name, o_groups);
+                if (!rule) {
+                    throw std::out_of_range("upload: no GGUF upload rule for " + *gguf_name);
+                }
+                return upload_gguf_tensor(device, gguf, *gguf_name, *rule);
+            },
+        .upload_sharded =
+            [&device = device, &gguf = gguf, o_groups](std::span<const ds::Entry> table, std::string_view name) {
+                const auto gguf_name = models::deepseek::gguf_name_for_internal(name);
+                if (!gguf_name) {
+                    throw std::out_of_range("upload_sharded: unknown internal tensor name " + std::string(name));
+                }
+                const auto rule = models::deepseek::resolve_gguf_tensor(*gguf_name, o_groups);
+                if (!rule) {
+                    throw std::out_of_range("upload_sharded: no GGUF upload rule for " + *gguf_name);
+                }
+                return upload_sharded(device, gguf, table, *gguf_name, *rule);
+            },
+        .sweep_tokens = sweep_rows(config),
+        .engram_layers = engram != nullptr ? engram_layers : std::vector<int>{}});
 
     recipe->load(*context, report);  // the weights, then the Session state
     report.kv_session = state().bytes_per_session();
@@ -768,22 +733,6 @@ LayerStack::~LayerStack() {
 
 std::unique_ptr<LayerStack> LayerStack::open(
     ttnn::MeshDevice& device,
-    const ModelDir& model_dir,
-    const Config& config,
-    std::unique_ptr<models::deepseek::Recipe> recipe,
-    MoeHook& moe,
-    EngramHook* engram) {
-    return detail::open(device, model_dir, config, std::move(recipe), moe, engram, nullptr);
-}
-
-// Opens DeepSeek's recipe from the Model Directory.
-std::unique_ptr<LayerStack> LayerStack::open(
-    ttnn::MeshDevice& device, const ModelDir& model_dir, const Config& config, MoeHook& moe, EngramHook* engram) {
-    return open(device, model_dir, config, models::deepseek::open_recipe(model_dir, config), moe, engram);
-}
-
-std::unique_ptr<LayerStack> LayerStack::open(
-    ttnn::MeshDevice& device,
     const GgufSet& gguf,
     const Config& config,
     std::unique_ptr<models::deepseek::Recipe> recipe,
@@ -965,26 +914,14 @@ void check_config(const Config& config, int experts, int k) {
 
 std::unique_ptr<LayerStack> open(
     ttnn::MeshDevice& device,
-    const ModelDir& model_dir,
-    const Config& config,
-    std::unique_ptr<models::deepseek::Recipe> recipe,
-    MoeHook& moe,
-    EngramHook* engram,
-    std::shared_ptr<const EmbeddingTable> embedding) {
-    return Access::make(std::make_unique<Runtime>(
-        device, &model_dir, nullptr, config, std::move(recipe), moe, engram, std::move(embedding)));
-}
-
-std::unique_ptr<LayerStack> open(
-    ttnn::MeshDevice& device,
     const GgufSet& gguf,
     const Config& config,
     std::unique_ptr<models::deepseek::Recipe> recipe,
     MoeHook& moe,
     EngramHook* engram,
     std::shared_ptr<const EmbeddingTable> embedding) {
-    return Access::make(std::make_unique<Runtime>(
-        device, nullptr, &gguf, config, std::move(recipe), moe, engram, std::move(embedding)));
+    return Access::make(
+        std::make_unique<Runtime>(device, gguf, config, std::move(recipe), moe, engram, std::move(embedding)));
 }
 
 models::deepseek::Recipe& recipe(LayerStack& stack) { return *Access::runtime(stack).recipe; }

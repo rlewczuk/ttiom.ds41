@@ -38,7 +38,7 @@ SyntheticModel::SyntheticModel() : metadata_(ffn_metadata(4).read()) {
             const int n = m == 2 ? hidden : inter;
             const std::size_t slice = static_cast<std::size_t>(n) * (k / hd::qk_k) * block_bytes(type);
             buffers_[l][m].resize(slice * n_experts);
-            IstaExperts t{};
+            hd::StackedExperts t{};
             t.type = static_cast<gguf::Type>(type);
             t.ne = {static_cast<std::uint64_t>(k), static_cast<std::uint64_t>(n), n_experts};
             t.bytes = FileRange{};
@@ -215,9 +215,9 @@ Batch one_expert_batch(std::uint64_t seed, double x_scale, int n_rows, int exper
 OracleFfn oracle_ffn(int layer, const Batch& batch) {
     const SyntheticModel& model = SyntheticModel::get();
     const auto source = model.source();
-    const IstaExperts& gate = source.experts[3 * static_cast<std::size_t>(layer)];
-    const IstaExperts& up = source.experts[3 * static_cast<std::size_t>(layer) + 1];
-    const IstaExperts& down = source.experts[3 * static_cast<std::size_t>(layer) + 2];
+    const hd::StackedExperts& gate = source.experts[3 * static_cast<std::size_t>(layer)];
+    const hd::StackedExperts& up = source.experts[3 * static_cast<std::size_t>(layer) + 1];
+    const hd::StackedExperts& down = source.experts[3 * static_cast<std::size_t>(layer) + 2];
     const std::byte* gate_data = source.data[3 * static_cast<std::size_t>(layer)];
     const std::byte* up_data = source.data[3 * static_cast<std::size_t>(layer) + 1];
     const std::byte* down_data = source.data[3 * static_cast<std::size_t>(layer) + 2];

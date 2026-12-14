@@ -33,25 +33,20 @@ const RecordModel& RecordModel::get() {
 }
 
 RecordModel::RecordModel() : metadata_(ffn_metadata(4).read()) {
-    layout_.experts = record_experts;
-    layout_.expert_used_count = 6;
-    layout_.dim = 5120;
-    layout_.inter = 2304;
+    std::array<std::array<std::uint64_t, 3>, 4> slice_bytes{};
     std::uint64_t total = 0;
     for (int l = 0; l < 4; ++l) {
-        hd::RecordLayer rl;
         for (int m = 0; m < 3; ++m) {
             const int type = m == 2 ? pairings[l].down : pairings[l].gate_up;
             const int k = m == 2 ? inter : hidden;
             const int n = m == 2 ? hidden : inter;
-            rl.types[static_cast<std::size_t>(m)] = static_cast<gguf::Type>(type);
-            rl.bytes[static_cast<std::size_t>(m)] = static_cast<std::uint64_t>(n) * (k / hd::qk_k) * block_bytes(type);
+            slice_bytes[static_cast<std::size_t>(l)][static_cast<std::size_t>(m)] =
+                static_cast<std::uint64_t>(n) * (k / hd::qk_k) * block_bytes(type);
         }
-        rl.clamp = 10.0F;
-        rl.rec = rl.bytes[0] + rl.bytes[1] + rl.bytes[2];
-        layout_.layers.push_back(rl);
+        const auto& sb = slice_bytes[static_cast<std::size_t>(l)];
+        rec_[static_cast<std::size_t>(l)] = sb[0] + sb[1] + sb[2];
         layer_start_.push_back(total);
-        total += record_experts * ((rl.rec + 4095) / 4096 * 4096);
+        total += record_experts * ((rec_[static_cast<std::size_t>(l)] + 4095) / 4096 * 4096);
     }
     records_ = std::make_unique<AlignedBytes>(total);
     std::vector<std::thread> threads;
@@ -60,23 +55,22 @@ RecordModel::RecordModel() : metadata_(ffn_metadata(4).read()) {
             const int type = m == 2 ? pairings[l].down : pairings[l].gate_up;
             const int k = m == 2 ? inter : hidden;
             const int n = m == 2 ? hidden : inter;
-            const std::size_t slice = layout_.layers[static_cast<std::size_t>(l)].bytes[static_cast<std::size_t>(m)];
+            const std::size_t slice = slice_bytes[static_cast<std::size_t>(l)][static_cast<std::size_t>(m)];
             buffers_[l][m].resize(slice * record_experts);
-            IstaExperts t{};
+            hd::StackedExperts t{};
             t.type = static_cast<gguf::Type>(type);
             t.ne = {static_cast<std::uint64_t>(k), static_cast<std::uint64_t>(n), record_experts};
             t.bytes = FileRange{};
             t.slice_size = slice;
             experts_.push_back(t);
             data_.push_back(buffers_[l][m].data());
-            threads.emplace_back([this, l, m, type, slice] {
+            std::size_t at = 0;
+            for (int i = 0; i < m; ++i) {
+                at += slice_bytes[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)];
+            }
+            threads.emplace_back([this, l, m, type, slice, at] {
                 Rng rng(0x2EC0000ULL + static_cast<std::uint64_t>(l) * 3 + static_cast<std::uint64_t>(m));
                 fill_random_blocks(type, buffers_[l][m].data(), slice * record_experts / block_bytes(type), rng);
-                const auto& rl = layout_.layers[static_cast<std::size_t>(l)];
-                std::size_t at = 0;
-                for (int i = 0; i < m; ++i) {
-                    at += rl.bytes[static_cast<std::size_t>(i)];
-                }
                 for (int e = 0; e < record_experts; ++e) {
                     std::memcpy(
                         const_cast<std::byte*>(record(l, e)) + at,
@@ -108,7 +102,7 @@ std::unique_ptr<ttiom::host::HostKernel> RecordModel::make_kernel(
     return hd::make_gguf_kernel(layer_types, shape, pool, max_rows);
 }
 
-std::uint64_t RecordModel::rec(int layer) const { return layout_.layers.at(static_cast<std::size_t>(layer)).rec; }
+std::uint64_t RecordModel::rec(int layer) const { return rec_.at(static_cast<std::size_t>(layer)); }
 
 std::uint64_t RecordModel::pad_rec(int layer) const { return (rec(layer) + 4095) / 4096 * 4096; }
 

@@ -9,7 +9,7 @@
 
 namespace ttiom::models::deepseek::engram {
 
-// ISTA shard 1 (IstaGguf::shard_name(0)): its deepseek41.engram* keys and engram_* tensors.
+// ISTA shard 1: its deepseek41.engram* keys and engram_* tensors.
 ttiom::engram::HashTables ista_hash_tables(const gguf::Reader&);
 
 }  // namespace ttiom::models::deepseek::engram

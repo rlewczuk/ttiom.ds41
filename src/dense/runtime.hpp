@@ -19,16 +19,7 @@
 
 namespace ttiom::dense::detail {
 
-// LayerStack::open over `recipe`, with an embedding table already read (null: open reads embed.weight itself).
-std::unique_ptr<LayerStack> open(
-    ttnn::MeshDevice&,
-    const ModelDir&,
-    const Config&,
-    std::unique_ptr<models::deepseek::Recipe> recipe,
-    MoeHook&,
-    EngramHook*,
-    std::shared_ptr<const EmbeddingTable> embedding);
-
+// LayerStack::open over `recipe`, with an embedding table already read (null: open reads token_embd.weight itself).
 std::unique_ptr<LayerStack> open(
     ttnn::MeshDevice&,
     const GgufSet&,

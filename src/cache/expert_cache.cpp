@@ -22,9 +22,11 @@
 
 #include "cache/device_slot_writer.hpp"
 #include "cache/expert_table.hpp"
+#include "cache/mxfp4_coded.hpp"
 #include "cache/pipeline.hpp"
 #include "cache/residency.hpp"
 #include "ttiom/loader/gguf_set.hpp"
+#include "ttiom/loader/io.hpp"
 
 namespace ttiom {
 
@@ -73,12 +75,12 @@ struct ExpertCache::State {
     }
 
     void check_config() const {
-        const std::size_t unit = std::lcm<std::size_t>(CodedPack::page_bytes, io::AlignedBuffer::alignment);
+        const std::size_t unit = std::lcm<std::size_t>(cache::detail::kCodedPageBytes, io::AlignedBuffer::alignment);
         if (config.part_bytes < unit) {
             throw std::invalid_argument(
                 "Expert Cache: reader.part_kib holds less than " + std::to_string(unit) + " bytes");
         }
-        if (config.write_bytes < CodedPack::page_bytes) {
+        if (config.write_bytes < cache::detail::kCodedPageBytes) {
             throw std::invalid_argument("Expert Cache: cache.write_kib is smaller than one page");
         }
         if (table.raw_mxfp4) {
@@ -121,7 +123,7 @@ struct ExpertCache::State {
         tensors.resize(layers);
         std::vector<std::array<std::uint64_t, 3>> bytes(layers);
         // [1, S_l, P, 272] UINT32 ROW_MAJOR: one page per row.
-        constexpr std::uint32_t words = CodedPack::page_bytes / 4;
+        constexpr std::uint32_t words = cache::detail::kCodedPageBytes / 4;
         const tt::tt_metal::TensorLayout layout(
             tt::tt_metal::DataType::UINT32,
             tt::tt_metal::PageConfig(ttnn::Layout::ROW_MAJOR),
@@ -344,8 +346,6 @@ struct ExpertCache::State {
     std::unique_ptr<cache::detail::Pipeline> pipeline;  // declared last: its thread stops first
 };
 
-std::vector<std::uint64_t> ExpertCache::slot_bytes(const CodedPack& pack) { return slot_bytes_of(make_table(pack)); }
-
 std::vector<std::uint64_t> ExpertCache::slot_bytes(const GgufSet& set) { return slot_bytes_of(make_table(set)); }
 
 std::uint64_t ExpertCache::staging_bytes(const ExpertCacheConfig& config) {
@@ -375,23 +375,8 @@ placement::CardBudget budgets_of(
 }  // namespace
 
 placement::CardBudget ExpertCache::budgets(
-    ttnn::MeshDevice& device, const CodedPack& pack, const ExpertCacheConfig& config) {
-    return budgets_of(device, slot_bytes(pack), config);
-}
-
-placement::CardBudget ExpertCache::budgets(
     ttnn::MeshDevice& device, const GgufSet& set, const ExpertCacheConfig& config) {
     return budgets_of(device, slot_bytes(set), config);
-}
-
-ExpertCache::ExpertCache(
-    ttnn::MeshDevice& device,
-    const CodedPack& pack,
-    const placement::CardPlacement& placement,
-    const ExpertCacheConfig& config,
-    cache::ExpertReader& reader) :
-    state_(std::make_unique<State>(make_table(pack), placement, config)) {
-    state_->init_device(device, placement, reader);
 }
 
 ExpertCache::ExpertCache(
@@ -402,16 +387,6 @@ ExpertCache::ExpertCache(
     cache::ExpertReader& reader) :
     state_(std::make_unique<State>(make_table(set), placement, config)) {
     state_->init_device(device, placement, reader);
-}
-
-ExpertCache::ExpertCache(
-    const CodedPack& pack,
-    const placement::CardPlacement& placement,
-    const ExpertCacheConfig& config,
-    cache::SlotWriter& writer,
-    cache::ExpertReader& reader) :
-    state_(std::make_unique<State>(make_table(pack), placement, config)) {
-    state_->init_host(placement, writer, reader);
 }
 
 ExpertCache::ExpertCache(

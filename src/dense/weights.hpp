@@ -17,7 +17,6 @@
 #include <ttnn/tensor/tensor.hpp>
 #include <ttnn/types.hpp>
 
-#include "ttiom/loader/device_pack.hpp"
 #include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::dense {
@@ -25,34 +24,6 @@ namespace ttiom::dense {
 namespace ds {
 struct Entry;
 }  // namespace ds
-
-// A DRAM-interleaved TILE tensor of the Pack's dtype and logical shape [R, C] ([B, R, C] when B > 1), its
-// payload written as raw pages (the Pack's tile order is the device page order, docs/formats.md § Layout).
-// Throws std::invalid_argument for a row-major tensor or one whose device buffer differs from its payload.
-ttnn::Tensor upload_pack_tensor(ttnn::MeshDevice&, const DevicePack&, const PackTensor&);
-
-// upload_pack_tensor of each, in input order, with every check made before the first upload. The next piece is
-// read, across tensor boundaries, while one is copied to the device.
-std::vector<ttnn::Tensor> upload_pack_tensors(ttnn::MeshDevice&, const DevicePack&, std::span<const PackTensor* const>);
-// An fp32 tiled tensor as two bf16 TILE tensors of its logical shape, hi and lo of split_bf16, made from its
-// pages (an fp32 tile and a bf16 tile hold their elements in the same order). std::invalid_argument for another
-// format or shape.
-std::pair<ttnn::Tensor, ttnn::Tensor> upload_pack_tensor_split(ttnn::MeshDevice&, const DevicePack&, const PackTensor&);
-
-// A Pack tensor of the width-sharded table (by its name without "layers.L.") as Weights loads one: its chunk tensors,
-// [K, chunk_tiles·32] each, width-sharded over the DRAM banks. std::invalid_argument for any other tensor.
-std::vector<ttnn::Tensor> upload_sharded(
-    ttnn::MeshDevice&, const DevicePack&, std::span<const ds::Entry> table, const PackTensor&);
-
-// Which Pack tensors a Model's recipe uploads (its own, beside its DRAM-sharded table).
-struct UploadRule {
-    // The layer of an uploaded name, -1 for a top one (outside the layers), nullopt: not uploaded.
-    std::function<std::optional<int>(std::string_view)> layer;
-    std::vector<std::string> top;  // the top names has_top requires, whole or in chunks
-    // Uploaded as its bf16 halves only (name.hi, name.lo: split_bf16 of the Pack's fp32 pages, element for element),
-    // so the fp32 tensor never reaches the device; null: none.
-    std::function<bool(std::string_view)> split;
-};
 
 // Orientation of a row-major GGUF dense tensor before tilization.
 enum class Orientation : std::uint8_t { nk, kn };
@@ -99,16 +70,6 @@ std::optional<std::pair<int, std::string_view>> pack_layer(std::string_view name
 // and a chunked one is ds's chunks, top_chunks(name).
 class Weights {
 public:
-    // table: the DRAM-sharded weights, used here only; layers: only these layers' tensors (default all); top: the
-    // rule's top tensors.
-    Weights(
-        ttnn::MeshDevice&,
-        const DevicePack&,
-        std::span<const ds::Entry> table,
-        const UploadRule& rule,
-        const std::optional<std::vector<int>>& layers,
-        bool top);
-
     // On-the-fly GGUF dense weight loader: maps GGUF tensors via `rule`, transforms row-major tensors to TILED_NFACES
     // on host with double-buffered async prep overlapped with CQ0 upload, and indexes them under internal keys.
     Weights(

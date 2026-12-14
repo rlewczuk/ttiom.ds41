@@ -30,8 +30,6 @@ namespace ttiom::engram {
 
 namespace {
 
-static_assert(engram_row_bytes == kRowBytes, "EngramFile and GgufSet row widths must match");
-
 std::int64_t now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
@@ -54,15 +52,8 @@ struct LayerTable {
     std::filesystem::path path;
     std::uint64_t data_offset = 0;
     std::uint64_t rows = 0;
-    bool block_padded = false;
 
-    std::uint64_t row_offset(std::uint64_t row) const noexcept {
-        if (block_padded) {
-            return data_offset + (row / engram_rows_per_block) * engram_block_bytes +
-                   (row % engram_rows_per_block) * engram_row_bytes;
-        }
-        return data_offset + row * kRowBytes;
-    }
+    std::uint64_t row_offset(std::uint64_t row) const noexcept { return data_offset + row * kRowBytes; }
 };
 
 // One read job: the sorted (id << 32 | slot) pairs of a layer, split into tasks cut at id boundaries.
@@ -213,7 +204,7 @@ void RowReader::State::worker(Pool& pool, std::size_t index, const cpu_set_t* pi
         ++pool.started;
     }
     pool.cv.notify_all();
-    std::vector<std::byte> row(engram_row_bytes);  // this thread's row buffer: no allocation per task
+    std::vector<std::byte> row(kRowBytes);  // this thread's row buffer: no allocation per task
     for (;;) {
         Task task{};
         {
@@ -268,39 +259,6 @@ void RowReader::State::stop_all() noexcept {
     fds.clear();
 }
 
-RowReader::RowReader(const EngramFile& file, const Config& config) : state_(std::make_unique<State>()) {
-    if (file.version() != 1) {
-        throw std::invalid_argument(
-            "RowReader: " + file.path().string() + " is version " + std::to_string(file.version()) + ", expected 1");
-    }
-    if (config.decode_readers < 1 || config.batch_readers < 1) {
-        throw std::invalid_argument("RowReader: decode_readers and batch_readers must be at least 1");
-    }
-    const cpu_set_t pin = dense::detail::cpu_set_from(config.cpus, true);
-    const cpu_set_t* pin_ptr = config.cpus.empty() ? nullptr : &pin;
-
-    State& s = *state_;
-    try {
-        const int fd = open_random_fd(file.path());
-        s.fds.push_back(fd);
-        s.tables.reserve(file.layers().size());
-        for (const int layer : file.layers()) {
-            s.tables.push_back(LayerTable{
-                .layer = layer,
-                .fd = fd,
-                .path = file.path(),
-                .data_offset = file.row_offset(layer, 0),
-                .rows = file.rows(layer),
-                .block_padded = true,
-            });
-        }
-        s.start_pools(config, pin_ptr);
-    } catch (...) {
-        s.stop_all();
-        throw;
-    }
-}
-
 RowReader::RowReader(const GgufSet& set, const Config& config) : state_(std::make_unique<State>()) {
     if (config.decode_readers < 1 || config.batch_readers < 1) {
         throw std::invalid_argument("RowReader: decode_readers and batch_readers must be at least 1");
@@ -328,7 +286,6 @@ RowReader::RowReader(const GgufSet& set, const Config& config) : state_(std::mak
                 .path = t.path,
                 .data_offset = t.offset,
                 .rows = t.rows,
-                .block_padded = false,
             });
         }
         s.start_pools(config, pin_ptr);
@@ -348,7 +305,7 @@ std::size_t RowReader::issue(int slot, int layer, std::span<const std::uint32_t>
         throw std::out_of_range("RowReader::issue: slot " + std::to_string(slot));
     }
     const std::size_t per_id =
-        std::holds_alternative<std::span<std::byte>>(sink) ? engram_row_bytes : static_cast<std::size_t>(kRowValues);
+        std::holds_alternative<std::span<std::byte>>(sink) ? kRowBytes : static_cast<std::size_t>(kRowValues);
     const std::size_t sink_size = std::visit([](auto s) { return s.size(); }, sink);
     if (sink_size != ids.size() * per_id) {
         throw std::invalid_argument("RowReader::issue: the sink does not hold one row per id");

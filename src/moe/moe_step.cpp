@@ -1873,29 +1873,6 @@ struct MoeStep::Impl {
 MoeStep::MoeStep(
     const moe::MoeShape& shape,
     const host::HostForm& form,
-    const CodedPack& coded_pack,
-    host::ThreadPool& pool,
-    const placement::Config& config,
-    placement::UsageProfile& profile,
-    placement::TraceRecorder* trace,
-    const ExpertCacheConfig& cache_config,
-    reader::Reader& reader,
-    const placement::HostBudget& host_budget,
-    const HostCacheConfig& host_config,
-    MoeOptions options) :
-    impl_(std::make_unique<Impl>(
-        moe::make_backend(shape, form, coded_pack, pool, cache_config, reader, host_config),
-        shape,
-        moe::make_policy(config, options),
-        profile,
-        trace,
-        std::move(options),
-        host_budget,
-        config.strata.heat_scale)) {}
-
-MoeStep::MoeStep(
-    const moe::MoeShape& shape,
-    const host::HostForm& form,
     const GgufSet& gguf,
     host::ThreadPool& pool,
     const placement::Config& config,

@@ -77,7 +77,7 @@ void WriteGate::stop() {
 }
 
 std::uint64_t Pipeline::part_unit(std::uint64_t part_bytes) {
-    const std::uint64_t unit = std::lcm<std::uint64_t>(CodedPack::page_bytes, io::AlignedBuffer::alignment);
+    const std::uint64_t unit = std::lcm<std::uint64_t>(kCodedPageBytes, io::AlignedBuffer::alignment);
     return std::max(unit, part_bytes / unit * unit);
 }
 
@@ -486,7 +486,7 @@ void Pipeline::write_part(const Part& part, std::span<const std::byte> bytes) {
             }
             job.fenced = true;
         }
-        const std::size_t page = CodedPack::page_bytes;
+        const std::size_t page = kCodedPageBytes;
         const std::size_t call = std::max(page, write_bytes_ / page * page);
         for (std::size_t pos = 0; pos < bytes.size(); pos += call) {
             const auto chunk = bytes.subspan(pos, std::min(call, bytes.size() - pos));
