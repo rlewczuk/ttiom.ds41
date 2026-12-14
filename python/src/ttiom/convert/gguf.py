@@ -151,8 +151,82 @@ def header_size(arch: str, kvs: Sequence[tuple], tensors: Sequence[tuple]) -> in
     return _size(_writer(None, arch, kvs, tensors))
 
 
-def _padded(n: int) -> int:
-    return (n + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
+def _padded(n: int, alignment: int = ALIGNMENT) -> int:
+    return (n + alignment - 1) // alignment * alignment
+
+
+def shard_paths(output: Path | str, shard_count: int) -> list[Path]:
+    """Output file path(s): <output> for 1 shard, <stem>-00001-of-0000N.gguf for N > 1."""
+    if shard_count < 1:
+        raise ValueError(f"shard_count must be >= 1, got {shard_count}")
+    out = Path(output)
+    if shard_count == 1:
+        return [out]
+    stem = out.name[:-5] if out.name.endswith(".gguf") else out.name
+    return [out.parent / f"{stem}-{i:05d}-of-{shard_count:05d}.gguf" for i in range(1, shard_count + 1)]
+
+
+def _portable_writer(
+    path: Path | str | None,
+    kvs: Sequence[tuple],
+    tensors: Sequence[tuple],
+    alignment: int = ALIGNMENT,
+) -> Writer:
+    if alignment <= 0 or (alignment & (alignment - 1)) != 0:
+        raise ValueError(f"alignment must be a positive power of two, got {alignment}")
+    writer = Writer(path, "")
+    writer.kv_data[0].pop("general.architecture", None)
+    writer.add_custom_alignment(alignment)
+    add_kvs(writer, [kv for kv in kvs if kv[0] != "general.alignment"])
+    for name, ttype, ne, nbytes in tensors:
+        expected = _tensor_nbytes(name, ttype, ne)
+        if nbytes != expected:
+            raise ValueError(f"{name}: nbytes is {nbytes}, but {ttype.name} {list(ne)} takes {expected}")
+        writer.add_tensor_info(name, list(reversed(ne)), np.dtype(np.int8), nbytes, raw_dtype=ttype)
+    return writer
+
+
+def portable_layout(
+    kvs: Sequence[tuple],
+    tensors: Sequence[tuple],
+    alignment: int = ALIGNMENT,
+) -> tuple[int, list[int], int]:
+    """Return (data_offset, tensor_offsets, file_size) for a portable GGUF shard."""
+    writer = _portable_writer(None, kvs, tensors, alignment=alignment)
+    data_offset = _padded(_size(writer), alignment)
+    offsets: list[int] = []
+    end = data_offset
+    for *_, nbytes in tensors:
+        offsets.append(end)
+        end += _padded(nbytes, alignment)
+    return data_offset, offsets, end
+
+
+def write_portable_header(
+    path: Path | str,
+    kvs: Sequence[tuple],
+    tensors: Sequence[tuple],
+    alignment: int = ALIGNMENT,
+) -> list[int]:
+    """Write a standard portable GGUF v3 header with no header_pad and truncate to final size.
+
+    general.architecture is written only when present in kvs. general.alignment is always written.
+    Returns each tensor's absolute byte offset in the file.
+    """
+    writer = _portable_writer(path, kvs, tensors, alignment=alignment)
+    data_offset = _padded(_size(writer), alignment)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_ti_data_to_file()
+    writer.close()
+
+    offsets: list[int] = []
+    end = data_offset
+    for *_, nbytes in tensors:
+        offsets.append(end)
+        end += _padded(nbytes, alignment)
+    os.truncate(path, end)
+    return offsets
 
 
 def write_header(path: Path | str, arch: str, d: int, kvs: Sequence[tuple], tensors: Sequence[tuple]) -> list[int]:

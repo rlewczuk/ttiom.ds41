@@ -12,7 +12,7 @@ import torch
 from safetensors import safe_open
 
 from ttiom.convert.sources import Checkpoint, SourceError
-from ttiom.deepseek.convert.sources import METADATA
+from ttiom.deepseek.convert.rules import CHECKPOINT_METADATA as METADATA
 from ttiom.deepseek.convert.testing import mini_args
 from ttiom.ref.weights import config
 

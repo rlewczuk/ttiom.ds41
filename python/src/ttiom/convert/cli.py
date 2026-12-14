@@ -1,25 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ttiom-convert: builds the Model Directory's files from their sources."""
+"""ttiom-convert: builds and verifies portable MXFP4 GGUF v3 model files."""
 
 import argparse
 import sys
 
 from ttiom import paths
-from ttiom.convert import build, registry, strata, usage_profile, verify
+from ttiom.convert import build, strata, usage_profile, verify
 
 DEFAULT = "build"
 
 
 def commands() -> tuple:
-    """The subcommands: build, DeepSeek's host-pack, strata-profile, usage-profile, verify. Each module has
-    add_parser(subparsers) -> ArgumentParser and run(args) -> int."""
-    return (
-        build,
-        *(m for rules in registry.known() for m in rules.commands),
-        strata,
-        usage_profile,
-        verify,
-    )
+    """The subcommands: build, verify, usage-profile, strata-profile."""
+    return (build, verify, usage_profile, strata)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,7 +22,6 @@ def main(argv: list[str] | None = None) -> int:
     for module in commands():
         module.add_parser(sub).set_defaults(run=module.run)
     argv = list(sys.argv[1:] if argv is None else argv)
-    # build is assumed unless a subcommand is named; -h first keeps the list of subcommands.
     if not argv or (argv[0] not in sub.choices and argv[0] not in ("-h", "--help")):
         argv.insert(0, DEFAULT)
     try:

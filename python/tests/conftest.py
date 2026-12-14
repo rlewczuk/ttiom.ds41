@@ -576,43 +576,6 @@ def mini_checkpoint(cached_dir):
     return cached_dir("mini_checkpoint", testing.write_mini_checkpoint)
 
 
-@pytest.fixture(scope="session")
-def mini_ista(mini_checkpoint, cached_dir):
-    from ttiom.deepseek.convert import testing
-
-    return cached_dir("mini_ista", lambda out: testing.write_mini_ista(out, mini_checkpoint))
-
-
-@pytest.fixture(scope="session")
-def mini_plan(mini_checkpoint, mini_ista):
-    """The plan of the default mini sources, with the committed Usage Profile."""
-    from ttiom.convert.plan import make_plan
-    from ttiom.deepseek.convert import sources
-    from ttiom.deepseek.convert.rules import RULES
-
-    return make_plan(RULES, sources.load(mini_checkpoint, mini_ista))
-
-
-@pytest.fixture(scope="session")
-def coded_base(cached_dir):
-    """build_mini_dir at test_build.py's shape, without its Host Pack: base/checkpoint, base/ista, base/profile and
-    base/model, the base of test_coded_pack.py and of test_host.py's host-result. Built under the fixed converter string
-    ttiom.convert.testing.CONVERTER: the converter enters the headers, the manifest and the plan hash, and the live one
-    names the commit, so the entry would be rewritten after every commit. ~67 MiB, over the 64 MiB line for generated
-    inputs: the Device Pack (32 MiB) and Coded Pack (16.8 MiB) carry full 16 MiB headers, which verify's quick and full
-    checks and the host step read, plus the 11 MiB checkpoint; written once per machine while python/src and this file
-    stay the same."""
-    from ttiom.convert.testing import fixed_converter
-    from ttiom.deepseek.convert import testing
-
-    def write(out):
-        with fixed_converter():
-            testing.build_mini_dir(out, shape, host_pack=False)
-
-    shape = testing.MiniShape(experts=2, hidden=256, hc_mult=1)
-    return cached_dir("coded-base", write, extra=f"{shape!r}")
-
-
 @pytest.fixture
 def one_thread():
     """torch at one thread for the test. Many small elementwise ops: torch's threads mostly spin in their barriers (3x

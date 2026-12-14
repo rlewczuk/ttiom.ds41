@@ -1,221 +1,445 @@
 # SPDX-License-Identifier: Apache-2.0
-"""DeepSeek-V4.1-Flash's ModelRules: one rule row per row of docs/formats.md § Mapping from
-the checkpoint, its Model Directory's files, the Coded Pack's checkpoint FP4/E8M0 sources, the Engram sources, the
-ISTA and Usage Profile copies and the Host Pack step. RULES is the object the registry finds."""
+"""DeepSeek-V4.1-Flash portable MXFP4 GGUF v3 tensor rules and shard-0 metadata KVs.
 
+Follows docs/formats.md § Portable MXFP4 GGUF.
+"""
+
+import dataclasses
+import json
+import math
 import re
-from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-import numpy as np
+from gguf import GGMLQuantizationType, GGUFValueType
 
-from ttiom.convert import coded
-from ttiom.convert.plan import PROFILE_FILE, Copy, Entry, Orientation, Plan, PlanError
-from ttiom.convert.rules import CODED, ENGRAM, EXCLUDED, PACK, SCALE, EngramPlan, FileRole, TensorClass
 from ttiom.convert.sources import Checkpoint
-from ttiom.convert.verify import ENGRAM_D, PACK_D, ModelShape
-from ttiom.deepseek.convert import engram, host
-from ttiom.deepseek.convert.sources import METADATA, MODEL_NAME, SHARDS, Sources, open_sources, shard_name
-from ttiom.ref import usage_profile
-from ttiom.ref.weights import checkpoint_dtype
+from ttiom.ref.weights import ModelArgs
 
-NK, KN = Orientation.nk, Orientation.kn
+QT = GGMLQuantizationType
+VT = GGUFValueType
 
-# docs/formats.md § Mapping from the checkpoint, first table: pattern -> (orientation, row-major), one per row.
-_RULES: dict[str, tuple[Orientation, bool]] = {
-    "layers.L.attn.attn_sink": (NK, False),
-    "layers.L.attn.kv_norm.weight": (NK, False),
-    "layers.L.attn.q_norm.weight": (NK, False),
-    **{f"layers.L.attn.{w}.weight": (KN, False) for w in ("wkv", "wo_a", "wo_b", "wq_a", "wq_b")},
-    "layers.L.attn_norm.weight": (NK, False),
-    "layers.L.ffn.gate.bias": (NK, False),
-    "layers.L.ffn.gate.weight": (KN, False),
-    **{f"layers.L.ffn.shared_experts.{w}.weight": (KN, False) for w in ("w1", "w2", "w3")},
-    "layers.L.ffn_norm.weight": (NK, False),
-    **{f"layers.L.hc_{part}_base": (NK, False) for part in ("attn", "ffn")},
-    **{f"layers.L.hc_{part}_fn": (KN, False) for part in ("attn", "ffn")},
-    **{f"layers.L.hc_{part}_scale": (NK, False) for part in ("attn", "ffn")},
-    "layers.L.attn.compressor.norm.weight": (NK, False),
-    "layers.L.attn.compressor.wgate.weight": (KN, False),
-    "layers.L.attn.compressor.wkv.weight": (KN, False),
-    "layers.L.attn.indexer.k_norm.weight": (NK, False),
-    "layers.L.attn.indexer.weights_proj.weight": (KN, False),
-    "layers.L.attn.indexer.wk.weight": (KN, False),
-    "layers.L.attn.indexer.wq_b.weight": (KN, False),
-    "layers.L.engram.wkv.weight": (KN, False),
-    "layers.L.engram.q_weight": (NK, False),
-    "layers.L.engram.k_weight": (NK, False),
-    "head.weight": (KN, False),
-    "norm.weight": (NK, False),
-    "embed.weight": (NK, True),
+ARCH = "deepseek41"
+MODEL_NAME = "DeepSeek-V4.1-Flash-1017"
+CHECKPOINT_METADATA = (
+    Checkpoint.INDEX,
+    "config.json",
+    "inference/config.json",
+    "tokenizer.json",
+)
+
+# 34 dense tensor mappings from docs/formats.md § Dense, embedding, and head tensors.
+# checkpoint pattern -> (gguf pattern, target ggml_type)
+_DENSE_RULES: dict[str, tuple[str, GGMLQuantizationType]] = {
+    "embed.weight": ("token_embd.weight", QT.BF16),
+    "head.weight": ("output.weight", QT.BF16),
+    "norm.weight": ("output_norm.weight", QT.F32),
+    "layers.L.attn_norm.weight": ("blk.L.attn_norm.weight", QT.F32),
+    "layers.L.attn.q_norm.weight": ("blk.L.attn_q_a_norm.weight", QT.F32),
+    "layers.L.attn.kv_norm.weight": ("blk.L.attn_kv_a_norm.weight", QT.F32),
+    "layers.L.attn.attn_sink": ("blk.L.attn_sinks.weight", QT.F32),
+    "layers.L.attn.wq_a.weight": ("blk.L.attn_q_a.weight", QT.BF16),
+    "layers.L.attn.wq_b.weight": ("blk.L.attn_q_b.weight", QT.BF16),
+    "layers.L.attn.wkv.weight": ("blk.L.attn_kv.weight", QT.BF16),
+    "layers.L.attn.wo_a.weight": ("blk.L.attn_output_a.weight", QT.BF16),
+    "layers.L.attn.wo_b.weight": ("blk.L.attn_output_b.weight", QT.BF16),
+    "layers.L.ffn_norm.weight": ("blk.L.ffn_norm.weight", QT.F32),
+    "layers.L.ffn.gate.weight": ("blk.L.ffn_gate_inp.weight", QT.BF16),
+    "layers.L.ffn.gate.bias": ("blk.L.exp_probs_b.bias", QT.F32),
+    "layers.L.ffn.shared_experts.w1.weight": ("blk.L.ffn_gate_shexp.weight", QT.BF16),
+    "layers.L.ffn.shared_experts.w3.weight": ("blk.L.ffn_up_shexp.weight", QT.BF16),
+    "layers.L.ffn.shared_experts.w2.weight": ("blk.L.ffn_down_shexp.weight", QT.BF16),
+    "layers.L.hc_attn_base": ("blk.L.hc_attn_base.weight", QT.F32),
+    "layers.L.hc_attn_fn": ("blk.L.hc_attn_fn.weight", QT.F32),
+    "layers.L.hc_attn_scale": ("blk.L.hc_attn_scale.weight", QT.F32),
+    "layers.L.hc_ffn_base": ("blk.L.hc_ffn_base.weight", QT.F32),
+    "layers.L.hc_ffn_fn": ("blk.L.hc_ffn_fn.weight", QT.F32),
+    "layers.L.hc_ffn_scale": ("blk.L.hc_ffn_scale.weight", QT.F32),
+    "layers.L.attn.compressor.norm.weight": ("blk.L.attn_compressor_norm.weight", QT.F32),
+    "layers.L.attn.compressor.wgate.weight": ("blk.L.attn_compressor_gate.weight", QT.BF16),
+    "layers.L.attn.compressor.wkv.weight": ("blk.L.attn_compressor_kv.weight", QT.BF16),
+    "layers.L.attn.indexer.k_norm.weight": ("blk.L.indexer.k_norm.weight", QT.F32),
+    "layers.L.attn.indexer.weights_proj.weight": ("blk.L.indexer.proj.weight", QT.BF16),
+    "layers.L.attn.indexer.wk.weight": ("blk.L.indexer.attn_k.weight", QT.BF16),
+    "layers.L.attn.indexer.wq_b.weight": ("blk.L.indexer.attn_q_b.weight", QT.BF16),
+    "layers.L.engram.wkv.weight": ("blk.L.engram_wkv.weight", QT.BF16),
+    "layers.L.engram.q_weight": ("blk.L.engram_q.weight", QT.BF16),
+    "layers.L.engram.k_weight": ("blk.L.engram_k.weight", QT.BF16),
 }
-_TAIL = ("head.weight", "norm.weight", "embed.weight")  # § Tensor order and names, after the layers
-_WO_A = "layers.L.attn.wo_a.weight"  # stored as o_groups matrices
-# § Mapping, second table
+
 _EXCLUDED_PREFIXES = ("mtp.", "vision.", "aligner.")
 _EXCLUDED_NAMES = frozenset({"image_start", "image_end", "image_newline"})
 _EXCLUDED_PATTERNS = frozenset({"layers.L.ffn.gate.bias_vl"})
-_ENGRAM_ROWS = ("layers.L.engram.embed.weight", "layers.L.engram.embed.scale")
-# § Mapping, "not in the Pack": the Routed Experts go to the Coded Pack
-_CODED_ROWS = tuple(f"layers.L.ffn.experts.E.{w}.{part}" for w in ("w1", "w3", "w2") for part in ("weight", "scale"))
-_W_ORDER = {"w1": 0, "w3": 1, "w2": 2}  # gate, up, down: also the Coded Pack's order (§ Coded Pack)
+_ENGRAM_PATTERNS = frozenset({"layers.L.engram.embed.weight", "layers.L.engram.embed.scale"})
 
-_LAYER = re.compile(r"layers\.(\d+)\.(.*)")
-_EXPERT = re.compile(r"ffn\.experts\.(\d+)\.(w[123])\.(weight|scale)")
+_EXPERT_MATS = (
+    ("gate", "w1"),
+    ("up", "w3"),
+    ("down", "w2"),
+)
+
+_SCORE_FUNC_ID = {
+    "softmax": 1,
+    "sigmoid": 2,
+    "sqrtsoftplus": 4,
+}
+
+_LAYER_RE = re.compile(r"layers\.(\d+)\.(.*)")
+_EXPERT_RE = re.compile(r"ffn\.experts\.(\d+)\.(w[123])\.(weight|scale)")
+
+# GGUF llama_token_type codes (src/tokenizer/tokenizer.cpp).
+_TOKEN_NORMAL = 1
+_TOKEN_CONTROL = 3
+_TOKEN_USER_DEFINED = 4
 
 
-def _split(name: str) -> tuple[str, int | None, int | None, str | None]:
-    """(pattern with L and E, layer, expert, w) of a checkpoint name."""
-    m = _LAYER.fullmatch(name)
+@dataclasses.dataclass(frozen=True)
+class TensorSpec:
+    """One output tensor in the portable MXFP4 GGUF."""
+
+    name: str
+    kind: str  # "dense" | "engram_hash" | "mxfp4_exps" | "engram_embed"
+    ggml_type: GGMLQuantizationType
+    ne: tuple[int, ...]  # GGUF order: ne[0] fastest
+    nbytes: int
+    sources: tuple[str, ...] = ()
+    layer: int | None = None
+    matrix: str | None = None  # "w1" | "w3" | "w2" for mxfp4_exps
+
+
+def _split_name(name: str) -> tuple[str, int | None, int | None, str | None, str | None]:
+    m = _LAYER_RE.fullmatch(name)
     if not m:
-        return name, None, None, None
+        return name, None, None, None, None
     layer, rest = int(m.group(1)), m.group(2)
-    e = _EXPERT.fullmatch(rest)
+    e = _EXPERT_RE.fullmatch(rest)
     if e:
-        return f"layers.L.ffn.experts.E.{e.group(2)}.{e.group(3)}", layer, int(e.group(1)), e.group(2)
-    return f"layers.L.{rest}", layer, None, None
+        return (
+            f"layers.L.ffn.experts.E.{e.group(2)}.{e.group(3)}",
+            layer,
+            int(e.group(1)),
+            e.group(2),
+            e.group(3),
+        )
+    return f"layers.L.{rest}", layer, None, None, None
 
 
-def _default_profile() -> Path:
-    import ttiom
-
-    return Path(ttiom.__file__).resolve().parents[3] / "data" / "usage-profile" / PROFILE_FILE
+def _is_excluded(name: str, pattern: str) -> bool:
+    return name.startswith(_EXCLUDED_PREFIXES) or name in _EXCLUDED_NAMES or pattern in _EXCLUDED_PATTERNS
 
 
-class DeepSeekRules:
-    model_type = "deepseek_v41"
-    manifest_name = MODEL_NAME
-    # docs/formats.md § Model Directory, in manifest order; the Host Pack is optional.
-    files = (
-        FileRole("device-pack.gguf", "device-pack", "ttiom-pack", 2, PACK_D),
-        FileRole("engram.gguf", "engram", "ttiom-engram", 1, ENGRAM_D),
-        *(FileRole(shard_name(i), "ista-shard", "gguf", 3, 0) for i in range(SHARDS)),
-        FileRole(
-            PROFILE_FILE,
-            "usage-profile",
-            "ttiom-usage-profile",
-            usage_profile.VERSION_MAJOR,
-            0,
-            minor=usage_profile.VERSION_MINOR,
-        ),
-        FileRole("coded-pack.gguf", "coded-pack", "ttiom-coded", 1, PACK_D),
-        FileRole(host.HOST_FILE, "host-pack", "ttiom-host", 1, PACK_D, optional=True),
-    )
-    config_keys = {"config.hf": "config.json", "config.inference": "inference/config.json"}
-    source_dirs = {"ista": "TTIOM_ISTA_DIR"}
-    commands = (host,)
-    shape = ModelShape(layers=40, experts=384, hidden=5120, intermediate=2304, ista_tensors=1008)
-    profile_k = 6
-    metadata = METADATA
-    pack_tail = _TAIL
-    # The Host Pack too: the new shards' mtimes would refuse its journal.
-    restart_files = (host.HOST_FILE, host.JOURNAL, host.JOURNAL + ".tmp")
+def _dense_nbytes(ggml_type: GGMLQuantizationType, ne: tuple[int, ...]) -> int:
+    item = {QT.F32: 4, QT.BF16: 2}[ggml_type]
+    return math.prod(ne) * item
 
-    def open(self, checkpoint: Checkpoint, dirs: Mapping[str, Path]) -> Sources:
-        return open_sources(checkpoint, dirs)
 
-    def classify(self, src: Sources, name: str) -> TensorClass:
-        args = src.args
-        if name.startswith(_EXCLUDED_PREFIXES) or name in _EXCLUDED_NAMES:
-            return TensorClass(EXCLUDED)
-        pattern, layer, expert, _ = _split(name)
+def tensor_specs(checkpoint: Checkpoint, args: ModelArgs) -> list[TensorSpec]:
+    """Validate checkpoint tensors and return portable GGUF TensorSpecs in deterministic order:
+    dense -> engram_hash -> mxfp4_exps -> engram_embed.
+    """
+    dense_global: list[TensorSpec] = []
+    dense_by_layer: dict[int, list[TensorSpec]] = {layer: [] for layer in range(args.n_layers)}
+    seen_scales: set[str] = set()
+    used_scales: set[str] = set()
+    expert_present: set[tuple[int, int, str, str]] = set()
+
+    for name, info in checkpoint.tensors.items():
+        pattern, layer, expert, w, part = _split_name(name)
+        if _is_excluded(name, pattern):
+            continue
         if layer is not None and layer >= args.n_layers:
-            raise PlanError(f"{name}: layer {layer}, but the config has n_layers {args.n_layers}")
-        if expert is not None and expert >= args.n_routed_experts:
-            raise PlanError(f"{name}: expert {expert}, but the config has n_routed_experts {args.n_routed_experts}")
-        if pattern in _EXCLUDED_PATTERNS:
-            return TensorClass(EXCLUDED)
-        if pattern in _ENGRAM_ROWS:
+            raise ValueError(f"{name}: layer {layer} >= n_layers ({args.n_layers})")
+        if expert is not None:
+            if expert >= args.n_routed_experts:
+                raise ValueError(f"{name}: expert {expert} >= n_routed_experts ({args.n_routed_experts})")
+            expert_present.add((layer, expert, w, part))
+            continue
+        if pattern in _ENGRAM_PATTERNS:
             if layer not in args.engram_layer_ids:
-                raise PlanError(f"{name}: an Engram row source of layer {layer}, not in {list(args.engram_layer_ids)}")
-            return TensorClass(ENGRAM, layer=layer)
-        if pattern in _CODED_ROWS:
-            return TensorClass(CODED, layer=layer)
+                raise ValueError(f"{name}: layer {layer} not in engram_layer_ids {list(args.engram_layer_ids)}")
+            continue
         if pattern.endswith(".scale"):
-            return TensorClass(SCALE, dtype=checkpoint_dtype(name))
-        if pattern not in _RULES:
-            raise PlanError(f"{name}: no Device Pack class, Engram row source or exclusion of docs/formats.md")
-        orientation, row_major = _RULES[pattern]
-        groups = 1
-        if pattern == _WO_A:
-            groups, shape = args.o_groups, src.checkpoint.tensors[name].shape
-            if len(shape) == 2 and shape[0] % groups:
-                raise PlanError(f"{name}: o_groups {groups} does not divide its {shape[0]} rows")
-        return TensorClass(PACK, orientation, row_major, groups, layer, checkpoint_dtype(name))
+            seen_scales.add(name)
+            continue
+        if pattern not in _DENSE_RULES:
+            raise ValueError(f"{name}: unrecognized checkpoint tensor (pattern {pattern!r})")
 
-    def check_classes(self, src: Sources, classes: Mapping[str, TensorClass]) -> None:
-        """Every expert matrix of every layer is in the checkpoint."""
-        args, experts = src.args, set()
-        for name, c in classes.items():
-            if c.kind == CODED and name.endswith(".weight"):
-                _, layer, expert, w = _split(name)
-                experts.add((layer, expert, _W_ORDER[w]))
-        want = {(layer, e, w) for layer in range(args.n_layers) for e in range(args.n_routed_experts) for w in range(3)}
-        if missing := sorted(want - experts):
-            layer, e, w = missing[0]
-            name = f"layers.{layer}.ffn.experts.{e}.{list(_W_ORDER)[w]}.weight"
-            raise PlanError(f"{name}: missing, with {len(missing)} expert matrices in all")
+        gguf_pattern, target_type = _DENSE_RULES[pattern]
+        gguf_name = gguf_pattern.replace("blk.L.", f"blk.{layer}.") if layer is not None else gguf_pattern
+        ne = tuple(reversed(info.shape))
 
-    def coded_tensors(self, src: Sources) -> list[dict]:
-        args = src.args
-        file_index = {f: i for i, f in enumerate(src.checkpoint.files)}
-        return [
-            _coded_spec(src.checkpoint, file_index, f"layers.{layer}.ffn.experts.{e}.{w}.weight")
-            for layer in range(args.n_layers)
-            for e in range(args.n_routed_experts)
-            for w in _W_ORDER
+        if info.dtype == "F8_E4M3":
+            scale_name = name.removesuffix(".weight") + ".scale"
+            if scale_name not in checkpoint.tensors:
+                raise ValueError(f"{name}: FP8 weight missing companion scale {scale_name}")
+            scale_info = checkpoint.tensors[scale_name]
+            if scale_info.dtype != "F8_E8M0":
+                raise ValueError(f"{scale_name}: expected F8_E8M0 scale, got {scale_info.dtype}")
+            if target_type != QT.BF16:
+                raise ValueError(f"{name}: FP8 weight must fold to BF16, not {target_type.name}")
+            used_scales.add(scale_name)
+            sources = (name, scale_name)
+        elif info.dtype in ("BF16", "F32"):
+            if info.dtype == "F32" and target_type == QT.BF16:
+                raise ValueError(f"{name}: cannot narrow F32 dense weight to BF16")
+            sources = (name,)
+        else:
+            raise ValueError(f"{name}: unsupported dense dtype {info.dtype}")
+
+        spec = TensorSpec(
+            name=gguf_name,
+            kind="dense",
+            ggml_type=target_type,
+            ne=ne,
+            nbytes=_dense_nbytes(target_type, ne),
+            sources=sources,
+            layer=layer,
+        )
+        if layer is None:
+            dense_global.append(spec)
+        else:
+            dense_by_layer[layer].append(spec)
+
+    if orphan_scales := sorted(seen_scales - used_scales):
+        raise ValueError(f"{orphan_scales[0]}: orphan scale tensor with no matching FP8 weight")
+
+    # Order global dense: token_embd, output_norm, output; then per-layer sorted by GGUF name.
+    global_order = {"token_embd.weight": 0, "output_norm.weight": 1, "output.weight": 2}
+    dense_global.sort(key=lambda s: (global_order.get(s.name, 99), s.name))
+    dense_specs = list(dense_global)
+    for layer in range(args.n_layers):
+        dense_specs.extend(sorted(dense_by_layer[layer], key=lambda s: s.name))
+
+    # Engram hash tables (if Engram is configured).
+    hash_specs: list[TensorSpec] = []
+    if args.engram_layer_ids:
+        n_eng = len(args.engram_layer_ids)
+        n_cols = args.engram_n_heads * (args.engram_max_ngram_size - 1)
+        hash_specs = [
+            TensorSpec("engram_token_map.weight", "engram_hash", QT.I32, (args.vocab_size,), 4 * args.vocab_size),
+            TensorSpec("engram_primes.weight", "engram_hash", QT.I64, (n_cols, n_eng), 8 * n_cols * n_eng),
+            TensorSpec("engram_offsets.weight", "engram_hash", QT.I64, (n_cols, n_eng), 8 * n_cols * n_eng),
+            TensorSpec(
+                "engram_multipliers.weight",
+                "engram_hash",
+                QT.I64,
+                (args.engram_max_ngram_size, n_eng),
+                8 * args.engram_max_ngram_size * n_eng,
+            ),
         ]
 
-    def expert_pages(self, src: Sources, entry: Entry, budget: int = coded.CHUNK_BUDGET) -> Iterable[np.ndarray]:
-        """The checkpoint's FP4 codes and E8M0 scales, in bands of whole tile rows, as MXFP4 pages. A scale byte
-        outside S_MIN..S_MAX fails here, before the first band."""
-        checkpoint = src.checkpoint
-        weight, scale = entry.sources
-        n, k = entry.shape
-        scales = checkpoint.read(scale)  # whole: 368,640 B on the real model
-        coded.check_scale_range(entry.name, scales)
-        band = min(n, max(32, budget // (k // 2) // 32 * 32))
-        bands = (range(row, min(row + band, n)) for row in range(0, n, band))
-        return (coded.pages(checkpoint.read(weight, rows=r), scales[r.start : r.stop], entry.name) for r in bands)
+    # Stacked routed experts: blk.L.ffn_{gate,up,down}_exps.weight, GGML_TYPE_MXFP4.
+    expert_specs: list[TensorSpec] = []
+    for layer in range(args.n_layers):
+        for mat, w in _EXPERT_MATS:
+            k = args.moe_inter_dim if mat == "down" else args.dim
+            n = args.dim if mat == "down" else args.moe_inter_dim
+            if k % 32 != 0:
+                raise ValueError(f"blk.{layer}.ffn_{mat}_exps.weight: K={k} is not a multiple of 32")
+            for e in range(args.n_routed_experts):
+                w_name = f"layers.{layer}.ffn.experts.{e}.{w}.weight"
+                s_name = f"layers.{layer}.ffn.experts.{e}.{w}.scale"
+                if (layer, e, w, "weight") not in expert_present:
+                    raise ValueError(f"{w_name}: missing in checkpoint")
+                if (layer, e, w, "scale") not in expert_present:
+                    raise ValueError(f"{s_name}: missing in checkpoint")
+                w_info = checkpoint.tensors[w_name]
+                s_info = checkpoint.tensors[s_name]
+                if w_info.dtype != "I8" or w_info.shape != (n, k // 2):
+                    raise ValueError(f"{w_name}: expected I8 {(n, k // 2)}, got {w_info.dtype} {w_info.shape}")
+                if s_info.dtype != "F8_E8M0" or s_info.shape != (n, k // 32):
+                    raise ValueError(f"{s_name}: expected F8_E8M0 {(n, k // 32)}, got {s_info.dtype} {s_info.shape}")
+            slice_bytes = (k // 32) * 17 * n
+            expert_specs.append(
+                TensorSpec(
+                    name=f"blk.{layer}.ffn_{mat}_exps.weight",
+                    kind="mxfp4_exps",
+                    ggml_type=QT.MXFP4,
+                    ne=(k, n, args.n_routed_experts),
+                    nbytes=slice_bytes * args.n_routed_experts,
+                    layer=layer,
+                    matrix=w,
+                )
+            )
 
-    def engram_plan(self, src: Sources) -> EngramPlan:
-        specs, files = engram.engram_specs(src.checkpoint, src.args, src.ista)
-        return EngramPlan(specs, files, engram.model_kvs(src.args, src.ista))
+    # Engram unpadded row tables: blk.L.engram_embed.weight, I8 [264, N_rows].
+    engram_specs: list[TensorSpec] = []
+    row_values = args.engram_head_dim
+    row_scales = row_values // 32
+    row_bytes = row_values + row_scales
+    for layer, n_rows in zip(args.engram_layer_ids, args.engram_num_embeddings, strict=True):
+        w_name = f"layers.{layer}.engram.embed.weight"
+        s_name = f"layers.{layer}.engram.embed.scale"
+        if w_name not in checkpoint.tensors or s_name not in checkpoint.tensors:
+            raise ValueError(f"layers.{layer}.engram.embed: missing weight or scale in checkpoint")
+        w_info = checkpoint.tensors[w_name]
+        s_info = checkpoint.tensors[s_name]
+        if w_info.dtype != "F8_E4M3" or w_info.shape != (n_rows, row_values):
+            raise ValueError(f"{w_name}: expected F8_E4M3 {(n_rows, row_values)}, got {w_info.dtype} {w_info.shape}")
+        if s_info.dtype != "F8_E8M0" or s_info.shape != (n_rows, row_scales):
+            raise ValueError(f"{s_name}: expected F8_E8M0 {(n_rows, row_scales)}, got {s_info.dtype} {s_info.shape}")
+        engram_specs.append(
+            TensorSpec(
+                name=f"blk.{layer}.engram_embed.weight",
+                kind="engram_embed",
+                ggml_type=QT.I8,
+                ne=(row_bytes, n_rows),
+                nbytes=row_bytes * n_rows,
+                sources=(w_name, s_name),
+                layer=layer,
+            )
+        )
 
-    def engram_check(self, plan: Plan, src: Sources) -> None:
-        engram.check_keys(plan, src)
-        engram.hash_tables(src.checkpoint, src.ista)
-
-    def engram_tensor(self, src: Sources, name: str) -> bytes:
-        return engram.hash_tables(src.checkpoint, src.ista)[name]
-
-    def copies(self, src: Sources, profile: Path | str | None) -> tuple[Copy, ...]:
-        """The 4 ISTA shards, then the Usage Profile (None: the committed data/usage-profile/usage-profile.shipped)."""
-        path = Path(profile) if profile is not None else _default_profile()
-        if not path.is_file():
-            raise PlanError(f"{path}: no Usage Profile file to copy as {PROFILE_FILE}")
-        shards = [Copy(name, src.ista.dir / name, size) for name, size, _ in src.ista.stat()]
-        return (*shards, Copy(PROFILE_FILE, path, path.stat().st_size))
-
-    def finish(self, model_dir: Path, jobs: int):
-        return host.host_pack(model_dir, jobs)
-
-
-def _coded_spec(checkpoint: Checkpoint, file_index: dict[str, int], name: str) -> dict:
-    """One expert matrix's fields but index and offset; PlanError names what does not fit § Page layout."""
-    weight, scale = name, name.removesuffix(".weight") + ".scale"
-    for t in (weight, scale):
-        if t not in checkpoint.tensors:
-            raise PlanError(f"{t}: missing in the checkpoint")
-    w, s = checkpoint.tensors[weight], checkpoint.tensors[scale]
-    if w.dtype != "I8" or len(w.shape) != 2:
-        raise PlanError(f"{weight}: {w.dtype} {list(w.shape)}, expected I8 [N, K/2]")
-    n, k = w.shape[0], 2 * w.shape[1]
-    if s.dtype != "F8_E8M0" or list(s.shape) != [n, k // 32]:
-        raise PlanError(f"{scale}: {s.dtype} {list(s.shape)}, expected F8_E8M0 {[n, k // 32]}")
-    if s.file != w.file:
-        raise PlanError(f"{scale}: in {s.file}, but its weight {weight} is in {w.file}")
-    return {"name": name, "shape": (n, k), "sources": (weight, scale), "source_file": file_index[w.file]}
+    return [*dense_specs, *hash_specs, *expert_specs, *engram_specs]
 
 
-RULES = DeepSeekRules()
+def _token_string(val: object) -> str | None:
+    if isinstance(val, str):
+        return val
+    if isinstance(val, dict) and isinstance(val.get("content"), str):
+        return val["content"]
+    return None
+
+
+def _tokenizer_kvs(checkpoint_dir: Path, args: ModelArgs, hf_config: dict) -> list[tuple]:
+    tok_json = json.loads((checkpoint_dir / "tokenizer.json").read_text(encoding="utf-8"))
+    tok_cfg_path = checkpoint_dir / "tokenizer_config.json"
+    tok_cfg = json.loads(tok_cfg_path.read_text(encoding="utf-8")) if tok_cfg_path.is_file() else {}
+
+    vocab_map: dict[str, int] = tok_json["model"]["vocab"]
+    id_to_token: dict[int, str] = {idx: tok for tok, idx in vocab_map.items()}
+    added_types: dict[int, int] = {}
+    for entry in tok_json.get("added_tokens", []):
+        tid = int(entry["id"])
+        id_to_token[tid] = entry["content"]
+        added_types[tid] = _TOKEN_CONTROL if entry.get("special", False) else _TOKEN_USER_DEFINED
+
+    vocab_size = len(id_to_token)
+    if vocab_size != args.vocab_size:
+        raise ValueError(f"tokenizer.json has {vocab_size} tokens, but args.vocab_size is {args.vocab_size}")
+    tokens: list[str] = []
+    token_types: list[int] = []
+    for tid in range(vocab_size):
+        if tid not in id_to_token:
+            raise ValueError(f"tokenizer.json is missing token id {tid}")
+        tokens.append(id_to_token[tid])
+        token_types.append(added_types.get(tid, _TOKEN_NORMAL))
+
+    raw_merges = tok_json["model"].get("merges", [])
+    merges = [m if isinstance(m, str) else f"{m[0]} {m[1]}" for m in raw_merges]
+
+    token_to_id = {tok: tid for tid, tok in enumerate(tokens)}
+
+    def resolve_id(cfg_key: str, hf_key: str, default: int) -> int:
+        tok_str = _token_string(tok_cfg.get(cfg_key))
+        if tok_str is not None and tok_str in token_to_id:
+            return token_to_id[tok_str]
+        if hf_key in hf_config and hf_config[hf_key] is not None:
+            return int(hf_config[hf_key])
+        return default
+
+    bos_id = resolve_id("bos_token", "bos_token_id", 0)
+    eos_id = resolve_id("eos_token", "eos_token_id", 1)
+    pad_id = resolve_id("pad_token", "pad_token_id", eos_id)
+
+    kvs: list[tuple] = [
+        ("tokenizer.ggml.model", VT.STRING, "gpt2"),
+        ("tokenizer.ggml.pre", VT.STRING, "joyai-llm"),
+        ("tokenizer.ggml.tokens", VT.ARRAY, tokens, VT.STRING),
+        ("tokenizer.ggml.token_type", VT.ARRAY, token_types, VT.INT32),
+        ("tokenizer.ggml.merges", VT.ARRAY, merges, VT.STRING),
+        ("tokenizer.ggml.bos_token_id", VT.UINT32, bos_id),
+        ("tokenizer.ggml.eos_token_id", VT.UINT32, eos_id),
+        ("tokenizer.ggml.padding_token_id", VT.UINT32, pad_id),
+        ("tokenizer.ggml.add_bos_token", VT.BOOL, bool(tok_cfg.get("add_bos_token", False))),
+        ("tokenizer.ggml.add_eos_token", VT.BOOL, bool(tok_cfg.get("add_eos_token", False))),
+    ]
+    chat_template = tok_cfg.get("chat_template")
+    if isinstance(chat_template, str) and chat_template:
+        kvs.append(("tokenizer.chat_template", VT.STRING, chat_template))
+    return kvs
+
+
+def metadata_kvs(checkpoint_dir: Path | str, args: ModelArgs) -> list[tuple]:
+    """All shard-0 metadata KVs per docs/formats.md § Metadata keys (excluding general.alignment and split.*)."""
+    root = Path(checkpoint_dir)
+    hf_cfg_path = root / "config.json"
+    hf_config = json.loads(hf_cfg_path.read_text(encoding="utf-8")) if hf_cfg_path.is_file() else {}
+
+    context_length = int(hf_config.get("max_position_embeddings", args.max_seq_len))
+    if args.score_func not in _SCORE_FUNC_ID:
+        raise ValueError(f"unsupported score_func {args.score_func!r}; expected one of {sorted(_SCORE_FUNC_ID)}")
+    gating_func = _SCORE_FUNC_ID[args.score_func]
+    swiglu_array = [float(args.swiglu_limit)] * args.n_layers
+    p = f"{ARCH}."
+
+    kvs: list[tuple] = [
+        # General
+        ("general.architecture", VT.STRING, ARCH),
+        ("general.type", VT.STRING, "model"),
+        ("general.name", VT.STRING, MODEL_NAME),
+        # ModelArgs + llama.cpp compatibility keys
+        (p + "vocab_size", VT.UINT32, int(args.vocab_size)),
+        (p + "context_length", VT.UINT32, context_length),
+        (p + "embedding_length", VT.UINT32, int(args.dim)),
+        (p + "block_count", VT.UINT32, int(args.n_layers)),
+        (p + "attention.head_count", VT.UINT32, int(args.n_heads)),
+        (p + "attention.head_count_kv", VT.UINT32, 1),
+        (p + "attention.key_length", VT.UINT32, int(args.head_dim)),
+        (p + "attention.value_length", VT.UINT32, int(args.head_dim)),
+        (p + "attention.q_lora_rank", VT.UINT32, int(args.q_lora_rank)),
+        (p + "attention.output_group_count", VT.UINT32, int(args.o_groups)),
+        (p + "attention.output_lora_rank", VT.UINT32, int(args.o_lora_rank)),
+        (p + "attention.sliding_window", VT.UINT32, int(args.window_size)),
+        (p + "attention.compress_ratios", VT.ARRAY, [int(x) for x in args.compress_ratios], VT.INT32),
+        (p + "attention.layer_norm_rms_epsilon", VT.FLOAT32, float(args.norm_eps)),
+        (p + "attention.compress_rope_freq_base", VT.FLOAT32, float(args.compress_rope_theta)),
+        (p + "attention.indexer.head_count", VT.UINT32, int(args.index_n_heads)),
+        (p + "attention.indexer.key_length", VT.UINT32, int(args.index_head_dim)),
+        (p + "attention.indexer.top_k", VT.UINT32, int(args.index_topk)),
+        (p + "attention.candidate_block_size", VT.UINT32, int(args.candidate_block_size)),
+        (p + "attention.candidate_topk_blocks", VT.UINT32, int(args.candidate_topk_blocks)),
+        (p + "kv_source_layer_ids", VT.ARRAY, [int(x) for x in args.kv_source_layers], VT.INT32),
+        (p + "index_source_layer_ids", VT.ARRAY, [int(x) for x in args.index_source_layers], VT.INT32),
+        (p + "rope.dimension_count", VT.UINT32, int(args.rope_head_dim)),
+        (p + "rope.freq_base", VT.FLOAT32, float(args.rope_theta)),
+        (p + "rope.scaling.type", VT.STRING, "yarn"),
+        (p + "rope.scaling.factor", VT.FLOAT32, float(args.rope_factor)),
+        (p + "rope.scaling.original_context_length", VT.UINT32, int(args.original_seq_len)),
+        (p + "rope.scaling.yarn_beta_fast", VT.FLOAT32, float(args.beta_fast)),
+        (p + "rope.scaling.yarn_beta_slow", VT.FLOAT32, float(args.beta_slow)),
+        (p + "expert_count", VT.UINT32, int(args.n_routed_experts)),
+        (p + "expert_used_count", VT.UINT32, int(args.n_activated_experts)),
+        (p + "expert_shared_count", VT.UINT32, int(args.n_shared_experts)),
+        (p + "expert_feed_forward_length", VT.UINT32, int(args.moe_inter_dim)),
+        (p + "expert_weights_scale", VT.FLOAT32, float(args.route_scale)),
+        (p + "expert_weights_norm", VT.BOOL, bool(args.norm_topk_prob)),
+        (p + "expert_gating_func", VT.UINT32, gating_func),
+        (p + "expert_scoring_func", VT.STRING, str(args.score_func)),
+        (p + "swiglu_clamp_shexp", VT.ARRAY, swiglu_array, VT.FLOAT32),
+        (p + "swiglu_clamp_exp", VT.ARRAY, swiglu_array, VT.FLOAT32),
+        (p + "hyper_connection.count", VT.UINT32, int(args.hc_mult)),
+        (p + "hyper_connection.sinkhorn_iterations", VT.UINT32, int(args.hc_sinkhorn_iters)),
+        (p + "hyper_connection.epsilon", VT.FLOAT32, float(args.hc_eps)),
+        (p + "hash_layer_count", VT.UINT32, 0),
+        (p + "dspark_target_layer_ids", VT.ARRAY, [int(x) for x in args.dspark_target_layer_ids], VT.INT32),
+    ]
+    if args.candidate_source_layer >= 0:
+        kvs.append((p + "attention.candidate_source_layer_id", VT.UINT32, int(args.candidate_source_layer)))
+
+    # Engram metadata keys
+    kvs.extend(
+        [
+            (p + "engram.present", VT.BOOL, bool(args.engram_layer_ids)),
+            (p + "engram.layer_ids", VT.ARRAY, [int(x) for x in args.engram_layer_ids], VT.INT32),
+            (p + "engram.num_embeddings", VT.ARRAY, [int(x) for x in args.engram_num_embeddings], VT.INT32),
+            (p + "engram_head_dim", VT.UINT32, int(args.engram_head_dim)),
+            (p + "engram_n_heads", VT.UINT32, int(args.engram_n_heads)),
+            (p + "engram_max_ngram_size", VT.UINT32, int(args.engram_max_ngram_size)),
+            (p + "engram_vocab_size", VT.UINT32, int(args.engram_vocab_size)),
+            (p + "engram_compressed_vocab_size", VT.UINT32, int(args.engram_compressed_vocab_size)),
+            (p + "engram_pad_token_id", VT.UINT32, int(args.engram_pad_id)),
+        ]
+    )
+
+    kvs.extend(_tokenizer_kvs(root, args, hf_config))
+    return kvs

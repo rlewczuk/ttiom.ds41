@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """ttiom.convert.gguf: expected values come from docs/formats.md's vectors, python-xxhash and gguf-py's GGUFReader."""
 
+import contextlib
 import random
 import re
 
@@ -11,7 +12,15 @@ import xxhash
 
 from ttiom.convert import gguf as tg
 
-from . import checks
+
+@contextlib.contextmanager
+def _gguf_reader(path):
+    reader = gguf.GGUFReader(path)
+    try:
+        yield reader
+    finally:
+        reader.data._mmap.close()
+
 
 P = 1 << 28
 
@@ -194,7 +203,7 @@ def test_write_header_data_offset_is_d(header):
 
 def test_write_header_keys_in_order(header):
     path, _ = header
-    with checks.gguf_reader(path) as reader:
+    with _gguf_reader(path) as reader:
         assert user_keys(reader) == [
             "general.architecture",
             "general.alignment",
@@ -212,7 +221,7 @@ def test_write_header_keys_in_order(header):
 
 def test_write_header_tensors_and_offsets(header):
     path, offsets = header
-    with checks.gguf_reader(path) as reader:
+    with _gguf_reader(path) as reader:
         assert [t.name for t in reader.tensors] == [t[0] for t in TENSORS]
         assert [t.tensor_type for t in reader.tensors] == [t[1] for t in TENSORS]
         assert [[int(n) for n in t.shape] for t in reader.tensors] == [t[2] for t in TENSORS]
@@ -230,7 +239,7 @@ def test_write_header_leaves_the_data_zero(header):
 
 def test_header_size_excludes_the_filler_record(header):
     path, _ = header
-    with checks.gguf_reader(path) as reader:
+    with _gguf_reader(path) as reader:
         record = sum(int(part.nbytes) for part in reader.get_field("tst.header_pad").parts)
     assert tg.header_size(ARCH, KVS, TENSORS) == D - record
 
@@ -264,7 +273,7 @@ def test_write_header_raises_for_a_wrong_nbytes(tmp_path):
 
 def element_span(path, key: str) -> range:
     """The element bytes of an array field, located from GGUFReader alone."""
-    with checks.gguf_reader(path) as reader:
+    with _gguf_reader(path) as reader:
         field = reader.get_field(key)
         end = field.offset + sum(int(part.nbytes) for part in field.parts)
         elements = sum(int(field.parts[i].nbytes) for i in field.data)
@@ -280,7 +289,7 @@ def test_patch_array_changes_only_the_elements(header):
     tg.patch_array(path, "tst.flags", [9, 255, 0])
     after = path.read_bytes()
 
-    with checks.gguf_reader(path) as reader:
+    with _gguf_reader(path) as reader:
         assert reader.get_field("tst.checksums").contents() == checksums
         assert reader.get_field("tst.flags").contents() == [9, 255, 0]
     assert len(after) == len(before)
@@ -317,7 +326,7 @@ def test_write_fixed_d_writes_payloads_and_checksums(tmp_path):
     offsets = tg.write_fixed_d(path, ARCH, D, KVS, tensors, "tst.checksums")
 
     data = path.read_bytes()
-    with checks.gguf_reader(path) as reader:
+    with _gguf_reader(path) as reader:
         assert offsets == OFFSETS == [int(t.data_offset) for t in reader.tensors]
         checksums = reader.get_field("tst.checksums").contents()
     for offset, payload in zip(offsets, payloads, strict=True):
@@ -328,3 +337,80 @@ def test_write_fixed_d_writes_payloads_and_checksums(tmp_path):
         expected += [int.from_bytes(digest[8:], "big"), int.from_bytes(digest[:8], "big")]
     assert checksums == expected
     assert len(data) == SIZE
+
+
+# Portable GGUF v3 header & shard paths.
+
+
+def test_shard_paths_single_and_multi(tmp_path):
+    out = tmp_path / "DeepSeek-V4.1-Flash.gguf"
+    assert tg.shard_paths(out, 1) == [out]
+    assert tg.shard_paths(out, 3) == [
+        tmp_path / "DeepSeek-V4.1-Flash-00001-of-00003.gguf",
+        tmp_path / "DeepSeek-V4.1-Flash-00002-of-00003.gguf",
+        tmp_path / "DeepSeek-V4.1-Flash-00003-of-00003.gguf",
+    ]
+    out_no_ext = tmp_path / "model"
+    assert tg.shard_paths(out_no_ext, 1) == [out_no_ext]
+    assert tg.shard_paths(out_no_ext, 2) == [
+        tmp_path / "model-00001-of-00002.gguf",
+        tmp_path / "model-00002-of-00002.gguf",
+    ]
+    with pytest.raises(ValueError):
+        tg.shard_paths(out, 0)
+
+
+def test_write_portable_header_shard0_and_data_alignment(tmp_path):
+    path = tmp_path / "shard0.gguf"
+    kvs = [
+        ("general.architecture", VT.STRING, "deepseek41"),
+        ("general.name", VT.STRING, "mini"),
+        ("deepseek41.block_count", VT.UINT32, 2),
+        ("deepseek41.empty", VT.ARRAY, [], VT.INT32),
+    ]
+    tensors = [
+        ("blk.0.ffn_gate_exps.weight", QT.MXFP4, [64, 32, 2], 64 // 32 * 17 * 32 * 2),
+        ("blk.0.attn_norm.weight", QT.F32, [64], 256),
+        ("token_embd.weight", QT.BF16, [64, 16], 2048),
+    ]
+    offsets = tg.write_portable_header(path, kvs, tensors, alignment=4096)
+    reader = gguf.GGUFReader(path)
+    keys = user_keys(reader)
+    assert keys == [
+        "general.alignment",
+        "general.architecture",
+        "general.name",
+        "deepseek41.block_count",
+        "deepseek41.empty",
+    ]
+    assert not any("header_pad" in k for k in keys)
+    assert reader.get_field("general.alignment").contents() == 4096
+    assert reader.get_field("general.architecture").contents() == "deepseek41"
+    assert reader.data_offset % 4096 == 0
+    assert [int(t.data_offset) for t in reader.tensors] == offsets
+    assert all(off % 4096 == 0 for off in offsets)
+    assert [t.tensor_type for t in reader.tensors] == [QT.MXFP4, QT.F32, QT.BF16]
+    assert [[int(n) for n in t.shape] for t in reader.tensors] == [[64, 32, 2], [64], [64, 16]]
+    expected_end = offsets[-1] + ((2048 + 4095) // 4096 * 4096)
+    assert path.stat().st_size == expected_end
+
+
+def test_write_portable_header_secondary_shard_omits_architecture(tmp_path):
+    path = tmp_path / "shard1.gguf"
+    kvs = [
+        ("split.no", VT.UINT16, 1),
+        ("split.count", VT.UINT16, 2),
+        ("split.tensors.count", VT.INT32, 5),
+    ]
+    tensors = [("blk.1.engram_embed.weight", QT.I8, [264, 10], 2640)]
+    offsets = tg.write_portable_header(path, kvs, tensors, alignment=4096)
+    reader = gguf.GGUFReader(path)
+    keys = user_keys(reader)
+    assert "general.architecture" not in keys
+    assert keys == ["general.alignment", "split.no", "split.count", "split.tensors.count"]
+    assert reader.get_field("split.no").contents() == 1
+    assert reader.get_field("split.count").contents() == 2
+    assert reader.get_field("split.tensors.count").contents() == 5
+    assert [int(t.data_offset) for t in reader.tensors] == offsets
+    assert offsets[0] == reader.data_offset
+    assert offsets[0] % 4096 == 0

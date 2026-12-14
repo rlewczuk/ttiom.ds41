@@ -1,128 +1,101 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ttiom.convert.plan on the mini sources and, as `model` tests, on the real headers. Expected values are written
-here from docs/formats.md (§ Device Pack, § Engram File), never taken from plan.py."""
-
-import importlib.metadata
-import re
-import shutil
-import subprocess
-from pathlib import Path
+"""Tests for the portable MXFP4 GGUF planner and sharder."""
 
 import gguf
 import pytest
 
-from ttiom.convert import plan as plan_mod
+from ttiom.convert import gguf as tg
+from ttiom.convert import plan
+from ttiom.deepseek.convert.rules import TensorSpec
 
-Q = gguf.GGMLQuantizationType
-V = gguf.GGUFValueType
-
-
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+QT = gguf.GGMLQuantizationType
+VT = gguf.GGUFValueType
 
 
-def test_converter_string():
-    got = plan_mod.converter()
-    version = importlib.metadata.version("ttiom")
-    if (plan_mod._REPO / ".git").exists():
-        m = re.fullmatch(r"ttiom-convert (\S+)\+g([0-9a-f]{7,40})", got)
-        assert m, got
-        assert m.group(1) == version
-        head = _git(plan_mod._REPO, "rev-parse", "HEAD")
-        assert head.startswith(m.group(2))
-    else:
-        assert got == f"ttiom-convert {version}+unknown"
+def test_make_plan_single_file_omits_split_keys(mini_checkpoint, tmp_path):
+    out = tmp_path / "mini.gguf"
+    p = plan.make_plan(mini_checkpoint, out, split_max_size=0)
+    assert len(p.shards) == 1
+    shard = p.shards[0]
+    assert shard.path == out
+    keys = [kv[0] for kv in shard.kvs]
+    assert "general.architecture" in keys
+    assert not any(k.startswith("split.") for k in keys)
+    assert shard.data_offset % tg.ALIGNMENT == 0
+    assert all(t.offset % tg.ALIGNMENT == 0 for t in shard.tensors)
+    assert shard.file_size >= shard.data_offset
 
 
-def test_converter_in_git_repo_and_gitless_mirror(tmp_path, monkeypatch):
-    version = importlib.metadata.version("ttiom")
-    # Enclosing git repo at tmp_path must never hijack a git-less Mirror inside it.
-    _git(tmp_path, "init", "-q")
-    (tmp_path / "outer.txt").write_text("outer\n")
-    _git(tmp_path, "add", "outer.txt")
-    _git(tmp_path, "commit", "-qm", "outer")
-
-    mirror = tmp_path / "mirror"
-    mirror.mkdir()
-    monkeypatch.setattr(plan_mod, "_REPO", mirror)
-    assert plan_mod.converter() == f"ttiom-convert {version}+unknown"
-
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-q")
-    (repo / "f.txt").write_text("x\n")
-    _git(repo, "add", "f.txt")
-    _git(repo, "commit", "-qm", "init")
-    head = _git(repo, "rev-parse", "--short=7", "HEAD")
-    monkeypatch.setattr(plan_mod, "_REPO", repo)
-    assert plan_mod.converter() == f"ttiom-convert {version}+g{head}"
+def test_make_plan_small_cap_creates_multi_shard_with_split_keys(mini_checkpoint, tmp_path):
+    out = tmp_path / "mini.gguf"
+    # Small cap (~512 KiB) forces multiple shards on the mini checkpoint
+    p = plan.make_plan(mini_checkpoint, out, split_max_size=512 << 10)
+    assert len(p.shards) > 1
+    total_tensors = sum(len(s.tensors) for s in p.shards)
+    expected_paths = tg.shard_paths(out, len(p.shards))
+    for i, shard in enumerate(p.shards):
+        assert shard.index == i
+        assert shard.path == expected_paths[i]
+        kv_map = {kv[0]: kv for kv in shard.kvs}
+        assert kv_map["split.no"] == ("split.no", VT.UINT16, i)
+        assert kv_map["split.count"] == ("split.count", VT.UINT16, len(p.shards))
+        assert kv_map["split.tensors.count"] == ("split.tensors.count", VT.INT32, total_tensors)
+        if i == 0:
+            assert "general.architecture" in kv_map
+            assert any(k.startswith("deepseek41.") for k in kv_map)
+            assert any(k.startswith("tokenizer.ggml.") for k in kv_map)
+        else:
+            assert set(kv_map) == {"split.no", "split.count", "split.tensors.count"}
 
 
-def test_converter_without_git(monkeypatch, tmp_path):
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(plan_mod, "_REPO", tmp_path)
-
-    def no_git(*args, **kwargs):
-        raise FileNotFoundError("git")
-
-    monkeypatch.setattr(plan_mod.subprocess, "run", no_git)
-    try:
-        plan_mod.converter()
-    except plan_mod.PlanError as e:
-        assert "git" in str(e)
-    else:
-        raise AssertionError("converter() without git did not raise PlanError")
+def test_make_plan_default_cap_on_mini_is_single_shard(mini_checkpoint, tmp_path):
+    out = tmp_path / "mini.gguf"
+    p = plan.make_plan(mini_checkpoint, out)
+    assert p.split_max_size == plan.DEFAULT_SPLIT_MAX_SIZE == (128 << 30)
+    assert len(p.shards) == 1
+    assert p.shards[0].path == out
 
 
-# --- the mini plan (`host`)
-
-MIB = 1 << 20  # the manifest's and journal's allowance (spec § Space)
-
-
-def _disk_usage(monkeypatch, free: int) -> list:
-    """shutil.disk_usage in plan's namespace, reporting `free`; returns the paths it was asked about."""
-    asked = []
-
-    def disk_usage(path):
-        asked.append(Path(path))
-        return shutil._ntuple_diskusage(10 * free + 1, 0, free)
-
-    monkeypatch.setattr(plan_mod.shutil, "disk_usage", disk_usage)
-    return asked
+def test_assign_shards_oversized_tensor_placed_whole_in_own_shard():
+    specs = [
+        TensorSpec("a", "dense", QT.F32, (1024,), 4096),
+        TensorSpec("huge", "engram_embed", QT.I8, (264, 1000), 264_000),
+        TensorSpec("b", "dense", QT.F32, (1024,), 4096),
+    ]
+    shards = plan.assign_shards(specs, split_max_size=65_536)
+    assert [[s.name for s in sh] for sh in shards] == [["a"], ["huge"], ["b"]]
 
 
-def test_free_space_limit(mini_plan, tmp_path, monkeypatch):
-    needed = mini_plan.total_bytes + MIB
-    asked = _disk_usage(monkeypatch, needed - 1)
-    with pytest.raises(plan_mod.PlanError, match=rf"{needed} B .*{needed - 1} B"):
-        plan_mod.check_free_space(mini_plan, tmp_path)
-    _disk_usage(monkeypatch, needed)
-    plan_mod.check_free_space(mini_plan, tmp_path)
-    assert asked == [tmp_path]
+def test_assign_shards_128gib_default_on_synthetic_deepseek_scale():
+    gib = 1 << 30
+    specs = [
+        TensorSpec("dense_all", "dense", QT.BF16, (5120, 1024), 10 * gib),
+        *[
+            TensorSpec(f"blk.{i}.ffn_gate_exps.weight", "mxfp4_exps", QT.MXFP4, (5120, 2304, 384), 80 * gib)
+            for i in range(3)
+        ],
+        TensorSpec("blk.1.engram_embed.weight", "engram_embed", QT.I8, (264, 1), 101 * gib),
+        TensorSpec("blk.14.engram_embed.weight", "engram_embed", QT.I8, (264, 1), 101 * gib),
+    ]
+    shards = plan.assign_shards(specs, split_max_size=plan.DEFAULT_SPLIT_MAX_SIZE)
+    assert [[s.name for s in sh] for sh in shards] == [
+        ["dense_all", "blk.0.ffn_gate_exps.weight"],
+        ["blk.1.ffn_gate_exps.weight"],
+        ["blk.2.ffn_gate_exps.weight"],
+        ["blk.1.engram_embed.weight"],
+        ["blk.14.engram_embed.weight"],
+    ]
 
 
-def test_free_space_counts_outputs_present(mini_plan, tmp_path, monkeypatch):
-    (tmp_path / "engram.gguf").write_bytes(b"\1" * 8192)
-    (tmp_path / "unrelated.bin").write_bytes(b"\1" * 8192)
-    allocated = (tmp_path / "engram.gguf").stat().st_blocks * 512
-    assert 0 < allocated <= mini_plan.engram_bytes
-    needed = mini_plan.total_bytes + MIB - allocated
-    _disk_usage(monkeypatch, needed - 1)
-    with pytest.raises(plan_mod.PlanError, match=rf"{needed} B"):
-        plan_mod.check_free_space(mini_plan, tmp_path)
-    _disk_usage(monkeypatch, needed)
-    plan_mod.check_free_space(mini_plan, tmp_path)
+def test_make_plan_is_deterministic_and_hash_changes_with_cap(mini_checkpoint, tmp_path):
+    out = tmp_path / "mini.gguf"
+    p1 = plan.make_plan(mini_checkpoint, out, split_max_size=0)
+    p2 = plan.make_plan(mini_checkpoint, out, split_max_size=0)
+    p3 = plan.make_plan(mini_checkpoint, out, split_max_size=512 << 10)
+    assert p1.plan_hash == p2.plan_hash
+    assert p1.plan_hash != p3.plan_hash
 
 
-def test_free_space_of_a_new_directory(mini_plan, tmp_path, monkeypatch):
-    model_dir = tmp_path / "not" / "yet"
-    asked = _disk_usage(monkeypatch, mini_plan.total_bytes + MIB)
-    plan_mod.check_free_space(mini_plan, model_dir)
-    assert asked == [tmp_path]
-    assert list(tmp_path.iterdir()) == []
+def test_assign_shards_rejects_negative_cap():
+    with pytest.raises(plan.PlanError):
+        plan.assign_shards([], split_max_size=-1)

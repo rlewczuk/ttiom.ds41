@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Writes the mini sources and the Model Directory ttiom-convert build makes of them into OUT (OUT/model), and
-OUT/model_shape.json, the ModelShape of the mini sources.
+"""Backs the legacy convert_mini_dir fixture with loader_fixtures (0 MiB extra disk writes) until LEGACY-CLEANUP.
 
-    uv run --project python --frozen python -B test/convert/make_mini_dir.py OUT
+    uv run --project python --frozen python -B test/convert/make_mini_dir.py OUT LOADER_FIXTURES
 
-OUT is deleted first.
+Symlinks LOADER_FIXTURES/model -> OUT/model and writes OUT/model_shape.json from LOADER_FIXTURES/record.json.
 """
 
 import json
@@ -12,20 +11,20 @@ import shutil
 import sys
 from pathlib import Path
 
-from ttiom.deepseek.convert import testing
-
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
+    if len(argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
     out = Path(argv[0])
+    fixtures = Path(argv[1]).resolve()
     shutil.rmtree(out, ignore_errors=True)
-    mini = testing.build_mini_dir(out)
-    (out / "model_shape.json").write_text(json.dumps(mini.model_shape, indent=2) + "\n")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "model").symlink_to(fixtures / "model")
+    record = json.loads((fixtures / "record.json").read_text(encoding="utf-8"))
+    (out / "model_shape.json").write_text(json.dumps(record["modeldir"]["shape"], indent=2) + "\n", encoding="utf-8")
     return 0
 
 
-# The build's workers are spawned: they import this file as __mp_main__, which must not build again.
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
