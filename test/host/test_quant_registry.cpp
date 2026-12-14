@@ -53,10 +53,10 @@ float fp16_to_fp32(std::uint16_t h) {
 TEST_SUITE("quant_registry") {
     TEST_CASE("register, find, require, unregister, and ScopedRegistration") {
         auto& reg = QuantRegistry::instance();
-        CHECK(reg.find(gguf::Type::Q2_K) == nullptr);
+        CHECK(reg.find(gguf::Type::F32) == nullptr);
 
         QuantKernel k1{
-            .type = gguf::Type::Q2_K,
+            .type = gguf::Type::F32,
             .act_format = ActFormat::q8_k,
             .col_block = 32,
             .min_k_multiple = 256,
@@ -66,14 +66,14 @@ TEST_SUITE("quant_registry") {
         };
         {
             ScopedRegistration guard(k1);
-            const QuantKernel* found = reg.find(gguf::Type::Q2_K);
+            const QuantKernel* found = reg.find(gguf::Type::F32);
             REQUIRE(found != nullptr);
-            CHECK(found->type == gguf::Type::Q2_K);
+            CHECK(found->type == gguf::Type::F32);
             CHECK(found->act_format == ActFormat::q8_k);
             CHECK(found->col_block == 32);
             CHECK(found->min_k_multiple == 256);
 
-            const QuantKernel& req = reg.require(gguf::Type::Q2_K);
+            const QuantKernel& req = reg.require(gguf::Type::F32);
             CHECK(req.matmul_rows == &dummy_matmul);
 
             // Duplicate registration throws std::logic_error
@@ -84,17 +84,17 @@ TEST_SUITE("quant_registry") {
             k2.col_block = 64;
             {
                 ScopedRegistration inner(k2);
-                CHECK(reg.require(gguf::Type::Q2_K).col_block == 64);
+                CHECK(reg.require(gguf::Type::F32).col_block == 64);
             }
-            CHECK(reg.require(gguf::Type::Q2_K).col_block == 32);
+            CHECK(reg.require(gguf::Type::F32).col_block == 32);
         }
-        CHECK(reg.find(gguf::Type::Q2_K) == nullptr);
+        CHECK(reg.find(gguf::Type::F32) == nullptr);
     }
 
     TEST_CASE("invalid kernel descriptors are rejected") {
         auto& reg = QuantRegistry::instance();
         QuantKernel bad{
-            .type = gguf::Type::Q3_K,
+            .type = gguf::Type::F16,
             .act_format = ActFormat::q8_k,
             .col_block = 32,
             .min_k_multiple = 256,
@@ -114,17 +114,17 @@ TEST_SUITE("quant_registry") {
     TEST_CASE("require throws naming unregistered type") {
         auto& reg = QuantRegistry::instance();
         try {
-            (void)reg.require(gguf::Type::Q3_K);
+            (void)reg.require(gguf::Type::F16);
             FAIL("expected std::runtime_error");
         } catch (const std::runtime_error& e) {
             const std::string msg = e.what();
-            CHECK(msg.find("Q3_K") != std::string::npos);
+            CHECK(msg.find("F16") != std::string::npos);
         }
     }
 
     TEST_CASE("require throws naming missing CPU feature under ScopedCpuFeatures") {
         QuantKernel k{
-            .type = gguf::Type::Q4_K,
+            .type = gguf::Type::BF16,
             .act_format = ActFormat::q8_k,
             .col_block = 32,
             .min_k_multiple = 256,
@@ -140,18 +140,64 @@ TEST_SUITE("quant_registry") {
         detail::ScopedCpuFeatures fake(no_bf16);
 
         try {
-            (void)QuantRegistry::instance().require(gguf::Type::Q4_K);
+            (void)QuantRegistry::instance().require(gguf::Type::BF16);
             FAIL("expected std::runtime_error");
         } catch (const std::runtime_error& e) {
             const std::string msg = e.what();
             CHECK(msg.find("AVX512_BF16") != std::string::npos);
-            CHECK(msg.find("Q4_K") != std::string::npos);
+            CHECK(msg.find("BF16") != std::string::npos);
         }
 
         detail::CpuFeatures has_bf16{};
         has_bf16.avx512bf16 = true;
         detail::ScopedCpuFeatures fake_ok(has_bf16);
-        CHECK(QuantRegistry::instance().require(gguf::Type::Q4_K).type == gguf::Type::Q4_K);
+        CHECK(QuantRegistry::instance().require(gguf::Type::BF16).type == gguf::Type::BF16);
+    }
+
+    TEST_CASE("K-quant kernels Q2_K..Q6_K are registered and ISA-gated") {
+        auto& reg = QuantRegistry::instance();
+        constexpr std::array<gguf::Type, 5> kTypes = {
+            gguf::Type::Q2_K, gguf::Type::Q3_K, gguf::Type::Q4_K, gguf::Type::Q5_K, gguf::Type::Q6_K};
+        detail::CpuFeatures all_ok{};
+        all_ok.avx2 = true;
+        all_ok.fma = true;
+        all_ok.f16c = true;
+        all_ok.avx512f = true;
+        all_ok.avx512bw = true;
+        all_ok.avx512dq = true;
+        all_ok.avx512vl = true;
+        all_ok.avx512vnni = true;
+        all_ok.avx512vpopcntdq = true;
+
+        for (gguf::Type t : kTypes) {
+            const QuantKernel* found = reg.find(t);
+            REQUIRE(found != nullptr);
+            CHECK(found->type == t);
+            CHECK(found->act_format == ActFormat::q8_k);
+            CHECK(found->col_block == 32);
+            CHECK(found->min_k_multiple == 256);
+            CHECK(found->workspace_bytes == 0);
+            CHECK(found->missing_cpu_feature != nullptr);
+            CHECK(found->matmul_rows != nullptr);
+
+            {
+                detail::ScopedCpuFeatures fake_ok(all_ok);
+                const QuantKernel& req = reg.require(t);
+                CHECK(req.type == t);
+            }
+
+            detail::CpuFeatures no_vnni = all_ok;
+            no_vnni.avx512vnni = false;
+            detail::ScopedCpuFeatures fake(no_vnni);
+            try {
+                (void)reg.require(t);
+                FAIL("expected std::runtime_error for missing AVX512_VNNI");
+            } catch (const std::runtime_error& e) {
+                const std::string msg = e.what();
+                CHECK(msg.find(gguf::type_name(t)) != std::string::npos);
+                CHECK(msg.find("AVX512_VNNI") != std::string::npos);
+            }
+        }
     }
 
     TEST_CASE("act_bytes and act_block_elems") {

@@ -731,7 +731,7 @@ int distinct_of(const std::vector<ColdPick>& p, int experts) {
 }
 
 struct SynthShape {
-    std::string form;  // mxfp4, iq1_s, iq1_m, iq3_s, iq4_xs, iq4_nl
+    std::string form;  // mxfp4, iq1_s, iq1_m, iq3_s, iq4_xs, iq4_nl, q2_k, q3_k, q4_k, q5_k, q6_k
     int dim = 0, inter = 0, k = 0, experts = 0;
 };
 
@@ -755,6 +755,21 @@ std::optional<ttiom::gguf::Type> parse_synthetic_gguf_type(const std::string& fo
     if (low == "iq4_nl") {
         return ttiom::gguf::Type::IQ4_NL;
     }
+    if (low == "q2_k") {
+        return ttiom::gguf::Type::Q2_K;
+    }
+    if (low == "q3_k") {
+        return ttiom::gguf::Type::Q3_K;
+    }
+    if (low == "q4_k") {
+        return ttiom::gguf::Type::Q4_K;
+    }
+    if (low == "q5_k") {
+        return ttiom::gguf::Type::Q5_K;
+    }
+    if (low == "q6_k") {
+        return ttiom::gguf::Type::Q6_K;
+    }
     return std::nullopt;
 }
 
@@ -769,16 +784,33 @@ void fill_synthetic_gguf_blocks(ttiom::gguf::Type type, std::byte* dst, std::siz
             blk[j] = static_cast<std::byte>(rng.below(256));
         }
         const std::uint16_t d16 = kFiniteScales[rng.below(8)];
-        if (type == ttiom::gguf::Type::IQ1_M) {
-            std::uint16_t sc[4];
-            std::memcpy(sc, blk + 48, sizeof(sc));
-            sc[0] = static_cast<std::uint16_t>((sc[0] & 0x0FFFU) | ((d16 & 0x000FU) << 12U));
-            sc[1] = static_cast<std::uint16_t>((sc[1] & 0x0FFFU) | ((d16 & 0x00F0U) << 8U));
-            sc[2] = static_cast<std::uint16_t>((sc[2] & 0x0FFFU) | ((d16 & 0x0F00U) << 4U));
-            sc[3] = static_cast<std::uint16_t>((sc[3] & 0x0FFFU) | (d16 & 0xF000U));
-            std::memcpy(blk + 48, sc, sizeof(sc));
-        } else {
-            std::memcpy(blk, &d16, sizeof(d16));
+        switch (type) {
+            case ttiom::gguf::Type::IQ1_M: {
+                std::uint16_t sc[4];
+                std::memcpy(sc, blk + 48, sizeof(sc));
+                sc[0] = static_cast<std::uint16_t>((sc[0] & 0x0FFFU) | ((d16 & 0x000FU) << 12U));
+                sc[1] = static_cast<std::uint16_t>((sc[1] & 0x0FFFU) | ((d16 & 0x00F0U) << 8U));
+                sc[2] = static_cast<std::uint16_t>((sc[2] & 0x0FFFU) | ((d16 & 0x0F00U) << 4U));
+                sc[3] = static_cast<std::uint16_t>((sc[3] & 0x0FFFU) | (d16 & 0xF000U));
+                std::memcpy(blk + 48, sc, sizeof(sc));
+                break;
+            }
+            case ttiom::gguf::Type::Q2_K: {
+                const std::uint16_t dmin16 = kFiniteScales[rng.below(8)];
+                std::memcpy(blk + 80, &d16, sizeof(d16));
+                std::memcpy(blk + 82, &dmin16, sizeof(dmin16));
+                break;
+            }
+            case ttiom::gguf::Type::Q3_K: std::memcpy(blk + 108, &d16, sizeof(d16)); break;
+            case ttiom::gguf::Type::Q4_K:
+            case ttiom::gguf::Type::Q5_K: {
+                const std::uint16_t dmin16 = kFiniteScales[rng.below(8)];
+                std::memcpy(blk + 0, &d16, sizeof(d16));
+                std::memcpy(blk + 2, &dmin16, sizeof(dmin16));
+                break;
+            }
+            case ttiom::gguf::Type::Q6_K: std::memcpy(blk + 208, &d16, sizeof(d16)); break;
+            default: std::memcpy(blk, &d16, sizeof(d16)); break;
         }
     }
 }
@@ -1095,8 +1127,8 @@ int run(int argc, char** argv) {
             "                     [--cpus LIST | --unpinned N]... [--seconds S]\n"
             "       hostexp_bench --form mxfp4 [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds "
             "S] [--stream]\n"
-            "       hostexp_bench --form mxfp4|iq1_s|iq1_m|iq3_s|iq4_xs|iq4_nl --synthetic --dim D --inter I --k K "
-            "--experts E\n"
+            "       hostexp_bench --form mxfp4|iq1_s|iq1_m|iq3_s|iq4_xs|iq4_nl|q2_k|q3_k|q4_k|q5_k|q6_k --synthetic "
+            "--dim D --inter I --k K --experts E\n"
             "                     [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds S] "
             "[--stream]\n");
         return 64;

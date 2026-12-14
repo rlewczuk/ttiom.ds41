@@ -25,6 +25,8 @@ target_sources(libttiom
         quant_i.hpp
         quant_ista.cpp
         quant_ista.hpp
+        quant_k.cpp
+        quant_k.hpp
         quant_registry.cpp
         sweep.cpp
         sweep.hpp
@@ -39,6 +41,8 @@ target_sources(libttiom
         ggml/iq_extra_vec_dot.h
         ggml/iq_vec_dot.c
         ggml/iq_vec_dot.h
+        ggml/k_vec_dot.c
+        ggml/k_vec_dot.h
         ggml/tiled.cpp
         ggml/tiled.h
         ggml/tiled-kernel.cpp
@@ -53,6 +57,7 @@ set(ttiom_host_isa -mavx2 -mfma -mf16c -mavx512f -mavx512bw -mavx512dq -mavx512v
 set(ttiom_host_kernel_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/ggml/iq_extra_vec_dot.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ggml/iq_vec_dot.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ggml/k_vec_dot.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ggml/tiled.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ggml/tiled-kernel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/kernels.cpp

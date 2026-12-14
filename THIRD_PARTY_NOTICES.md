@@ -325,6 +325,15 @@ https://github.com/ggml-org/llama.cpp
     helpers' `#if` guards differ. `iq_extra_vec_dot.h` declares them from
     `ggml/src/ggml-cpu/quants.h` with C linkage and void pointers for the
     blocks.
+  - `k_vec_dot.c`: `MM256_SET_M128I` (L26), `hsum_float_8` (L42-49),
+    `get_scale_shuffle_q3k`, `get_scale_shuffle_k4` and `get_scale_shuffle`
+    (L518-552), and `ggml_vec_dot_{q2_K,q3_K,q4_K,q5_K,q6_K}_q8_K` (L1638-2685)
+    from `ggml/src/ggml-cpu/arch/x86/quants.c` at commit
+    `8642541b255bfb5dc39cd351a178be09013a55d6`, unchanged; only the includes
+    (`ggml-common.h`, `ggml-shim.h`, `immintrin.h`) and removal of the helpers'
+    `#if` guards differ. `k_vec_dot.h` declares them from
+    `ggml/src/ggml-cpu/quants.h` with C linkage and void pointers for the
+    blocks.
   - `tiled.cpp` and `tiled.h` from `ggml/src/ggml-cpu/tiled/tiled.{cpp,h}`: the
     four IQ unpackers (IQ3_XXS reading its unaligned scale word with `memcpy`),
     the Q8_K activation unpack, the narrow K extent and the scatter store; the
@@ -344,6 +353,13 @@ https://github.com/ggml-org/llama.cpp
   `dequantize_row_{iq3_s,iq1_s,iq1_m,iq4_nl,iq4_xs}` (L2608-2765) from
   `ggml/src/ggml-quants.c` at the same commit, unchanged, as the test oracle's
   weights; `test/host/ggml/ref_dequant_i.h` declares them from
+  `ggml/src/ggml-quants.h`, with C linkage and void pointers for the blocks.
+- `test/host/ggml/ref_dequant_k.c` copies `get_scale_min_k4` (L880-887) and
+  `dequantize_row_{q2_K,q3_K,q4_K,q5_K,q6_K}` (L961-991, L1306-1354, L1530-1552,
+  L1732-1757, L1940-1969) from `ggml/src/ggml-quants.c` at commit
+  `8642541b255bfb5dc39cd351a178be09013a55d6`, unchanged (only the includes use
+  `src/host/ggml`'s `ggml-common.h` and `ggml-shim.h`), as the K-quant test
+  oracle's weights; `test/host/ggml/ref_dequant_k.h` declares them from
   `ggml/src/ggml-quants.h`, with C linkage and void pointers for the blocks.
 - `test/host/ggml/ref_mxfp4.c` copies `quantize_row_q8_0_ref` from
   `ggml/src/ggml-quants.c` and `ggml_vec_dot_mxfp4_q8_0_generic` from
