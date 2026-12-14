@@ -5,14 +5,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <numeric>
 
 #include <tt-metalium/buffer.hpp>
 #include <tt-metalium/distributed.hpp>
 #include <tt-metalium/mesh_device.hpp>
-#include <ttnn/operations/creation/creation.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
 #include "dense/memory_report.hpp"
@@ -27,23 +25,14 @@ constexpr std::uint32_t kStateWidth = 1'024;    // kv ‖ score, 2 · head_dim
 constexpr std::int64_t kPartnerRows = 32;       // one decode tile of rows (§ 8.2.3)
 constexpr std::int64_t kTileBytesPerRow = 136;  // a bfp8_b tile of 32 × 32 is 1,088 B: 34 B a row per 32 values
 
-// ROW_MAJOR zeros are filled on the host and written whole, so the device rows read zero.
-ttnn::Tensor zeros(ttnn::MeshDevice& device, std::int64_t rows, int width, ttnn::DataType dtype) {
-    return ttnn::zeros(
-        ttnn::Shape({1, 1, static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(width)}),
-        dtype,
-        ttnn::Layout::ROW_MAJOR,
-        std::ref(device),
-        tt::tt_metal::MemoryConfig{});
-}
-
-// bfp8_b TILE zeros from a host buffer of zero bytes (an all-zero bfp8_b block is 0.0): ttnn::zeros would fill them
-// with a device program, whose binary would land in the measured bytes.
-ttnn::Tensor tile_zeros(ttnn::MeshDevice& device, std::int64_t rows, int width) {
+// Zero-filled device tensor uploaded from a host buffer of zero bytes (all-zero bytes are +0.0 in bf16, fp32 and
+// bfp8_b TILE): ttnn::zeros launches a device FILL program for TILE and large aligned ROW_MAJOR tensors, whose kernel
+// binary would land in the measured DRAM bytes.
+ttnn::Tensor host_zeros(
+    ttnn::MeshDevice& device, std::int64_t rows, int width, ttnn::DataType dtype, ttnn::Layout layout) {
     const tt::tt_metal::TensorSpec spec(
         ttnn::Shape({1, 1, static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(width)}),
-        tt::tt_metal::TensorLayout(
-            ttnn::DataType::BFLOAT8_B, tt::tt_metal::PageConfig(ttnn::Layout::TILE), tt::tt_metal::MemoryConfig{}));
+        tt::tt_metal::TensorLayout(dtype, tt::tt_metal::PageConfig(layout), tt::tt_metal::MemoryConfig{}));
     ttnn::Tensor t = ttnn::create_device_tensor(spec, &device);
     const std::vector<std::byte> host(spec.compute_packed_buffer_size_bytes(), std::byte{0});
     ttnn::copy_to_device(device.mesh_command_queue(0), host.data(), t);
@@ -76,20 +65,24 @@ KvState allocate_kv_state(
     const ModelArgs& args = table.args();
     KvState state;
     for (const KvGroup& g : table.groups()) {
-        state.kv_group.push_back(zeros(device, g.rows, args.head_dim, kv_dtype));
+        state.kv_group.push_back(host_zeros(device, g.rows, args.head_dim, kv_dtype, ttnn::Layout::ROW_MAJOR));
         if (g.source < 0) {
             continue;
         }
         state.index_keys.emplace(
-            g.source, zeros(device, table.index_key_rows(g.source), args.index_head_dim, kv_dtype));
+            g.source,
+            host_zeros(device, table.index_key_rows(g.source), args.index_head_dim, kv_dtype, ttnn::Layout::ROW_MAJOR));
         if (g.ratio == 2) {
             state.compressor_state.emplace(
-                g.source, zeros(device, table.state_slots(), 2 * args.head_dim, ttnn::DataType::FLOAT32));
+                g.source,
+                host_zeros(
+                    device, table.state_slots(), 2 * args.head_dim, ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR));
         }
     }
     if (table.sessions() > 1) {
-        state.partner = zeros(device, kPartnerRows, 2 * args.head_dim, ttnn::DataType::FLOAT32);
-        state.ring_scratch = zeros(device, kSessionRing, args.head_dim, kv_dtype);
+        state.partner =
+            host_zeros(device, kPartnerRows, 2 * args.head_dim, ttnn::DataType::FLOAT32, ttnn::Layout::ROW_MAJOR);
+        state.ring_scratch = host_zeros(device, kSessionRing, args.head_dim, kv_dtype, ttnn::Layout::ROW_MAJOR);
         std::vector<std::uint32_t> all(kSessionRing);
         std::iota(all.begin(), all.end(), 0u);
         state.all160 = u32_table(device, std::move(all));
@@ -101,7 +94,13 @@ KvState allocate_kv_state(
     for (const KvGroup& g : table.groups()) {
         if (g.source >= 0) {
             state.index_key_tiles.emplace(
-                g.source, tile_zeros(device, table.tile_copy_rows(g.source), args.index_head_dim));
+                g.source,
+                host_zeros(
+                    device,
+                    table.tile_copy_rows(g.source),
+                    args.index_head_dim,
+                    ttnn::DataType::BFLOAT8_B,
+                    ttnn::Layout::TILE));
         }
     }
     if (tile_bytes != nullptr) {
