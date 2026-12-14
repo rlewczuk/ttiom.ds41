@@ -19,8 +19,11 @@ int main(int argc, char** argv) {
     bool pool_only = false;
     bool mxfp4 = false;
     for (int i = 1; i < argc; ++i) {
-        pool_only = pool_only || std::strcmp(argv[i], "--test-suite=pool") == 0;
-        mxfp4 = mxfp4 || std::strncmp(argv[i], "--test-suite=mxfp4", 18) == 0;
+        pool_only = pool_only || std::strcmp(argv[i], "--test-suite=pool") == 0 ||
+                    std::strcmp(argv[i], "--test-suite=quant_registry") == 0;
+        mxfp4 = mxfp4 || std::strncmp(argv[i], "--test-suite=mxfp4", 18) == 0 ||
+                std::strcmp(argv[i], "--test-suite=block_mxfp4") == 0 ||
+                std::strcmp(argv[i], "--test-suite=gguf_hostform") == 0;
     }
     if (!pool_only) {
         const hd::CpuFeatures f = hd::detect_cpu_features();

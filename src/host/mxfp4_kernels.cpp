@@ -13,6 +13,8 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "ttiom/host/quant_registry.hpp"
+
 namespace ttiom::host::detail::mxfp4 {
 
 namespace {
@@ -318,6 +320,169 @@ void matmul_rows(const std::byte* mat, int N, int K, int n_rows, const std::byte
                 o[i] = out[r0 + i] + std::ptrdiff_t{32} * tr;
             }
             rows_dot(mat, K / 32, tr, n, acts + r0, o);
+        }
+    }
+}
+
+namespace {
+
+// Standard OCP MXFP4 E2M1 BF16 lookup table (unswapped: 5->3.0/0x4040, 6->4.0/0x4080, 13->-3.0/0xC040,
+// 14->-4.0/0xC080). Constant data (not __m512i globals) so host_isa_static_init stays green.
+alignas(16) constexpr std::uint8_t raw_lut_lo_bytes[16] = {
+    0, 0, 0x80, 0xC0, 0, 0x40, 0x80, 0xC0, 0, 0, 0x80, 0xC0, 0, 0x40, 0x80, 0xC0};
+alignas(16) constexpr std::uint8_t raw_lut_hi_bytes[16] = {
+    0, 0x3F, 0x3F, 0x3F, 0x40, 0x40, 0x40, 0x40, 0x80, 0xBF, 0xBF, 0xBF, 0xC0, 0xC0, 0xC0, 0xC0};
+
+inline __m512i raw_fold(__m512i w, __m512i off, __mmask32 nz_e) {
+    const __mmask32 nz_w = _mm512_test_epi16_mask(w, _mm512_set1_epi16(0x7FFF));
+    return _mm512_maskz_add_epi16(static_cast<__mmask32>(nz_w & nz_e), w, off);
+}
+
+// Computes 4 weight rows (p0..p3, nc active in [1, 4]) against NR activation rows in one __m512 accumulator per row.
+// Every (row, weight_row) executes the exact same vdpbf16ps and reduction sequence regardless of NR or thread count.
+template <int NR>
+void raw_dot4(
+    const std::uint8_t* p0,
+    const std::uint8_t* p1,
+    const std::uint8_t* p2,
+    const std::uint8_t* p3,
+    int nb,
+    int nc,
+    int col_off,
+    const void* const* x,
+    float* const* y,
+    bool accumulate) {
+    constexpr int block_bytes = 17;
+    constexpr int prefetch_blocks = 8;
+    const __m512i m4 = _mm512_set1_epi8(0x0F);
+    const __m512i lut_lo = lut(raw_lut_lo_bytes);
+    const __m512i lut_hi = lut(raw_lut_hi_bytes);
+
+    __m512 acc[NR];
+    const std::uint16_t* a[NR];
+#pragma GCC unroll 8
+    for (int r = 0; r < NR; ++r) {
+        acc[r] = _mm512_setzero_ps();
+        a[r] = static_cast<const std::uint16_t*>(x[r]);
+    }
+
+    for (int b = 0; b < nb; ++b) {
+        const std::ptrdiff_t boff = static_cast<std::ptrdiff_t>(b) * block_bytes;
+        if (b + prefetch_blocks < nb) {
+            const std::ptrdiff_t poff = static_cast<std::ptrdiff_t>(b + prefetch_blocks) * block_bytes;
+            _mm_prefetch(reinterpret_cast<const char*>(p0 + poff), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(p1 + poff), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(p2 + poff), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(p3 + poff), _MM_HINT_T0);
+        }
+        const std::uint8_t* b0 = p0 + boff;
+        const std::uint8_t* b1 = p1 + boff;
+        const std::uint8_t* b2 = p2 + boff;
+        const std::uint8_t* b3 = p3 + boff;
+
+        const std::uint8_t e0 = b0[0], e1 = b1[0], e2 = b2[0], e3 = b3[0];
+        const auto pair_of = [](std::uint8_t e) -> std::int32_t {
+            const auto o = static_cast<std::uint16_t>(e != 0 ? (static_cast<int>(e) - 127) << 7 : 0);
+            return static_cast<std::int32_t>((static_cast<std::uint32_t>(o) << 16U) | o);
+        };
+        const std::int32_t o0 = pair_of(e0), o1 = pair_of(e1), o2 = pair_of(e2), o3 = pair_of(e3);
+        const __m512i off = _mm512_set_epi32(o3, o3, o3, o3, o2, o2, o2, o2, o1, o1, o1, o1, o0, o0, o0, o0);
+        const auto nz_e = static_cast<__mmask32>(
+            (e0 != 0 ? 0x000000FFU : 0U) | (e1 != 0 ? 0x0000FF00U : 0U) | (e2 != 0 ? 0x00FF0000U : 0U) |
+            (e3 != 0 ? 0xFF000000U : 0U));
+
+        const __m128i q0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b0 + 1));
+        const __m128i q1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b1 + 1));
+        const __m128i q2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b2 + 1));
+        const __m128i q3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b3 + 1));
+        const __m512i v =
+            _mm512_inserti32x4(_mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512(q0), q1, 1), q2, 2), q3, 3);
+
+        // block_mxfp4 nibble split: low nibble = K 0..15, high nibble = K 16..31.
+        const __m512i lo = _mm512_and_si512(v, m4);
+        const __m512i hi = _mm512_and_si512(_mm512_srli_epi16(v, 4), m4);
+
+        const __m512i lo_b0 = _mm512_shuffle_epi8(lut_lo, lo);
+        const __m512i lo_b1 = _mm512_shuffle_epi8(lut_hi, lo);
+        const __m512i w0_7 = raw_fold(_mm512_unpacklo_epi8(lo_b0, lo_b1), off, nz_e);
+        const __m512i w8_15 = raw_fold(_mm512_unpackhi_epi8(lo_b0, lo_b1), off, nz_e);
+
+        const __m512i hi_b0 = _mm512_shuffle_epi8(lut_lo, hi);
+        const __m512i hi_b1 = _mm512_shuffle_epi8(lut_hi, hi);
+        const __m512i w16_23 = raw_fold(_mm512_unpacklo_epi8(hi_b0, hi_b1), off, nz_e);
+        const __m512i w24_31 = raw_fold(_mm512_unpackhi_epi8(hi_b0, hi_b1), off, nz_e);
+
+#pragma GCC unroll 8
+        for (int r = 0; r < NR; ++r) {
+            const std::uint16_t* ar = a[r] + std::ptrdiff_t{32} * b;
+            const __m512i x0 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar)));
+            const __m512i x1 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar + 8)));
+            const __m512i x2 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar + 16)));
+            const __m512i x3 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar + 24)));
+            __m512& A = acc[r];
+            A = _mm512_dpbf16_ps(A, (__m512bh)w0_7, (__m512bh)x0);
+            A = _mm512_dpbf16_ps(A, (__m512bh)w8_15, (__m512bh)x1);
+            A = _mm512_dpbf16_ps(A, (__m512bh)w16_23, (__m512bh)x2);
+            A = _mm512_dpbf16_ps(A, (__m512bh)w24_31, (__m512bh)x3);
+        }
+    }
+
+    for (int r = 0; r < NR; ++r) {
+        alignas(64) float va[16];
+        _mm512_store_ps(va, acc[r]);
+        float* o = y[r] + col_off;
+        for (int l = 0; l < nc; ++l) {
+            const float sum = (va[4 * l] + va[4 * l + 1]) + (va[4 * l + 2] + va[4 * l + 3]);
+            if (accumulate) {
+                o[l] += sum;
+            } else {
+                o[l] = sum;
+            }
+        }
+    }
+}
+
+using RawDot4Fn = void (*)(
+    const std::uint8_t*,
+    const std::uint8_t*,
+    const std::uint8_t*,
+    const std::uint8_t*,
+    int,
+    int,
+    int,
+    const void* const*,
+    float* const*,
+    bool);
+
+constexpr RawDot4Fn raw_dot4_table[] = {
+    nullptr,
+    &raw_dot4<1>,
+    &raw_dot4<2>,
+    &raw_dot4<3>,
+    &raw_dot4<4>,
+    &raw_dot4<5>,
+    &raw_dot4<6>,
+    &raw_dot4<7>,
+    &raw_dot4<8>,
+};
+
+}  // namespace
+
+void block_matmul_rows(const QuantMatmulArgs& args) {
+    if (args.n_rows <= 0 || args.c1 <= args.c0) {
+        return;
+    }
+    const auto* base = static_cast<const std::uint8_t*>(args.weights);
+    const int nb = args.n_k / 32;
+    for (int c = args.c0; c < args.c1; c += 4) {
+        const int nc = std::min(4, args.c1 - c);
+        const std::uint8_t* p0 = base + static_cast<std::size_t>(c) * args.row_bytes;
+        const std::uint8_t* p1 = nc > 1 ? p0 + args.row_bytes : p0;
+        const std::uint8_t* p2 = nc > 2 ? p1 + args.row_bytes : p0;
+        const std::uint8_t* p3 = nc > 3 ? p2 + args.row_bytes : p0;
+        for (int r0 = 0; r0 < args.n_rows; r0 += group_rows) {
+            const int nr = std::min(group_rows, args.n_rows - r0);
+            raw_dot4_table[nr](p0, p1, p2, p3, nb, nc, c - args.c0, args.x + r0, args.y + r0, args.accumulate);
         }
     }
 }

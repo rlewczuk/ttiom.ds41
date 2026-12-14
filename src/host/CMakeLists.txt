@@ -9,6 +9,8 @@ target_sources(libttiom
         cpu_features.hpp
         kernels.cpp
         expert_weights.hpp
+        gguf_host_form.cpp
+        gguf_host_form.hpp
         host_form.cpp
         iq_avx512.cpp
         iq_avx512.hpp
@@ -19,11 +21,13 @@ target_sources(libttiom
         mxfp4_form.hpp
         mxfp4_kernels.cpp
         mxfp4_kernels.hpp
+        quant_registry.cpp
         sweep.cpp
         sweep.hpp
         thread_pool.cpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/host/cold_expert_ffn.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/host/host_form.hpp
+        ${PROJECT_SOURCE_DIR}/include/ttiom/host/quant_registry.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/host/thread_pool.hpp
         ggml/ggml-common.h
         ggml/ggml-shim.h

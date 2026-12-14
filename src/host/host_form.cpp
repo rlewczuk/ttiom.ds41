@@ -7,6 +7,7 @@
 #include <memory>
 #include <stdexcept>
 
+#include "host/gguf_host_form.hpp"
 #include "host/iq2xs_form.hpp"
 #include "host/mxfp4_form.hpp"
 #include "ttiom/loader/model_dir.hpp"
@@ -24,6 +25,10 @@ std::unique_ptr<HostForm> make_host_form(FormKind kind, const ModelDir& dir, con
         case FormKind::mxfp4: return detail::make_mxfp4_form(dir.coded_pack(), shape);
     }
     throw std::invalid_argument("make_host_form: unknown form");
+}
+
+std::unique_ptr<HostForm> make_host_form(const GgufSet& source, const moe::MoeShape& shape, bool is_lossless_main) {
+    return detail::make_gguf_host_form(source, shape, is_lossless_main);
 }
 
 }  // namespace ttiom::host

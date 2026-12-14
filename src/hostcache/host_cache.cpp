@@ -141,6 +141,55 @@ struct Shared {
     }
 };
 
+// Aggregates 3 stacked-slice ReadResults (gate, up, down) for one expert load; calls Shared::complete
+// (and thus sets landed[slot]) only after all 3 slices finish.
+struct SliceGroup {
+    SliceGroup(std::shared_ptr<Shared> sh, SlotIndex s, ExpertIndex e, Kind k) :
+        shared(std::move(sh)), slot(s), expert(e), kind(k) {}
+
+    std::shared_ptr<Shared> shared;
+    SlotIndex slot;
+    ExpertIndex expert;
+    Kind kind;
+    std::mutex m;
+    std::condition_variable cv;
+    int remaining = 3;
+    bool aborted = false;
+    ReadResult::Status status = ReadResult::Status::done;
+    std::uint64_t bytes = 0;
+    double queue_ms = 0.0;
+    double read_ms = 0.0;
+    bool during_upload = false;
+
+    void on_slice_done(const ReadResult& r) {
+        bool call_complete = false;
+        ReadResult agg{};
+        {
+            const std::lock_guard lock(m);
+            bytes += r.bytes;
+            queue_ms = std::max(queue_ms, r.queue_ms);
+            read_ms = std::max(read_ms, r.read_ms);
+            during_upload = during_upload || r.during_upload;
+            if (r.status == ReadResult::Status::failed) {
+                status = ReadResult::Status::failed;
+            } else if (r.status == ReadResult::Status::cancelled && status == ReadResult::Status::done) {
+                status = ReadResult::Status::cancelled;
+            }
+            if (--remaining == 0) {
+                if (aborted) {
+                    cv.notify_all();
+                } else {
+                    call_complete = true;
+                    agg = {0, status, bytes, queue_ms, read_ms, during_upload};
+                }
+            }
+        }
+        if (call_complete) {
+            shared->complete(slot, expert, kind, agg);
+        }
+    }
+};
+
 class ReaderReads final : public HostReads {
 public:
     explicit ReaderReads(reader::Reader& r) : r_(r) {}
@@ -194,6 +243,7 @@ struct HostCache::Impl {
     HostCacheConfig cfg;
     std::uint32_t n_experts = 0;  // layers × experts
     reader::Pack pack{};
+    bool stacked = false;
 
     struct Class {
         std::uint64_t slot_bytes;
@@ -213,6 +263,7 @@ struct HostCache::Impl {
     // Per expert.
     std::vector<Offset> offset;
     std::vector<Size> size;
+    std::vector<std::array<FileRange, 3>> slices;  // populated when stacked == true
     std::vector<SlotIndex> slot_of;
     std::vector<Heat> heat;
     std::vector<ClassIndex> cls_of;
@@ -223,7 +274,8 @@ struct HostCache::Impl {
     std::vector<Bits> sbits;
     std::vector<ExpertIndex> expert_of;
     std::vector<SlotIndex> prev, next;
-    std::vector<TicketT> ticket;
+    std::vector<std::array<TicketT, 3>> tickets;
+    std::vector<std::uint8_t> ticket_count;
     std::vector<PrefetchId> prefetch_id;
     std::vector<SlotIndex> pending;  // loading slots
     Fifo transient_list;
@@ -388,17 +440,66 @@ struct HostCache::Impl {
         shared->landed[s].store(false, std::memory_order_relaxed);
         shared->outcome[s].store(Outcome::pending, std::memory_order_relaxed);
     }
-    TicketT submit(SlotIndex s, ExpertIndex e, reader::Priority p, reader::ByteClass bc, Kind kind) {
+    void raise_slot(SlotIndex s, reader::Priority p) {
+        for (std::uint8_t i = 0; i < ticket_count[s]; ++i) {
+            reads->raise(tickets[s][i], p);
+        }
+    }
+    void cancel_slot(SlotIndex s) {
+        for (std::uint8_t i = 0; i < ticket_count[s]; ++i) {
+            reads->cancel(tickets[s][i]);
+        }
+    }
+    void submit_requests(
+        SlotIndex s,
+        ExpertIndex e,
+        reader::Priority p,
+        reader::ByteClass bc,
+        Kind kind,
+        std::array<TicketT, 3>& out_tickets,
+        std::uint8_t& out_count) {
+        if (!stacked) {
+            reader::ReadRequest q{range(e), dst(s, e), p, bc, {}};
+            q.done = [sh = shared, s, e, kind](const ReadResult& r) { sh->complete(s, e, kind, r); };
+            out_tickets[0] = reads->submit(std::move(q));
+            out_count = 1;
+            return;
+        }
+        auto group = std::make_shared<SliceGroup>(shared, s, e, kind);
+        std::array<TicketT, 3> ts{};
+        int submitted = 0;
+        std::byte* base = handle(s).data;
+        std::size_t off = 0;
+        try {
+            for (int i = 0; i < 3; ++i) {
+                const FileRange& fr = slices[e][static_cast<std::size_t>(i)];
+                reader::ReadRequest q{fr, {base + off, static_cast<std::size_t>(fr.size)}, p, bc, {}};
+                q.done = [group](const ReadResult& r) { group->on_slice_done(r); };
+                ts[static_cast<std::size_t>(i)] = reads->submit(std::move(q));
+                ++submitted;
+                off += static_cast<std::size_t>(fr.size);
+            }
+        } catch (...) {
+            for (int i = 0; i < submitted; ++i) {
+                reads->cancel(ts[static_cast<std::size_t>(i)]);
+            }
+            std::unique_lock lock(group->m);
+            group->aborted = true;
+            group->remaining -= (3 - submitted);
+            group->cv.wait(lock, [&group] { return group->remaining == 0; });
+            throw;
+        }
+        out_tickets = ts;
+        out_count = 3;
+    }
+    void submit(SlotIndex s, ExpertIndex e, reader::Priority p, reader::ByteClass bc, Kind kind) {
         {
             const std::lock_guard lock(shared->m);
             ++shared->in_flight;
         }
-        reader::ReadRequest q{range(e), dst(s, e), p, bc, {}};
-        q.done = [sh = shared, s, e, kind](const ReadResult& r) { sh->complete(s, e, kind, r); };
         try {
-            const TicketT t = reads->submit(std::move(q));
+            submit_requests(s, e, p, bc, kind, tickets[s], ticket_count[s]);
             sbits[s] |= kSubmitted;
-            return t;
         } catch (...) {
             const std::lock_guard lock(shared->m);
             --shared->in_flight;
@@ -462,9 +563,9 @@ struct HostCache::Impl {
             return;
         }
         if (req == kRaiseReq) {
-            reads->raise(ticket[s], reader::Priority::demand);
+            raise_slot(s, reader::Priority::demand);
         } else {
-            reads->cancel(ticket[s]);
+            cancel_slot(s);
         }
     }
     void demand_fill(SlotIndex s);
@@ -476,7 +577,12 @@ struct HostCache::Impl {
     void populate_unfilled() const;
 
     SlotIndex take_reusable(std::uint8_t c);
+    void init_classes_and_region(
+        const placement::HostBudget&, HostReads&, const HostCacheConfig&, std::uint32_t& total);
+    void init_state_and_mmap(const placement::HostBudget&, std::uint32_t total);
     void init(const placement::HostBudget&, std::span<const FileRange>, HostReads&, const HostCacheConfig&);
+    void init_stacked(
+        const placement::HostBudget&, std::span<const std::array<FileRange, 3>>, HostReads&, const HostCacheConfig&);
     void prefetch(const placement::Prefetch& p);
     void cancel(std::uint32_t id);
 };
@@ -511,24 +617,36 @@ HostCache::HostCache(
     impl_->init(budget, records, reads, cfg);
 }
 
-void HostCache::Impl::init(
+HostCache::HostCache(
     const placement::HostBudget& budget,
-    std::span<const FileRange> records,
-    HostReads& host_reads,
-    const HostCacheConfig& config) {
+    std::span<const std::array<FileRange, 3>> records,
+    reader::Reader& r,
+    const HostCacheConfig& cfg) :
+    impl_(std::make_unique<Impl>()) {
+    impl_->owned = std::make_unique<ReaderReads>(r);
+    impl_->init_stacked(budget, records, *impl_->owned, cfg);
+}
+
+HostCache::HostCache(
+    const placement::HostBudget& budget,
+    std::span<const std::array<FileRange, 3>> records,
+    HostReads& reads,
+    const HostCacheConfig& cfg) :
+    impl_(std::make_unique<Impl>()) {
+    impl_->init_stacked(budget, records, reads, cfg);
+}
+
+void HostCache::Impl::init_classes_and_region(
+    const placement::HostBudget& budget, HostReads& host_reads, const HostCacheConfig& config, std::uint32_t& total) {
     Impl& m = *this;
     m.reads = &host_reads;
     m.cfg = config;
-    const HostCacheConfig& cfg = m.cfg;
-    m.n_experts = std::uint32_t{cfg.layers} * cfg.experts;
+    m.n_experts = std::uint32_t{m.cfg.layers} * m.cfg.experts;
     auto bad = [](const std::string& what) { throw std::invalid_argument("host_cache: " + what); };
     if (budget.classes.empty()) {
         bad("no size classes");
     }
-    if (records.size() != m.n_experts || budget.record_class.size() != m.n_experts) {
-        bad("records and record_class need layers × experts = " + std::to_string(m.n_experts) + " entries");
-    }
-    std::uint32_t total = 0;
+    total = 0;
     for (std::size_t c = 0; c < budget.classes.size(); ++c) {
         const placement::HostClass& h = budget.classes[c];
         if (h.slot_bytes == 0 || h.slot_bytes % kPage != 0) {
@@ -543,6 +661,69 @@ void HostCache::Impl::init(
         m.classes.push_back({h.slot_bytes, h.slots, h.reserve_floor, total, nullptr, 0, {}, {}, h.slots, 0});
         m.region_bytes += h.slot_bytes * h.slots;
         total += h.slots;
+    }
+}
+
+void HostCache::Impl::init_state_and_mmap(const placement::HostBudget& budget, std::uint32_t total) {
+    Impl& m = *this;
+    m.slot_of.assign(m.n_experts, kNone);
+    m.heat.assign(m.n_experts, 0.0f);
+    m.cls_of.assign(budget.record_class.begin(), budget.record_class.end());
+    m.ebits.assign(m.n_experts, 0);
+    m.state.assign(total, State::free);
+    m.sbits.assign(total, 0);
+    m.expert_of.assign(total, kNone);
+    m.prev.assign(total, kNone);
+    m.next.assign(total, kNone);
+    m.tickets.assign(total, {});
+    m.ticket_count.assign(total, 0);
+    m.prefetch_id.assign(total, 0);
+    m.pending.reserve(total);
+    m.shared = std::make_shared<Shared>(total);
+
+    if (m.region_bytes > 0) {
+        auto fail = [&m](const char* call) {
+            const int err = errno;
+            throw std::runtime_error(
+                std::string("host_cache: ") + call + " of the " + std::to_string(m.region_bytes) +
+                " B region failed (RLIMIT_MEMLOCK soft limit " + memlock_limit() + "): " + std::strerror(err));
+        };
+        void* p = mmap(nullptr, m.region_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) {
+            fail("mmap");
+        }
+        m.region = static_cast<std::byte*>(p);
+        try {
+            if (m.cfg.lock && mlock2(m.region, m.region_bytes, MLOCK_ONFAULT) != 0) {
+                fail("mlock2");
+            }
+            std::uint64_t at = 0;
+            for (Impl::Class& k : m.classes) {
+                k.base = m.region + at;
+                const std::uint64_t reserve = k.slot_bytes * k.floor;
+                if (reserve > 0 && madvise(k.base, reserve, MADV_POPULATE_WRITE) != 0) {
+                    fail("madvise(MADV_POPULATE_WRITE)");
+                }
+                at += k.slot_bytes * k.slots;
+            }
+        } catch (...) {
+            munmap(m.region, m.region_bytes);
+            throw;
+        }
+    }
+}
+
+void HostCache::Impl::init(
+    const placement::HostBudget& budget,
+    std::span<const FileRange> records,
+    HostReads& host_reads,
+    const HostCacheConfig& config) {
+    Impl& m = *this;
+    std::uint32_t total = 0;
+    init_classes_and_region(budget, host_reads, config, total);
+    auto bad = [](const std::string& what) { throw std::invalid_argument("host_cache: " + what); };
+    if (records.size() != m.n_experts || budget.record_class.size() != m.n_experts) {
+        bad("records and record_class need layers × experts = " + std::to_string(m.n_experts) + " entries");
     }
     for (std::uint32_t e = 0; e < m.n_experts; ++e) {
         const FileRange& f = records[e];
@@ -564,50 +745,45 @@ void HostCache::Impl::init(
         m.offset[e] = records[e].offset;
         m.size[e] = static_cast<Size>(records[e].size);
     }
-    m.slot_of.assign(m.n_experts, kNone);
-    m.heat.assign(m.n_experts, 0.0f);
-    m.cls_of.assign(budget.record_class.begin(), budget.record_class.end());
-    m.ebits.assign(m.n_experts, 0);
-    m.state.assign(total, State::free);
-    m.sbits.assign(total, 0);
-    m.expert_of.assign(total, kNone);
-    m.prev.assign(total, kNone);
-    m.next.assign(total, kNone);
-    m.ticket.assign(total, 0);
-    m.prefetch_id.assign(total, 0);
-    m.pending.reserve(total);
-    m.shared = std::make_shared<Shared>(total);
+    init_state_and_mmap(budget, total);
+}
 
-    if (m.region_bytes > 0) {
-        auto fail = [&m](const char* call) {
-            const int err = errno;
-            throw std::runtime_error(
-                std::string("host_cache: ") + call + " of the " + std::to_string(m.region_bytes) +
-                " B region failed (RLIMIT_MEMLOCK soft limit " + memlock_limit() + "): " + std::strerror(err));
-        };
-        void* p = mmap(nullptr, m.region_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) {
-            fail("mmap");
+void HostCache::Impl::init_stacked(
+    const placement::HostBudget& budget,
+    std::span<const std::array<FileRange, 3>> records,
+    HostReads& host_reads,
+    const HostCacheConfig& config) {
+    Impl& m = *this;
+    std::uint32_t total = 0;
+    init_classes_and_region(budget, host_reads, config, total);
+    auto bad = [](const std::string& what) { throw std::invalid_argument("host_cache: " + what); };
+    if (records.size() != m.n_experts || budget.record_class.size() != m.n_experts) {
+        bad("records and record_class need layers × experts = " + std::to_string(m.n_experts) + " entries");
+    }
+    m.stacked = true;
+    m.pack = records.empty() ? reader::Pack::coded : reader::file_pack(records[0][0].file);
+    for (std::uint32_t e = 0; e < m.n_experts; ++e) {
+        const std::uint8_t c = budget.record_class[e];
+        if (c >= m.classes.size()) {
+            bad("record " + std::to_string(e) + "'s class is out of range");
         }
-        m.region = static_cast<std::byte*>(p);
-        try {
-            if (cfg.lock && mlock2(m.region, m.region_bytes, MLOCK_ONFAULT) != 0) {
-                fail("mlock2");
+        std::uint64_t sum = 0;
+        for (std::size_t s = 0; s < 3; ++s) {
+            const FileRange& fr = records[e][s];
+            if (fr.size == 0) {
+                bad("record " + std::to_string(e) + " slice " + std::to_string(s) + " is empty");
             }
-            std::uint64_t at = 0;
-            for (Impl::Class& k : m.classes) {
-                k.base = m.region + at;
-                const std::uint64_t reserve = k.slot_bytes * k.floor;
-                if (reserve > 0 && madvise(k.base, reserve, MADV_POPULATE_WRITE) != 0) {
-                    fail("madvise(MADV_POPULATE_WRITE)");
-                }
-                at += k.slot_bytes * k.slots;
+            if (reader::file_pack(fr.file) != m.pack) {
+                bad("records of more than one pack");
             }
-        } catch (...) {
-            munmap(m.region, m.region_bytes);
-            throw;
+            sum += fr.size;
+        }
+        if (sum > m.classes[c].slot_bytes) {
+            bad("record " + std::to_string(e) + " is larger than its class's slot");
         }
     }
+    m.slices.assign(records.begin(), records.end());
+    init_state_and_mmap(budget, total);
 }
 
 HostCache::~HostCache() {
@@ -633,7 +809,7 @@ HostCache::~HostCache() {
     for (SlotIndex s = 0; s < m.slots(); ++s) {
         if ((m.sbits[s] & kSubmitted) != 0 &&
             m.shared->outcome[s].load(std::memory_order_relaxed) == Outcome::pending) {
-            m.reads->cancel(m.ticket[s]);
+            m.cancel_slot(s);
         }
     }
     {
@@ -787,13 +963,13 @@ void HostCache::demand(const HostSlot& slot) {
     Impl& m = *impl_;
     const SlotIndex s = m.slot_index(slot);
     if (m.state[s] == State::transient && (m.sbits[s] & kNeedsRead) != 0) {
-        m.ticket[s] = m.submit(s, m.expert_of[s], reader::Priority::demand, reader::ByteClass::demand, Kind::demand);
+        m.submit(s, m.expert_of[s], reader::Priority::demand, reader::ByteClass::demand, Kind::demand);
         m.sbits[s] &= static_cast<Bits>(~kNeedsRead);
     } else if (m.state[s] == State::loading && m.expert_of[s] != kNone) {
         if ((m.sbits[s] & kFill) != 0) {
             m.demand_fill(s);
         } else if ((m.sbits[s] & kSubmitted) != 0) {
-            m.reads->raise(m.ticket[s], reader::Priority::demand);
+            m.raise_slot(s, reader::Priority::demand);
         }
     } else {
         throw std::logic_error("host_cache: demand of a slot that is neither leased nor loading");
@@ -802,6 +978,9 @@ void HostCache::demand(const HostSlot& slot) {
 
 reader::ReadRequest HostCache::wave_read(const HostSlot& slot, int layer, int expert) const {
     const Impl& m = *impl_;
+    if (m.stacked) {
+        throw std::logic_error("host_cache: wave_read requires a single-record HostCache; use wave_reads");
+    }
     const SlotIndex s = m.slot_index(slot);
     const ExpertIndex e = m.expert_index(layer, expert);
     if (m.cls_of[e] != slot.cls) {
@@ -811,6 +990,35 @@ reader::ReadRequest HostCache::wave_read(const HostSlot& slot, int layer, int ex
     reader::ReadRequest q{m.range(e), m.dst(s, e), reader::Priority::demand, reader::ByteClass::demand, {}};
     q.done = [sh = m.shared, s, e](const ReadResult& r) { sh->complete(s, e, Kind::wave, r); };
     return q;
+}
+
+std::array<reader::ReadRequest, 3> HostCache::wave_reads(const HostSlot& slot, int layer, int expert) const {
+    const Impl& m = *impl_;
+    if (!m.stacked) {
+        throw std::logic_error("host_cache: wave_reads requires a stacked-slice HostCache");
+    }
+    const SlotIndex s = m.slot_index(slot);
+    const ExpertIndex e = m.expert_index(layer, expert);
+    if (m.cls_of[e] != slot.cls) {
+        throw std::invalid_argument("host_cache: wave_reads of an expert of another class than the slot's");
+    }
+    m.begin_read(s);
+    auto group = std::make_shared<SliceGroup>(m.shared, s, e, Kind::wave);
+    std::array<reader::ReadRequest, 3> out{};
+    std::byte* base = m.handle(s).data;
+    std::size_t off = 0;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const FileRange& fr = m.slices[e][i];
+        out[i] = reader::ReadRequest{
+            fr,
+            {base + off, static_cast<std::size_t>(fr.size)},
+            reader::Priority::demand,
+            reader::ByteClass::demand,
+            [group](const ReadResult& r) { group->on_slice_done(r); },
+        };
+        off += static_cast<std::size_t>(fr.size);
+    }
+    return out;
 }
 
 void HostCache::end_waves(std::span<const std::pair<HostSlot, ExpertRef>> last) {
@@ -1089,7 +1297,7 @@ void HostCache::Impl::prefetch(const placement::Prefetch& p) {
     begin_read(s);
     pending.push_back(s);
     try {
-        ticket[s] = submit(s, e, reader::Priority::prefetch, reader::ByteClass::prefetch, Kind::load);
+        submit(s, e, reader::Priority::prefetch, reader::ByteClass::prefetch, Kind::load);
     } catch (const std::exception& x) {
         // The Reader refused the read (e.g. a range past the pack's end): the load fails now, apply goes on.
         pending.pop_back();
@@ -1108,7 +1316,7 @@ void HostCache::Impl::cancel(std::uint32_t id) {
         cancel_fill_claim(s);  // demand-owned: kSubmitted, below
     }
     if ((sbits[s] & kSubmitted) != 0) {
-        reads->cancel(ticket[s]);
+        cancel_slot(s);
     }
     unmap(s);
     sbits[s] |= kCancelled;
@@ -1190,7 +1398,7 @@ void HostCache::Impl::demand_fill(SlotIndex s) {
     Claim c = 0;
     if (shared->claim[s].compare_exchange_strong(c, kOwnDemand, std::memory_order_acq_rel)) {
         try {
-            ticket[s] = submit(s, expert_of[s], reader::Priority::demand, reader::ByteClass::demand, Kind::fill_demand);
+            submit(s, expert_of[s], reader::Priority::demand, reader::ByteClass::demand, Kind::fill_demand);
         } catch (const std::exception& x) {
             // Refused: the load fails (a failed Result and host_load_failed at the next commit), as a fill submit.
             shared->settle_refused(s, expert_of[s], Kind::fill_demand, x.what());
@@ -1349,13 +1557,11 @@ void HostCache::Impl::fill_run(
             ++sh.in_flight;
             ++sh.fill_own;
         }
-        reader::ReadRequest q{
-            range(l.expert), dst(s, l.expert), reader::Priority::prefetch, reader::ByteClass::fill, {}};
-        q.done = [sh = shared, s, e = l.expert](const ReadResult& r) { sh->complete(s, e, Kind::fill, r); };
         std::optional<std::string> refused;
-        TicketT t = 0;
+        std::array<TicketT, 3> ts{};
+        std::uint8_t tc = 0;
         try {
-            t = reads->submit(std::move(q));
+            submit_requests(s, l.expert, reader::Priority::prefetch, reader::ByteClass::fill, Kind::fill, ts, tc);
         } catch (const std::exception& x) {
             refused = x.what();
         }
@@ -1370,13 +1576,14 @@ void HostCache::Impl::fill_run(
             sh.settle_refused(s, l.expert, Kind::fill, std::move(*refused));
             continue;
         }
-        ticket[s] = t;
+        tickets[s] = ts;
+        ticket_count[s] = tc;
         const Claim prev = sh.claim[s].fetch_or(kSub, std::memory_order_acq_rel);
         if ((prev & kRaiseReq) != 0) {
-            reads->raise(t, reader::Priority::demand);
+            raise_slot(s, reader::Priority::demand);
         }
         if ((prev & kCancelReq) != 0) {
-            reads->cancel(t);
+            cancel_slot(s);
         }
     }
     if (!stopped) {

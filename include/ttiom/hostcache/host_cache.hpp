@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -76,6 +77,18 @@ public:
         const placement::HostBudget&, std::span<const FileRange> records, reader::Reader&, const HostCacheConfig&);
     // The same over any HostReads, which outlives the cache.
     HostCache(const placement::HostBudget&, std::span<const FileRange> records, HostReads&, const HostCacheConfig&);
+    // Stacked-slice forms: each (layer, expert) has 3 slices (gate, up, down) read contiguously into the slot.
+    // Slices may span shards of one reader::Pack and need not be 4 KiB-aligned (Reader widens O_DIRECT reads).
+    HostCache(
+        const placement::HostBudget&,
+        std::span<const std::array<FileRange, 3>> records,
+        reader::Reader&,
+        const HostCacheConfig&);
+    HostCache(
+        const placement::HostBudget&,
+        std::span<const std::array<FileRange, 3>> records,
+        HostReads&,
+        const HostCacheConfig&);
     HostCache(const HostCache&) = delete;
     HostCache& operator=(const HostCache&) = delete;
     // Cancels the demand, prefetch and fill reads it submitted, waits until each one's done has run (and the fill's
@@ -114,6 +127,9 @@ public:
     // slot's mark; the read's done sets it and the failed bit. No state change. std::invalid_argument for an
     // expert of another class than the slot's.
     reader::ReadRequest wave_read(const HostSlot&, int layer, int expert) const;
+    // Stacked-slice form of wave_read: returns 3 coordinated ReadRequests reading (gate, up, down) contiguously into
+    // the slot at demand priority; sets landed only after all 3 complete.
+    std::array<reader::ReadRequest, 3> wave_reads(const HostSlot&, int layer, int expert) const;
     // After every layer's wait, also with no waves: each slot's entry moves from its first-wave expert to its last
     // one (a transient), then every transient is computed (reusable by later leases, coldest first). Validated
     // before any remap: std::invalid_argument for an expert of another class, std::logic_error for a slot not

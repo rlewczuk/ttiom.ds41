@@ -37,8 +37,10 @@ add_executable(test_hostexp
         main.cpp
         alloc_hook.cpp
         alloc_hook.hpp
+        test_block_mxfp4.cpp
         test_determinism.cpp
         test_ffn.cpp
+        test_gguf_host_form.cpp
         test_hostform.cpp
         test_hostform_mini.cpp
         test_ista.cpp
@@ -46,6 +48,7 @@ add_executable(test_hostexp
         test_kernels.cpp
         test_mxfp4.cpp
         test_mxfp4_model.cpp
+        test_quant_registry.cpp
         test_thread_pool.cpp
 )
 
@@ -76,13 +79,16 @@ ttiom_add_test(NAME host_isa_static_init
         "-DSOURCES=${ttiom_host_isa_sources}" -P ${PROJECT_SOURCE_DIR}/cmake/check-no-static-init.cmake
     LABEL host)
 ttiom_add_test(NAME host_hostexp_pool COMMAND test_hostexp --test-suite=pool LABEL host)
+ttiom_add_test(NAME host_hostexp_quant_registry COMMAND test_hostexp --test-suite=quant_registry LABEL host)
 ttiom_add_test(NAME host_hostexp_kernels COMMAND test_hostexp --test-suite=kernels LABEL host)
 # ffn and determinism take ~10 and ~8 s, ~10x that under TSan; 300 x fullcheck tsan's
 # factor 3 = 900 s.
 ttiom_add_test(NAME host_hostexp_ffn COMMAND test_hostexp --test-suite=ffn LABEL host TIMEOUT 300)
 ttiom_add_test(NAME host_hostexp_determinism COMMAND test_hostexp --test-suite=determinism LABEL host TIMEOUT 300)
 ttiom_add_test(NAME host_hostexp_hostform COMMAND test_hostexp --test-suite=hostform LABEL host TIMEOUT 300)
+ttiom_add_test(NAME host_hostexp_gguf_hostform COMMAND test_hostexp --test-suite=gguf_hostform LABEL host TIMEOUT 300)
 ttiom_add_test(NAME host_hostexp_mxfp4 COMMAND test_hostexp --test-suite=mxfp4 LABEL host TIMEOUT 300)
+ttiom_add_test(NAME host_hostexp_block_mxfp4 COMMAND test_hostexp --test-suite=block_mxfp4 LABEL host TIMEOUT 300)
 # Under the Quickcheck's ctest -j these run alone (RUN_SERIAL). The big pools' many short jobs (each a phase barrier and
 # a wake) beside the pytest entries took hostform's two longest cases from 5.3 and 2.3 s to 10-15 s, and ffn's
 # "batch: 512 rows" from 3.1 s to 10-38 s, at load 17-31 (003-SERVER/QUICKCHECK-SLOW-UNDER-CPU-LOAD-19); the pool

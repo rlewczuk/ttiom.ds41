@@ -11,6 +11,10 @@
 
 #include <cstddef>
 
+namespace ttiom::host {
+struct QuantMatmulArgs;
+}
+
 namespace ttiom::host::detail::mxfp4 {
 
 constexpr int page_bytes = 1088;  // two tiles
@@ -34,5 +38,8 @@ void rows_dot(const std::byte* mat, int ct, int tr, int n_rows, const std::byte*
 
 // All N outputs (N a multiple of 32) for n_rows rows through rows_dot: the matrix entry of the ggml check.
 void matmul_rows(const std::byte* mat, int N, int K, int n_rows, const std::byte* const* acts, float* const* out);
+
+// Raw row-major GGML_TYPE_MXFP4 (block_mxfp4: 1 B e + 16 B qs, 17 B / 32 weights) matmul through QuantMatmulArgs.
+void block_matmul_rows(const QuantMatmulArgs& args);
 
 }  // namespace ttiom::host::detail::mxfp4

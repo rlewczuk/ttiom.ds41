@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -16,8 +17,9 @@
 #include "ttiom/reader/reader.hpp"
 
 namespace ttiom {
+class GgufSet;
 class ModelDir;
-}
+}  // namespace ttiom
 
 namespace ttiom::host {
 
@@ -81,6 +83,14 @@ public:
     bool slots_hold_coded_form() const {  // a slot holds the expert's Coded Pack region as it is: follows from locate
         return locate(0, 0).file == static_cast<std::uint32_t>(reader::Pack::coded);
     }
+    // True iff Host Cache slots hold raw MXFP4 bytes from the main model and can feed device Promotions.
+    virtual bool copies_feed_promotions() const { return slots_hold_coded_form(); }
+    // The 3 stacked-tensor slices (gate, up, down) for (layer, expert), with file = reader::file_id(pack, shard).
+    virtual std::array<FileRange, 3> locate_slices(int layer, int expert) const {
+        const FileRange r = locate(layer, expert);
+        return {r, FileRange{r.file, r.offset + r.size, 0}, FileRange{r.file, r.offset + r.size, 0}};
+    }
+    virtual std::uint64_t sweep_row_scratch() const { return 0; }
     virtual std::uint64_t scratch_bytes(int max_rows) const = 0;  // host RAM beyond the ledger's prefill-window entry
     virtual std::unique_ptr<HostKernel> make_kernel(ThreadPool& pool, int max_rows) const = 0;
 };
@@ -91,5 +101,10 @@ public:
 // the Host Pack, and, for mxfp4, on a CPU without the kernel's set (AVX-512 F, BW, DQ, VL and AVX512_BF16), naming the
 // first missing one.
 std::unique_ptr<HostForm> make_host_form(FormKind kind, const ModelDir& dir, const moe::MoeShape& shape);
+
+// Generic GGUF Host Form: inspects per-layer/per-matrix GGML types in `source`, resolves each through QuantRegistry
+// (failing fast on unregistered types, missing CPU features, or shape mismatches), and reads stacked (gate, up, down)
+// slices directly. `source` must outlive the returned HostForm.
+std::unique_ptr<HostForm> make_host_form(const GgufSet& source, const moe::MoeShape& shape, bool is_lossless_main);
 
 }  // namespace ttiom::host
