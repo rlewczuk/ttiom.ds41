@@ -7,6 +7,7 @@
 
 #include "ttiom/reader/reader.hpp"
 
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/reader/replicas.hpp"
 
@@ -39,6 +40,7 @@ namespace ttiom::reader {
 namespace {
 
 constexpr std::uint64_t kPage = 4096;
+constexpr std::uint64_t kScratchChunk = 8 << 20;
 
 double steady_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -103,7 +105,7 @@ struct Reader::Impl {
         std::vector<calibration::Latency> latency;  // empty: uncalibrated
         int depth = 2;
         std::array<bool, 2> packs{};
-        std::array<int, 2> copy{-1, -1};  // index into files[pack]; -1: no copy on this drive
+        std::array<std::vector<int>, 2> copy;  // copy[pack][shard]: index into files[pack][shard]; -1 if absent
         bool engram = false;
         std::string model;           // sysfs device/model; "" without
         double calibrated_rate = 0;  // 0: uncalibrated
@@ -122,6 +124,7 @@ struct Reader::Impl {
         ByteClass cls;
         Priority priority;
         Pack pack;
+        std::uint32_t shard = 0;
         const io::DirectReader* cache_file = nullptr;  // a cache read's file; null for a pack read
         std::vector<int> drives;  // holding its parts, in placement order; settled through drives[0]'s notify
         std::uint32_t unstarted = 0, in_flight = 0, started = 0;
@@ -130,7 +133,8 @@ struct Reader::Impl {
         double submit_t = 0, first_start = -1, last_end = 0;
     };
 
-    std::array<std::vector<io::DirectReader>, 2> files;  // the used copies: one per drive holding the pack
+    // files[pack][shard]: the used copies (one per drive holding that shard)
+    std::array<std::vector<std::vector<io::DirectReader>>, 2> files;
     std::function<void(const PartRead&)> part_io;
     std::function<double()> now;
     std::uint64_t part_bytes = 0;
@@ -147,7 +151,7 @@ struct Reader::Impl {
     std::unordered_map<Ticket, TicketState> tickets;
     Ticket next = 1;
     std::array<std::uint64_t, kPriorities> queued{};  // Σ over the drives' queued
-    std::array<std::uint64_t, 2> rr{};                // round robin's counter per pack
+    std::array<std::vector<std::uint64_t>, 2> rr{};   // round robin's counter per (pack, shard)
     std::vector<detail::Candidate> candidates;
     std::array<std::uint64_t, kByteClasses> bytes{};
     std::uint64_t demand_reads = 0;
@@ -227,6 +231,7 @@ struct Reader::Impl {
     }
 
     void run(Drive& d, int index) {
+        io::AlignedBuffer scratch;
         std::unique_lock lk(mu);
         while (true) {
             d.cv.wait(lk, [&] {
@@ -250,6 +255,7 @@ struct Reader::Impl {
             --ts.unstarted;
             ++ts.in_flight;
             ++ts.started;
+            const auto p_idx = static_cast<std::size_t>(ts.pack);
             const PartRead read{
                 .ticket = part.ticket,
                 .pack = ts.pack,
@@ -257,10 +263,10 @@ struct Reader::Impl {
                 .drive = index,
                 .file = ts.cache_file != nullptr
                             ? *ts.cache_file
-                            : files[static_cast<std::size_t>(ts.pack)]
-                                   [static_cast<std::size_t>(d.copy[static_cast<std::size_t>(ts.pack)])],
+                            : files[p_idx][ts.shard][static_cast<std::size_t>(d.copy[p_idx][ts.shard])],
                 .offset = part.offset,
-                .dst = ts.dst.subspan(part.dst_offset, part.size)};
+                .dst = ts.dst.subspan(part.dst_offset, part.size),
+                .shard = ts.cache_file != nullptr ? 0U : ts.shard};
             lk.unlock();
             const double start = now();
             bool ok = true;
@@ -268,7 +274,20 @@ struct Reader::Impl {
                 if (part_io) {
                     part_io(read);
                 } else {
-                    read.file.read(read.offset, read.dst);
+                    const std::uint64_t a = read.file.alignment();
+                    const bool aligned = (read.offset % a == 0) && (read.dst.size() % a == 0) &&
+                                         (reinterpret_cast<std::uintptr_t>(read.dst.data()) % a == 0);
+                    if (aligned) {
+                        read.file.read(read.offset, read.dst);
+                    } else {
+                        for (std::uint64_t done = 0; done < read.dst.size();) {
+                            const auto n = static_cast<std::size_t>(
+                                std::min<std::uint64_t>(kScratchChunk, read.dst.size() - done));
+                            const auto got = read.file.read_into(read.offset + done, n, scratch);
+                            std::memcpy(read.dst.data() + done, got.data(), n);
+                            done += n;
+                        }
+                    }
                 }
             } catch (...) {
                 ok = false;
@@ -317,6 +336,9 @@ struct Reader::Impl {
 Reader::Reader(const ModelDir& dir, const ReaderConfig& cfg) :
     Reader(Replicas::open(dir, dir.coded_pack(), cfg.replica_dirs).files(), cfg) {}
 
+Reader::Reader(const GgufSet& main, const GgufSet* host, const ReaderConfig& cfg) :
+    Reader(Replicas::open(main, host, cfg.replica_dirs).files(), cfg) {}
+
 Reader::Reader(const ReaderFiles& f, const ReaderConfig& cfg) : impl_(std::make_unique<Impl>()) {
     if (cfg.cards.size() > 32) {
         throw std::invalid_argument(std::format("reader: {} cards, at most 32", cfg.cards.size()));
@@ -327,6 +349,25 @@ Reader::Reader(const ReaderFiles& f, const ReaderConfig& cfg) : impl_(std::make_
     m.part_bytes = std::max<std::uint64_t>(cfg.part_bytes / kPage * kPage, kPage);
     m.round_robin = cfg.round_robin;
     m.cards = cfg.cards.size();
+
+    const bool use_shards = !f.coded_shards.empty() || !f.host_shards.empty();
+    std::array<std::vector<std::vector<std::filesystem::path>>, 2> shard_lists;
+    if (use_shards) {
+        shard_lists[0] = f.coded_shards;
+        shard_lists[1] = f.host_shards;
+    } else {
+        if (!f.coded.empty()) {
+            shard_lists[0].push_back(f.coded);
+        }
+        if (!f.host.empty()) {
+            shard_lists[1].push_back(f.host);
+        }
+    }
+    for (std::size_t p = 0; p < 2; ++p) {
+        m.files[p].resize(shard_lists[p].size());
+        m.rr[p].assign(shard_lists[p].size(), 0);
+    }
+
     const auto drive_of = [&](const std::filesystem::path& path) {
         detail::WholeDisk whole = detail::disk_for(path, f.sysfs, f.disk_of);
         for (std::size_t i = 0; i < m.drives.size(); ++i) {
@@ -337,26 +378,30 @@ Reader::Reader(const ReaderFiles& f, const ReaderConfig& cfg) : impl_(std::make_
         Impl::Drive& d = m.drives.emplace_back();
         d.disk = std::move(whole.name);
         d.sysfs_dir = std::move(whole.sysfs_dir);
+        d.copy[0].assign(shard_lists[0].size(), -1);
+        d.copy[1].assign(shard_lists[1].size(), -1);
         return static_cast<int>(m.drives.size() - 1);
     };
     // The calibration files beside the pack copies, coded then host order (docs/engine.md § Reader calibration).
     std::vector<calibration::Entry> entries;
     std::vector<std::filesystem::path> dirs;
     for (const Pack p : {Pack::coded, Pack::host}) {
-        const auto& paths = p == Pack::coded ? f.coded : f.host;
-        for (const auto& path : paths) {
-            Impl::Drive& d = m.drives[static_cast<std::size_t>(drive_of(path))];
-            auto& files = m.files[static_cast<std::size_t>(p)];
-            if (d.copy[static_cast<std::size_t>(p)] < 0) {  // a drive's first copy of the pack is the one it reads
-                d.copy[static_cast<std::size_t>(p)] = static_cast<int>(files.size());
-                d.packs[static_cast<std::size_t>(p)] = true;
-                files.emplace_back(path);
-            }
-            const std::filesystem::path dir = path.parent_path();
-            if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end()) {
-                dirs.push_back(dir);
-                for (auto& e : calibration::read_file(dir)) {
-                    entries.push_back(std::move(e));
+        const auto p_idx = static_cast<std::size_t>(p);
+        for (std::size_t s = 0; s < shard_lists[p_idx].size(); ++s) {
+            for (const auto& path : shard_lists[p_idx][s]) {
+                Impl::Drive& d = m.drives[static_cast<std::size_t>(drive_of(path))];
+                auto& files = m.files[p_idx][s];
+                if (d.copy[p_idx][s] < 0) {  // a drive's first copy of the shard is the one it reads
+                    d.copy[p_idx][s] = static_cast<int>(files.size());
+                    d.packs[p_idx] = true;
+                    files.emplace_back(path);
+                }
+                const std::filesystem::path dir = path.parent_path();
+                if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end()) {
+                    dirs.push_back(dir);
+                    for (auto& e : calibration::read_file(dir)) {
+                        entries.push_back(std::move(e));
+                    }
                 }
             }
         }
@@ -375,9 +420,13 @@ Reader::Reader(const ReaderFiles& f, const ReaderConfig& cfg) : impl_(std::make_
             throw std::runtime_error(std::format("reader.depth: no drive '{}'; drives: {}", name, list));
         }
     }
-    std::string engram_disk;
-    if (!f.engram.empty()) {
-        engram_disk = detail::disk_for(f.engram, f.sysfs, f.disk_of).name;
+    std::vector<std::string> engram_disks;
+    if (!f.engram_shards.empty()) {
+        for (const auto& ep : f.engram_shards) {
+            engram_disks.push_back(detail::disk_for(ep, f.sysfs, f.disk_of).name);
+        }
+    } else if (!f.engram.empty()) {
+        engram_disks.push_back(detail::disk_for(f.engram, f.sysfs, f.disk_of).name);
     }
     // Each card's and drive's PCI device, resolved in sysfs (decision 10); empty where it does not resolve.
     const auto resolved = [](const std::filesystem::path& p) {
@@ -409,7 +458,7 @@ Reader::Reader(const ReaderFiles& f, const ReaderConfig& cfg) : impl_(std::make_
                 base = n;
             }
         }
-        d.engram = d.disk == engram_disk;
+        d.engram = std::find(engram_disks.begin(), engram_disks.end(), d.disk) != engram_disks.end();
         d.depth = !d.engram ? base : cfg.engram_drive_depth > 0 ? cfg.engram_drive_depth : std::max(1, base - 1);
         if (entry == nullptr && i < m.pack_drives) {  // reader_uncalibrated is about the pack drives
             uncalibrated += (uncalibrated.empty() ? "" : ", ") + d.disk + " (depth " + std::to_string(d.depth) + ")";
@@ -486,23 +535,25 @@ Reader::~Reader() {
 Ticket Reader::submit(ReadRequest r) {
     Impl& m = *impl_;
     const auto bad = [](const std::string& why) { return std::invalid_argument("reader submit: " + why); };
-    if (r.range.file > 1 || m.files[r.range.file].empty()) {
+    const Pack pack = file_pack(r.range.file);
+    const std::uint32_t shard = file_shard(r.range.file);
+    const auto p_idx = static_cast<std::size_t>(pack);
+    if (shard >= m.files[p_idx].size() || m.files[p_idx][shard].empty()) {
         throw bad("no pack " + std::to_string(r.range.file));
     }
-    if (r.range.offset % kPage != 0 || r.range.size % kPage != 0 || r.range.size == 0) {
-        throw bad("offset and size must be whole 4 KiB pages, size > 0");
+    if (r.range.size == 0) {
+        throw bad("size must be > 0");
     }
-    if (reinterpret_cast<std::uintptr_t>(r.dst.data()) % kPage != 0 || r.dst.size() != r.range.size) {
-        throw bad("dst must be 4 KiB-aligned and hold range.size bytes");
+    if (r.dst.size() != r.range.size) {
+        throw bad("dst must hold range.size bytes");
     }
-    const std::uint64_t file_size = m.files[r.range.file][0].size();
+    const std::uint64_t file_size = m.files[p_idx][shard][0].size();
     if (r.range.offset > file_size || r.range.size > file_size - r.range.offset) {
         throw bad("range past the file end (" + std::to_string(file_size) + " bytes)");
     }
     if (!valid_pair(r.priority, r.cls)) {
         throw bad("priority and byte class do not match");
     }
-    const auto pack = static_cast<Pack>(r.range.file);
     const double t0 = m.now();
     const std::lock_guard lk(m.mu);
     const Ticket t = m.next++;
@@ -512,6 +563,7 @@ Ticket Reader::submit(ReadRequest r) {
     ts.cls = r.cls;
     ts.priority = r.priority;
     ts.pack = pack;
+    ts.shard = shard;
     ts.submit_t = t0;
     for (std::size_t c = 0; c < m.cards; ++c) {
         ts.during_upload = ts.during_upload || m.uploads[c].load(std::memory_order_relaxed) > 0;
@@ -523,9 +575,9 @@ Ticket Reader::submit(ReadRequest r) {
         for (std::size_t i = 0; i < m.drives.size(); ++i) {
             const Impl::Drive& d = m.drives[i];
             m.candidates[i] = {
-                .holds = d.copy[r.range.file] >= 0, .avoid = false, .queued = d.queued, .rate_bps = d.rate};
+                .holds = d.copy[p_idx][shard] >= 0, .avoid = false, .queued = d.queued, .rate_bps = d.rate};
         }
-        const int di = detail::choose(m.candidates, m.round_robin, r.priority, n, m.rr[r.range.file]);
+        const int di = detail::choose(m.candidates, m.round_robin, r.priority, n, m.rr[p_idx][shard]);
         Impl::Drive& d = m.drives[static_cast<std::size_t>(di)];
         d.fifo[static_cast<std::size_t>(r.priority)].push_back({t, r.range.offset + at, n, at});
         m.count_queued(d, r.priority, n, true);

@@ -5,6 +5,7 @@ target_sources(libttiom
     PRIVATE
         engram_file.cpp
         gguf.cpp
+        gguf_set.cpp
         io.cpp
         checksum.cpp
         device_pack.cpp
@@ -19,6 +20,7 @@ target_sources(libttiom
         ${PROJECT_SOURCE_DIR}/include/ttiom/loader/host_pack.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/loader/error.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/loader/gguf.hpp
+        ${PROJECT_SOURCE_DIR}/include/ttiom/loader/gguf_set.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/loader/io.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/loader/checksum.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/loader/device_pack.hpp

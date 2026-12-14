@@ -27,10 +27,12 @@
 #include <utility>
 #include <vector>
 
+#include "gguf_writer.hpp"
 #include "mini_model_dir.hpp"
 #include "reader/replica_check.hpp"
 #include "reader_test.hpp"
 #include "ttiom/loader/checksum.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/io.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/reader/reader.hpp"
@@ -113,6 +115,125 @@ TEST_SUITE("reader") {
         const fs::path missing = s.tmp.path / "missing.gguf";
         CHECK(starts(
             thrown([&] { detail::check_copy(missing, s.entry); }), "replica " + missing.string() + ": cannot open: "));
+    }
+
+    TEST_CASE(
+        "replica gguf_set: matches shard replicas, deduplicates per disk, detects Engram shards, rejects mismatches") {
+        TempDir tmp;
+        const fs::path primary = tmp.path / "primary";
+        const fs::path r1 = tmp.path / "r1";
+        const fs::path r2 = tmp.path / "r2";
+        fs::create_directories(primary);
+        fs::create_directories(r1);
+        fs::create_directories(r2);
+
+        // Write a 2-shard main GGUF set (shard 0: experts + dense engram_q, shard 1: Engram table)
+        const fs::path m0 = primary / "main-00001-of-00002.gguf";
+        const fs::path m1 = primary / "main-00002-of-00002.gguf";
+        {
+            ttiom::test::GgufWriter w;
+            w.set_alignment(4096);
+            w.add_string("general.architecture", "deepseek41");
+            w.add_u32("deepseek41.block_count", 1);
+            w.add_u32("deepseek41.expert_count", 2);
+            w.add_u32("deepseek41.embedding_length", 64);
+            w.add_u32("deepseek41.expert_feed_forward_length", 64);
+            w.add_u16("split.no", 0);
+            w.add_u16("split.count", 2);
+            w.add_i32("split.tensors.count", 5);
+            w.add_tensor("blk.0.engram_q.weight", ttiom::gguf::Type::BF16, {64, 4});
+            w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::MXFP4, {64, 64, 2});
+            w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::MXFP4, {64, 64, 2});
+            w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::MXFP4, {64, 64, 2});
+            w.write(m0);
+        }
+        {
+            ttiom::test::GgufWriter w;
+            w.set_alignment(4096);
+            w.add_u16("split.no", 1);
+            w.add_u16("split.count", 2);
+            w.add_i32("split.tensors.count", 5);
+            w.add_tensor("blk.1.engram_embed.weight", ttiom::gguf::Type::I8, {264, 2});
+            w.write(m1);
+        }
+
+        // Write a 1-shard host overlay GGUF
+        const fs::path h0 = primary / "host-iq2.gguf";
+        {
+            ttiom::test::GgufWriter w;
+            w.add_string("general.architecture", "deepseek41");
+            w.add_u32("deepseek41.block_count", 1);
+            w.add_u32("deepseek41.expert_count", 2);
+            w.add_u32("deepseek41.embedding_length", 64);
+            w.add_u32("deepseek41.expert_feed_forward_length", 64);
+            w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::Q4_0, {64, 64, 2});
+            w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::Q4_0, {64, 64, 2});
+            w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::Q4_0, {64, 64, 2});
+            w.write(h0);
+        }
+
+        const ttiom::GgufSet main_set(m0);
+        const ttiom::GgufSet host_set(h0);
+
+        // r1 on fake1n1 holds main shard 0 + host shard 0; r2 on fake0n1 (same disk as primary) holds main shard 0
+        fs::copy_file(m0, r1 / m0.filename());
+        fs::copy_file(h0, r1 / h0.filename());
+        fs::copy_file(m0, r2 / m0.filename());
+
+        const auto disk_of = [&](const fs::path& p) -> std::string {
+            if (p.parent_path() == r1) {
+                return "fake1n1";
+            }
+            return "fake0n1";
+        };
+
+        const std::vector<fs::path> dirs{r1, r2};
+        const Replicas reps = Replicas::open(main_set, &host_set, dirs, tmp.path / "sys", disk_of);
+        const ReaderFiles rf = reps.files();
+        REQUIRE(rf.coded_shards.size() == 2);
+        CHECK(rf.coded_shards[0] == std::vector<fs::path>{m0, r1 / m0.filename()});  // r2 deduped on fake0n1
+        CHECK(rf.coded_shards[1] == std::vector<fs::path>{m1});
+        REQUIRE(rf.host_shards.size() == 1);
+        CHECK(rf.host_shards[0] == std::vector<fs::path>{h0, r1 / h0.filename()});
+        CHECK(rf.engram_shards == std::vector<fs::path>{m1});  // only shard 1, not shard 0's engram_q
+
+        // Size mismatch rejected
+        {
+            const fs::path bad_dir = tmp.path / "bad_size";
+            fs::create_directories(bad_dir);
+            fs::copy_file(m0, bad_dir / m0.filename());
+            fs::resize_file(bad_dir / m0.filename(), fs::file_size(m0) - 16);
+            const std::vector<fs::path> bad_dirs{bad_dir};
+            const std::string what =
+                thrown([&] { (void)Replicas::open(main_set, nullptr, bad_dirs, tmp.path / "sys", disk_of); });
+            CHECK(what.find("size") != std::string::npos);
+        }
+
+        // Corrupted GGUF header rejected (same size, bad magic)
+        {
+            const fs::path bad_dir = tmp.path / "bad_hdr";
+            fs::create_directories(bad_dir);
+            const fs::path bad_file = bad_dir / m0.filename();
+            fs::copy_file(m0, bad_file);
+            std::fstream f(bad_file, std::ios::binary | std::ios::in | std::ios::out);
+            f.seekp(0);
+            f.write("XXXX", 4);
+            f.close();
+            const std::vector<fs::path> bad_dirs{bad_dir};
+            const std::string what =
+                thrown([&] { (void)Replicas::open(main_set, nullptr, bad_dirs, tmp.path / "sys", disk_of); });
+            CHECK(what.find("invalid GGUF header") != std::string::npos);
+        }
+
+        // Empty replica dir rejected
+        {
+            const fs::path empty_dir = tmp.path / "empty_rep";
+            fs::create_directories(empty_dir);
+            const std::vector<fs::path> empty_dirs{empty_dir};
+            const std::string what =
+                thrown([&] { (void)Replicas::open(main_set, nullptr, empty_dirs, tmp.path / "sys", disk_of); });
+            CHECK(what.find("holds no shard") != std::string::npos);
+        }
     }
 }
 

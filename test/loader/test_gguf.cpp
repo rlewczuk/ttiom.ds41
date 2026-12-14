@@ -30,20 +30,11 @@ using json = nlohmann::json;
 namespace {
 
 const std::vector<Type> all_types{
-    Type::F32,
-    Type::F16,
-    Type::Q8_0,
-    Type::Q5_K,
-    Type::Q6_K,
-    Type::IQ2_XXS,
-    Type::IQ2_XS,
-    Type::IQ3_XXS,
-    Type::IQ4_NL,
-    Type::IQ2_S,
-    Type::I8,
-    Type::I32,
-    Type::I64,
-    Type::BF16};
+    Type::F32,     Type::F16,   Type::Q4_0,   Type::Q4_1,  Type::Q5_0,  Type::Q5_1,    Type::Q8_0,
+    Type::Q2_K,    Type::Q3_K,  Type::Q4_K,   Type::Q5_K,  Type::Q6_K,  Type::IQ2_XXS, Type::IQ2_XS,
+    Type::IQ3_XXS, Type::IQ1_S, Type::IQ4_NL, Type::IQ3_S, Type::IQ2_S, Type::IQ4_XS,  Type::I8,
+    Type::I32,     Type::I64,   Type::IQ1_M,  Type::BF16,  Type::MXFP4,
+};
 
 // gguf-py's GGUFValueType names, as the record spells them.
 const std::map<std::string, ValueType> value_types{
@@ -362,7 +353,7 @@ TEST_SUITE("host") {
             CHECK(ttiom::gguf::traits(type).block_bytes == expected["block_bytes"].get<std::uint32_t>());
             CHECK(ttiom::gguf::type_name(type) == name);
         }
-        for (std::uint32_t id : {2U, 7U, 15U, 31U, 1000U}) {
+        for (std::uint32_t id : {4U, 5U, 9U, 15U, 31U, 1000U}) {
             CHECK_THROWS_AS(ttiom::gguf::traits(static_cast<Type>(id)), std::invalid_argument);
             CHECK_THROWS_AS(ttiom::gguf::type_name(static_cast<Type>(id)), std::invalid_argument);
         }

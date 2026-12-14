@@ -21,8 +21,9 @@
 #include "ttiom/placement/policy.hpp"
 
 namespace ttiom {
+class GgufSet;
 class ModelDir;
-}
+}  // namespace ttiom
 
 namespace ttiom::reader {
 
@@ -31,8 +32,15 @@ enum class Priority : std::uint8_t { demand, cache, promotion, prefetch };  // s
 enum class ByteClass : std::uint8_t { demand, promotion, prefetch, fill, cache };
 inline constexpr std::size_t kPriorities = 4, kByteClasses = 5;
 // NOLINTNEXTLINE(performance-enum-size): the FileRange::file value, cast to Pack unchecked (reader.cpp)
-enum class Pack : std::uint32_t { coded, host };  // FileRange::file
+enum class Pack : std::uint32_t { coded, host };  // low bit of FileRange::file
 using Ticket = std::uint64_t;
+
+// Bit-packed FileRange::file encoding: shard 0 matches legacy Pack::coded (0) and Pack::host (1).
+constexpr std::uint32_t file_id(Pack pack, std::uint32_t shard) {
+    return (shard << 1U) | static_cast<std::uint32_t>(pack);
+}
+constexpr Pack file_pack(std::uint32_t id) { return static_cast<Pack>(id & 1U); }
+constexpr std::uint32_t file_shard(std::uint32_t id) { return id >> 1U; }
 
 struct ReadResult {
     Ticket ticket;
@@ -43,8 +51,8 @@ struct ReadResult {
 };
 
 struct ReadRequest {
-    FileRange range;           // offset and size 4 KiB-aligned
-    std::span<std::byte> dst;  // 4 KiB-aligned, range.size bytes
+    FileRange range;           // file = file_id(pack, shard); offset and size need not be 4 KiB-aligned
+    std::span<std::byte> dst;  // range.size bytes; 4 KiB-aligned for zero-copy O_DIRECT
     Priority priority;
     ByteClass cls;
     std::function<void(const ReadResult&)> done;  // on a pool thread, once, when no part is in flight; must not block
@@ -88,6 +96,7 @@ struct PartRead {
     const io::DirectReader& file;  // the pack's copy on this drive, or the cache read's file
     std::uint64_t offset;
     std::span<std::byte> dst;
+    std::uint32_t shard = 0;
 };
 
 struct ReaderFiles {
@@ -95,6 +104,10 @@ struct ReaderFiles {
     // pack.
     std::vector<std::filesystem::path> coded{}, host{};
     std::filesystem::path engram{};  // engram.gguf; empty: no Engram cap
+    // Multi-shard GGUF sets (shard s -> replica paths for shard s). When coded_shards is non-empty, Reader uses
+    // coded_shards/host_shards/engram_shards instead of coded/host/engram.
+    std::vector<std::vector<std::filesystem::path>> coded_shards{}, host_shards{};
+    std::vector<std::filesystem::path> engram_shards{};
     std::filesystem::path sysfs = "/sys";
     // Test seams: the part's I/O on its pool thread (empty: file.read(offset, dst)), and a monotonic clock in seconds
     // (empty: steady_clock) for the latencies and the measured rate.
@@ -116,6 +129,8 @@ class Reader {
 public:
     // Reads Replicas::open(dir, cfg.replica_dirs).files(): throws its check failures.
     Reader(const ModelDir&, const ReaderConfig&);
+    // Reads Replicas::open(main, host, cfg.replica_dirs).files(): throws its check failures.
+    Reader(const GgufSet& main, const GgufSet* host, const ReaderConfig&);
     // Opens each drive's first copy of each pack, groups them in one pool per whole disk, reads the calibration file
     // beside each copy (docs/engine.md § Reader calibration) and starts the pools. Throws std::runtime_error (a
     // reader.depth disk that matches no drive, a malformed calibration file, naming it) or LoadError.

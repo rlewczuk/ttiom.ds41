@@ -27,12 +27,15 @@
 #include <thread>
 #include <vector>
 
+#include "engine/cache_reads.hpp"
+#include "gguf_writer.hpp"
 #include "reader/calibration.hpp"
 #include "reader/disks.hpp"
-#include "engine/cache_reads.hpp"
 #include "reader_test.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/io.hpp"
 #include "ttiom/reader/reader.hpp"
+#include "ttiom/reader/replicas.hpp"
 
 namespace fs = std::filesystem;
 using namespace ttiom::reader;
@@ -380,12 +383,8 @@ TEST_SUITE("reader") {
             return rig.r().submit({.range = range, .dst = dst, .priority = p, .cls = c, .done = {}});
         };
         const auto d = buf.span().first(4096);
-        CHECK_THROWS_AS(submit({0, 100, 4096}, d, Priority::demand, ByteClass::demand), std::invalid_argument);
         CHECK_THROWS_AS(
-            submit({0, 0, 100}, buf.span().first(100), Priority::demand, ByteClass::demand), std::invalid_argument);
-        CHECK_THROWS_AS(
-            submit({0, 0, 4096}, buf.span().subspan(8, 4096), Priority::demand, ByteClass::demand),
-            std::invalid_argument);
+            submit({0, 0, 0}, buf.span().first(0), Priority::demand, ByteClass::demand), std::invalid_argument);
         CHECK_THROWS_AS(
             submit({0, 0, 4096}, buf.span().first(8192), Priority::demand, ByteClass::demand), std::invalid_argument);
         CHECK_THROWS_AS(
@@ -1515,5 +1514,234 @@ TEST_SUITE("reader") {
         };
         CHECK(cache_bytes(0) == size);
         CHECK(cache_bytes(1) == size - 4096);
+    }
+
+    TEST_CASE("reader gguf_set: multi-shard main and host reads, replicas, and Engram shard drive cap") {
+        TempDir tmp;
+        const fs::path primary = tmp.path / "primary";
+        const fs::path rep = tmp.path / "rep";
+        fs::create_directories(primary);
+        fs::create_directories(rep);
+
+        // 2-shard main GGUF (shard 0: gate/up, shard 1: down + Engram table)
+        const fs::path m0 = primary / "main-00001-of-00002.gguf";
+        const fs::path m1 = primary / "main-00002-of-00002.gguf";
+        {
+            ttiom::test::GgufWriter w;
+            w.set_alignment(4096);
+            w.add_string("general.architecture", "deepseek41");
+            w.add_u32("deepseek41.block_count", 1);
+            w.add_u32("deepseek41.expert_count", 2);
+            w.add_u32("deepseek41.embedding_length", 64);
+            w.add_u32("deepseek41.expert_feed_forward_length", 64);
+            w.add_u16("split.no", 0);
+            w.add_u16("split.count", 2);
+            w.add_i32("split.tensors.count", 4);
+            w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::MXFP4, {64, 64, 2});
+            w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::MXFP4, {64, 64, 2});
+            w.write(m0);
+        }
+        {
+            ttiom::test::GgufWriter w;
+            w.set_alignment(4096);
+            w.add_u16("split.no", 1);
+            w.add_u16("split.count", 2);
+            w.add_i32("split.tensors.count", 4);
+            w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::MXFP4, {64, 64, 2});
+            w.add_tensor("blk.1.engram_embed.weight", ttiom::gguf::Type::I8, {264, 2});
+            w.write(m1);
+        }
+
+        // 1-shard host overlay GGUF with 32-byte GGUF alignment (unaligned expert slices)
+        const fs::path h0 = primary / "host-q4.gguf";
+        {
+            ttiom::test::GgufWriter w;
+            w.add_string("general.architecture", "deepseek41");
+            w.add_u32("deepseek41.block_count", 1);
+            w.add_u32("deepseek41.expert_count", 2);
+            w.add_u32("deepseek41.embedding_length", 64);
+            w.add_u32("deepseek41.expert_feed_forward_length", 64);
+            w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::Q4_0, {64, 64, 2});
+            w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::Q4_0, {64, 64, 2});
+            w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::Q4_0, {64, 64, 2});
+            w.write(h0);
+        }
+
+        const ttiom::GgufSet main_set(m0);
+        const ttiom::GgufSet host_set(h0);
+
+        // Replica on fake1n1 holds main shard 1 only
+        fs::copy_file(m1, rep / m1.filename());
+        const auto fake_disk = [&](const fs::path& p) -> std::string {
+            return p.parent_path() == rep ? "fake1n1" : "fake0n1";
+        };
+        const std::vector<fs::path> rep_dirs{rep};
+        const Replicas reps = Replicas::open(main_set, &host_set, rep_dirs, tmp.path / "sys", fake_disk);
+        ReaderFiles rf = reps.files();
+
+        std::mutex mu;
+        std::vector<std::tuple<Pack, std::uint32_t, fs::path>> seen;
+        rf.part_io = [&](const PartRead& p) {
+            {
+                const std::lock_guard lk(mu);
+                seen.emplace_back(p.pack, p.shard, p.file.path());
+            }
+            p.file.read(p.offset, p.dst);
+        };
+        ReaderConfig cfg;
+        cfg.depth = {{"fake0n1", 3}, {"fake1n1", 2}};
+        cfg.engram_drive_depth = 1;
+        cfg.round_robin = true;
+        Reader reader(rf, cfg);
+
+        // Engram shard sits on primary (fake0n1): fake0n1 gets the Engram depth cap (1), fake1n1 keeps 2.
+        REQUIRE(reader.engram_drive() >= 0);
+        CHECK(reader.disk(reader.engram_drive()) == "fake0n1");
+        CHECK(reader.drives()[static_cast<std::size_t>(reader.engram_drive())].depth == 1);
+
+        // Read expert slices from main shard 0, main shard 1, and host shard 0; verify byte-exact payloads.
+        const FileRange s_main0 = main_set.expert_slice(0, ttiom::Matrix::gate, 1);
+        const FileRange s_main1 = main_set.expert_slice(0, ttiom::Matrix::down, 1);
+        const FileRange s_host0 = host_set.expert_slice(0, ttiom::Matrix::up, 1);
+        CHECK(s_main0.file == 0);
+        CHECK(s_main1.file == 1);
+        CHECK(s_host0.file == 0);
+
+        AlignedBuffer got_m0(s_main0.size), got_m1(s_main1.size), got_h0(s_host0.size);
+        Results res;
+        (void)reader.submit(
+            {.range = {file_id(Pack::coded, s_main0.file), s_main0.offset, s_main0.size},
+             .dst = got_m0.span(),
+             .priority = Priority::demand,
+             .cls = ByteClass::demand,
+             .done = res.fn()});
+        (void)reader.submit(
+            {.range = {file_id(Pack::coded, s_main1.file), s_main1.offset, s_main1.size},
+             .dst = got_m1.span(),
+             .priority = Priority::demand,
+             .cls = ByteClass::demand,
+             .done = res.fn()});
+        (void)reader.submit(
+            {.range = {file_id(Pack::host, s_host0.file), s_host0.offset, s_host0.size},
+             .dst = got_h0.span(),
+             .priority = Priority::demand,
+             .cls = ByteClass::demand,
+             .done = res.fn()});
+        const auto done = res.wait(3);
+        for (const auto& r : done) {
+            CHECK(r.status == Status::done);
+        }
+
+        AlignedBuffer want_buf;
+        const auto want_m0 = main_set.read(s_main0, want_buf);
+        CHECK(std::equal(want_m0.begin(), want_m0.end(), got_m0.span().begin()));
+        const auto want_m1 = main_set.read(s_main1, want_buf);
+        CHECK(std::equal(want_m1.begin(), want_m1.end(), got_m1.span().begin()));
+        const auto want_h0 = host_set.read(s_host0, want_buf);
+        CHECK(std::equal(want_h0.begin(), want_h0.end(), got_h0.span().begin()));
+
+        // Verify shard routing in PartRead
+        CHECK(std::any_of(seen.begin(), seen.end(), [](const auto& x) {
+            return std::get<0>(x) == Pack::coded && std::get<1>(x) == 0;
+        }));
+        CHECK(std::any_of(seen.begin(), seen.end(), [](const auto& x) {
+            return std::get<0>(x) == Pack::coded && std::get<1>(x) == 1;
+        }));
+        CHECK(std::any_of(seen.begin(), seen.end(), [](const auto& x) {
+            return std::get<0>(x) == Pack::host && std::get<1>(x) == 0;
+        }));
+
+        // Out-of-range shard throws invalid_argument
+        CHECK_THROWS_AS(
+            reader.submit(
+                {.range = {file_id(Pack::coded, 2), 0, 64},
+                 .dst = got_m0.span().first(64),
+                 .priority = Priority::demand,
+                 .cls = ByteClass::demand,
+                 .done = {}}),
+            std::invalid_argument);
+
+        // Direct GgufSet constructor overload works end-to-end without part_io hook
+        {
+            Reader direct_reader(main_set, &host_set, ReaderConfig{});
+            AlignedBuffer direct_got(s_host0.size);
+            Results direct_res;
+            (void)direct_reader.submit(
+                {.range = {file_id(Pack::host, s_host0.file), s_host0.offset, s_host0.size},
+                 .dst = direct_got.span(),
+                 .priority = Priority::demand,
+                 .cls = ByteClass::demand,
+                 .done = direct_res.fn()});
+            const auto dr = direct_res.wait(1);
+            REQUIRE(dr[0].status == Status::done);
+            CHECK(std::equal(want_h0.begin(), want_h0.end(), direct_got.span().begin()));
+        }
+    }
+
+    TEST_CASE("reader: unaligned O_DIRECT widening and EOF tail return byte-exact payloads; aligned stays zero-copy") {
+        TempDir tmp;
+        // Non-4K-multiple file size (32 KiB + 777 B) on real disk so O_DIRECT alignment is genuinely enforced.
+        constexpr std::uint64_t file_size = 32 * KiB + 777;
+        std::vector<std::byte> truth(file_size);
+        for (std::size_t i = 0; i < file_size; ++i) {
+            truth[i] = static_cast<std::byte>((i * 197U + (i >> 8U) * 31U + 7U) & 0xFFU);
+        }
+        const fs::path p = tmp.path / "unaligned.bin";
+        std::ofstream(p, std::ios::binary)
+            .write(reinterpret_cast<const char*>(truth.data()), static_cast<std::streamsize>(truth.size()));
+
+        // Verify DirectReader opens this temp file with O_DIRECT enabled.
+        {
+            const ttiom::io::DirectReader probe(p);
+            REQUIRE(probe.direct());
+        }
+
+        ReaderFiles rf;
+        rf.coded = {p};
+        ReaderConfig cfg;
+        cfg.part_bytes = 8 * KiB;
+        Reader reader(rf, cfg);
+
+        const auto check_read =
+            [&](std::uint64_t offset, std::uint64_t size, std::size_t dst_misalign, Priority prio, ByteClass cls) {
+                CAPTURE(offset);
+                CAPTURE(size);
+                CAPTURE(dst_misalign);
+                AlignedBuffer storage(size + dst_misalign + 64);
+                std::fill(storage.span().begin(), storage.span().end(), std::byte{0xCC});
+                auto dst = storage.span().subspan(dst_misalign, size);
+                Results res;
+                (void)reader.submit(
+                    {.range = {0, offset, size}, .dst = dst, .priority = prio, .cls = cls, .done = res.fn()});
+                const auto r = res.wait(1);
+                REQUIRE(r[0].status == Status::done);
+                CHECK(r[0].bytes == size);
+                CHECK(std::equal(
+                    truth.begin() + static_cast<std::ptrdiff_t>(offset),
+                    truth.begin() + static_cast<std::ptrdiff_t>(offset + size),
+                    dst.begin()));
+                // Guard bytes around dst untouched
+                for (std::size_t i = 0; i < dst_misalign; ++i) {
+                    CHECK(storage.data()[i] == std::byte{0xCC});
+                }
+                CHECK(storage.data()[dst_misalign + size] == std::byte{0xCC});
+            };
+
+        // 1. 4 KiB-aligned zero-copy path
+        check_read(4096, 8192, 0, Priority::demand, ByteClass::demand);
+        // 2. 32-byte GGUF alignment (offset % 4096 != 0, size % 4096 != 0)
+        check_read(32, 2304, 0, Priority::demand, ByteClass::demand);
+        check_read(4128, 5000, 0, Priority::demand, ByteClass::demand);
+        // 3. Unaligned dst pointer with aligned offset/size and with unaligned offset/size
+        check_read(4096, 4096, 13, Priority::demand, ByteClass::demand);
+        check_read(77, 1333, 29, Priority::demand, ByteClass::demand);
+        // 4. Multi-part unaligned prefetch (spans multiple 8 KiB part_bytes)
+        check_read(96, 20000, 7, Priority::prefetch, ByteClass::prefetch);
+        // 5. EOF tail touching the final partial 4 KiB block (ceil_4k(offset + size) > file_size)
+        check_read(32 * KiB, 777, 0, Priority::demand, ByteClass::demand);
+        check_read(32 * KiB - 100, 877, 11, Priority::demand, ByteClass::demand);
+        check_read(file_size - 1, 1, 3, Priority::demand, ByteClass::demand);
+        // 6. Aligned read after EOF tail still works
+        check_read(0, 4096, 0, Priority::demand, ByteClass::demand);
     }
 }

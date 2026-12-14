@@ -11,11 +11,10 @@
 #include <vector>
 
 #include "ttiom/loader/gguf.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/io.hpp"
 
 namespace ttiom {
-
-enum class Matrix : std::uint8_t { gate, up, down };
 
 // One stacked expert tensor of the ISTA shards: X experts, each an [N, K] slab of
 // slice_size bytes, expert e at bytes.offset + e * slice_size.

@@ -14,22 +14,34 @@ V = gguf.GGUFValueType
 T = gguf.GGMLQuantizationType
 ARCH = "ttiom-test"
 
-# gguf::Type: the 14 ggml types the reader knows.
+# gguf::Type: the 26 ggml types the reader knows.
 TYPES = [
     T.F32,
     T.F16,
+    T.Q4_0,
+    T.Q4_1,
+    T.Q5_0,
+    T.Q5_1,
     T.Q8_0,
+    T.Q2_K,
+    T.Q3_K,
+    T.Q4_K,
     T.Q5_K,
     T.Q6_K,
     T.IQ2_XXS,
     T.IQ2_XS,
     T.IQ3_XXS,
+    T.IQ1_S,
     T.IQ4_NL,
+    T.IQ3_S,
     T.IQ2_S,
+    T.IQ4_XS,
     T.I8,
     T.I32,
     T.I64,
+    T.IQ1_M,
     T.BF16,
+    T.MXFP4,
 ]
 
 F32_MAX = 3.4028234663852886e38  # exactly representable floats only: the record must equal what the file holds
@@ -76,18 +88,30 @@ assert len(NAME_63.encode()) == 63
 TENSORS = [
     ("t.f32", T.F32, [7]),
     ("t.f16", T.F16, [3, 5]),
+    ("t.q4_0", T.Q4_0, [32, 2]),
+    ("t.q4_1", T.Q4_1, [64, 1]),
+    ("t.q5_0", T.Q5_0, [32, 3]),
+    ("t.q5_1", T.Q5_1, [64, 2]),
     ("t.q8_0", T.Q8_0, [64, 3]),
+    ("t.q2_k", T.Q2_K, [256, 2]),
+    ("t.q3_k", T.Q3_K, [256, 1]),
+    ("t.q4_k", T.Q4_K, [512, 1]),
     ("t.q5_k", T.Q5_K, [256, 2]),
     ("t.q6_k", T.Q6_K, [256]),
     ("t.iq2_xxs", T.IQ2_XXS, [256, 1, 2]),
     ("t.iq2_xs", T.IQ2_XS, [512, 2]),
     ("t.iq3_xxs", T.IQ3_XXS, [256, 3]),
+    ("t.iq1_s", T.IQ1_S, [256, 2]),
     ("t.iq4_nl", T.IQ4_NL, [32, 5]),
+    ("t.iq3_s", T.IQ3_S, [256, 1]),
     ("t.iq2_s", T.IQ2_S, [256, 1, 1, 2]),
+    ("t.iq4_xs", T.IQ4_XS, [256, 2]),
     ("t.i8", T.I8, [5, 3]),
     ("t.i32", T.I32, [3, 2, 2]),
+    ("t.iq1_m", T.IQ1_M, [256, 1]),
     (NAME_63, T.BF16, [9, 2, 2, 1]),
     ("t.i64", T.I64, [2, 600]),
+    ("t.mxfp4", T.MXFP4, [64, 3]),
 ]
 
 N_VOCAB = 129280  # the tokenizer's array shapes
