@@ -871,12 +871,14 @@ TEST_SUITE("reader") {
         f.coded = {sparse_file(tmp.path, "coded.bin", 1 * MiB)};
         f.engram = sparse_file(tmp.path, "engram.bin", 1 * MiB);
         f.sysfs = sysfs;
+        const fs::path cal_file = tmp.path / "reader-calibration.json";
         map_dev(sysfs, dev_of(f.coded[0]), "nvme9n1", true);
         set_identity(sysfs, "nvme9n1", "FAKE SSD", "S1");
-        cal::write_entry(tmp.path, calibrated("S0", 8, 9e9));  // another drive's entry first
-        cal::write_entry(tmp.path, calibrated("S1", 4, 1.5e9));
+        cal::write_entry(cal_file, calibrated("S0", 8, 9e9));  // another drive's entry first
+        cal::write_entry(cal_file, calibrated("S1", 4, 1.5e9));
         Warnings w;
         ReaderConfig c;
+        c.calibration_file = cal_file;
         c.warn = w.fn();
         {
             const Reader r(f, c);
@@ -893,9 +895,11 @@ TEST_SUITE("reader") {
         CHECK(Reader(f, c).drives()[0].depth == 6);
         CHECK(w.got.empty());
 
-        cal::write_entry(tmp.path, calibrated("S1", 1, 1.5e9));  // depth 1 on the Engram drive: still 1
+        cal::write_entry(cal_file, calibrated("S1", 1, 1.5e9));  // depth 1 on the Engram drive: still 1
         f.engram = tmp.path / "engram.bin";
-        CHECK(Reader(f, {}).drives()[0].depth == 1);
+        ReaderConfig c_engram;
+        c_engram.calibration_file = cal_file;
+        CHECK(Reader(f, c_engram).drives()[0].depth == 1);
     }
 
     TEST_CASE(
@@ -906,11 +910,13 @@ TEST_SUITE("reader") {
         ReaderFiles f;
         f.coded = {sparse_file(tmp.path, "coded.bin", 1 * MiB)};
         f.sysfs = sysfs;
+        const fs::path cal_file = tmp.path / "reader-calibration.json";
         map_dev(sysfs, dev_of(f.coded[0]), "nvme9n1", true);
         set_identity(sysfs, "nvme9n1", "FAKE SSD", "S1");
-        cal::write_entry(tmp.path, calibrated("OTHER", 4, 1.5e9));
+        cal::write_entry(cal_file, calibrated("OTHER", 4, 1.5e9));
         Warnings w;
         ReaderConfig c;
+        c.calibration_file = cal_file;
         c.warn = w.fn();
         {
             const Reader r(f, c);
@@ -957,12 +963,14 @@ TEST_SUITE("reader") {
         TempDir tmp;
         ReaderFiles f;
         f.coded = {sparse_file(tmp.path, "coded.bin", 1 * MiB)};
-        const fs::path file = tmp.path / ttiom::reader::calibration::kFileName;
+        const fs::path file = tmp.path / "reader-calibration.json";
+        ReaderConfig c;
+        c.calibration_file = file;
         for (const char* text : {"{oops", R"({"version": 2, "drives": []})"}) {
             CAPTURE(text);
             std::ofstream(file, std::ios::trunc) << text;
             try {
-                const Reader r(f, {});
+                const Reader r(f, c);
                 FAIL("no throw");
             } catch (const std::runtime_error& e) {
                 CHECK_MESSAGE(std::string(e.what()).find(file.string()) != std::string::npos, e.what());

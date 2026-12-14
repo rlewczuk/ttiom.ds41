@@ -41,9 +41,8 @@ namespace ttiom::engine::detail {
 class Running;   // engine/request.hpp
 struct Request;  // engine/request.hpp
 
-// The namespace of `kv_identity` (ModelInfo's: `name:checksum` lines, split at the last ':', become files,
-// `host.form=<f>` the Host Form, any other line a file with no checksum), the salt and the backend's kv_format, at
-// Block size 512.
+// The namespace of `kv_identity` (ModelInfo's: `<tag>:<filename>:<size>:<fingerprint>` lines, split at the last ':',
+// any other line a file with no checksum), the salt and the backend's kv_format, at Block size 512.
 prompt_cache::Key prompt_cache_ns(std::string_view kv_identity, std::string_view salt, std::uint32_t kv_format);
 
 // p(b) for every boundary b = 0 .. items (docs/ENGINE-JSONL.md § Prompt Cache, Boundary → position): the number of

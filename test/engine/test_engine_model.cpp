@@ -28,7 +28,8 @@
 #include "support/trace_facts.hpp"
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/loader/gguf.hpp"
-#include "ttiom/loader/ista.hpp"
+#include "ttiom/loader/gguf_set.hpp"
+#include "ttiom/placement/config.hpp"
 #include "ttiom/placement/policy.hpp"
 #include "ttiom/placement/trace.hpp"
 #include "ttiom/placement/usage_profile.hpp"
@@ -156,12 +157,12 @@ std::vector<std::string> close_order(const EngineRun& r) {
 // Run (test/engine/CMakeLists.txt has its time and bytes): TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_startup$'
 TEST_CASE("startup") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     const RunDir dir;
     bool masks = false;
     // The default cap and fill: the case checks the default cap's ledger (the small cap's start is the other cases').
-    std::vector<std::string> args{"--model-dir", model.string(), "--set", "log.level=debug"};
+    std::vector<std::string> args{"--model", model.string(), "--set", "log.level=debug"};
     args.insert(args.end(), kDefaultCapAndFill.begin(), kDefaultCapAndFill.end());
     const EngineRun r = run_engine(args, {greedy("s1", 4)}, dir, kRunTimeout, {.after_finals = [&](Subprocess& p) {
                                        const json config = config_of(p);
@@ -264,12 +265,12 @@ TEST_CASE("startup") {
 // Run (test/engine/CMakeLists.txt has its time and bytes): TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_smoke$'
 TEST_CASE("smoke") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     for (const bool all_cpu : {false, true}) {
         CAPTURE(all_cpu);
         const RunDir dir;
-        std::vector<std::string> args{"--model-dir", model.string()};
+        std::vector<std::string> args{"--model", model.string()};
         if (all_cpu) {
             args.insert(args.end(), {"--set", "cache.budget_mib=0"});
         }
@@ -351,8 +352,8 @@ std::optional<Subprocess::Line> wait_final(Subprocess& p, const std::string& id,
 }
 
 ttiom::Tokenizer model_tokenizer(const std::filesystem::path& model) {
-    const ttiom::gguf::Reader shard(model / ttiom::IstaGguf::shard_name(0));  // shard 1 only; ModelDir maps all
-    return ttiom::Tokenizer(shard);
+    const ttiom::GgufSet set(model);
+    return ttiom::Tokenizer(set.metadata());
 }
 
 bool finite_logp(const json& v) { return v.is_number() && std::isfinite(v.get<double>()) && v.get<double>() <= 0; }
@@ -391,14 +392,14 @@ double ms_between(Subprocess::Clock::time_point a, Subprocess::Clock::time_point
 // Run (test/engine/CMakeLists.txt has its time and bytes): TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_score$'
 TEST_CASE("score") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     const std::vector<ttiom::TokenId> ids = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
     const std::size_t n = ids.size();
     const KeptRunDir kept("score");
     bool loaded = false;
     // The default cap and fill (test/engine/CMakeLists.txt: 4.1x at 16 GiB without the fill).
-    std::vector<std::string> args{"--model-dir", model.string()};
+    std::vector<std::string> args{"--model", model.string()};
     args.insert(args.end(), kDefaultCapAndFill.begin(), kDefaultCapAndFill.end());
     const EngineRun r = run_engine(
         args,
@@ -457,8 +458,8 @@ TEST_CASE("score") {
 // Run (test/engine/CMakeLists.txt has its time and bytes): TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_learned$'
 TEST_CASE("learned") {
-    const std::filesystem::path model = model_dir_or_skip();
-    const std::filesystem::path model_learned = model / "usage-profile.learned";
+    const std::filesystem::path model = model_or_skip();
+    const std::filesystem::path model_learned = ttiom::placement::learned_profile_path({}, model);
     const FileStat before = stat_of(model_learned);
     std::filesystem::path run_path;
     {
@@ -466,7 +467,7 @@ TEST_CASE("learned") {
         run_path = kept.dir.path;
         bool loaded = false;
         const EngineRun r = run_engine(
-            {"--model-dir", model.string()},
+            {"--model", model.string()},
             {greedy("l", 16)},
             kept.dir,
             kRunTimeout,
@@ -479,9 +480,13 @@ TEST_CASE("learned") {
         REQUIRE(f.is_object());
         const auto fed =
             f.at("prompt_tokens").get<std::uint64_t>() + f.at("completion_tokens").get<std::uint64_t>() - 1;
+        const std::filesystem::path candidate_shipped = model.parent_path() / "usage-profile.shipped";
         const ttiom::placement::ProfileOptions o{
-            .shipped = model / "usage-profile.shipped",  // the manifest's, step usage profile (device_backend.cpp)
-            .learned = kept.dir.path / "learned"};
+            .shipped = std::filesystem::exists(candidate_shipped) ? candidate_shipped : std::filesystem::path{},
+            .learned = kept.dir.path / "learned",
+            .layers = 40,
+            .experts = 384,
+            .k = 6};
         CHECK(std::filesystem::exists(o.learned));
         ttiom::placement::ProfileOptions shipped = o;
         shipped.shipped_only = true;
@@ -512,7 +517,7 @@ TEST_CASE("learned") {
 // B's prompt differs from A's right after BOS, so the Prompt Cache (on by default, 006-CACHE/ENGINE-RESTORE)
 // restores nothing of A into it: with A's prompt, B's admission restored up to 8,191 rows and no chunk was left.
 TEST_CASE("cancel") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     const std::vector<ttiom::TokenId> ids = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
     const std::vector<ttiom::TokenId> prompt = cancel_prompt(ids);
@@ -541,7 +546,7 @@ TEST_CASE("cancel") {
     std::string b_cache = "none";
     double prefill_ms = 0, chunk_a_ms = 0, chunk_ms = 0, after_cancel_ms = 0, after_b_ms = 0;
     // The default cap and fill (test/engine/CMakeLists.txt: +59 % at 16 GiB without the fill).
-    std::vector<std::string> args{"--model-dir", model.string()};
+    std::vector<std::string> args{"--model", model.string()};
     args.insert(args.end(), kDefaultCapAndFill.begin(), kDefaultCapAndFill.end());
     const EngineRun r = run_engine(
         args, {}, kept.dir, kRunTimeout, {.before_requests = [&](Subprocess& p) {
@@ -673,13 +678,13 @@ bool wait_token(Subprocess& p, const std::string& id, Subprocess::Clock::time_po
 // Run (test/engine/CMakeLists.txt has its time and bytes): TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_sessions4$'
 TEST_CASE("sessions4") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     const std::vector<ttiom::TokenId> passage = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
     // Static placement (reproducible): the alone and shared runs have the same Hot set (plan decision 1). The default
     // cap and fill for time: at 16 GiB without the fill run 1 takes ≈ 470 s, past kRun (test/engine/CMakeLists.txt).
     std::vector<std::string> args{
-        "--model-dir",
+        "--model",
         model.string(),
         "--set",
         "sessions=4",
@@ -762,7 +767,7 @@ TEST_CASE("sessions4") {
     // Last: § 8.2.1's ✗ cell, 32 × 131,072, whose KV allocates but leaves layers under 2 slots.
     const KeptRunDir kept3("sessions4-floor");
     std::vector<std::string> floor_args{
-        "--model-dir", model.string(), "--set", "sessions=32", "--set", "context_length=131072"};
+        "--model", model.string(), "--set", "sessions=32", "--set", "context_length=131072"};
     floor_args.insert(floor_args.end(), kDefaultCapAndFill.begin(), kDefaultCapAndFill.end());
     const EngineRun r3 = run_engine(floor_args, {}, kept3.dir, kRun);
     CHECK(r3.exit_code == 3);
@@ -779,17 +784,15 @@ TEST_CASE("sessions4") {
 
 namespace {
 
-// The ISTA shard paths in /proc/<pid>/maps (MXFP4-KERNEL: none while the engine serves).
+// Any .gguf shard paths in /proc/<pid>/maps (O_DIRECT only: none mapped while the engine serves).
 std::vector<std::string> mapped_shards(pid_t pid) {
     std::ifstream maps("/proc/" + std::to_string(pid) + "/maps");
     REQUIRE(maps);
     std::vector<std::string> found;
     std::string line;
     while (std::getline(maps, line)) {
-        for (std::uint32_t f = 0; f < ttiom::IstaGguf::shard_count; ++f) {
-            if (line.find(ttiom::IstaGguf::shard_name(f)) != std::string::npos) {
-                found.push_back(line);
-            }
+        if (line.find(".gguf") != std::string::npos) {
+            found.push_back(line);
         }
     }
     return found;
@@ -802,7 +805,7 @@ std::vector<std::string> mapped_shards(pid_t pid) {
 // Run (test/engine/CMakeLists.txt has its time and bytes): TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 900 -- ctest --preset model -R '^engine_mxfp4$'
 TEST_CASE("mxfp4") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     std::vector<ttiom::TokenId> ids = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
     REQUIRE(ids.size() > 16);
@@ -810,10 +813,10 @@ TEST_CASE("mxfp4") {
     const RunDir dir;
     bool loaded = false, after_ready = false, after_request = false;
     const std::vector<std::string> args{
-        "--model-dir",
+        "--model",
         model.string(),
-        "--set",
-        "host.form=mxfp4",
+        "--host-model",
+        "",
         "--set",
         "moe.host_fill=true",
         "--set",
@@ -845,7 +848,7 @@ TEST_CASE("mxfp4") {
     check_no_failure(r);
     check_only_reader_warning(r);
     REQUIRE(r.of("config").size() == 1);
-    CHECK(r.of("config")[0].at("config").at("host.form") == "mxfp4");
+    CHECK(r.of("config")[0].at("config").at("host_model") == "");
     REQUIRE(r.of("memory_ledger").size() == 1);
     const json ledger = r.of("memory_ledger")[0];
     std::vector<std::string> names;
@@ -889,7 +892,7 @@ TEST_CASE("mxfp4") {
 // an id; request A (frequency_penalty 2, presence_penalty 0.5) twice gives the same ids, unlike the unpenalized one.
 // Run: see engine_penalties' registration (test/engine/CMakeLists.txt).
 TEST_CASE("penalties") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     std::vector<ttiom::TokenId> ids = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
     REQUIRE(ids.size() > 16);
@@ -904,7 +907,7 @@ TEST_CASE("penalties") {
         return q;
     };
     const EngineRun r = run_engine(
-        {"--model-dir", model.string(), "--set", "reproducible=true"},
+        {"--model", model.string(), "--set", "reproducible=true"},
         {request("plain", false), request("a1", true), request("a2", true)},
         dir,
         kRunTimeout);
@@ -968,7 +971,7 @@ double demand_per_token(const EngineRun& r, const std::string& id) {
 }  // namespace
 
 TEST_CASE("skip") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     const std::vector<ttiom::TokenId> passage = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
     REQUIRE(passage.size() >= 80);
@@ -983,7 +986,7 @@ TEST_CASE("skip") {
     constexpr auto kRun = std::chrono::seconds(240);  // five runs within the entry's 1350 s
 
     const auto repro = [&](const std::string& name, std::vector<std::string> skip) {
-        std::vector<std::string> args{"--model-dir", model.string(), "--set", "reproducible=true"};
+        std::vector<std::string> args{"--model", model.string(), "--set", "reproducible=true"};
         args.insert(args.end(), kDefaultCapAndFill.begin(), kDefaultCapAndFill.end());
         args.insert(args.end(), skip.begin(), skip.end());
         const KeptRunDir kept("skip-" + name);
@@ -1030,7 +1033,7 @@ TEST_CASE("skip") {
     CHECK(c.final_of("d").at("completion_tokens") == token_ids(c, "d").size());
 
     const auto live = [&](const std::string& name, std::vector<std::string> skip) {
-        std::vector<std::string> args{"--model-dir", model.string()};  // run_engine's kSmallCapNoFill
+        std::vector<std::string> args{"--model", model.string()};  // run_engine's kSmallCapNoFill
         args.insert(args.end(), skip.begin(), skip.end());
         const KeptRunDir kept("skip-" + name);
         EngineRun r = run_engine(args, {decode}, kept.dir, kRun);
@@ -1096,7 +1099,7 @@ void tier_caps_cells(
     const std::vector<std::string>& extra,
     const std::vector<TierCap>& caps,
     std::chrono::seconds run_limit) {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     const std::vector<ttiom::TokenId> passage = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
     REQUIRE(passage.size() >= 256);
@@ -1122,7 +1125,7 @@ void tier_caps_cells(
             (prefix + "-" + cap.name + ".trace");
         std::filesystem::create_directories(trace.parent_path());
         std::vector<std::string> args{
-            "--model-dir",
+            "--model",
             model.string(),
             "--set",
             "reproducible=true",
@@ -1132,8 +1135,8 @@ void tier_caps_cells(
             "context_length=65536",
             "--set",
             "moe.host_fill=true",
-            "--set",
-            "host.form=" + form,
+            "--host-model",
+            host_model_for_form(form),
             "--set",
             "memory.cap_mib=" + cap.mib,
             "--set",
@@ -1239,7 +1242,7 @@ TEST_CASE("tier_caps_mxfp4") {
 // (property 4 on a real trace). With TTIOM_TIER_TRACE_DIR set the trace is kept there. Run: see engine_tiered_cap's
 // registration (test/engine/CMakeLists.txt).
 TEST_CASE("tiered_cap") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     const std::vector<ttiom::TokenId> passage = passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR));
     REQUIRE(passage.size() >= 256);
@@ -1262,17 +1265,17 @@ TEST_CASE("tiered_cap") {
     const std::filesystem::path trace =
         (kept != nullptr && *kept != '\0' ? std::filesystem::path(kept) : dir.dir.path) / "tiered-cap-64g.trace";
     std::filesystem::create_directories(trace.parent_path());
-    const std::vector<std::string> args{"--model-dir", model.string(),
-                                        "--set",       "reproducible=false",
-                                        "--set",       "placement.policy=tiered",
-                                        "--set",       "sessions=2",
-                                        "--set",       "context_length=65536",
-                                        "--set",       "moe.host_fill=true",
-                                        "--set",       "host.form=iq2_xs",
-                                        "--set",       "memory.cap_mib=65536",
-                                        "--set",       "placement.trace=" + trace.string(),
-                                        "--set",       "placement.profile.shipped_only=true",
-                                        "--set",       "placement.profile.read_only=true"};
+    const std::vector<std::string> args{"--model",      model.string(),
+                                        "--set",        "reproducible=false",
+                                        "--set",        "placement.policy=tiered",
+                                        "--set",        "sessions=2",
+                                        "--set",        "context_length=65536",
+                                        "--set",        "moe.host_fill=true",
+                                        "--host-model", host_model_for_form("quantized"),
+                                        "--set",        "memory.cap_mib=65536",
+                                        "--set",        "placement.trace=" + trace.string(),
+                                        "--set",        "placement.profile.shipped_only=true",
+                                        "--set",        "placement.profile.read_only=true"};
     bool served = false;
     const auto serve_twice = [&](Subprocess& p) {
         const auto deadline = Subprocess::Clock::now() + std::chrono::seconds(780);
@@ -1349,7 +1352,7 @@ TEST_CASE("tiered_cap") {
          "host.bytes=" + std::to_string(host.at("bytes").get<std::uint64_t>()),
          "--set",
          "host.reserve_floor=" + std::to_string(host.at("classes")[0].at("reserve_floor").get<std::uint32_t>()),
-         "--model-dir",
+         "--model",
          model.string()});
     sweep.close_stdin();
     const ttiom::test::Subprocess::Finished done =
@@ -1393,7 +1396,7 @@ TEST_CASE("tiered_cap") {
 namespace {
 
 void prefill_stream_cells(const std::string& form, const std::string& entry) {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     std::vector<ttiom::TokenId> prompt =
         cancel_prompt(passage_ids(model_tokenizer(model), passage_text(TTIOM_SOURCE_DIR)));
@@ -1412,16 +1415,16 @@ void prefill_stream_cells(const std::string& form, const std::string& entry) {
     for (const auto& [name, dirs] : cells) {
         CAPTURE(name);
         const KeptRunDir dir("prefill-stream-" + form);
-        const std::vector<std::string> args{"--model-dir", model.string(),
-                                            "--set",       "reproducible=true",
-                                            "--set",       "sessions=1",
-                                            "--set",       "context_length=4096",
-                                            "--set",       "host.form=" + form,
-                                            "--set",       "moe.host_fill=true",
-                                            "--set",       "memory.cap_mib=65536",
-                                            "--set",       "log.level=debug",
-                                            "--set",       "reader.replica_dirs=" + dirs,
-                                            "--set",       "placement.profile.read_only=true"};
+        const std::vector<std::string> args{"--model",      model.string(),
+                                            "--set",        "reproducible=true",
+                                            "--set",        "sessions=1",
+                                            "--set",        "context_length=4096",
+                                            "--host-model", host_model_for_form(form),
+                                            "--set",        "moe.host_fill=true",
+                                            "--set",        "memory.cap_mib=65536",
+                                            "--set",        "log.level=debug",
+                                            "--set",        "reader.replica_dirs=" + dirs,
+                                            "--set",        "placement.profile.read_only=true"};
         const json request{
             {"type", "generate"},
             {"id", "p"},
@@ -1482,7 +1485,7 @@ TEST_CASE("prefill_stream_iq2_xs") { prefill_stream_cells("iq2_xs", "engine_pref
 // (16,384 at this context_length): the prompt is one Prefill Sweep, which never skips (0 rows), and the same ids.
 // Run: see engine_layer_skip_stream's registration (test/engine/CMakeLists.txt).
 TEST_CASE("layer_skip_stream") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
     const nlohmann::json speed = nlohmann::json::parse(std::ifstream(
         std::filesystem::path(TTIOM_SOURCE_DIR) / "python/src/ttiom/eval/data/deepseek/speed-prompt.ids.json"));
@@ -1504,18 +1507,19 @@ TEST_CASE("layer_skip_stream") {
         CAPTURE(on);
         CAPTURE(sweep);
         const KeptRunDir dir("layer-skip-stream");
-        const std::vector<std::string> args{"--model-dir", model.string(),
-                                            "--set",       "reproducible=true",
-                                            "--set",       "sessions=1",
-                                            "--set",       "context_length=16384",
-                                            "--set",       "host.form=mxfp4",
-                                            "--set",       "moe.host_fill=true",
-                                            "--set",       "memory.cap_mib=65536",
-                                            "--set",       "log.level=debug",
-                                            "--set",       std::string("reader.replica_dirs=") + replicas,
-                                            "--set",       std::string("prefill.layer_skip=") + (on ? "true" : "false"),
-                                            "--set",       std::string("prefill.sweep_tokens=") + arm.sweep_tokens,
-                                            "--set",       "placement.profile.read_only=true"};
+        const std::vector<std::string> args{
+            "--model",      model.string(),
+            "--set",        "reproducible=true",
+            "--set",        "sessions=1",
+            "--set",        "context_length=16384",
+            "--host-model", "",
+            "--set",        "moe.host_fill=true",
+            "--set",        "memory.cap_mib=65536",
+            "--set",        "log.level=debug",
+            "--set",        std::string("reader.replica_dirs=") + replicas,
+            "--set",        std::string("prefill.layer_skip=") + (on ? "true" : "false"),
+            "--set",        std::string("prefill.sweep_tokens=") + arm.sweep_tokens,
+            "--set",        "placement.profile.read_only=true"};
         const json request{
             {"type", "generate"},
             {"id", "p"},

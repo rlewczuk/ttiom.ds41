@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The reader calibration (docs/architecture.md § 10.4, decision 9; docs/engine.md § Reader calibration): the sweep of
-// one drive, the choice of its depth, the latency table, the drive key and the file `.ttiom-reader-calibration.json`.
+// one drive, the choice of its depth, the latency table, the drive key and the per-host calibration JSON file.
 // Internal; `ttiom --calibrate-reader`, the Reader and the host tests include it.
 
 #pragma once
@@ -26,7 +26,6 @@ namespace ttiom::reader::calibration {
 inline constexpr std::array<std::uint64_t, 3> kSizes = {18'800'640, 9'125'888, 11'337'728};
 inline constexpr std::array<int, 5> kDepths = {1, 2, 4, 8, 16};
 inline constexpr std::uint64_t kChoiceBytes = 18'800'640;
-inline constexpr std::string_view kFileName = ".ttiom-reader-calibration.json";
 
 struct Point {
     std::uint64_t bytes = 0;
@@ -85,26 +84,27 @@ const Entry* find(std::span<const Entry>, const Key&);
 // An entry as the file holds it (docs/engine.md § Reader calibration).
 nlohmann::json to_json(const Entry&);
 
-// <dir>/.ttiom-reader-calibration.json's drives; none without the file. Throws std::runtime_error naming the file
-// when it is not valid JSON, lacks a field or has another version.
-std::vector<Entry> read_file(const std::filesystem::path& dir);
+// Reads the per-host calibration JSON file; returns empty when `file` is empty or does not exist. Throws
+// std::runtime_error naming the file when it is not valid JSON, lacks a field or has another version.
+std::vector<Entry> read_file(const std::filesystem::path& file);
 
-// Replaces the entry of the same model and serial (another drive's stays) through a synced .tmp and a rename.
-// Throws std::runtime_error naming the file; the old file is then unchanged.
-void write_entry(const std::filesystem::path& dir, const Entry&);
+// Replaces the entry of the same model and serial (another drive's stays) through a synced .tmp and a rename,
+// creating parent directories as needed. Throws std::runtime_error naming the file; the old file is then unchanged.
+void write_entry(const std::filesystem::path& file, const Entry&);
 
 struct DriveRun {
     std::string disk;
     std::optional<Entry> entry;                // nullopt: skipped, the drive has no model or serial in sysfs
-    std::vector<std::filesystem::path> files;  // the calibration files written
+    std::vector<std::filesystem::path> files;  // the calibration file written
 };
 
-// Calibrates each whole disk holding a pack copy of `files` (coded and host), one at a time: the sweep over its
-// largest copy, the choice, and the entry written into every directory holding a copy on it. Every existing file
-// is read first, so a malformed one fails before any sweep. A point that keeps no read throws naming the disk and
-// the point, before anything is written for that drive.
+// Calibrates each whole disk holding a shard/pack copy of `files` (coded and host), one at a time: the sweep over its
+// largest copy, the choice, and the entry written into `calibration_file`. Existing `calibration_file` is read first,
+// so a malformed one fails before any sweep. A point that keeps no read throws naming the disk and the point, before
+// anything is written for that drive.
 std::vector<DriveRun> run(
     const ReaderFiles& files,
+    const std::filesystem::path& calibration_file,
     double seconds,
     const std::string& version,
     const std::function<void(const std::string& disk, const Point&)>& on_point = {});

@@ -36,7 +36,7 @@ const ttiom::engine::Config& config() {
         for (int core = 0; core < 8; ++core) {
             o.topology->cores.push_back({core});
         }
-        o.model_dir_env = "";
+        o.model_env = "";
         ttiom::engine::Config made(o);
         made.finish();
         return made;

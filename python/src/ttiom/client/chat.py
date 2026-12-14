@@ -97,7 +97,8 @@ def _positive_int(value: str) -> int:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m ttiom.client.chat", description=__doc__.split("\n\n")[1])
-    parser.add_argument("--model-dir", help="the Model Directory (default: ttiom.paths.model_dir())")
+    parser.add_argument("--model", help="portable GGUF file or shard (default: ttiom.paths.model())")
+    parser.add_argument("--host-model", help="optional quantized GGUF overlay (default: $TTIOM_HOST_MODEL)")
     parser.add_argument("--engine", help="the engine binary (default: build/ttiom)")
     parser.add_argument("--fake", action="store_true", help="run the engine with --fake-backend (no device)")
     parser.add_argument("--thinking", action="store_true", help="thinking mode (default: chat)")
@@ -116,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--effort needs --thinking")
     if any("=" not in s for s in args.set):
         parser.error("--set takes K=V")
-    engine = Engine(args.model_dir, engine=args.engine, sets=args.set, fake=args.fake)
+    engine = Engine(args.model, host_model=args.host_model, engine=args.engine, sets=args.set, fake=args.fake)
     try:
         ready = engine.wait_ready()
         try:

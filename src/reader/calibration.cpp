@@ -128,8 +128,6 @@ std::string trimmed_file(const fs::path& p) {
     return s.substr(first, last - first + 1);
 }
 
-fs::path file_of(const fs::path& dir) { return dir / kFileName; }
-
 Entry from_json(const json& j) {
     Entry e{
         .model = j.at("model").get<std::string>(),
@@ -317,8 +315,10 @@ const Entry* find(std::span<const Entry> entries, const Key& k) {
     return nullptr;
 }
 
-std::vector<Entry> read_file(const fs::path& dir) {
-    const fs::path p = file_of(dir);
+std::vector<Entry> read_file(const fs::path& p) {
+    if (p.empty()) {
+        return {};
+    }
     std::error_code ec;
     if (!fs::exists(p, ec)) {
         return {};
@@ -348,8 +348,11 @@ std::vector<Entry> read_file(const fs::path& dir) {
     }
 }
 
-void write_entry(const fs::path& dir, const Entry& entry) {
-    std::vector<Entry> entries = read_file(dir);
+void write_entry(const fs::path& p, const Entry& entry) {
+    if (p.empty()) {
+        throw std::runtime_error("reader.calibration_file is empty");
+    }
+    std::vector<Entry> entries = read_file(p);
     bool replaced = false;
     for (auto& e : entries) {
         if (e.model == entry.model && e.serial == entry.serial) {
@@ -368,7 +371,14 @@ void write_entry(const fs::path& dir, const Entry& entry) {
     doc["drives"] = std::move(drives);
     const std::string text = doc.dump(2) + "\n";
 
-    const fs::path p = file_of(dir);
+    const fs::path dir = p.parent_path();
+    if (!dir.empty()) {
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        if (ec) {
+            fail(p, "cannot create parent directory: " + ec.message());
+        }
+    }
     fs::path tmp = p;
     tmp += ".tmp";
     const int fd = ::open(tmp.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
@@ -391,7 +401,8 @@ void write_entry(const fs::path& dir, const Entry& entry) {
         ::unlink(tmp.c_str());
         fail(p, std::string("cannot rename the .tmp: ") + std::strerror(err));
     }
-    const int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const fs::path sync_dir = dir.empty() ? fs::path(".") : dir;
+    const int dfd = ::open(sync_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd >= 0) {
         (void)::fsync(dfd);
         ::close(dfd);
@@ -400,34 +411,43 @@ void write_entry(const fs::path& dir, const Entry& entry) {
 
 std::vector<DriveRun> run(
     const ReaderFiles& files,
+    const fs::path& calibration_file,
     double seconds,
     const std::string& version,
     const std::function<void(const std::string& disk, const Point&)>& on_point) {
+    if (calibration_file.empty()) {
+        throw std::runtime_error("reader.calibration_file is empty");
+    }
     struct Group {
         detail::WholeDisk disk;
-        std::vector<fs::path> copies, dirs;
+        std::vector<fs::path> copies;
     };
     std::vector<Group> groups;
-    for (const auto* paths : {&files.coded, &files.host}) {
-        for (const auto& path : *paths) {
-            detail::WholeDisk d = detail::disk_for(path, files.sysfs, files.disk_of);
-            auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return x.disk.name == d.name; });
-            if (g == groups.end()) {
-                groups.push_back({std::move(d), {}, {}});
-                g = groups.end() - 1;
+    const auto add_path = [&](const fs::path& path) {
+        detail::WholeDisk d = detail::disk_for(path, files.sysfs, files.disk_of);
+        auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return x.disk.name == d.name; });
+        if (g == groups.end()) {
+            groups.push_back({std::move(d), {}});
+            g = groups.end() - 1;
+        }
+        g->copies.push_back(path);
+    };
+    if (!files.coded_shards.empty()) {
+        for (const auto* shard_set : {&files.coded_shards, &files.host_shards}) {
+            for (const auto& replicas : *shard_set) {
+                for (const auto& path : replicas) {
+                    add_path(path);
+                }
             }
-            g->copies.push_back(path);
-            const fs::path dir = path.parent_path();
-            if (std::find(g->dirs.begin(), g->dirs.end(), dir) == g->dirs.end()) {
-                g->dirs.push_back(dir);
+        }
+    } else {
+        for (const auto* paths : {&files.coded, &files.host}) {
+            for (const auto& path : *paths) {
+                add_path(path);
             }
         }
     }
-    for (const auto& g : groups) {
-        for (const auto& dir : g.dirs) {
-            (void)read_file(dir);  // a malformed file fails before any sweep
-        }
-    }
+    (void)read_file(calibration_file);  // a malformed file fails before any sweep
     std::vector<DriveRun> out;
     for (const auto& g : groups) {
         DriveRun r{.disk = g.disk.name, .entry = std::nullopt, .files = {}};
@@ -471,10 +491,8 @@ std::vector<DriveRun> run(
             .seconds = seconds,
             .time = utc_now(),
             .ttiom = version};
-        for (const auto& dir : g.dirs) {
-            write_entry(dir, e);
-            r.files.push_back(file_of(dir));
-        }
+        write_entry(calibration_file, e);
+        r.files.push_back(calibration_file);
         r.entry = std::move(e);
         out.push_back(std::move(r));
     }

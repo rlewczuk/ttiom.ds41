@@ -62,8 +62,8 @@ TEST_SUITE("pack") {
         CHECK(ds::end_ids(*codec) == std::vector<std::int32_t>{tok.eos()});
     }
 
-    TEST_CASE("build/ttiom --print-config on the Model Directory: exit 0, hardware.model deepseek") {
-        const std::string cmd = std::string(TTIOM_BIN) + " --print-config --model-dir '" + model_dir() + "'";
+    TEST_CASE("build/ttiom --print-config with --model: exit 0, hardware.model deepseek") {
+        const std::string cmd = std::string(TTIOM_BIN) + " --print-config --model '" + model_dir() + "'";
         FILE* p = popen(cmd.c_str(), "r");
         REQUIRE(p != nullptr);
         std::string out;

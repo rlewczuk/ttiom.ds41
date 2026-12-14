@@ -3,7 +3,6 @@
 $TTIOM_DATA_DIR/eval/history.jsonl, written once after the last configuration."""
 
 import datetime
-import hashlib
 import json
 import os
 import shlex
@@ -21,17 +20,6 @@ def write_text(path: Path, text: str) -> None:
     tmp = Path(f"{path}.tmp")
     tmp.write_text(text)
     os.replace(tmp, path)
-
-
-def manifest(model_dir: Path | None) -> dict | None:
-    """The converter version and the sha256 of <model_dir>/manifest.json; None without one."""
-    if model_dir is None:
-        return None
-    try:
-        raw = (model_dir / "manifest.json").read_bytes()
-    except OSError:
-        return None
-    return {"converter": json.loads(raw).get("converter"), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
 def host_facts(memlock_ok: bool) -> dict:
@@ -126,8 +114,8 @@ def write_report(
         "finished": datetime.datetime.now().astimezone().replace(microsecond=0).isoformat(),
         "engine_cmd": shlex.join(session.records[0].argv),
         **{k: build.get(k) for k in BUILD_KEYS},
-        "model_dir": None if session.model_dir is None else str(session.model_dir),
-        "manifest": manifest(session.model_dir),
+        "model": None if session.model_path is None else str(session.model_path),
+        "host_model": str(session.host_model_path) if isinstance(session.host_model_path, Path) else None,
         "host": host_facts(session.memlock_ok()),
         "overrides": session.overrides,
         "out": str(session.out),
@@ -151,14 +139,14 @@ def header_from(kinds: list[dict]) -> dict:
     """The common header's keys from the first completed kind run's summary.json (abba, matrix); host.memlock_ok the
     AND over the runs. All None when no run completed."""
     if not kinds:
-        return {"engine_cmd": None, **dict.fromkeys(BUILD_KEYS), "model_dir": None, "manifest": None, "host": None}
+        return {"engine_cmd": None, **dict.fromkeys(BUILD_KEYS), "model": None, "host_model": None, "host": None}
     first = kinds[0]
     host = {**first["host"], "memlock_ok": all(k["host"]["memlock_ok"] for k in kinds)}
     return {
         "engine_cmd": first["engine_cmd"],
         **{k: first.get(k) for k in BUILD_KEYS},
-        "model_dir": first["model_dir"],
-        "manifest": first["manifest"],
+        "model": first["model"],
+        "host_model": first.get("host_model"),
         "host": host,
     }
 
@@ -179,7 +167,8 @@ def header_lines(summary: dict) -> list[str]:
         f"- started {summary['started']}, finished {summary['finished']}",
         f"- ttiom {summary['ttiom_commit']}{' (dirty)' if summary['ttiom_dirty'] else ''}, "
         f"tt-metal {summary['tt_metal_commit']}",
-        f"- model {summary['model_dir'] or '(fake)'}",
+        f"- model {summary['model'] or '(fake)'}"
+        + (f" (host_model {summary['host_model']})" if summary.get("host_model") else ""),
         host_line,
         f"- overrides: {' '.join(summary['overrides']) or 'none'}",
         f"- engine: `{summary['engine_cmd']}`",

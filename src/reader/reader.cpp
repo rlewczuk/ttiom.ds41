@@ -382,9 +382,8 @@ Reader::Reader(const ReaderFiles& f, const ReaderConfig& cfg) : impl_(std::make_
         d.copy[1].assign(shard_lists[1].size(), -1);
         return static_cast<int>(m.drives.size() - 1);
     };
-    // The calibration files beside the pack copies, coded then host order (docs/engine.md § Reader calibration).
-    std::vector<calibration::Entry> entries;
-    std::vector<std::filesystem::path> dirs;
+    // The single per-host calibration file (docs/engine.md § Reader calibration).
+    const std::vector<calibration::Entry> entries = calibration::read_file(cfg.calibration_file);
     for (const Pack p : {Pack::coded, Pack::host}) {
         const auto p_idx = static_cast<std::size_t>(p);
         for (std::size_t s = 0; s < shard_lists[p_idx].size(); ++s) {
@@ -395,13 +394,6 @@ Reader::Reader(const ReaderFiles& f, const ReaderConfig& cfg) : impl_(std::make_
                     d.copy[p_idx][s] = static_cast<int>(files.size());
                     d.packs[p_idx] = true;
                     files.emplace_back(path);
-                }
-                const std::filesystem::path dir = path.parent_path();
-                if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end()) {
-                    dirs.push_back(dir);
-                    for (auto& e : calibration::read_file(dir)) {
-                        entries.push_back(std::move(e));
-                    }
                 }
             }
         }

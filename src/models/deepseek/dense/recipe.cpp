@@ -95,13 +95,20 @@ void Recipe::load(const dense::Context& ctx, dense::MemoryReport& report) {
     ttnn::MeshDevice& device = ctx.device;
     report.weights = dense::detail::measure(device, [&] {
         weights_ = options_.weights ? options_.weights
-                                    : std::make_shared<const dense::Weights>(
-                                          device,
-                                          ctx.model_dir.device_pack(),
-                                          kDramShardedTable,
-                                          upload_rule(),
-                                          options_.weight_layers,
-                                          options_.top_weights);
+                                    : (ctx.gguf != nullptr ? std::make_shared<const dense::Weights>(
+                                                                 device,
+                                                                 *ctx.gguf,
+                                                                 kDramShardedTable,
+                                                                 gguf_upload_rule(args_.o_groups),
+                                                                 options_.weight_layers,
+                                                                 options_.top_weights)
+                                                           : std::make_shared<const dense::Weights>(
+                                                                 device,
+                                                                 ctx.model_dir->device_pack(),
+                                                                 kDramShardedTable,
+                                                                 upload_rule(),
+                                                                 options_.weight_layers,
+                                                                 options_.top_weights));
         if (!ctx.engram_layers.empty() && options_.engram == testing::EngramChoice::wkv) {
             engram_.emplace(ctx, args_, ctx.engram_layers);
         }

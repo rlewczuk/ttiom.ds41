@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The hardware-defaults table (docs/engine.md § Hardware defaults): one row per measured (cores, cap) of DeepSeek,
-// each holding the default Host Form and, per Host Form, the values selected for it. A
-// row's values replace only built-in defaults (Config::finish).
+// holding per-mode ("mxfp4" vs "quantized") tuning values. A row's values replace only built-in defaults
+// (Config::finish).
 
 #pragma once
 
@@ -15,7 +15,7 @@
 namespace ttiom::engine {
 
 struct HardwareForm {
-    std::string form;                                            // a host.form value
+    std::string form;                                            // "mxfp4" (no host_model) or "quantized" (host_model)
     std::vector<std::pair<std::string, nlohmann::json>> values;  // key, value
 };
 
@@ -23,7 +23,6 @@ struct HardwareRow {
     int cores;              // physical cores of the affinity mask
     std::uint64_t cap_mib;  // the resolved memory.cap_mib
     std::string name;       // the config event's hardware.row
-    std::string form;       // the default host.form
     std::vector<HardwareForm> forms;
 };
 

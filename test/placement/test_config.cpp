@@ -176,10 +176,14 @@ TEST_SUITE("config") {
         CHECK(to_json(Config{})["strata"]["margin"].dump() == "1.25");
     }
 
-    TEST_CASE("the learned profile defaults to usage-profile.learned in the Model Directory") {
-        CHECK(learned_profile_path(Config{}, "/models/ds") == "/models/ds/usage-profile.learned");
+    TEST_CASE("the learned profile defaults to ~/.cache/ttiom/<model-stem>.usage-profile.learned") {
+        const std::filesystem::path single = learned_profile_path(Config{}, "/models/deepseek-v41.gguf");
+        CHECK(single.string().ends_with("/.cache/ttiom/deepseek-v41.usage-profile.learned"));
+        const std::filesystem::path sharded =
+            learned_profile_path(Config{}, "/models/deepseek-v41-00002-of-00008.gguf");
+        CHECK(sharded.string().ends_with("/.cache/ttiom/deepseek-v41.usage-profile.learned"));
         Config moved;
         moved.profile.learned = "/elsewhere/counts";
-        CHECK(learned_profile_path(moved, "/models/ds") == "/elsewhere/counts");
+        CHECK(learned_profile_path(moved, "/models/deepseek-v41.gguf") == "/elsewhere/counts");
     }
 }

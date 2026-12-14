@@ -32,14 +32,21 @@
 
 namespace ttiom::test::engine {
 
-// $<var> (TTIOM_MODEL_DIR by default); std::exit(77) (ctest's skip) without its manifest.json.
-inline std::filesystem::path model_dir_or_skip(const char* var = "TTIOM_MODEL_DIR") {
-    const std::filesystem::path dir = ttiom::test::require_path(var);
-    if (!std::filesystem::exists(dir / "manifest.json")) {
-        std::cerr << "skipped: no " << (dir / "manifest.json").string() << '\n';
+// $<var> (TTIOM_MODEL by default); std::exit(77) (ctest's skip) when unset or missing.
+inline std::filesystem::path model_or_skip(const char* var = "TTIOM_MODEL") {
+    const std::filesystem::path p = ttiom::test::require_path(var);
+    if (!std::filesystem::exists(p)) {
+        std::cerr << "skipped: no " << p.string() << '\n';
         std::exit(77);  // NOLINT(concurrency-mt-unsafe): before any thread
     }
-    return dir;
+    return p;
+}
+
+inline std::string host_model_for_form(std::string_view form) {
+    if (form == "mxfp4") {
+        return "";
+    }
+    return model_or_skip("TTIOM_HOST_MODEL").string();
 }
 
 // A directory under TMPDIR for one run's files (the learned profile); removed by remove() on a pass.
@@ -119,8 +126,6 @@ inline const std::vector<std::string> kSmallCapNoFill{"--set", "memory.cap_mib=1
 // (005-SSD-STREAMING/FINAL-BENCH; docs/engine.md § Hardware defaults): run_engine puts them first, so a test's own
 // --set of any of them wins.
 inline const std::vector<std::string> kPreTableDefaults{
-    "--set",
-    "host.form=iq2_xs",
     "--set",
     "prefill.chunk_tokens=2048",
     "--set",
@@ -219,8 +224,12 @@ inline EngineRun run_engine(
     return spawn_engine(all, requests, dir, timeout, hooks);
 }
 
-// No file under dir has an mtime after t0.
-inline void check_unchanged_since(const std::filesystem::path& dir, std::filesystem::file_time_type t0) {
+// No file under path (or path's parent directory when path is a file, e.g. a .gguf shard) has an mtime after t0.
+inline void check_unchanged_since(const std::filesystem::path& path, std::filesystem::file_time_type t0) {
+    std::filesystem::path dir = std::filesystem::is_directory(path) ? path : path.parent_path();
+    if (dir.empty()) {
+        dir = ".";
+    }
     for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
         std::error_code ec;
         const auto t = std::filesystem::last_write_time(e.path(), ec);

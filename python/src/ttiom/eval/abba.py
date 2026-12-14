@@ -78,7 +78,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         )
         parser.add_argument(f"--{arm}-engine", metavar="FILE", type=Path, help=f"arm {up}'s engine (default: --engine)")
         parser.add_argument(
-            f"--{arm}-model-dir", metavar="DIR", type=Path, help=f"arm {up}'s Model Directory (default: --model-dir)"
+            f"--{arm}-model", metavar="FILE", type=Path, help=f"arm {up}'s portable GGUF model (default: --model)"
+        )
+        parser.add_argument(
+            f"--{arm}-host-model",
+            metavar="FILE",
+            type=str,
+            help=f"arm {up}'s quantized GGUF overlay (default: --host-model; '' for lossless MXFP4)",
         )
 
 
@@ -92,15 +98,18 @@ class Planned:
 
 
 def arms(args: argparse.Namespace) -> dict:
-    """{A, B: {engine, model_dir, keys, args}}: each arm's engine and Model Directory (else the common ones), keys and
-    kind arguments."""
+    """{A, B: {engine, model, host_model, keys, args}}: each arm's engine, model and host_model (else the common ones),
+    keys and kind arguments."""
 
     def arm(a: str) -> dict:
         engine = getattr(args, f"{a}_engine") or args.engine
-        model_dir = getattr(args, f"{a}_model_dir") or args.model_dir
+        model = getattr(args, f"{a}_model") or args.model
+        arm_hm = getattr(args, f"{a}_host_model")
+        host_model = arm_hm if arm_hm is not None else args.host_model
         return {
             "engine": None if engine is None else str(engine),
-            "model_dir": None if model_dir is None else str(model_dir),
+            "model": None if model is None else str(model),
+            "host_model": host_model,
             "keys": list(getattr(args, a)),
             "args": list(getattr(args, f"{a}_arg")),
         }
@@ -130,8 +139,10 @@ def plan(args: argparse.Namespace, out: Path) -> list[Planned]:
             argv = [args.kind, "--out", str(out / name), "--cold", *KIND_OPTIONS[args.kind], *common]
             if a["engine"] is not None:
                 argv += ["--engine", a["engine"]]
-            if a["model_dir"] is not None:
-                argv += ["--model-dir", a["model_dir"]]
+            if a["model"] is not None:
+                argv += ["--model", a["model"]]
+            if a["host_model"] is not None:
+                argv += ["--host-model", a["host_model"]]
             for kv in [*args.set, *a["keys"]]:
                 argv += ["--set", kv]
             argv += a["args"]
@@ -295,8 +306,9 @@ def run(args: argparse.Namespace) -> int:
     md = [*header_lines(summary)]
     md[0] = f"# ttiom-eval abba ({args.kind}, {args.rounds} round{'s' if args.rounds > 1 else ''})"
     for name, a in summary["abba"]["arms"].items():
+        hm = f", host_model {a['host_model']}" if a["host_model"] else ""
         md.append(
-            f"- arm {name}: engine {a['engine'] or 'build/ttiom'}, model {a['model_dir'] or 'default'}, "
+            f"- arm {name}: engine {a['engine'] or 'build/ttiom'}, model {a['model'] or 'default'}{hm}, "
             f"keys {' '.join(a['keys']) or 'none'}, args {' '.join(a['args']) or 'none'}"
         )
     md += [f"- cell: cap {cap}, cores {args.cores}", "", "Runs:", "", *_runs_table(args.kind, entries)]

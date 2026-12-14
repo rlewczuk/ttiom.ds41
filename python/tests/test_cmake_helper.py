@@ -380,7 +380,7 @@ def test_while_measuring_the_guard_passes_term_and_int_on_to_its_command(tmp_pat
         ),
         pytest.param(
             "NAME t COMMAND true LABEL host NEEDS TTIOM_FOO",
-            "ttiom_add_test(t): NEEDS TTIOM_FOO is not one of TTIOM_MODEL_DIR, TTIOM_DATA_DIR,",
+            "ttiom_add_test(t): NEEDS TTIOM_FOO is not one of TTIOM_MODEL, TTIOM_MODEL_DIR,",
             id="NEEDS TTIOM_FOO",
         ),
         pytest.param(

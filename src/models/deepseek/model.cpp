@@ -66,20 +66,19 @@ std::vector<HardwareRow> measured_rows() {
             {"prefill.layer_skip", layer_skip}};
     };
     // One row per measured (cores, cap), as docs/engine.md § Hardware defaults lists them.
-    const auto row = [](int cores, std::uint64_t gib, std::string name, std::string form, Values mxfp4, Values iq2_xs) {
+    const auto row = [](int cores, std::uint64_t gib, std::string name, Values mxfp4, Values quantized) {
         return HardwareRow{
             .cores = cores,
             .cap_mib = gib * 1024,
             .name = std::move(name),
-            .form = std::move(form),
-            .forms = {{.form = "mxfp4", .values = std::move(mxfp4)}, {.form = "iq2_xs", .values = std::move(iq2_xs)}}};
+            .forms = {
+                {.form = "mxfp4", .values = std::move(mxfp4)}, {.form = "quantized", .values = std::move(quantized)}}};
     };
-    return std::vector<HardwareRow>{
-        //  cores, cap GiB, name, host.form, MXFP4's values, IQ2_XS's values
-        row(8, 128, "8c-128", "mxfp4", values(2048, 8192, false), values(2048, 8192, false)),
-        row(8, 160, "8c-top", "iq2_xs", values(2048, 8192, false), values(2048, 2048, true)),
-        row(16, 128, "16c-128", "mxfp4", values(2048, 8192, false), values(2048, 8192, false)),
-        row(16, 160, "16c-top", "mxfp4", values(2048, 8192, false), values(4096, 4096, true))};
+    return std::vector<HardwareRow>{//  cores, cap GiB, name, MXFP4's values, quantized overlay's values
+                                    row(8, 128, "8c-128", values(2048, 8192, false), values(2048, 8192, false)),
+                                    row(8, 160, "8c-top", values(2048, 8192, false), values(2048, 2048, true)),
+                                    row(16, 128, "16c-128", values(2048, 8192, false), values(2048, 8192, false)),
+                                    row(16, 160, "16c-top", values(2048, 8192, false), values(4096, 4096, true))};
 }
 
 }  // namespace
@@ -132,6 +131,10 @@ std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir) {
     return std::make_unique<engine::TokenizerCodec>(Tokenizer(dir.ista().metadata()));
 }
 
+std::unique_ptr<engine::Codec> open_codec(const GgufSet& gguf) {
+    return std::make_unique<engine::TokenizerCodec>(Tokenizer(gguf.metadata()));
+}
+
 std::vector<std::int32_t> end_ids(const engine::Codec& codec) {
     const auto id = codec.special(end_of_sentence);
     if (!id) {
@@ -150,6 +153,8 @@ moe::MoeShape moe_shape(const ModelDir& dir) {
         ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")), kConstants);
 }
 
+moe::MoeShape moe_shape(const GgufSet& gguf) { return moe_shape_of(ModelArgs::from_gguf(gguf.metadata()), kConstants); }
+
 std::unique_ptr<Recipe> open_recipe(const ModelDir& dir, const dense::Config& config) {
     return std::make_unique<Recipe>(
         ModelArgs::parse(dir.device_pack().metadata().get<std::string>("ttiom-pack.config.inference")),
@@ -157,8 +162,16 @@ std::unique_ptr<Recipe> open_recipe(const ModelDir& dir, const dense::Config& co
         testing::OpenOptions{});
 }
 
+std::unique_ptr<Recipe> open_recipe(const GgufSet& gguf, const dense::Config& config) {
+    return std::make_unique<Recipe>(ModelArgs::from_gguf(gguf.metadata()), config, testing::OpenOptions{});
+}
+
 std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir) {
     return ttiom::engram::HashPolicy::open(dir.engram());
+}
+
+std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const GgufSet& gguf) {
+    return ttiom::engram::HashPolicy::open(gguf);
 }
 
 std::unique_ptr<Format1Policy> kv_policy() { return std::make_unique<Format1Policy>(device_layout()); }

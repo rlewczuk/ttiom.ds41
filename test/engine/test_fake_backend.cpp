@@ -57,7 +57,7 @@ Config fake_config(std::initializer_list<const char*> sets = {}) {
     for (int c = 0; c < 8; ++c) {
         o.topology->cores.push_back({c});
     }
-    o.model_dir_env = "";
+    o.model_env = "";
     Config c(o);
     for (const char* s : sets) {
         c.apply_set(s);

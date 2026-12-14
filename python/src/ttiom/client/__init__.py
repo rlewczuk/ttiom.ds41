@@ -115,8 +115,9 @@ def scope_argv(unit: str, memory_max: int) -> list[str]:
 
 
 def build_command(
-    model_dir=None,
+    model=None,
     *,
+    host_model=None,
     engine=None,
     config=None,
     sets=(),
@@ -129,9 +130,9 @@ def build_command(
     cpus=None,
 ) -> list[str]:
     """The argv Engine runs: [device-run --device --ram [--timeout S] --] [SCOPE] [taskset -c CPUS] ENGINE
-    [--model-dir D] [--config F] [--set K=V]... [--fake-backend]. With fake, neither device-run nor a Model Directory.
-    With scope_unit, SCOPE is scope_argv(scope_unit, memory_max): the engine alone in a memory-capped user scope
-    (systemd-run and taskset exec in place, so the engine keeps the PID device-run started). memory_max "default"
+    [--model F] [--host-model H] [--config F] [--set K=V]... [--fake-backend]. With fake, neither device-run nor a
+    model file. With scope_unit, SCOPE is scope_argv(scope_unit, memory_max): the engine alone in a memory-capped user
+    scope (systemd-run and taskset exec in place, so the engine keeps the PID device-run started). memory_max "default"
     (ttiom-eval --cap-gib default) makes SCOPE `<python> -P -m ttiom.eval.default_cap --unit=<scope_unit> --`, which
     reads the cap inside device-run's job, after its locks are held, and execs scope_argv with it. log_dir is
     Engine's and does not change the argv."""
@@ -152,7 +153,13 @@ def build_command(
         argv += ["taskset", "-c", str(cpus)]
     argv.append(str(engine if engine is not None else root / "build" / "ttiom"))
     if not fake:
-        argv += ["--model-dir", str(model_dir if model_dir is not None else paths.model_dir())]
+        argv += ["--model", str(model if model is not None else paths.model())]
+        if host_model == "":
+            argv += ["--host-model", ""]
+        else:
+            hm = host_model if host_model is not None else paths.host_model()
+            if hm is not None and str(hm) != "":
+                argv += ["--host-model", str(hm)]
     if config is not None:
         argv += ["--config", str(config)]
     argv += _set_args(sets)
@@ -191,8 +198,9 @@ class Engine:
 
     def __init__(
         self,
-        model_dir=None,
+        model=None,
         *,
+        host_model=None,
         engine=None,
         config=None,
         sets=(),
@@ -205,7 +213,8 @@ class Engine:
         cpus=None,
     ):
         self.cmd = build_command(
-            model_dir,
+            model,
+            host_model=host_model,
             engine=engine,
             config=config,
             sets=sets,

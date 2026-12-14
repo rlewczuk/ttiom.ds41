@@ -488,14 +488,17 @@ def test_generators_stop_cancels_every_live_generation(generators, monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["batch_bench", "batch_quality"])
-def test_cmake_entry_pins_iq2_xs(name):
+def test_cmake_entry_needs_host_model(name):
     import re
 
     from .conftest import ROOT
 
-    # without a Host Form the hardware table runs the entries in MXFP4, ~3-4.5x slower than the IQ2_XS they are
+    # without TTIOM_HOST_MODEL the engine runs MXFP4, ~3-4.5x slower than the quantized Host Form they are
     # recorded at: both hit their 3,600 s TIMEOUT (BATCH-BENCH-QUALITY-TIMEOUT's diagnosis)
     text = (ROOT / "test" / "engine" / "CMakeLists.txt").read_text()
     call = re.search(rf"ttiom_add_test\(NAME {name}\s[^)]*\)", text)
     assert call, f"{name} is not registered"
-    assert re.search(r"--set\s+host\.form=iq2_xs\b", call.group(0)), f"{name} does not pin host.form=iq2_xs"
+    assert "host.form" not in call.group(0), f"{name} still passes retired host.form"
+    assert re.search(r"NEEDS\b.*\bTTIOM_MODEL\b.*\bTTIOM_HOST_MODEL\b", call.group(0)), (
+        f"{name} does not require TTIOM_MODEL and TTIOM_HOST_MODEL"
+    )

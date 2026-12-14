@@ -71,6 +71,7 @@ target_compile_definitions(test_engine
         TTIOM_BIN="$<TARGET_FILE:ttiom>"
         TTIOM_TEST_TIMEOUT_FACTOR=${TTIOM_TEST_TIMEOUT_FACTOR}
         TTIOM_LOADER_FIXTURES="${PROJECT_BINARY_DIR}/test/loader/fixtures"
+        TTIOM_CONVERT_PORTABLE_DIR="${PROJECT_BINARY_DIR}/test/convert/portable"
 )
 add_dependencies(test_engine ttiom)
 
@@ -98,8 +99,7 @@ ttiom_add_test(NAME host_engine_render_check COMMAND test_engine --test-suite=re
 # 006-CACHE/BREAK-LOG/BREAK-DUMPS: CacheDump's names, marked texts, files, queue and bounded diff.
 ttiom_add_test(NAME host_engine_cache_dump COMMAND test_engine --test-suite=cache_dump LABEL host)
 ttiom_add_test(NAME host_engine_device COMMAND test_engine --test-suite=device LABEL host)
-# Its make_backend cases open the loader fixtures' Model Directories.
-set_tests_properties(host_engine_device PROPERTIES FIXTURES_REQUIRED loader_fixtures)
+set_tests_properties(host_engine_device PROPERTIES FIXTURES_REQUIRED convert_portable_gguf)
 # The step host_form in both forms and its ledger inputs, on the mini Model Directory without the Host Pack.
 target_compile_definitions(test_engine PRIVATE TTIOM_CONVERT_MINI_DIR="${PROJECT_BINARY_DIR}/test/convert/mini")
 # 006-CACHE/KV-IO/KV-BACKEND: a Session's KV saved and restored through TimedBackend(DeviceBackend), as app/main.cpp
@@ -134,13 +134,13 @@ target_link_libraries(test_kv_roundtrip
 )
 target_compile_definitions(test_kv_roundtrip PRIVATE TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 ttiom_add_test(NAME engine_kv_roundtrip_4096 COMMAND test_kv_roundtrip --test-case=kv_roundtrip_one_4096
-               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL)
 ttiom_add_test(NAME engine_kv_roundtrip_4095 COMMAND test_kv_roundtrip --test-case=kv_roundtrip_one_4095
-               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL)
 ttiom_add_test(NAME engine_kv_roundtrip_four_4096 COMMAND test_kv_roundtrip --test-case=kv_roundtrip_four_4096
-               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL)
 ttiom_add_test(NAME engine_kv_roundtrip_four_4095 COMMAND test_kv_roundtrip --test-case=kv_roundtrip_four_4095
-               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL)
 
 # 006-CACHE/ENGINE-RESTORE: the Prompt Cache's exactness. Engine over make_device_backend in process (build/ttiom emits
 # no logits), Reproducible Mode with prompt_cache.reproducible, sessions 2, context 4,096, memory.cap_mib 16,384,
@@ -171,7 +171,7 @@ target_link_libraries(test_engine_cache_exact
 )
 target_compile_definitions(test_engine_cache_exact PRIVATE TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 ttiom_add_test(NAME engine_cache_exact COMMAND test_engine_cache_exact --test-case=cache_exact
-               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL)
 # 006-CACHE/DEVICE-SETS: the device Tier's extra KV set, in test_engine_cache_exact's executable (in process, for the
 # parsed lines and staged writes). sessions 1, context 16,384, memory.cap_mib 16,384, moe.host_fill false,
 # prompt_cache.host.mib 256: one open with prompt_cache.device.sessions 0 to `ready`, one with 1 running A (BOS + 511
@@ -185,7 +185,7 @@ ttiom_add_test(NAME engine_cache_exact COMMAND test_engine_cache_exact --test-ca
 # 0.04), 3.4 MiB written by the case, besides tt-metal's logs (3.8 MiB), kernel cache (6.5 MiB) and a cold compile's
 # temporaries (8.6 MiB), each on its own line; peak RSS 13.7 GiB. TIMEOUT 900 s: 2.5x the measured time.
 ttiom_add_test(NAME engine_device_sets COMMAND test_engine_cache_exact --test-case=device_sets
-               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL)
 # 006-CACHE/SSD-READS: the SSD Tier on the device, in test_engine_cache_exact's executable. Reproducible Mode with
 # prompt_cache.reproducible, sessions 1, context 8,192, prompt_cache.host.mib 256, a temp SSD dir under TMPDIR. Engine 1:
 # A (BOS + 4,095 passage ids, 32 ids), a side Request, B (A + its ids + 16 ids) restored from the host Tier; engine 2: B
@@ -199,20 +199,21 @@ ttiom_add_test(NAME engine_device_sets COMMAND test_engine_cache_exact --test-ca
 # ssd_cache_bytes 18,456,576 = the files), ~47 MiB written by the case (both engines' SSD files and flushes), besides
 # tt-metal's kernel cache (14.6 MiB) and logs (2.5 MiB), each on its own line. TIMEOUT 1200 s: 2.5x the measured time.
 ttiom_add_test(NAME engine_cache_ssd_restore COMMAND test_engine_cache_exact --test-case=cache_ssd_restore
-               LABEL model TIMEOUT 1200 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1200 LOCKS device ram NEEDS TTIOM_MODEL)
 
 if(UV_EXECUTABLE)
   ttiom_add_test(NAME host_engine_form_mini COMMAND test_engine --test-suite=form_mini LABEL host)
-  set_tests_properties(host_engine_form_mini PROPERTIES FIXTURES_REQUIRED convert_mini_dir)
+  set_tests_properties(host_engine_form_mini PROPERTIES FIXTURES_REQUIRED convert_portable_gguf)
 endif()
 ttiom_add_test(NAME host_engine_process COMMAND test_engine --test-suite=process LABEL host)
+set_tests_properties(host_engine_process PROPERTIES FIXTURES_REQUIRED convert_portable_gguf)
 # Alone under ctest -j: wall-clock bounds (exit within 2-3 s, cancel within 100-150 ms).
 set_tests_properties(host_engine_process host_engine_protocol host_engine_requests PROPERTIES RUN_SERIAL TRUE)
 # build/ttiom on symlinks to $TTIOM_MODEL_DIR's files without the Coded Pack: it reads only the real model's manifest and
 # fails at step model_dir, before the device; and on the real directory with memory.cap_mib=1024, which fails at step
 # memory, also before the device (no lock, ≈ 1 s). Host like host_engine_passkey. A suite of its own, because
 # host_engine_process runs without the model.
-ttiom_add_test(NAME host_engine_startup COMMAND test_engine --test-suite=startup LABEL host NEEDS TTIOM_MODEL_DIR)
+ttiom_add_test(NAME host_engine_startup COMMAND test_engine --test-suite=startup LABEL host NEEDS TTIOM_MODEL)
 # The host memory ledger (docs/architecture.md § 10.8): pure, but read_memory_limits' one smoke case.
 ttiom_add_test(NAME host_engine_memory COMMAND test_engine --test-suite=memory LABEL host)
 ttiom_add_test(NAME host_engine_sessions COMMAND test_engine --test-suite=sessions LABEL host)
@@ -262,14 +263,14 @@ add_dependencies(test_engine_model ttiom placement_sweep)
 # does), 2.8 MiB written (2.4 MiB of it tt-metal's logs; 2026-11-18), by the
 # accounting of 002-ENGINE/TEST-WRITES-TTMETAL-LOGS.
 ttiom_add_test(NAME engine_startup COMMAND test_engine_model --test-case=startup
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_smoke$'
 # Two build/ttiom runs at 16 GiB, no fill: 65.4 s of device time (2026-11-21; load 26.1 -> 16.0, I/O full avg60 0.2
 # -> 8.9; 79.1 s at load 11.0 -> 38.6; a decode step ≈ 0.8 s with ≈ 92 demand reads; warm kernel cache); before, at the
 # default cap, 65.2 s (2026-11-21, the fill beside the requests), 5.1 MiB written (2.0 MiB of it tt-metal's logs; 2026-11-18), same accounting.
 ttiom_add_test(NAME engine_smoke COMMAND test_engine_model --test-case=smoke
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # MODEL: one score request of the passage's 1,064 tokens.
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_score$'
@@ -281,7 +282,7 @@ ttiom_add_test(NAME engine_smoke COMMAND test_engine_model --test-case=smoke
 # tt-metal's logs, by the accounting before 002-ENGINE/ENGINE/TEST-WRITES-NEGATIVE-ENTRY, whose kernel-compile
 # line also held build/ttiom's logs: these figures count the logs twice.
 ttiom_add_test(NAME engine_score COMMAND test_engine_model --test-case=score
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # MODEL: one 16-token greedy request, then the learned profile read back.
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram --timeout 1500 -- ctest --preset model -R '^engine_learned$'
@@ -291,7 +292,7 @@ ttiom_add_test(NAME engine_score COMMAND test_engine_model --test-case=score
 # by the case (build/ttiom's writes besides its logs), 2.3 MiB of tt-metal's logs, by the accounting of
 # 002-ENGINE/ENGINE/TEST-WRITES-NEGATIVE-ENTRY.
 ttiom_add_test(NAME engine_learned COMMAND test_engine_model --test-case=learned
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # MODEL: A after host_cache_loaded, B (its own prompt, BOS + the passage from its second token, so the Prompt Cache
 # restores nothing of A into it) cancelled as soon as its first prefill chunk is out, then C.
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
@@ -305,7 +306,7 @@ ttiom_add_test(NAME engine_learned COMMAND test_engine_model --test-case=learned
 # 8.7-16.9 at start, I/O full avg60 4.3-15.4; A's prefill 61.2-62.3 s, B's first chunk C 15.7 s from 0 restored rows,
 # B's final 14.2 s after the cancel), ≈ 5.3 MiB written per run: 0.8 MiB by the case, 4.5 MiB of tt-metal's logs.
 ttiom_add_test(NAME engine_cancel COMMAND test_engine_model --test-case=cancel
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # DEVICE-BACKEND: four staggered requests at sessions=4 × 16K, the 1,000-token one alone, then 32 × 128K under
 # the slot floor (startup_failed).
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
@@ -319,7 +320,7 @@ ttiom_add_test(NAME engine_cancel COMMAND test_engine_model --test-case=cancel
 # ready kv_mib 331.74, cache_slots 840; run 3: 50 slots, 1 in layer 1), 2.6 MiB written (2026-11-18): 0 by the case,
 # 2.6 MiB of tt-metal's logs, besides a cold compile's 102.1 MiB of temporaries and 70.0 MiB of its kernel cache.
 ttiom_add_test(NAME engine_sessions4 COMMAND test_engine_model --test-case=sessions4
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # MXFP4-KERNEL: host.form=mxfp4 at 16 GiB with the fill (≈ 11.6 GB, waited for), a 16-token prompt and 8 greedy
 # tokens; the memory_ledger's one class of 18,800,640 B slots and no ISTA shard in /proc/<pid>/maps.
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
@@ -328,7 +329,7 @@ ttiom_add_test(NAME engine_sessions4 COMMAND test_engine_model --test-case=sessi
 # I/O full avg60 27.1 -> 14.2, not quiet; fill 624 experts, 11.7 GB in 21.8 s; 641 slots of 18,800,640 B; warm kernel
 # cache), 0.1 MiB written by the case, 2.4 MiB of tt-metal's logs.
 ttiom_add_test(NAME engine_mxfp4 COMMAND test_engine_model --test-case=mxfp4
-               LABEL model TIMEOUT 600 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 600 LOCKS device ram NEEDS TTIOM_MODEL)
 # PENALTIES: one build/ttiom in Reproducible Mode, a 16-token prompt, a 32-token greedy request without and two with
 # frequency_penalty 2 and presence_penalty 0.5 (identical, unlike the unpenalized one).
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
@@ -337,7 +338,7 @@ ttiom_add_test(NAME engine_mxfp4 COMMAND test_engine_model --test-case=mxfp4
 # (2026-12-05; load 56.8 -> 19.2, I/O full avg60 0.7 -> 5.2, not quiet; warm kernel cache), 0.1 MiB written by the
 # case, 2.5 MiB of tt-metal's logs.
 ttiom_add_test(NAME engine_penalties COMMAND test_engine_model --test-case=penalties
-               LABEL model TIMEOUT 600 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 600 LOCKS device ram NEEDS TTIOM_MODEL)
 # OFFLINE-SKIP: the skip rule on real routing; five build/ttiom runs: three Reproducible at the default cap and fill
 # (Reproducible's tiers are static: the rule at budget 0 is bitwise the rule off), two live at 16 GiB without the
 # fill (the demand bytes per decode token with and without skipping).
@@ -349,7 +350,7 @@ ttiom_add_test(NAME engine_penalties COMMAND test_engine_model --test-case=penal
 # 15.2 MiB counted for the case: ≈ 0.6 MiB its own lines, the rest tt-metal's generated/ logs rewritten by each of the
 # five processes (≈ 2.5 MiB each; the logs' estimate, 2.4 MiB, counts one set).
 ttiom_add_test(NAME engine_skip COMMAND test_engine_model --test-case=skip
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # POLICY-IFACE: tier independence and Reproducible Mode for IQ2_XS (engine_tier_caps_mxfp4 is MXFP4's): three
 # build/ttiom runs in Reproducible Mode (IQ2_XS on the Model Directory alone, the fill waited for) at caps of 64 GB,
 # 128 GB and the cap key's default, auto (here 171,798,691,840 B from RLIMIT_MEMLOCK); sessions 2 at context_length
@@ -366,7 +367,7 @@ ttiom_add_test(NAME engine_skip COMMAND test_engine_model --test-case=skip
 # 1; warm kernel cache; an earlier run the same day, 660.4 s, gave the same shares), 13.9 MiB written by the case (its
 # three traces 1.4-2.1 MiB each, plus 2.5 MiB of tt-metal's logs per process).
 ttiom_add_test(NAME engine_tier_caps COMMAND test_engine_model --test-case=tier_caps
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # POLICY-IFACE for MXFP4 (engine_tier_caps is IQ2_XS's): engine_tier_caps' cells and checks with host.form=mxfp4 over
 # the three Replicas of TTIOM_REPLICA_DIRS (machine.env; the case fails when it is unset; on one 660p MXFP4 at 64 GB
 # would pass the device hold). MXFP4 at auto keeps some picks Offline, so each cell checks a floor on the Offline share
@@ -380,7 +381,7 @@ ttiom_add_test(NAME engine_tier_caps COMMAND test_engine_model --test-case=tier_
 # same day, 471.7 s at load 26.4 -> 11.6, gave the same shares), 13.4 MiB written by the case (its three traces
 # 1.2-2.0 MiB each, plus 2.5 MiB of tt-metal's logs).
 ttiom_add_test(NAME engine_tier_caps_mxfp4 COMMAND test_engine_model --test-case=tier_caps_mxfp4
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # POLICY-TIERED/PROPERTIES: tiered live in the engine (reproducible=false, placement.policy=tiered) at a 64 GB cap,
 # IQ2_XS, the shipped profile only; tier_caps' score and generate pair twice: once during the Host Cache fill, and
 # again after host_cache_loaded (the first pair alone ends with the fill about half done). Checks: all four requests
@@ -399,7 +400,7 @@ ttiom_add_test(NAME engine_tier_caps_mxfp4 COMMAND test_engine_model --test-case
 # 0 B in tt-metal's cache) with the trace kept outside; without TTIOM_TIER_TRACE_DIR the 2.1 MB trace goes to the run
 # dir too.
 ttiom_add_test(NAME engine_tiered_cap COMMAND test_engine_model --test-case=tiered_cap
-               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 900 LOCKS device ram NEEDS TTIOM_MODEL)
 # PREFILL-STREAM for MXFP4 (engine_prefill_stream_iq2_xs is IQ2_XS's): the MXFP4 Host Form at a 64 GB cap in
 # Reproducible Mode, a 2,048-token prompt (one chunk step) and 64 greedy tokens, on one drive and on the three Replicas
 # of TTIOM_REPLICA_DIRS (machine.env; the case fails when it is unset): the same ids, the chunk's demand bytes <= 1.02 x
@@ -415,7 +416,7 @@ ttiom_add_test(NAME engine_tiered_cap COMMAND test_engine_model --test-case=tier
 # its chunk 107.7 s, stream 1.49 GB/s; three Replicas 153.6 s, chunk 29.3 s, 5.96 GB/s; demand / streamed Offline bytes
 # 1.00 in both; 64 equal ids), 4.4 MiB written (4.0 MiB of it tt-metal's logs).
 ttiom_add_test(NAME engine_prefill_stream COMMAND test_engine_model --test-case=prefill_stream
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # PREFILL-STREAM for IQ2_XS (engine_prefill_stream is MXFP4's): engine_prefill_stream's cells and checks with
 # host.form=iq2_xs; its Host Pack has two copies in TTIOM_REPLICA_DIRS' configuration (the Model Directory's and the
 # SN3000's), the Coded Pack three.
@@ -427,7 +428,7 @@ ttiom_add_test(NAME engine_prefill_stream COMMAND test_engine_model --test-case=
 # chunk 16.0 s, 3.60 GB/s, the Host Pack's reads on its two copies only; demand / streamed Offline bytes 1.00 in both;
 # 64 equal ids), 4.3 MiB written (3.9 MiB of it tt-metal's logs).
 ttiom_add_test(NAME engine_prefill_stream_iq2_xs COMMAND test_engine_model --test-case=prefill_stream_iq2_xs
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # LAYER-SKIP: prefill.layer_skip's exactness. engine_layer_skip and engine_layer_skip_cuts run in process on MOE's kit
 # (every Host Variant resident, Reproducible Mode, pool 16, chunk 2,048, one open with Config::layer_skip), feeding each
 # chunk the engine's full_from with the model's tail T, a test-only T - 1, or 0 (the flag off); 64 greedy tokens per
@@ -469,11 +470,11 @@ target_link_libraries(test_engine_layer_skip
 )
 target_compile_definitions(test_engine_layer_skip PRIVATE TTIOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 ttiom_add_test(NAME engine_layer_skip COMMAND test_engine_layer_skip --test-case=layer_skip
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 ttiom_add_test(NAME engine_layer_skip_cuts COMMAND test_engine_layer_skip --test-case=layer_skip_cuts
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 ttiom_add_test(NAME engine_layer_skip_stream COMMAND test_engine_model --test-case=layer_skip_stream
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram --timeout 21600 -- ctest --preset model -R '^engine_128k$'
 # Keeps the default cap and fill, not run at 16 GiB: its 64 prefill chunks at ≈ 65 s each there (engine_cancel's
@@ -485,7 +486,7 @@ ttiom_add_test(NAME engine_layer_skip_stream COMMAND test_engine_model --test-ca
 # rule under its recorded exception (docs/TESTING_MANUAL.md § Recorded exceptions); its default checks are
 # host_engine_passkey and host_engine_requests' 131,056-token case.
 ttiom_add_test(NAME engine_128k COMMAND test_engine_model --test-case=128k
-               LABEL model TIMEOUT 21600 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 21600 LOCKS device ram NEEDS TTIOM_MODEL)
 
 # BATCH/TESTS: the 32 committed prompts at sessions=32 × context_length 4096 (support/batch_run.hpp; default check
 # host_engine_batch). batch_concurrent, batch_queue, batch_cancel and batch_repro keep the default cap and fill
@@ -499,20 +500,20 @@ ttiom_add_test(NAME engine_128k COMMAND test_engine_model --test-case=128k
 # 5.9 MiB of tt-metal's logs, 0 MiB of its kernel cache (a cold run on 2026-11-17 wrote 56.4 MiB to it and 81.2 MiB of
 # kernel-compile temporaries).
 ttiom_add_test(NAME batch_concurrent COMMAND test_engine_model --test-case=batch_concurrent
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram -- ctest --preset model -R '^batch_queue$'
 # 506.3 s of device time (2026-11-21; load up to 76 from other Workers; the Host Cache fill runs beside the
 # requests), 0 MiB written by the case (2026-11-15), 3.5 MiB of tt-metal's logs, besides 30.4 MiB of kernel-compile
 # temporaries and 19.3 MiB of its kernel cache.
 ttiom_add_test(NAME batch_queue COMMAND test_engine_model --test-case=batch_queue
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram -- ctest --preset model -R '^batch_cancel$'
 # 457.5 s of device time (2026-11-21; load 14 to 17.5; the Host Cache fill runs beside the requests), 4.6 MiB written
 # by the case (2026-11-15) (the kept stdout and stderr lines), 3.5 MiB of tt-metal's logs.
 ttiom_add_test(NAME batch_cancel COMMAND test_engine_model --test-case=batch_cancel
-               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram --timeout 21600 -- ctest --preset model -R '^batch_repro$'
 # 1820 s of device time (2026-11-18, Coded Form; engines A 585 s, B0 604 s, B1 630 s, each under 22.5 min;
@@ -520,7 +521,7 @@ ttiom_add_test(NAME batch_cancel COMMAND test_engine_model --test-case=batch_can
 # written by the case, 5.8 MiB of tt-metal's logs, 0 MiB of its kernel cache (warm; a cold run on 2026-11-17 wrote
 # 19.1 MiB to it and 40.6 MiB of kernel-compile temporaries). Over 22.5 min as a whole (docs/TESTING_MANUAL.md § Recorded exceptions).
 ttiom_add_test(NAME batch_repro COMMAND test_engine_model --test-case=batch_repro
-               LABEL model TIMEOUT 5400 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 5400 LOCKS device ram NEEDS TTIOM_MODEL)
 # 005-SSD-STREAMING/BATCH-STREAM: batch_repro at a 64 GB cap (IQ2_XS, Reproducible Mode, 32 Sessions, the Model
 # Directory's drive alone), the prompts cut to 16 ids but two of 100, 16 tokens each; run A concurrent with a routing
 # trace, B (two engines) and C (the default cap) one at a time. Its fast default check: host_engine_batch's
@@ -533,12 +534,13 @@ ttiom_add_test(NAME batch_repro COMMAND test_engine_model --test-case=batch_repr
 # the case (the kept lines and the trace), 4.0 MiB of tt-metal's logs, 0 MiB of its kernel cache (warm). Over
 # 22.5 min as a whole (docs/TESTING_MANUAL.md § Recorded exceptions).
 ttiom_add_test(NAME batch_repro_capped COMMAND test_engine_model --test-case=batch_repro_capped
-               LABEL model TIMEOUT 5400 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 5400 LOCKS device ram NEEDS TTIOM_MODEL)
 # BATCH/TESTS' reports (ttiom-eval batch-speed and batch-quality, python/src/ttiom/eval/batch.py; default check
 # python/tests/eval/test_batch.py): each engine a nested scripts/device-run job, which inherits TTIOM_LOCKS_HELD.
 # Exit 0 means the report was written under $TTIOM_DATA_DIR/eval; there is no threshold.
-# Both pin IQ2_XS, the form the batch benchmarks are recorded at: under the hardware table's MXFP4 default
-# (16c-128, 16c-top) the entries run over their 3,600 s TIMEOUT (python/tests/eval/test_batch.py checks the pin).
+# Both require TTIOM_HOST_MODEL so the engine runs the quantized Host Form the batch benchmarks are recorded at:
+# without a Host Model the engine runs MXFP4, ~3-4.5x slower, and hits the 3,600 s TIMEOUT
+# (python/tests/eval/test_batch.py checks the requirement).
 if(UV_EXECUTABLE)
   # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
   #   scripts/device-run --device --ram -- ctest --preset model -R '^batch_bench$'
@@ -549,9 +551,9 @@ if(UV_EXECUTABLE)
   # IQ2_XS, before the Host Cache fill wait). Over 22.5 min as a whole (docs/TESTING_MANUAL.md § Recorded exceptions).
   ttiom_add_test(NAME batch_bench
                  COMMAND ${UV_EXECUTABLE} run --project python --frozen ttiom-eval batch-speed
-                         --engine $<TARGET_FILE:ttiom> --timeout 3600 --set host.form=iq2_xs
+                         --engine $<TARGET_FILE:ttiom> --timeout 3600
                  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-                 LABEL model TIMEOUT 3600 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+                 LABEL model TIMEOUT 3600 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_HOST_MODEL TTIOM_DATA_DIR)
   # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
   #   scripts/device-run --device --ram -- ctest --preset model -R '^batch_quality$'
   # 1702 s of device time (2026-12-10, report 20261210-061641-batch-quality, BATCH-BENCH-QUALITY-TIMEOUT; three
@@ -561,7 +563,7 @@ if(UV_EXECUTABLE)
   # (Recorded exceptions).
   ttiom_add_test(NAME batch_quality
                  COMMAND ${UV_EXECUTABLE} run --project python --frozen ttiom-eval batch-quality
-                         --engine $<TARGET_FILE:ttiom> --timeout 3600 --set host.form=iq2_xs
+                         --engine $<TARGET_FILE:ttiom> --timeout 3600
                  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-                 LABEL model TIMEOUT 3600 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+                 LABEL model TIMEOUT 3600 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_HOST_MODEL TTIOM_DATA_DIR)
 endif()

@@ -5,7 +5,6 @@ literal in ttiom-eval."""
 
 import hashlib
 import json
-import re
 
 import pytest
 
@@ -151,10 +150,10 @@ def test_no_model_literal_in_eval_code_or_request_files():
     assert found == []
 
 
-def test_no_model_option(capsys):
+def test_no_model_dir_option(capsys):
     assert cli.main(["--help"]) == 0
     texts = [capsys.readouterr().out]
     for kind in cli.COMMANDS:
         assert cli.main([kind, "--help"]) == 0
         texts.append(capsys.readouterr().out)
-    assert len(texts) == len(cli.COMMANDS) + 1 and all(re.search(r"--model(?![-\w])", t) is None for t in texts)
+    assert len(texts) == len(cli.COMMANDS) + 1 and all("--model-dir" not in t for t in texts)

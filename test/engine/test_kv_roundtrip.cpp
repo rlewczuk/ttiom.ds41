@@ -106,9 +106,9 @@ struct NullNotices final : ttiom::engine::Notices {
 // the 186 GB machine and was killed with another Worker's build (2026-11-28). At 64 GiB (3,360 Host Cache experts) the
 // Offline Experts' reads made the four-Session run exceed its 1,350 s timeout (2026-11-28, load 38 at start).
 ttiom::engine::Config model_config(int sessions) {
-    const char* dir = std::getenv("TTIOM_MODEL_DIR");
-    if (dir == nullptr || !std::filesystem::exists(std::filesystem::path(dir) / "manifest.json")) {
-        std::cerr << "skipped: no TTIOM_MODEL_DIR with a manifest.json\n";
+    const char* model = std::getenv("TTIOM_MODEL");
+    if (model == nullptr || !std::filesystem::exists(model)) {
+        std::cerr << "skipped: no TTIOM_MODEL\n";
         std::exit(77);
     }
     ttiom::engine::Config c(ttiom::engine::ConfigOptions{});

@@ -65,26 +65,27 @@ struct SsdDirKey {  // one prompt_cache.ssd.dirs entry, as given
 };
 
 struct ConfigOptions {
-    bool fake = false;                          // --fake-backend: the fake.* keys exist, model_dir may be empty
+    bool fake = false;                          // --fake-backend: the fake.* keys exist, model may be empty
     std::optional<CpuTopology> topology;        // unset: read_cpu_topology()
-    std::optional<std::string> model_dir_env;   // unset: getenv("TTIOM_MODEL_DIR")
+    std::optional<std::string> model_env;       // unset: getenv("TTIOM_MODEL")
+    std::optional<std::string> host_model_env;  // unset: getenv("TTIOM_HOST_MODEL")
     std::optional<MemoryLimits> memory_limits;  // memory.cap_mib "auto"'s inputs; unset: read_memory_limits()
     const std::vector<HardwareRow>* hardware_rows = nullptr;  // unset: DeepSeek's rows, the measured table
-    bool check_manifest = true;  // false: skip disk manifest.json check (tests with placeholder model_dir)
 };
 
 // The registry of every engine config key: type, default, range, value and where the value came from.
-// Calls in this order: the constructor, load_file at most once, apply_model_dir / apply_set in command-line
-// order, finish() once; then only the const members, from any thread. A mutator that throws ConfigError
+// Calls in this order: the constructor, load_file at most once, apply_model / apply_host_model / apply_set in
+// command-line order, finish() once; then only the const members, from any thread. A mutator that throws ConfigError
 // leaves the object unusable. Another order, a getter before finish(), an unknown key or the wrong getter
 // for a key's type throws std::logic_error.
 class Config {
 public:
     explicit Config(const ConfigOptions& = {});
-    void load_file(const std::filesystem::path&);        // source file
-    void apply_set(std::string_view key_equals_value);   // "KEY=VALUE" split at the first '='; source set
-    void apply_model_dir(const std::filesystem::path&);  // model_dir, source set
-    // Manifest check, hardware row's values, range checks, Reproducible Mode's forced values, then cross-key checks.
+    void load_file(const std::filesystem::path&);         // source file
+    void apply_set(std::string_view key_equals_value);    // "KEY=VALUE" split at the first '='; source set
+    void apply_model(const std::filesystem::path&);       // model, source set
+    void apply_host_model(const std::filesystem::path&);  // host_model, source set
+    // Model check, hardware row's values, range checks, Reproducible Mode's forced values, then cross-key checks.
     void finish();
 
     bool fake() const { return fake_; }
@@ -121,7 +122,6 @@ private:
     void apply_file_object(const nlohmann::json& object, const std::string& prefix);
     bool is_prefix(const std::string& path) const;
 
-    void check_manifest() const;
     void check_ranges() const;
     void apply_hardware_row();
 
@@ -129,7 +129,6 @@ private:
     int cores_;  // the topology's cores: the hardware key's
     std::optional<MemoryLimits> memory_limits_;
     const std::vector<HardwareRow>* hardware_rows_;  // ConfigOptions::hardware_rows: nullptr for DeepSeek's
-    bool check_manifest_;                            // ConfigOptions::check_manifest
     nlohmann::json hardware_;                        // the config event's hardware {cores, cap (MiB), model, row}
     State state_ = State::open;
     std::map<std::string, Entry, std::less<>> entries_;

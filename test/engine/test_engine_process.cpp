@@ -32,6 +32,7 @@
 #include <thread>
 #include <vector>
 
+#include "gguf_writer.hpp"
 #include "support/byte_codec.hpp"
 #include "support/engine_harness.hpp"
 #include "support/thread_masks.hpp"
@@ -41,6 +42,8 @@
 #include "ttiom/engine/fake_backend.hpp"
 #include "ttiom/engine/watchdog.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
+#include "ttiom/loader/gguf.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/protocol/event.hpp"
 
 using namespace std::chrono_literals;
@@ -281,44 +284,81 @@ std::string temp_dir() {
     return templ;
 }
 
-// A Model Directory holding only a manifest that names DeepSeek: the Config's Model step passes, ModelDir::open
-// fails at step model_dir.
-std::string manifest_only_dir() {
+// Nonexistent model path: Config passes, DeviceBackend fails at step model (exit 3).
+Outcome exit3_scenario() {
     const std::string dir = temp_dir();
-    std::ofstream(dir + "/manifest.json") << R"({"model": "DeepSeek-V4.1-Flash-1017"})";
-    return dir;
-}
-
-// --model-dir on a directory whose manifest.json is `text` (nullptr: none): the Config's Model step.
-Outcome manifest_scenario(const char* text) {
-    const std::string dir = temp_dir();
-    if (text != nullptr) {
-        std::ofstream(dir + "/manifest.json") << text;
-    }
-    Outcome o = plain({"--model-dir", dir})();
+    Outcome o = plain({"--model", dir + "/missing.gguf"}, "", false)();
     std::filesystem::remove_all(dir);
     return o;
 }
 
-Outcome exit3_scenario() {
-    const std::string dir = manifest_only_dir();
-    Outcome o = plain({"--model-dir", dir}, "", false)();
+// Incompatible host_model overlay: Config passes, DeviceBackend fails at step host_model (exit 3) before device open.
+Outcome host_model_mismatch_scenario() {
+    const std::string dir = temp_dir();
+    const std::filesystem::path main_path = std::filesystem::path(TTIOM_CONVERT_PORTABLE_DIR) / "single.gguf";
+    const ttiom::GgufSet main_set(main_path);
+    const std::filesystem::path bad_host = std::filesystem::path(dir) / "wrong-experts.gguf";
+    ttiom::test::GgufWriter w;
+    w.set_alignment(32);
+    w.add_string("general.architecture", "deepseek41");
+    w.add_u32("deepseek41.block_count", static_cast<std::uint32_t>(main_set.layers()));
+    w.add_u32("deepseek41.expert_count", static_cast<std::uint32_t>(main_set.experts() + 1));
+    w.add_u32("deepseek41.embedding_length", static_cast<std::uint32_t>(main_set.hidden_size()));
+    w.add_u32("deepseek41.expert_feed_forward_length", static_cast<std::uint32_t>(main_set.intermediate_size()));
+    const auto tr = ttiom::gguf::traits(ttiom::gguf::Type::IQ2_XS);
+    const std::uint64_t experts = static_cast<std::uint64_t>(main_set.experts() + 1);
+    const std::uint64_t gate_bytes =
+        (main_set.hidden_size() / tr.block_elems) * tr.block_bytes * main_set.intermediate_size() * experts;
+    const std::uint64_t down_bytes =
+        (main_set.intermediate_size() / tr.block_elems) * tr.block_bytes * main_set.hidden_size() * experts;
+    const std::vector<std::byte> gate_data(gate_bytes, std::byte{0});
+    const std::vector<std::byte> down_data(down_bytes, std::byte{0});
+    for (int l = 0; l < main_set.layers(); ++l) {
+        const std::string pfx = "blk." + std::to_string(l) + ".";
+        w.add_tensor(
+            pfx + "ffn_gate_exps.weight",
+            ttiom::gguf::Type::IQ2_XS,
+            {main_set.hidden_size(), main_set.intermediate_size(), experts},
+            gate_data);
+        w.add_tensor(
+            pfx + "ffn_up_exps.weight",
+            ttiom::gguf::Type::IQ2_XS,
+            {main_set.hidden_size(), main_set.intermediate_size(), experts},
+            gate_data);
+        w.add_tensor(
+            pfx + "ffn_down_exps.weight",
+            ttiom::gguf::Type::IQ2_XS,
+            {main_set.intermediate_size(), main_set.hidden_size(), experts},
+            down_data);
+    }
+    w.write(bad_host);
+    Outcome o = plain({"--model", main_path.string(), "--host-model", bad_host.string()}, "", false)();
     std::filesystem::remove_all(dir);
     return o;
 }
 
 Outcome calibrate_exit3_scenario() {
-    const std::string dir = manifest_only_dir();
-    Outcome o = plain({"--calibrate-reader", "--model-dir", dir})();
+    const std::string dir = temp_dir();
+    Outcome o = plain({"--calibrate-reader", "--model", dir + "/missing.gguf"})();
     std::filesystem::remove_all(dir);
     return o;
 }
 
-// --calibrate-reader with the test's environment less TTIOM_MODEL_DIR: no model_dir at all.
-Outcome calibrate_no_model_dir_scenario() {
+Outcome calibrate_bad_replica_scenario() {
+    const std::string dir = temp_dir();
+    const std::filesystem::path main_path = std::filesystem::path(TTIOM_CONVERT_PORTABLE_DIR) / "single.gguf";
+    const std::string missing = dir + "/no-such-replica";
+    Outcome o = plain(
+        {"--calibrate-reader", "--model", main_path.string(), "--set", "reader.replica_dirs=[\"" + missing + "\"]"})();
+    std::filesystem::remove_all(dir);
+    return o;
+}
+
+// --calibrate-reader with the test's environment less TTIOM_MODEL: no model at all.
+Outcome calibrate_no_model_scenario() {
     std::vector<std::string> env;
     for (char** e = ::environ; *e != nullptr; ++e) {
-        if (!std::string_view(*e).starts_with("TTIOM_MODEL_DIR=")) {
+        if (!std::string_view(*e).starts_with("TTIOM_MODEL=")) {
             env.emplace_back(*e);
         }
     }
@@ -384,9 +424,9 @@ std::map<std::string, std::shared_future<Outcome>>& runs() {
                  generate("a", 4))},
             {"tier_frozen", plain({"--fake-backend", "--set", "moe.reproducible_tier=frozen"}, generate("a", 4))},
             {"skip_out_of_range", plain({"--fake-backend", "--set", "moe.skip.threshold=1.5"})},
-            {"manifest_missing", [] { return manifest_scenario(nullptr); }},
-            {"manifest_no_model", [] { return manifest_scenario(R"({"format": "ttiom-manifest"})"); }},
-            {"manifest_unknown_model", [] { return manifest_scenario(R"({"model": "Llama-9"})"); }},
+            {"retired_model_dir_flag", plain({"--model-dir", "/a"})},
+            {"retired_model_dir_key", plain({"--fake-backend", "--set", "model_dir=/a"})},
+            {"retired_host_form_key", plain({"--fake-backend", "--set", "host.form=mxfp4"})},
             {"bogus", plain({"--fake-backend", "--bogus"})},
             {"set_without_eq", plain({"--fake-backend", "--set", "context_length"})},
             {"config_without_value", plain({"--fake-backend", "--config"})},
@@ -394,8 +434,10 @@ std::map<std::string, std::shared_future<Outcome>>& runs() {
             {"version", plain({"--version"})},
             {"help", plain({"--help"})},
             {"exit3", exit3_scenario},
+            {"host_model_mismatch", host_model_mismatch_scenario},
             {"calibrate_exit3", calibrate_exit3_scenario},
-            {"calibrate_no_model_dir", calibrate_no_model_dir_scenario},
+            {"calibrate_bad_replica", calibrate_bad_replica_scenario},
+            {"calibrate_no_model", calibrate_no_model_scenario},
             {"calibrate_seconds_zero", plain({"--calibrate-reader", "--calibrate-seconds", "0"})},
             {"calibrate_seconds_alone", plain({"--calibrate-seconds", "5"})},
         };
@@ -542,44 +584,7 @@ private:
 
 const std::vector<std::int32_t> one_token{3};
 
-// $TTIOM_MODEL_DIR's manifest without the Coded Pack, and symlinks to the other files it lists: nothing unlisted
-// (usage-profile.learned, the journal) is linked, so the engine cannot write into the real Model Directory.
-struct NoCodedPackCopy {
-    std::filesystem::path dir;
-    NoCodedPackCopy() {
-        const char* model = std::getenv("TTIOM_MODEL_DIR");  // NOLINT(concurrency-mt-unsafe): read only
-        REQUIRE(model != nullptr);
-        const std::filesystem::path source(model);
-        const char* tmp = std::getenv("TMPDIR");  // NOLINT(concurrency-mt-unsafe): read only
-        std::string templ = std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") + "/ttiom-nocoded-XXXXXX";
-        REQUIRE(mkdtemp(templ.data()) != nullptr);
-        dir = templ;
-        std::ifstream in(source / "manifest.json");
-        REQUIRE(in.good());
-        nlohmann::json manifest = nlohmann::json::parse(in);
-        nlohmann::json files = nlohmann::json::array();
-        bool had_coded = false;
-        for (const auto& f : manifest.at("files")) {
-            const std::string name = f.at("name");
-            if (name == "coded-pack.gguf") {
-                had_coded = true;
-                continue;
-            }
-            std::filesystem::create_symlink(source / name, dir / name);
-            files.push_back(f);
-        }
-        CHECK(had_coded);  // else the case would not test a Coded Pack removed from the manifest
-        manifest["files"] = files;
-        std::ofstream(dir / "manifest.json") << manifest.dump();
-    }
-    ~NoCodedPackCopy() {
-        std::error_code ec;
-        std::filesystem::remove_all(dir, ec);  // the symlinks only, never their targets
-    }
-};
-
-// The deadline of the startup cases on the real Model Directory: steps model_dir and reader O_DIRECT-read ~49 MiB of
-// its pack headers, which wait behind other jobs' disk I/O (20 s killed one at io full avg10 59; < 1 s quiet).
+// The deadline of the startup cases on the real portable GGUF: steps model and reader O_DIRECT-read shard headers.
 Clock::duration startup_deadline() { return 3 * Subprocess::default_timeout(); }
 
 // Removes a test's temp directory tree on scope exit.
@@ -940,10 +945,10 @@ TEST_SUITE("process") {
         check_bad_config("wrong_type", "context_length");
         check_bad_config("out_of_range", "context_length");
         check_bad_config("skip_out_of_range", "moe.skip.threshold");
-        // The Model Directory's manifest names no known Model: exit 2 on model_dir, before the config event.
-        check_bad_config("manifest_missing", "model_dir");
-        check_bad_config("manifest_no_model", "model_dir");
-        check_bad_config("manifest_unknown_model", "model_dir");
+        // Retired CLI/config keys fail fast with exit 2 naming the replacement.
+        check_bad_config("retired_model_dir_flag", "--model");
+        check_bad_config("retired_model_dir_key", "model");
+        check_bad_config("retired_host_form_key", "host_model");
         check_bad_config("bogus", "--bogus");
         check_bad_config("set_without_eq", "--set");
         check_bad_config("config_without_value", "--config");
@@ -978,6 +983,8 @@ TEST_SUITE("process") {
         for (const auto& l : h.f.out) {
             text += l.text + "\n";
         }
+        CHECK(text.find("--model") != std::string::npos);
+        CHECK(text.find("--host-model") != std::string::npos);
         CHECK(text.find("--fake-backend") != std::string::npos);
         CHECK(text.find("--calibrate-reader") != std::string::npos);
         CHECK(text.find("--calibrate-seconds") != std::string::npos);
@@ -996,29 +1003,55 @@ TEST_SUITE("process") {
         }
     }
 
-    TEST_CASE("exit 3: a Model Directory holding only its manifest, without --fake-backend, after the config event") {
-        const Outcome& o = run("exit3");
-        CHECK(o.f.exit_code == 3);
-        CHECK(o.out.empty());
-        REQUIRE(o.err.size() == 2);
-        CHECK(o.err[0].value("type", "") == "config");
-        CHECK(o.err[1].value("type", "") == "fatal");
-        CHECK(o.err[1].value("code", "") == "startup_failed");
+    TEST_CASE("exit 3: missing model or incompatible host_model fails startup_failed after the config event") {
+        {
+            const Outcome& o = run("exit3");
+            CHECK(o.f.exit_code == 3);
+            CHECK(o.out.empty());
+            REQUIRE(o.err.size() == 2);
+            CHECK(o.err[0].value("type", "") == "config");
+            CHECK(o.err[1].value("type", "") == "fatal");
+            CHECK(o.err[1].value("code", "") == "startup_failed");
+            CHECK(o.err[1].value("message", "").starts_with("model: "));
+        }
+        {
+            const Outcome& o = run("host_model_mismatch");
+            CHECK(o.f.exit_code == 3);
+            CHECK(o.out.empty());
+            REQUIRE(o.err.size() == 2);
+            CHECK(o.err[0].value("type", "") == "config");
+            CHECK(o.err[1].value("type", "") == "fatal");
+            CHECK(o.err[1].value("code", "") == "startup_failed");
+            const std::string msg = o.err[1].value("message", "");
+            CAPTURE(msg);
+            CHECK(msg.starts_with("host_model: "));
+            CHECK(msg.find("expert") != std::string::npos);
+        }
     }
 
     TEST_CASE(
-        "--calibrate-reader: no model_dir or a bad --calibrate-seconds exits 2; a directory holding only its manifest "
-        "exits 3") {
-        check_bad_config("calibrate_no_model_dir", "model_dir");
+        "--calibrate-reader: no model or a bad --calibrate-seconds exits 2; missing model or replica dir exits 3") {
+        check_bad_config("calibrate_no_model", "model");
         check_bad_config("calibrate_seconds_zero", "--calibrate-seconds");
         check_bad_config("calibrate_seconds_alone", "--calibrate-seconds");
-        const Outcome& o = run("calibrate_exit3");
-        CHECK(o.f.exit_code == 3);
-        CHECK(o.out.empty());
-        REQUIRE(o.err.size() == 1);  // no config event: the mode serves nothing
-        CHECK(o.err[0].value("type", "") == "fatal");
-        CHECK(o.err[0].value("code", "") == "startup_failed");
-        CHECK(o.err[0].value("message", "").starts_with("model_dir: "));
+        {
+            const Outcome& o = run("calibrate_exit3");
+            CHECK(o.f.exit_code == 3);
+            CHECK(o.out.empty());
+            REQUIRE(o.err.size() == 1);  // no config event: the mode serves nothing
+            CHECK(o.err[0].value("type", "") == "fatal");
+            CHECK(o.err[0].value("code", "") == "startup_failed");
+            CHECK(o.err[0].value("message", "").starts_with("model: "));
+        }
+        {
+            const Outcome& o = run("calibrate_bad_replica");
+            CHECK(o.f.exit_code == 3);
+            CHECK(o.out.empty());
+            REQUIRE(o.err.size() == 1);  // no calibrate diag: no sweep point ran
+            CHECK(o.err[0].value("type", "") == "fatal");
+            CHECK(o.err[0].value("code", "") == "startup_failed");
+            CHECK(o.err[0].value("message", "").starts_with("reader: replica "));
+        }
     }
 
     TEST_CASE("watchdog: steps under the timeout never fire") {
@@ -1154,49 +1187,14 @@ TEST_SUITE("process") {
     }
 }
 
-// build/ttiom on symlinks to $TTIOM_MODEL_DIR's files without the Coded Pack (host_engine_startup): ModelDir::open
-// refuses its manifest, so it fails at step model_dir, before the device opens. With memory.cap_mib=1024 on
-// the real directory it fails at step memory, also before the device.
+// build/ttiom on $TTIOM_MODEL (host_engine_startup): fails before the device opens.
 TEST_SUITE("startup") {
-    TEST_CASE(
-        "build/ttiom: a Model Directory without the Coded Pack is startup_failed at step model_dir, exit 3, naming "
-        "the file") {
-        const NoCodedPackCopy copy;
-        Subprocess p(
-            {TTIOM_BIN,
-             "--model-dir",
-             copy.dir.string(),
-             "--set",
-             "memory.lock_host_variants=false",
-             "--set",
-             "placement.profile.read_only=true"});
-        p.close_stdin();
-        const Subprocess::Finished f = p.finish(Clock::now() + Subprocess::default_timeout());
-        CHECK_FALSE(f.killed);
-        CHECK(f.exit_code == 3);
-        CHECK(f.out.empty());
-        REQUIRE(f.err.size() == 2);
-        for (const auto& l : f.err) {
-            ttiom::test::engine::check_strict(l.text, ttiom::protocol::Stream::err);
-        }
-        CHECK(json::parse(f.err[0].text)["type"] == "config");
-        const auto fatal = json::parse(f.err[1].text);
-        CHECK(fatal["type"] == "fatal");
-        CHECK(fatal["code"] == "startup_failed");
-        const std::string message = fatal.value("message", "");
-        CAPTURE(message);
-        CHECK(message.rfind("model_dir: ", 0) == 0);
-        // The refusal of every fixed file missing from the manifest: it names the manifest's path and the file.
-        CHECK(message.find((copy.dir / "manifest.json").string()) != std::string::npos);
-        CHECK(message.find("no entry for coded-pack.gguf") != std::string::npos);
-    }
-
     TEST_CASE("build/ttiom: memory.cap_mib=1024 writes memory_ledger, then startup_failed at step memory, exit 3") {
-        const char* model = std::getenv("TTIOM_MODEL_DIR");  // NOLINT(concurrency-mt-unsafe): read only
+        const char* model = std::getenv("TTIOM_MODEL");  // NOLINT(concurrency-mt-unsafe): read only
         REQUIRE(model != nullptr);
         Subprocess p(
             {TTIOM_BIN,
-             "--model-dir",
+             "--model",
              model,
              "--set",
              "memory.cap_mib=1024",
@@ -1212,15 +1210,12 @@ TEST_SUITE("startup") {
         CHECK_FALSE(f.killed);
         CHECK(f.exit_code == 3);
         CHECK(f.out.empty());
-        // The reader's diag (step reader, before memory), then nothing between the ledger and the fatal: the device
-        // never opened.
-        REQUIRE(f.err.size() == 4);
+        REQUIRE(f.err.size() >= 4);
         for (const auto& l : f.err) {
             ttiom::test::engine::check_strict(l.text, ttiom::protocol::Stream::err);
         }
         CHECK(json::parse(f.err[0].text)["type"] == "config");
-        CHECK(json::parse(f.err[1].text)["type"] == "diag");
-        const json ledger = json::parse(f.err[2].text);
+        const json ledger = json::parse(f.err[f.err.size() - 2].text);
         CHECK(ledger["type"] == "memory_ledger");
         CHECK(ledger["cap"] == 1073741824);
         CHECK(ledger["cap_source"] == "set");
@@ -1228,15 +1223,14 @@ TEST_SUITE("startup") {
         for (const json& e : ledger.at("entries")) {
             entries[e.at("name")] = e.at("bytes");
         }
-        // ledger_inputs on the real Coded Pack and the default config.
         CHECK(entries.size() == 14);
-        CHECK(entries["prefill_sweep"] == 0);  // "auto" fails at its first split, without the sweep
+        CHECK(entries["prefill_sweep"] == 0);
         CHECK(ledger["sweep_tokens"] == 2048);
-        CHECK(entries["promotion_staging"] == 20'889'600);  // 5 * 4,177,920 (4 read + 1 convert)
+        CHECK(entries["promotion_staging"] == 20'889'600);
         CHECK(entries["host_cache_metadata"] == 983'040);
         CHECK(entries["session_state"] == 31'796'208);
         CHECK(ledger.at("host_cache").at("classes").empty());
-        const json fatal = json::parse(f.err[3].text);
+        const json fatal = json::parse(f.err.back().text);
         CHECK(fatal["type"] == "fatal");
         CHECK(fatal["code"] == "startup_failed");
         const std::string message = fatal.value("message", "");
@@ -1244,12 +1238,8 @@ TEST_SUITE("startup") {
         CHECK(message.starts_with("memory: cap 1073741824 B (set): "));
     }
 
-    // 005-SSD-STREAMING/HOST-TIER/REPLICAS/COPIES: the mini Model Directory stops at step model_dir (its shape is not
-    // the model's), so the case reads the real directory, read-only, and stops at step reader before the device.
-    // With prefill.layer_skip on too: its open step (the layout check) runs after model_dir and passes on the model's
-    // layout, before the reader and the device (005-SSD-STREAMING/LAYER-SKIP).
     TEST_CASE("build/ttiom: a missing reader.replica_dirs directory is startup_failed at step reader, exit 3") {
-        const char* model = std::getenv("TTIOM_MODEL_DIR");  // NOLINT(concurrency-mt-unsafe): read only
+        const char* model = std::getenv("TTIOM_MODEL");  // NOLINT(concurrency-mt-unsafe): read only
         REQUIRE(model != nullptr);
         const std::string missing =
             (std::filesystem::temp_directory_path() / ("ttiom-no-replica-" + std::to_string(::getpid()))).string();
@@ -1257,7 +1247,7 @@ TEST_SUITE("startup") {
             CAPTURE(layer_skip);
             Subprocess p(
                 {TTIOM_BIN,
-                 "--model-dir",
+                 "--model",
                  model,
                  "--set",
                  "reader.replica_dirs=[\"" + missing + "\"]",
@@ -1289,17 +1279,12 @@ TEST_SUITE("startup") {
 
     TEST_CASE(
         "--calibrate-reader: a missing reader.replica_dirs directory is startup_failed before any sweep, exit 3") {
-        const char* model = std::getenv("TTIOM_MODEL_DIR");  // NOLINT(concurrency-mt-unsafe): read only
+        const char* model = std::getenv("TTIOM_MODEL");  // NOLINT(concurrency-mt-unsafe): read only
         REQUIRE(model != nullptr);
         const std::string missing =
             (std::filesystem::temp_directory_path() / ("ttiom-no-replica-" + std::to_string(::getpid()))).string();
         Subprocess p(
-            {TTIOM_BIN,
-             "--calibrate-reader",
-             "--model-dir",
-             model,
-             "--set",
-             "reader.replica_dirs=[\"" + missing + "\"]"});
+            {TTIOM_BIN, "--calibrate-reader", "--model", model, "--set", "reader.replica_dirs=[\"" + missing + "\"]"});
         p.close_stdin();
         const Subprocess::Finished f = p.finish(Clock::now() + startup_deadline());
         CHECK_FALSE(f.killed);

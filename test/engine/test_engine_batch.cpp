@@ -23,11 +23,10 @@ using namespace ttiom::test::engine::batch;
 namespace {
 
 Rig model_rig() {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     // The default cap and fill (test/engine/CMakeLists.txt): at 16 GiB without the fill the 32 prompts' chunk steps
     // alone would pass the 22.5-min device-job rule.
-    std::vector<std::string> args = {
-        "--model-dir", model.string(), "--set", "sessions=32", "--set", "context_length=4096"};
+    std::vector<std::string> args = {"--model", model.string(), "--set", "sessions=32", "--set", "context_length=4096"};
     args.insert(args.end(), kDefaultCapAndFill.begin(), kDefaultCapAndFill.end());
     const PromptSet set = read_prompt_set(TTIOM_SOURCE_DIR);
     return {
@@ -77,19 +76,19 @@ TEST_CASE("batch_repro") {
 // Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 21600 -- ctest --preset model -R '^batch_repro_capped$'
 TEST_CASE("batch_repro_capped") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const PromptSet set = read_prompt_set(TTIOM_SOURCE_DIR);
     Rig rig{
         .name = "batch-capped",
         .args =
-            {"--model-dir",
+            {"--model",
              model.string(),
              "--set",
              "sessions=32",
              "--set",
              "context_length=4096",
-             "--set",
-             "host.form=iq2_xs",
+             "--host-model",
+             host_model_for_form("quantized"),
              "--set",
              "memory.cap_mib=65536",
              "--set",

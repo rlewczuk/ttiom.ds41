@@ -13,8 +13,7 @@
 
 #include "support/model_run.hpp"
 #include "support/passkey.hpp"
-#include "ttiom/loader/gguf.hpp"
-#include "ttiom/loader/ista.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/tokenizer.hpp"
 
 using nlohmann::json;
@@ -24,12 +23,11 @@ using ttiom::test::Subprocess;
 // Run (test/engine/CMakeLists.txt has its time and bytes): TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 21600 -- ctest --preset model -R '^engine_128k$'
 TEST_CASE("128k") {
-    const std::filesystem::path model = model_dir_or_skip();
+    const std::filesystem::path model = model_or_skip();
     const auto t0 = std::filesystem::file_time_type::clock::now();
-    // Shard 1's tokenizer only; ModelDir would map every shard.
     const PasskeyPrompt prompt = [&] {
-        const ttiom::gguf::Reader shard(model / ttiom::IstaGguf::shard_name(0));
-        return passkey_prompt(ttiom::Tokenizer(shard));
+        const ttiom::GgufSet set(model);
+        return passkey_prompt(ttiom::Tokenizer(set.metadata()));
     }();
     const RunDir dir;
     bool loaded = false;
@@ -37,7 +35,7 @@ TEST_CASE("128k") {
         // The watchdog restarts per prefill chunk, and a 2048-token chunk near 128K positions may take over the
         // 120 s default; the run's deadline and ctest's TIMEOUT bound a hang.
         // The default cap and fill (test/engine/CMakeLists.txt): 64 chunks at 16 GiB without the fill would take hours.
-        {"--model-dir",
+        {"--model",
          model.string(),
          "--set",
          "context_length=131072",

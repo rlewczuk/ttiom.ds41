@@ -16,7 +16,7 @@ from .conftest import EXIT_1, NO_FILL_HEAD, OLD_HEAD, OLD_V1_HEAD, SILENT, SPEED
 
 def test_budget_adds_the_lock_waits_outside_fake(monkeypatch):
     monkeypatch.delenv("TTIOM_DEVICE_WAIT", raising=False)
-    device = Session("speed", cli.parser().parse_args(["speed", "--model-dir", "/m", "--out", "/o"]))
+    device = Session("speed", cli.parser().parse_args(["speed", "--model", "/m.gguf", "--out", "/o"]))
     fake = Session("speed", cli.parser().parse_args(["speed", "--fake", "--out", "/o", "--timeout", "7"]))
     assert (device.timeout_s, device.budget_s()) == (3600, 3600 + 1200)
     assert fake.budget_s() == 7

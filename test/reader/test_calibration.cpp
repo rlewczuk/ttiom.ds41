@@ -122,12 +122,12 @@ fs::path sparse_copy(const fs::path& dir, const std::string& sub, std::uint64_t 
     return p;
 }
 
-void check_throws_naming(const fs::path& dir, const std::string& what) {
+void check_throws_naming(const fs::path& file, const std::string& what) {
     try {
-        (void)read_file(dir);
+        (void)read_file(file);
         FAIL("no throw: " << what);
     } catch (const std::runtime_error& e) {
-        CHECK_MESSAGE(std::string(e.what()).find(std::string(kFileName)) != std::string::npos, e.what());
+        CHECK_MESSAGE(std::string(e.what()).find(file.filename().string()) != std::string::npos, e.what());
     }
 }
 
@@ -261,11 +261,12 @@ TEST_SUITE("reader") {
         CHECK(find(es, {"other model", "PHNH1234"}) == nullptr);
     }
 
-    TEST_CASE("calibration: the file's schema; a rewrite replaces the drive's entry, keeps another's; no .tmp") {
+    TEST_CASE(
+        "calibration: the file's schema; a rewrite replaces the drive's entry, keeps another's; creates parents") {
         TempDir tmp;
-        CHECK(read_file(tmp.path).empty());
-        write_entry(tmp.path, entry("A", 1));
-        const fs::path file = tmp.path / kFileName;
+        const fs::path file = tmp.path / "nested/cache/reader-calibration.json";
+        CHECK(read_file(file).empty());
+        write_entry(file, entry("A", 1));
         const nlohmann::json j = nlohmann::json::parse(slurp(file));
         CHECK(j.at("version") == 1);
         REQUIRE(j.at("drives").size() == 1);
@@ -279,9 +280,9 @@ TEST_SUITE("reader") {
             CHECK_MESSAGE(d.at("points")[0].contains(key), key);
         }
 
-        write_entry(tmp.path, entry("B", 8));
-        write_entry(tmp.path, entry("A", 2));
-        const std::vector<Entry> es = read_file(tmp.path);
+        write_entry(file, entry("B", 8));
+        write_entry(file, entry("A", 2));
+        const std::vector<Entry> es = read_file(file);
         REQUIRE(es.size() == 2);
         CHECK(es[0].serial == "A");
         CHECK(es[0].depth == 2);
@@ -299,10 +300,10 @@ TEST_SUITE("reader") {
         const std::string before = slurp(file);
         fs::create_directory(tmp_file);
         try {
-            write_entry(tmp.path, entry("C", 4));
+            write_entry(file, entry("C", 4));
             FAIL("no throw");
         } catch (const std::runtime_error& e) {
-            CHECK_MESSAGE(std::string(e.what()).find(std::string(kFileName)) != std::string::npos, e.what());
+            CHECK_MESSAGE(std::string(e.what()).find(file.filename().string()) != std::string::npos, e.what());
         }
         CHECK(slurp(file) == before);
         CHECK(fs::is_directory(tmp_file));
@@ -310,34 +311,35 @@ TEST_SUITE("reader") {
 
     TEST_CASE("calibration: a malformed file, a missing field or another version throws naming the file") {
         TempDir tmp;
-        const fs::path file = tmp.path / kFileName;
+        const fs::path file = tmp.path / "reader-calibration.json";
         std::ofstream(file) << "{not json";
-        check_throws_naming(tmp.path, "not JSON");
-        fs::create_directory(tmp.path / "good");
-        write_entry(tmp.path / "good", entry("A", 1));
-        const nlohmann::json good = nlohmann::json::parse(slurp(tmp.path / "good" / kFileName));
+        check_throws_naming(file, "not JSON");
+        const fs::path good_file = tmp.path / "good/reader-calibration.json";
+        write_entry(good_file, entry("A", 1));
+        const nlohmann::json good = nlohmann::json::parse(slurp(good_file));
         nlohmann::json missing = good;
         missing["drives"][0].erase("rate_bps");
         std::ofstream(file, std::ios::trunc) << missing.dump();
-        check_throws_naming(tmp.path, "missing field");
+        check_throws_naming(file, "missing field");
         nlohmann::json v2 = good;
         v2["version"] = 2;
         std::ofstream(file, std::ios::trunc) << v2.dump();
-        check_throws_naming(tmp.path, "version 2");
+        check_throws_naming(file, "version 2");
         std::ofstream(file, std::ios::trunc) << good.dump();
-        CHECK(read_file(tmp.path).size() == 1);
+        CHECK(read_file(file).size() == 1);
     }
 
     // Sparse copies (0 bytes written) at S = kSweepSeconds (0.05 s in the default build, doubled on a missed point): 15
     // points of the 20 MiB copy, ≈ 0.8 s and a few KB of JSON a try.
-    TEST_CASE("calibration: run sweeps a drive's largest copy, writes every directory on it, skips an unkeyed disk") {
+    TEST_CASE("calibration: run sweeps a drive's largest copy, writes single calibration file, skips an unkeyed disk") {
         TempDir tmp;
+        const fs::path cal_file = tmp.path / "cache/reader-calibration.json";
         ReaderFiles f;
         // The smaller copy comes first and is smaller than 18,800,640 B: a sweep over it would have 10 points.
         const fs::path small = sparse_copy(tmp.path, "a", 12 * MiB);
         const fs::path large = sparse_copy(tmp.path, "b", 20 * MiB);
-        f.coded = {small};
-        f.host = {large};
+        f.coded_shards = {{small}};
+        f.host_shards = {{large}};
         f.sysfs = tmp.path / "sys";
         map_dev(f.sysfs, dev_of(small), "nvme9n1", true);
         set_identity(f.sysfs, "nvme9n1", "FAKE SSD", "S1");
@@ -345,29 +347,40 @@ TEST_SUITE("reader") {
         const bool two_disks = dev_of(elsewhere) != dev_of(small);
         if (two_disks) {
             map_dev(f.sysfs, dev_of(elsewhere), "nvme8n1", false);  // no device/model nor serial
-            f.host.push_back(elsewhere);
+            f.host_shards[0].push_back(elsewhere);
         } else {
             MESSAGE("TMPDIR and the test binary share a device: the unkeyed second disk is left out");
         }
 
-        // A malformed file in one directory fails before any sweep; the other directory gets no file.
-        std::ofstream(tmp.path / "b" / kFileName) << "{oops";
+        // An empty calibration_file path fails fast in both write_entry and run before sweeping.
+        CHECK_THROWS_AS(write_entry(fs::path{}, entry("A", 1)), std::runtime_error);
+        int empty_points = 0;
+        CHECK_THROWS_AS(
+            (void)run(
+                f, fs::path{}, kSweepSeconds, "ttiom test", [&](const std::string&, const Point&) { ++empty_points; }),
+            std::runtime_error);
+        CHECK(empty_points == 0);
+
+        // A malformed calibration file fails before any sweep.
+        fs::create_directories(cal_file.parent_path());
+        std::ofstream(cal_file) << "{oops";
         int points_seen = 0;
         const auto count = [&](const std::string&, const Point&) { ++points_seen; };
         try {
-            (void)run(f, kSweepSeconds, "ttiom test", count);
+            (void)run(f, cal_file, kSweepSeconds, "ttiom test", count);
             FAIL("no throw");
         } catch (const std::runtime_error& e) {
-            CHECK_MESSAGE(std::string(e.what()).find((tmp.path / "b").string()) != std::string::npos, e.what());
+            CHECK_MESSAGE(std::string(e.what()).find(cal_file.string()) != std::string::npos, e.what());
         }
         CHECK(points_seen == 0);
-        CHECK_FALSE(fs::exists(tmp.path / "a" / kFileName));
-        fs::remove(tmp.path / "b" / kFileName);
+        fs::remove(cal_file);
 
         std::vector<std::string> disks_seen;
         const std::vector<DriveRun> runs = with_window([&](double s) {
             disks_seen.clear();
-            return run(f, s, "ttiom test", [&](const std::string& disk, const Point&) { disks_seen.push_back(disk); });
+            return run(f, cal_file, s, "ttiom test", [&](const std::string& disk, const Point&) {
+                disks_seen.push_back(disk);
+            });
         });
         REQUIRE(runs.size() == (two_disks ? 2 : 1));
         const DriveRun& keyed = runs[0];
@@ -380,67 +393,65 @@ TEST_SUITE("reader") {
         CHECK(keyed_entry.points.size() == kSizes.size() * kDepths.size());  // the largest copy's sweep
         CHECK(keyed_entry.latency.size() == kSizes.size());
         CHECK(disks_seen == std::vector<std::string>(kSizes.size() * kDepths.size(), "nvme9n1"));
-        CHECK(keyed.files == std::vector<fs::path>{tmp.path / "a" / kFileName, tmp.path / "b" / kFileName});
-        for (const char* sub : {"a", "b"}) {
-            CAPTURE(sub);
-            const std::vector<Entry> es = read_file(tmp.path / sub);
-            REQUIRE(es.size() == 1);
-            CHECK(es[0].serial == "S1");
-            CHECK(es[0].depth == keyed_entry.depth);
-            CHECK(es[0].points.size() == keyed_entry.points.size());
-        }
+        CHECK(keyed.files == std::vector<fs::path>{cal_file});
+        const std::vector<Entry> es = read_file(cal_file);
+        REQUIRE(es.size() == 1);
+        CHECK(es[0].serial == "S1");
+        CHECK(es[0].depth == keyed_entry.depth);
+        CHECK(es[0].points.size() == keyed_entry.points.size());
         if (two_disks) {
             CHECK(runs[1].disk == "nvme8n1");
             CHECK_FALSE(runs[1].entry);
             CHECK(runs[1].files.empty());
-            CHECK_FALSE(fs::exists(elsewhere.parent_path() / kFileName));
         }
     }
 
     TEST_CASE("calibration: run skips a disk with no sysfs model or serial; writes no file") {
         TempDir tmp;
+        const fs::path cal_file = tmp.path / "reader-calibration.json";
         ReaderFiles f;
         f.coded = {sparse_copy(tmp.path, "a", 12 * MiB)};
         f.sysfs = tmp.path / "sys";
         map_dev(f.sysfs, dev_of(f.coded[0]), "nvme9n1", false);
         int points_seen = 0;
         const std::vector<DriveRun> runs =
-            run(f, 0.02, "ttiom test", [&](const std::string&, const Point&) { ++points_seen; });
+            run(f, cal_file, 0.02, "ttiom test", [&](const std::string&, const Point&) { ++points_seen; });
         REQUIRE(runs.size() == 1);
         CHECK(runs[0].disk == "nvme9n1");
         CHECK_FALSE(runs[0].entry);
         CHECK(runs[0].files.empty());
         CHECK(points_seen == 0);
-        CHECK_FALSE(fs::exists(tmp.path / "a" / kFileName));
+        CHECK_FALSE(fs::exists(cal_file));
     }
 
     TEST_CASE("calibration: a point that keeps no read fails the run naming the disk and the point; no file") {
         TempDir tmp;
+        const fs::path cal_file = tmp.path / "reader-calibration.json";
         ReaderFiles f;
         f.coded = {sparse_copy(tmp.path, "a", 12 * MiB)};
         f.sysfs = tmp.path / "sys";
         map_dev(f.sysfs, dev_of(f.coded[0]), "nvme9n1", false);
         set_identity(f.sysfs, "nvme9n1", "FAKE SSD", "S1");
         try {
-            (void)run(f, 1e-9, "ttiom test");  // no read ends within a nanosecond
+            (void)run(f, cal_file, 1e-9, "ttiom test");  // no read ends within a nanosecond
             FAIL("no throw");
         } catch (const std::runtime_error& e) {
             const std::string what = e.what();
             CHECK_MESSAGE(what.find("nvme9n1") != std::string::npos, what);
             CHECK_MESSAGE(what.find("9125888 B at depth 1") != std::string::npos, what);
         }
-        CHECK_FALSE(fs::exists(tmp.path / "a" / kFileName));
+        CHECK_FALSE(fs::exists(cal_file));
     }
 
     // Two fake disks through disk_of (005-SSD-STREAMING/HOST-TIER/REPLICAS/COPIES acceptance "Calibration over
-    // Replicas"): a Model Directory copy and a Replica copy, sparse; ≈ 1.6 s, a few KB of JSON.
-    TEST_CASE(
-        "calibration: run over Replicas groups by disk_of, sweeps each disk once, writes each directory its own") {
+    // Replicas"): a primary copy and a Replica copy, sparse; ≈ 1.6 s, a few KB of JSON.
+    TEST_CASE("calibration: run over Replicas groups by disk_of, sweeps each disk once, merges into single file") {
         TempDir tmp;
+        const fs::path cal_file = tmp.path / "reader-calibration.json";
         ReaderFiles f;
         const fs::path model = sparse_copy(tmp.path, "model", 20 * MiB);
         const fs::path replica = sparse_copy(tmp.path, "replica", 20 * MiB);
-        f.coded = {model, replica};
+        f.coded_shards = {{model, replica}};
         f.sysfs = tmp.path / "sys";
         f.disk_of = [&](const fs::path& p) { return p.parent_path() == tmp.path / "model" ? "fake0n1" : "fake1n1"; };
         fake_disk(f.sysfs / "block/fake0n1", "FAKE SSD", "S0");
@@ -448,7 +459,7 @@ TEST_SUITE("reader") {
         std::vector<std::string> disks_seen;
         const std::vector<DriveRun> runs = with_window([&](double s) {
             disks_seen.clear();
-            return run(f, s, "ttiom test", [&](const std::string& disk, const Point&) {
+            return run(f, cal_file, s, "ttiom test", [&](const std::string& disk, const Point&) {
                 if (disks_seen.empty() || disks_seen.back() != disk) {
                     disks_seen.push_back(disk);
                 }
@@ -456,15 +467,13 @@ TEST_SUITE("reader") {
         });
         CHECK(disks_seen == std::vector<std::string>{"fake0n1", "fake1n1"});  // each disk swept once
         REQUIRE(runs.size() == 2);
+        const std::vector<Entry> es = read_file(cal_file);
+        REQUIRE(es.size() == 2);
         for (std::size_t i = 0; i < 2; ++i) {
-            const std::string sub = i == 0 ? "model" : "replica";
-            CAPTURE(sub);
             CHECK(runs[i].disk == (i == 0 ? "fake0n1" : "fake1n1"));
-            CHECK(runs[i].files == std::vector<fs::path>{tmp.path / sub / kFileName});
-            const std::vector<Entry> es = read_file(tmp.path / sub);
-            REQUIRE(es.size() == 1);
-            CHECK(es[0].serial == (i == 0 ? "S0" : "S1"));
-            CHECK(es[0].disk == runs[i].disk);
+            CHECK(runs[i].files == std::vector<fs::path>{cal_file});
+            CHECK(es[i].serial == (i == 0 ? "S0" : "S1"));
+            CHECK(es[i].disk == runs[i].disk);
         }
     }
 }

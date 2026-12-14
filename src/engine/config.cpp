@@ -59,7 +59,8 @@ constexpr std::int64_t int32_min = std::numeric_limits<std::int32_t>::min();
 struct Config::KeyDef {
     std::string_view key;
     Kind kind;
-    json def;  // null: computed by the constructor (CPU rule, model_dir), or off (fake.markup_logit)
+    json def;  // null: computed by the constructor (CPU rule, model, host_model, calibration_file), or off
+               // (fake.markup_logit)
     std::int64_t min = 0;
     std::int64_t max = int32_max;
     std::vector<std::string_view> choices = {};    // enumeration
@@ -80,7 +81,8 @@ const char* mib_bytes_rule(std::int64_t mib) {
 // Every key but placement.* (POLICY's, from to_json) and fake.*; ../spec.md § Configuration keys, CONFIG spec § Keys.
 const std::vector<KeyDef>& engine_keys() {
     static const std::vector<KeyDef> keys = {
-        {"model_dir", Kind::path, nullptr},
+        {"model", Kind::path, nullptr},
+        {"host_model", Kind::path, nullptr},
         {"context_length", Kind::integer, 131072, 1},  // at most ModelLimits::max_context (Config::finish)
         {"sessions", Kind::integer, 1, 1, 32},
         {"reproducible", Kind::boolean, false},
@@ -103,9 +105,6 @@ const std::vector<KeyDef>& engine_keys() {
         {"host.cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
         {"host.spin_us", Kind::integer, 2000},
         {"host.decode_spin_us", Kind::integer, 10000},
-        // Every Host Form the shared code knows; the Model's ModelLimits::host_forms, its first the default, and the
-        // hardware table narrow it (Config::finish).
-        {"host.form", Kind::enumeration, nullptr, 0, 0, {"iq2_xs", "mxfp4"}},
         {"engram.decode_readers", Kind::integer, 4, 1},
         {"engram.batch_readers", Kind::integer, 16, 1},
         {"engram.cpus", Kind::cpulist, nullptr, 0, 0, {}, true},
@@ -127,6 +126,7 @@ const std::vector<KeyDef>& engine_keys() {
         {"cache.reserve_mib", Kind::integer, 600},
         {"cache.verify_checksums", Kind::boolean, false},
         {"cache.write_kib", Kind::integer, 256, 1},
+        {"reader.calibration_file", Kind::path, nullptr},
         {"reader.cpus", Kind::cpulist, nullptr},
         {"reader.depth", Kind::depth_list, "auto"},
         {"reader.part_kib", Kind::integer, 4096, 68, 4096},
@@ -445,6 +445,16 @@ std::string check_value(const KeyDef& def, json& raw) {
     return "unknown kind";
 }
 
+std::string expand_home(std::string path) {
+    if (path.size() >= 2 && path[0] == '~' && path[1] == '/') {
+        if (const char* home = std::getenv("HOME");
+            home != nullptr && home[0] != '\0') {  // NOLINT(concurrency-mt-unsafe): at startup
+            return std::string(home) + path.substr(1);
+        }
+    }
+    return path;
+}
+
 }  // namespace
 
 ConfigError::ConfigError(std::string key, const std::string& reason) :
@@ -599,10 +609,7 @@ CpuTopology mask_cpu_topology(const CpuTopology& topology, const std::vector<int
 }
 
 Config::Config(const ConfigOptions& options) :
-    fake_(options.fake),
-    memory_limits_(options.memory_limits),
-    hardware_rows_(options.hardware_rows),
-    check_manifest_(options.check_manifest) {
+    fake_(options.fake), memory_limits_(options.memory_limits), hardware_rows_(options.hardware_rows) {
     const auto add = [&](const KeyDef& def) {
         entries_[std::string(def.key)] = {&def, def.def, Source::default_value};
     };
@@ -633,13 +640,22 @@ Config::Config(const ConfigOptions& options) :
     entries_.at("engram.cpus").value = cpus.engram_cpus;
     entries_.at("reader.cpus").value = cpus.service_cpus;
 
-    std::string model_dir;
-    if (options.model_dir_env) {
-        model_dir = *options.model_dir_env;
-    } else if (const char* env = std::getenv("TTIOM_MODEL_DIR")) {  // NOLINT(concurrency-mt-unsafe): at startup
-        model_dir = env;
+    std::string model;
+    if (options.model_env) {
+        model = *options.model_env;
+    } else if (const char* env = std::getenv("TTIOM_MODEL")) {  // NOLINT(concurrency-mt-unsafe): at startup
+        model = env;
     }
-    entries_.at("model_dir").value = model_dir;
+    entries_.at("model").value = model;
+
+    std::string host_model;
+    if (options.host_model_env) {
+        host_model = *options.host_model_env;
+    } else if (const char* env = std::getenv("TTIOM_HOST_MODEL")) {  // NOLINT(concurrency-mt-unsafe): at startup
+        host_model = env;
+    }
+    entries_.at("host_model").value = host_model;
+    entries_.at("reader.calibration_file").value = expand_home("~/.cache/ttiom/reader-calibration.json");
 }
 
 void Config::check_mutable(const char* what) {
@@ -649,6 +665,13 @@ void Config::check_mutable(const char* what) {
 }
 
 void Config::assign(const std::string& key, json raw, Source source) {
+    if (key == "model_dir") {
+        throw ConfigError(key, "retired; use model (--model or $TTIOM_MODEL)");
+    }
+    if (key == "host.form") {
+        throw ConfigError(
+            key, "retired; host_model (--host-model or $TTIOM_HOST_MODEL) selects the host format (omit for MXFP4)");
+    }
     if (key.rfind("fake.", 0) == 0 && !fake_) {
         throw ConfigError(key, "only with --fake-backend");
     }
@@ -658,6 +681,9 @@ void Config::assign(const std::string& key, json raw, Source source) {
     }
     if (const std::string why = check_value(*it->second.def, raw); !why.empty()) {
         throw ConfigError(key, why);
+    }
+    if (key == "reader.calibration_file") {
+        raw = expand_home(raw.get<std::string>());
     }
     it->second.value = std::move(raw);
     it->second.source = source;
@@ -715,7 +741,7 @@ void Config::apply_file_object(const json& object, const std::string& prefix) {
 void Config::load_file(const std::filesystem::path& file) {
     check_mutable("load_file");
     if (state_ != State::open) {
-        throw std::logic_error("Config::load_file: at most once, before any --set or --model-dir");
+        throw std::logic_error("Config::load_file: at most once, before any --set, --model or --host-model");
     }
     state_ = State::broken;  // until it succeeds
     json j;
@@ -749,10 +775,17 @@ void Config::apply_set(std::string_view key_equals_value) {
     state_ = State::setting;
 }
 
-void Config::apply_model_dir(const std::filesystem::path& dir) {
-    check_mutable("apply_model_dir");
+void Config::apply_model(const std::filesystem::path& path) {
+    check_mutable("apply_model");
     state_ = State::broken;
-    assign("model_dir", dir.string(), Source::set);
+    assign("model", path.string(), Source::set);
+    state_ = State::setting;
+}
+
+void Config::apply_host_model(const std::filesystem::path& path) {
+    check_mutable("apply_host_model");
+    state_ = State::broken;
+    assign("host_model", path.string(), Source::set);
     state_ = State::setting;
 }
 
@@ -780,8 +813,8 @@ std::optional<std::string> sweep_error(
 
 }  // namespace
 
-// The row of (cores, the resolved cap) gives host.form and the effective form's values to keys still at their
-// built-in default (docs/engine.md § Hardware defaults).
+// The row of (cores, the resolved cap) gives the effective mode's ("mxfp4" or "quantized") values to keys still at
+// their built-in default (docs/engine.md § Hardware defaults).
 void Config::apply_hardware_row() {
     const json& cap_key = entries_.at("memory.cap_mib").value;
     const std::optional<std::uint64_t> set_cap =
@@ -805,45 +838,13 @@ void Config::apply_hardware_row() {
     if (row == nullptr) {
         return;
     }
-    if (entries_.at("host.form").source == Source::default_value) {
-        assign("host.form", row->form, Source::hardware);
-    }
-    if (const HardwareForm* form = hardware_form(*row, entries_.at("host.form").value.get<std::string>())) {
+    const std::string mode = entries_.at("host_model").value.get<std::string>().empty() ? "mxfp4" : "quantized";
+    if (const HardwareForm* form = hardware_form(*row, mode)) {
         for (const auto& [key, value] : form->values) {
             if (entries_.at(key).source == Source::default_value) {
                 assign(key, value, Source::hardware);
             }
         }
-    }
-}
-
-// Checks model_dir and (unless fake or check_manifest == false) manifest.json's "model" field.
-void Config::check_manifest() const {
-    const std::string dir = entries_.at("model_dir").value.get<std::string>();
-    if (!fake_ && dir.empty()) {
-        throw ConfigError("model_dir", "empty: give --model-dir, --set model_dir=DIR or TTIOM_MODEL_DIR");
-    }
-    if (!check_manifest_ || fake_) {
-        return;
-    }
-    const std::string file = (std::filesystem::path(dir) / "manifest.json").string();
-    json manifest;
-    try {
-        manifest = json::parse(read_text(file));
-    } catch (const json::exception& e) {
-        throw ConfigError("model_dir", file + ": not JSON: " + e.what());
-    } catch (const std::runtime_error& e) {
-        throw ConfigError("model_dir", file + ": " + e.what());
-    }
-    if (!manifest.is_object() || !manifest.contains("model") || !manifest["model"].is_string()) {
-        throw ConfigError("model_dir", file + ": no string \"model\" naming the Model");
-    }
-    const std::string found = manifest["model"].get<std::string>();
-    if (found != models::deepseek::kManifestName) {
-        throw ConfigError(
-            "model_dir",
-            file + ": unknown manifest name \"" + found + "\" (expected \"" +
-                std::string(models::deepseek::kManifestName) + "\")");
     }
 }
 
@@ -867,20 +868,15 @@ void Config::check_ranges() const {
                     models::deepseek::kChunkGranuleAbove));
         }
     }
-    const std::string form = entries_.at("host.form").value.get<std::string>();
-    if (form != "iq2_xs" && form != "mxfp4") {
-        throw ConfigError("host.form", std::format("{} is not a Host Form of {}", form, models::deepseek::kModelId));
-    }
 }
 
 void Config::finish() {
     check_mutable("finish");
     state_ = State::broken;
-    check_manifest();
-    // DeepSeek's built-in defaults, before the hardware row (which replaces only built-in defaults).
-    if (Entry& form = entries_.at("host.form"); form.source == Source::default_value) {
-        form.value = "iq2_xs";
+    if (!fake_ && entries_.at("model").value.get<std::string>().empty()) {
+        throw ConfigError("model", "empty: give --model, --set model=FILE or TTIOM_MODEL");
     }
+    // DeepSeek's built-in defaults, before the hardware row (which replaces only built-in defaults).
     if (Entry& context = entries_.at("context_length"); context.source == Source::default_value) {
         context.value = std::min<std::int64_t>(context.def->def.get<std::int64_t>(), models::deepseek::kMaxContext);
     }

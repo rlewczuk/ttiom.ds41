@@ -21,6 +21,7 @@
 #include "ttiom/host/thread_pool.hpp"
 #include "ttiom/hostcache/host_cache.hpp"
 #include "ttiom/loader/coded_pack.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/moe/moe_shape.hpp"
 #include "ttiom/perf/breakdown.hpp"
 #include "ttiom/placement/config.hpp"
@@ -108,6 +109,19 @@ public:
         const moe::MoeShape&,
         const host::HostForm&,  // the Cold Experts' records and kernel
         const CodedPack&,       // the Hot Experts' Coded Pack
+        host::ThreadPool&,
+        const placement::Config&,
+        placement::UsageProfile&,
+        placement::TraceRecorder*,
+        const ExpertCacheConfig&,
+        reader::Reader&,  // the Expert Cache's Promotion reads and the Host Cache's reads
+        const placement::HostBudget&,
+        const HostCacheConfig&,
+        MoeOptions);
+    MoeStep(
+        const moe::MoeShape&,
+        const host::HostForm&,  // the Cold Experts' records and kernel
+        const GgufSet&,         // the Hot Experts' MXFP4 GgufSet
         host::ThreadPool&,
         const placement::Config&,
         placement::UsageProfile&,

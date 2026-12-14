@@ -54,9 +54,9 @@ constexpr std::size_t kPrompt = 4096;
 double seconds_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
 ttiom::engine::Config model_config(const fs::path& dir) {
-    const char* model = std::getenv("TTIOM_MODEL_DIR");
-    if (model == nullptr || !fs::exists(fs::path(model) / "manifest.json")) {
-        std::cerr << "skipped: no TTIOM_MODEL_DIR with a manifest.json\n";
+    const char* model = std::getenv("TTIOM_MODEL");
+    if (model == nullptr || !fs::exists(model)) {
+        std::cerr << "skipped: no TTIOM_MODEL\n";
         std::exit(77);
     }
     ttiom::engine::Config c(ttiom::engine::ConfigOptions{});

@@ -468,7 +468,8 @@ def _argv(tmp_path, *options) -> list[str]:
     return Session("speed", args).command()
 
 
-def test_scope_argv(tmp_path, beha_cores):
+def test_scope_argv(tmp_path, beha_cores, monkeypatch):
+    monkeypatch.delenv("TTIOM_HOST_MODEL", raising=False)
     scope_part = [
         "systemd-run",
         "--user",
@@ -485,8 +486,8 @@ def test_scope_argv(tmp_path, beha_cores):
     ]
     sets = ["--set", "memory.cap_mib=65536", "--set", "placement.profile.shipped_only=true"]
     device_run = [str(ROOT / "scripts" / "device-run"), "--device", "--ram", "--timeout", "3600", "--"]
-    device = _argv(tmp_path, "--model-dir", "/m/d", "--cap-gib", "64", "--cores", "8")
-    assert device == [*device_run, *scope_part, "--model-dir", "/m/d", *sets]
+    device = _argv(tmp_path, "--model", "/m/d.gguf", "--cap-gib", "64", "--cores", "8")
+    assert device == [*device_run, *scope_part, "--model", "/m/d.gguf", *sets]
     fake = _argv(tmp_path, "--fake", "--cap-gib", "64", "--cores", "8")
     assert fake == [*scope_part, *sets, "--fake-backend"]
     # the cap key after a --set of the same key, so it wins
@@ -494,12 +495,12 @@ def test_scope_argv(tmp_path, beha_cores):
     assert overridden[overridden.index(str(ENGINE)) + 1 :] == ["--set", "memory.cap_mib=1", *sets, "--fake-backend"]
     # --cores 16: no taskset; no options: today's argv
     assert "taskset" not in _argv(tmp_path, "--fake", "--cap-gib", "64", "--cores", "16")
-    assert _argv(tmp_path, "--model-dir", "/m/d") == [
+    assert _argv(tmp_path, "--model", "/m/d.gguf") == [
         str(ROOT / "scripts" / "device-run"),
         *device_run[1:],
         str(ENGINE),
-        "--model-dir",
-        "/m/d",
+        "--model",
+        "/m/d.gguf",
         sets[2],
         sets[3],
     ]
@@ -569,15 +570,16 @@ def test_default_cap_helper(tmp_path, capsys):
 def test_cap_default_follows_the_lock_grant(tmp_path, monkeypatch, capsys):
     """MemAvailable rises between the command's construction (34.5 GiB) and the lock grant (174 GiB): MemoryMax
     follows the value at the grant, read inside device-run's job (Spec of EVAL-DEFAULT-CAP-AT-START)."""
+    monkeypatch.delenv("TTIOM_HOST_MODEL", raising=False)
     monkeypatch.setattr(host, "meminfo", lambda proc=None: {"MemAvailable": int(34.5 * GIB)})
-    argv = _argv(tmp_path, "--model-dir", "/m/d", "--cap-gib", "default")
+    argv = _argv(tmp_path, "--model", "/m/d.gguf", "--cap-gib", "default")
     assert not any("MemoryMax=" in a for a in argv)
     after = argv.index("--") + 1
     assert argv[0] == str(ROOT / "scripts" / "device-run")
     unit = f"ttiom-eval-{os.getpid()}-1"
     assert argv[after : after + 6] == _helper(unit)
     engine_part = argv[after + 6 :]
-    assert engine_part == [str(ENGINE), "--model-dir", "/m/d", "--set", "placement.profile.shipped_only=true"]
+    assert engine_part == [str(ENGINE), "--model", "/m/d.gguf", "--set", "placement.profile.shipped_only=true"]
     # the locks granted: device-run runs the argv after its --
     monkeypatch.undo()
     granted = _meminfo(tmp_path / "granted", 174 * GIB)

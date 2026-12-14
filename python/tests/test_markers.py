@@ -20,38 +20,38 @@ def inner(pytester, monkeypatch):
     # TTIOM_MODEL_DIR (an outer device-run or machine.env may set them), nor the outer per-case times and writes files.
     pytester.makeini((ROOT / "pytest.ini").read_text())
     pytester.makeconftest((TESTS / "conftest.py").read_text())
-    for name in ("TTIOM_LOCKS_HELD", "TTIOM_MODEL_DIR", "TTIOM_TEST_TIMES", "TTIOM_TEST_WRITES", "TTIOM_TEST_NAME"):
+    for name in ("TTIOM_LOCKS_HELD", "TTIOM_MODEL", "TTIOM_TEST_TIMES", "TTIOM_TEST_WRITES", "TTIOM_TEST_NAME"):
         monkeypatch.delenv(name, raising=False)
     return pytester
 
 
-NEEDS_MODEL_DIR = """
+NEEDS_MODEL = """
 import pytest
 
-@pytest.mark.needs("TTIOM_MODEL_DIR")
+@pytest.mark.needs("TTIOM_MODEL")
 def test_uses_the_model():
     pass
 """
 
 
 def test_needs_skips_naming_the_option_while_it_is_unset(inner):
-    inner.makepyfile(test_model=NEEDS_MODEL_DIR)
+    inner.makepyfile(test_model=NEEDS_MODEL)
     result = inner.runpytest("-rs", "test_model.py")
     result.assert_outcomes(skipped=1)
-    result.stdout.fnmatch_lines(["SKIPPED * needs TTIOM_MODEL_DIR"])
+    result.stdout.fnmatch_lines(["SKIPPED * needs TTIOM_MODEL"])
 
 
 def test_needs_skips_while_the_option_is_empty(inner, monkeypatch):
-    monkeypatch.setenv("TTIOM_MODEL_DIR", "")
-    inner.makepyfile(test_model=NEEDS_MODEL_DIR)
+    monkeypatch.setenv("TTIOM_MODEL", "")
+    inner.makepyfile(test_model=NEEDS_MODEL)
     result = inner.runpytest("-rs", "test_model.py")
     result.assert_outcomes(skipped=1)
-    result.stdout.fnmatch_lines(["SKIPPED * needs TTIOM_MODEL_DIR"])
+    result.stdout.fnmatch_lines(["SKIPPED * needs TTIOM_MODEL"])
 
 
 def test_needs_runs_the_test_once_the_option_is_set(inner, monkeypatch, tmp_path):
-    monkeypatch.setenv("TTIOM_MODEL_DIR", str(tmp_path))
-    inner.makepyfile(test_model=NEEDS_MODEL_DIR)
+    monkeypatch.setenv("TTIOM_MODEL", str(tmp_path))
+    inner.makepyfile(test_model=NEEDS_MODEL)
     inner.runpytest("test_model.py").assert_outcomes(passed=1)
 
 

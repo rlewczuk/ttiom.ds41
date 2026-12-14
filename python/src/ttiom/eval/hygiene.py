@@ -5,6 +5,7 @@ then drop the Model Directory's pages from the page cache; the machine's state a
 import datetime
 import fnmatch
 import os
+import re
 import stat
 import sys as _sys
 import time
@@ -79,33 +80,65 @@ def machine_state(proc: Path = Path("/proc"), sys: Path = Path("/sys")) -> dict:
     }
 
 
-def fadvise_dirs(dirs: Iterable[Path]) -> tuple[int, int]:
-    """POSIX_FADV_DONTNEED over every regular file under dirs, each (st_dev, st_ino) once: directory symlinks are not
-    followed, a file symlink advises its target, other files are never opened, a file that cannot be opened is
-    skipped. Returns (files, bytes)."""
+_SHARD_RE = re.compile(r"^(?P<stem>.+)-(?P<no>\d{5})-of-(?P<count>\d{5})\.gguf$")
+
+
+def gguf_shards(path: Path) -> list[Path]:
+    """All shard files of a single-file or split.* GGUF model anchored at `path`. If `path` matches
+    `<stem>-NNNNN-of-MMMMM.gguf`, returns every existing shard `1..MMMMM` in order; otherwise returns `[path]`."""
+    m = _SHARD_RE.match(path.name)
+    if m:
+        stem = m.group("stem")
+        count = int(m.group("count"))
+        shards = [path.parent / f"{stem}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1)]
+        existing = [p for p in shards if p.exists()]
+        return existing if existing else [path]
+    return [path]
+
+
+def _fadvise_one(path: Path | str, seen: set[tuple[int, int]]) -> int | None:
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in seen:
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    seen.add((st.st_dev, st.st_ino))
+    return st.st_size
+
+
+def fadvise_files(targets: Iterable[Path]) -> tuple[int, int]:
+    """POSIX_FADV_DONTNEED over every regular file in `targets` (walking any directory target without following
+    directory symlinks), each (st_dev, st_ino) once. Returns (files, bytes)."""
     seen: set[tuple[int, int]] = set()
     files = nbytes = 0
-    for d in dirs:
-        for top, _, names in os.walk(d, followlinks=False):
-            for name in names:
-                path = os.path.join(top, name)
-                try:
-                    st = os.stat(path)
-                    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in seen:
-                        continue
-                    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-                except OSError:
-                    continue
-                try:
-                    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-                except OSError:
-                    continue
-                finally:
-                    os.close(fd)
-                seen.add((st.st_dev, st.st_ino))
+    for target in targets:
+        p = Path(target)
+        if p.is_dir():
+            for top, _, names in os.walk(p, followlinks=False):
+                for name in names:
+                    sz = _fadvise_one(os.path.join(top, name), seen)
+                    if sz is not None:
+                        files += 1
+                        nbytes += sz
+        else:
+            sz = _fadvise_one(p, seen)
+            if sz is not None:
                 files += 1
-                nbytes += st.st_size
+                nbytes += sz
     return files, nbytes
+
+
+def fadvise_dirs(dirs: Iterable[Path]) -> tuple[int, int]:
+    """POSIX_FADV_DONTNEED over every regular file under dirs, each (st_dev, st_ino) once."""
+    return fadvise_files(dirs)
 
 
 class _Proc(NamedTuple):
@@ -206,7 +239,7 @@ def prepare(
             print(f"ttiom-eval: gate: waiting ({_describe(c.state, c.busy)})", file=_sys.stderr, flush=True)
             last_line = waited
         time.sleep(min(poll_s, limit_s - waited))
-    files, nbytes = fadvise_dirs(dirs)
+    files, nbytes = fadvise_files(dirs)
     return machine_state(proc, sys) | {
         "cold": True,
         "gate_wait_s": round(waited, 3),

@@ -201,7 +201,7 @@ DirectCalls& direct_calls(int dim, int k, const std::vector<int>& Rs) {
 ttiom::dense::Context direct_context(const ModelDir& dir, int decode_rows, int chunk_tokens, const std::string& who) {
     return {
         .device = device(),
-        .model_dir = dir,
+        .model_dir = &dir,
         .decode_rows = decode_rows,
         .chunk_tokens = chunk_tokens,
         .upload = [who](std::string_view name) -> ttnn::Tensor {

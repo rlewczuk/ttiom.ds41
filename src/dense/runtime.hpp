@@ -29,6 +29,15 @@ std::unique_ptr<LayerStack> open(
     EngramHook*,
     std::shared_ptr<const EmbeddingTable> embedding);
 
+std::unique_ptr<LayerStack> open(
+    ttnn::MeshDevice&,
+    const GgufSet&,
+    const Config&,
+    std::unique_ptr<models::deepseek::Recipe> recipe,
+    MoeHook&,
+    EngramHook*,
+    std::shared_ptr<const EmbeddingTable> embedding);
+
 models::deepseek::Recipe& recipe(LayerStack&);
 const models::deepseek::Recipe& recipe(const LayerStack&);
 models::deepseek::Program& program(LayerStack&, int R);  // std::out_of_range for a shape the stack lacks

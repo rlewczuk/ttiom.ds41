@@ -17,6 +17,7 @@
 #include "ttiom/dense/device.hpp"
 #include "ttiom/dense/memory_report.hpp"
 #include "ttiom/dense/step.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/model_dir.hpp"
 
 namespace ttiom::models::deepseek {
@@ -31,7 +32,8 @@ struct Entry;  // src/dense/dram_sharded.hpp
 
 struct Context {  // given to hooks once, after the dense weights are uploaded
     ttnn::MeshDevice& device;
-    const ttiom::ModelDir& model_dir;
+    const ttiom::ModelDir* model_dir = nullptr;
+    const ttiom::GgufSet* gguf = nullptr;
     int decode_rows;                                            // 32
     int chunk_tokens;                                           // Config::chunk_tokens
     std::function<ttnn::Tensor(std::string_view name)> upload;  // a Device Pack tensor, pages unchanged
@@ -171,6 +173,16 @@ public:
     // Opens DeepSeek's recipe from the Model Directory.
     static std::unique_ptr<LayerStack> open(
         ttnn::MeshDevice&, const ttiom::ModelDir&, const Config&, MoeHook&, EngramHook*);
+    // Portable GGUF overloads: load dense weights and embeddings on the fly from GgufSet.
+    static std::unique_ptr<LayerStack> open(
+        ttnn::MeshDevice&,
+        const ttiom::GgufSet&,
+        const Config&,
+        std::unique_ptr<models::deepseek::Recipe>,
+        MoeHook&,
+        EngramHook*);
+    static std::unique_ptr<LayerStack> open(
+        ttnn::MeshDevice&, const ttiom::GgufSet&, const Config&, MoeHook&, EngramHook*);
     ~LayerStack();  // clears the device's program cache: no other LayerStack or trace may be alive on the device
     LayerStack(const LayerStack&) = delete;
     LayerStack& operator=(const LayerStack&) = delete;

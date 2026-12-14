@@ -21,7 +21,7 @@ from ttiom.eval.runs import claim_dir
 
 KINDS = ("speed", "batch-speed", "quality")
 CORES = (8, 16)
-FORMS = ("iq2_xs", "mxfp4")
+FORMS = ("quantized", "mxfp4")
 DEFAULTS = {
     "cores": ",".join(map(str, CORES)),
     "caps": "64,128,default",
@@ -125,7 +125,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--cells",
         metavar="C:CAP:FORM,...",
         type=_list(_cell, "cell"),
-        help="the cells in this order, e.g. 8:64:iq2_xs,16:default:mxfp4 (not with --cores, --caps, --host-forms)",
+        help="the cells in this order, e.g. 8:64:quantized,16:default:mxfp4 (not with --cores, --caps, --host-forms)",
     )
     parser.add_argument("--speed-runs", metavar="N", type=_speed_runs, default=3, help="speed --runs (default 3)")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, its engines and an estimate; no run")
@@ -147,12 +147,16 @@ def engines(kind: str, speed_runs: int) -> int:
     return {"speed": speed_runs, "batch-speed": len(batch.SPEED_CONFIGS), "quality": 1}[kind]
 
 
+def _host_model(args: argparse.Namespace) -> Path | str | None:
+    return args.host_model if args.host_model is not None else paths.host_model()
+
+
 def plan(args: argparse.Namespace, out: Path | None) -> list[Planned]:
-    """Every cell x kind in order with its argv (plan decision 3): --cold, the kind option, the cell's cap and cores,
-    the common options, every --set, then the cell's host.form (last, so it wins over a --set and the hardware row)."""
+    """Every cell x kind in order with its argv: --cold, the kind option, the cell's cap and cores, the common options,
+    every --set, and --host-model ('' for mxfp4; args.host_model or $TTIOM_HOST_MODEL for quantized)."""
     out = Path("<out>") if out is None else out
     common = []
-    for option, value in (("--model-dir", args.model_dir), ("--engine", args.engine), ("--config", args.config)):
+    for option, value in (("--model", args.model), ("--engine", args.engine), ("--config", args.config)):
         if value is not None:
             common += [option, str(value)]
     if args.timeout is not None:
@@ -160,15 +164,21 @@ def plan(args: argparse.Namespace, out: Path | None) -> list[Planned]:
     if args.fake:
         common.append("--fake")
     options = {"speed": ["--runs", str(args.speed_runs)], "batch-speed": [], "quality": ["--configs", "default"]}
+    host_model = _host_model(args)
     planned = []
     for cell in cells(args):
+        if cell.form == "quantized" and not args.fake and (host_model is None or str(host_model) == ""):
+            raise ValueError("matrix: 'quantized' cell requires --host-model or $TTIOM_HOST_MODEL")
         for kind in args.kinds:
             d = out / cell.name / kind
             argv = [kind, "--out", str(d), "--cold", *options[kind], "--cap-gib", str(cell.cap)]
             argv += ["--cores", str(cell.cores), *common]
             for kv in args.set:
                 argv += ["--set", kv]
-            argv += ["--set", f"host.form={cell.form}"]
+            if cell.form == "mxfp4":
+                argv += ["--host-model", ""]
+            elif host_model is not None and str(host_model) != "":
+                argv += ["--host-model", str(host_model)]
             planned.append(Planned(cell, kind, d, argv, engines(kind, args.speed_runs)))
     return planned
 
@@ -491,6 +501,14 @@ def run(args: argparse.Namespace) -> int:
     given = [o for o, v in (("--cores", args.cores), ("--caps", args.caps), ("--host-forms", args.host_forms)) if v]
     if args.cells is not None and given:
         print(f"ttiom-eval matrix: error: --cells excludes {', '.join(given)}", file=sys.stderr)
+        return 2
+    host_model = _host_model(args)
+    if (
+        any(c.form == "quantized" for c in cells(args))
+        and not args.fake
+        and (host_model is None or str(host_model) == "")
+    ):
+        print("ttiom-eval matrix: error: 'quantized' cell requires --host-model or $TTIOM_HOST_MODEL", file=sys.stderr)
         return 2
     if args.dry_run:
         return _dry_run(args)

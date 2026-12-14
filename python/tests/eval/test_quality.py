@@ -24,7 +24,7 @@ from .conftest import OLD_V1_HEAD, V1_SCORE, T, write_stub
 CONFIGS = ("default", "cpu-repro")
 SETS = ["fake.salt=7", "placement.profile.shipped_only=false"]
 COMMON = (
-    "kind started finished engine_cmd ttiom_commit ttiom_dirty tt_metal_commit model_dir manifest host overrides "
+    "kind started finished engine_cmd ttiom_commit ttiom_dirty tt_metal_commit model host_model host overrides "
     "out configs"
 ).split()
 
@@ -199,7 +199,8 @@ def test_unreadable_baseline_fails_before_any_engine(run, tmp_path, monkeypatch,
 def test_summary_common_keys(run, summary):
     out = run[4]
     assert set(COMMON) <= set(summary)
-    assert summary["kind"] == "quality" and summary["model_dir"] is None and summary["manifest"] is None
+    assert summary["kind"] == "quality" and summary["model"] is None and summary["host_model"] is None
+    assert "model_dir" not in summary and "manifest" not in summary
     assert set(summary["host"]) == {"cpu", "ram_gib", "pcie_speed", "pcie_width", "memlock_ok"}
     assert summary["host"]["memlock_ok"] is True
     config_event = json.loads((out / "default" / "engine.stderr.jsonl").read_text().splitlines()[0])

@@ -128,6 +128,20 @@ def test_fadvise_dirs_skips_what_it_cannot_open(tree, monkeypatch):
     assert hygiene.fadvise_dirs([root]) == (3, 607 - 100)
 
 
+def test_gguf_shards_and_fadvise_files(tmp_path):
+    single = tmp_path / "model.gguf"
+    single.write_bytes(b"a" * 50)
+    assert hygiene.gguf_shards(single) == [single]
+
+    s1 = tmp_path / "host-00001-of-00003.gguf"
+    s2 = tmp_path / "host-00002-of-00003.gguf"
+    s3 = tmp_path / "host-00003-of-00003.gguf"
+    for i, p in enumerate((s1, s2, s3), 1):
+        p.write_bytes(b"b" * (10 * i))
+    assert hygiene.gguf_shards(s1) == [s1, s2, s3]
+    assert hygiene.fadvise_files([single, *hygiene.gguf_shards(s1)]) == (4, 50 + 10 + 20 + 30)
+
+
 # check
 
 SELF = 500  # the pid passed as this process's
@@ -293,9 +307,9 @@ def test_prepare_waits_until_quiet_then_drops(tmp_path, monkeypatch, capsys):
 
     dropped = []
     monkeypatch.setattr(hygiene, "check", turns_quiet)
-    monkeypatch.setattr(hygiene, "fadvise_dirs", lambda dirs: dropped.append(list(dirs)) or (3, 1234))
-    start = hygiene.prepare([tmp_path / "m"], limit_s=5, poll_s=0.1, proc=proc, sys=tmp_path / "sys")
-    assert len(calls) == 3 and dropped == [[tmp_path / "m"]]
+    monkeypatch.setattr(hygiene, "fadvise_files", lambda targets: dropped.append(list(targets)) or (3, 1234))
+    start = hygiene.prepare([tmp_path / "m.gguf"], limit_s=5, poll_s=0.1, proc=proc, sys=tmp_path / "sys")
+    assert len(calls) == 3 and dropped == [[tmp_path / "m.gguf"]]
     assert start["cold"] is True
     assert start["gate_wait_s"] >= 0.2
     assert (start["fadvised_files"], start["fadvised_bytes"]) == (3, 1234)
@@ -345,6 +359,7 @@ def test_without_cold_no_gate_and_no_drop(tmp_path, monkeypatch):
         raise AssertionError("called without --cold")
 
     monkeypatch.setattr(hygiene, "prepare", never)
+    monkeypatch.setattr(hygiene, "fadvise_files", never)
     monkeypatch.setattr(hygiene, "fadvise_dirs", never)
     monkeypatch.setattr(hygiene, "check", never)
     assert _speed(tmp_path, monkeypatch, write_stub(tmp_path / "speed", SPEED)) == 0

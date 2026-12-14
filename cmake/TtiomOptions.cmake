@@ -7,6 +7,7 @@
 
 include_guard(GLOBAL)
 
+set(TTIOM_MODEL "" CACHE FILEPATH "Portable GGUF model (single file or any shard)")
 set(TTIOM_MODEL_DIR "" CACHE PATH "The Model Directory")
 set(TTIOM_DATA_DIR "" CACHE PATH "Large test fixtures and outputs")
 set(TTIOM_LOCK_DIR "" CACHE PATH "The directory of device.lock and ram.lock")
@@ -26,5 +27,5 @@ option(TTIOM_TEST_TAKE_LOCKS "Each test with locks takes them through scripts/de
 
 # The path options in the order above, for ttiom_add_test().
 set_property(GLOBAL PROPERTY _ttiom_path_options
-    TTIOM_MODEL_DIR TTIOM_DATA_DIR TTIOM_LOCK_DIR TTIOM_DEVICE_RESET TTIOM_CHECKPOINT_DIR TTIOM_ISTA_DIR
+    TTIOM_MODEL TTIOM_MODEL_DIR TTIOM_DATA_DIR TTIOM_LOCK_DIR TTIOM_DEVICE_RESET TTIOM_CHECKPOINT_DIR TTIOM_ISTA_DIR
     TTIOM_HOST_MODEL TTIOM_BUN)

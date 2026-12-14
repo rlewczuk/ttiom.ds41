@@ -229,6 +229,14 @@ bool UsageProfile::save() const {
     std::memcpy(b.data() + kHeaderBytes, learned_.data(), cells * 8);
 
     const std::filesystem::path& path = options_.learned;
+    if (!path.parent_path().empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            warn("cannot save the learned usage profile", path, ec.message());
+            return false;
+        }
+    }
     const std::string tmp = path.string() + ".tmp";
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) {

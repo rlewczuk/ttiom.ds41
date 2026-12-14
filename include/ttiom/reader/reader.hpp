@@ -77,6 +77,8 @@ struct ReaderConfig {                                   // the reader.* keys (§
     std::vector<std::filesystem::path> replica_dirs{};  // reader.replica_dirs (REPLICAS)
     bool round_robin = false;                           // reader.replica_choice (REPLICAS)
     std::vector<int> cards{};  // card index c's device.id, at most 32; empty: every Drive::card_links 0 (SHARED-LINK)
+    // Per-host JSON drive calibration file (reader.calibration_file); empty: no calibration file read.
+    std::filesystem::path calibration_file{};
     // prompt_cache.ssd.dirs, existing: each is read on its whole disk's drive; a disk with no pack copy gets a drive of
     // its own after the pack drives, hidden from drives() and snapshot() (the Policy plans expert reads only).
     std::vector<std::filesystem::path> cache_dirs{};

@@ -52,9 +52,9 @@ constexpr std::int64_t kTokens = 32;
 double seconds_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
 ttiom::engine::Config model_config() {
-    const char* dir = std::getenv("TTIOM_MODEL_DIR");
-    if (dir == nullptr || !std::filesystem::exists(std::filesystem::path(dir) / "manifest.json")) {
-        std::cerr << "skipped: no TTIOM_MODEL_DIR with a manifest.json\n";
+    const char* model = std::getenv("TTIOM_MODEL");
+    if (model == nullptr || !std::filesystem::exists(model)) {
+        std::cerr << "skipped: no TTIOM_MODEL\n";
         std::exit(77);
     }
     ttiom::engine::Config c(ttiom::engine::ConfigOptions{});

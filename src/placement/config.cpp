@@ -2,6 +2,7 @@
 
 #include "ttiom/placement/config.hpp"
 
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -235,8 +236,48 @@ json to_json(const Config& c) {
     };
 }
 
-std::filesystem::path learned_profile_path(const Config& c, const std::filesystem::path& model_dir) {
-    return c.profile.learned.empty() ? model_dir / "usage-profile.learned" : c.profile.learned;
+namespace {
+
+std::filesystem::path expand_home(const std::filesystem::path& p) {
+    const std::string s = p.string();
+    if (s.size() >= 2 && s[0] == '~' && s[1] == '/') {
+        if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+            return std::filesystem::path(home) / s.substr(2);
+        }
+    }
+    return p;
+}
+
+std::string model_stem(const std::filesystem::path& model_path) {
+    std::string name = model_path.filename().string();
+    if (name.ends_with(".gguf")) {
+        name.resize(name.size() - 5);
+    }
+    // Strip trailing "-NNNNN-of-NNNNN" (15 chars).
+    if (name.size() > 15) {
+        const std::size_t pos = name.size() - 15;
+        const auto is_5digits = [&](std::size_t at) {
+            for (std::size_t i = 0; i < 5; ++i) {
+                if (!std::isdigit(static_cast<unsigned char>(name[at + i]))) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (name[pos] == '-' && is_5digits(pos + 1) && name.compare(pos + 6, 4, "-of-") == 0 && is_5digits(pos + 10)) {
+            name.resize(pos);
+        }
+    }
+    return name.empty() ? "model" : name;
+}
+
+}  // namespace
+
+std::filesystem::path learned_profile_path(const Config& c, const std::filesystem::path& model_path) {
+    if (!c.profile.learned.empty()) {
+        return expand_home(c.profile.learned);
+    }
+    return expand_home(std::filesystem::path("~/.cache/ttiom") / (model_stem(model_path) + ".usage-profile.learned"));
 }
 
 }  // namespace ttiom::placement

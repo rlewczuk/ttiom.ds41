@@ -95,16 +95,23 @@ def test_plan_runs_a_b_b_a_per_round(tmp_path):
 
 
 def test_plan_argvs_of_each_arm(tmp_path):
-    common = ["--kind", "speed", "--rounds", "1", "--set", "x.common=1", "--engine", "/e", "--model-dir", "/m"]
-    arms = ["--a", "a.k=1", "--b", "b.k=2", "--b", "b.j=3", "--a-engine", "/ea", "--b-model-dir", "/mb"]
+    common = [
+        "--kind", "speed", "--rounds", "1", "--set", "x.common=1", "--engine", "/e",
+        "--model", "/m.gguf", "--host-model", "/h.gguf",
+    ]  # fmt: skip
+    arms = [
+        "--a", "a.k=1", "--b", "b.k=2", "--b", "b.j=3",
+        "--a-engine", "/ea", "--b-model", "/mb.gguf", "--a-host-model", "/ha.gguf", "--b-host-model", "",
+    ]  # fmt: skip
     a, b, _, _ = _plan(tmp_path, *common, *arms, "--cap-gib", "64", "--cores", "8", "--timeout", "99", "--fake")
     assert a.argv == [
         "speed", "--out", str(tmp_path / "r1-1-A"), "--cold", "--runs", "1",
         "--cap-gib", "64", "--cores", "8", "--timeout", "99", "--fake",
-        "--engine", "/ea", "--model-dir", "/m", "--set", "x.common=1", "--set", "a.k=1",
+        "--engine", "/ea", "--model", "/m.gguf", "--host-model", "/ha.gguf", "--set", "x.common=1", "--set", "a.k=1",
     ]  # fmt: skip
     assert b.argv[b.argv.index("--fake") + 1 :] == [
-        "--engine", "/e", "--model-dir", "/mb", "--set", "x.common=1", "--set", "b.k=2", "--set", "b.j=3",
+        "--engine", "/e", "--model", "/mb.gguf", "--host-model", "",
+        "--set", "x.common=1", "--set", "b.k=2", "--set", "b.j=3",
     ]  # fmt: skip
     # without the options, none is passed but --cores; the kinds' own --timeout default applies
     [a, *_] = _plan(tmp_path, "--kind", "speed", "--rounds", "1")

@@ -56,14 +56,11 @@ std::vector<std::int64_t> clean(std::vector<std::int64_t> v, std::int64_t start,
 
 prompt_cache::Key prompt_cache_ns(std::string_view kv_identity, std::string_view salt, std::uint32_t kv_format) {
     pc::NamespaceInputs in{.kv_format = kv_format, .block_tokens = kBlock, .salt = std::string(salt)};
-    constexpr std::string_view form = "host.form=";
     while (!kv_identity.empty()) {
         const std::size_t end = kv_identity.find('\n');
         const std::string_view line = kv_identity.substr(0, end);
         kv_identity = end == std::string_view::npos ? std::string_view() : kv_identity.substr(end + 1);
-        if (line.starts_with(form)) {
-            in.host_form = std::string(line.substr(form.size()));
-        } else if (const std::size_t colon = line.rfind(':'); colon != std::string_view::npos) {
+        if (const std::size_t colon = line.rfind(':'); colon != std::string_view::npos) {
             in.files.emplace_back(std::string(line.substr(0, colon)), std::string(line.substr(colon + 1)));
         } else {
             in.files.emplace_back(std::string(line), "");

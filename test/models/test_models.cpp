@@ -150,17 +150,17 @@ TEST_CASE("DeepSeek: the four hardware rows") {
     REQUIRE(rows.size() == 4);
     struct Want {
         int cores, cap_gib;
-        const char *name, *form;
+        const char* name;
         int mx_chunk, mx_sweep;
         bool mx_skip;
-        int iq_chunk, iq_sweep;
-        bool iq_skip;
+        int q_chunk, q_sweep;
+        bool q_skip;
     };
     const Want want[] = {
-        {8, 128, "8c-128", "mxfp4", 2048, 8192, false, 2048, 8192, false},
-        {8, 160, "8c-top", "iq2_xs", 2048, 8192, false, 2048, 2048, true},
-        {16, 128, "16c-128", "mxfp4", 2048, 8192, false, 2048, 8192, false},
-        {16, 160, "16c-top", "mxfp4", 2048, 8192, false, 4096, 4096, true}};
+        {8, 128, "8c-128", 2048, 8192, false, 2048, 8192, false},
+        {8, 160, "8c-top", 2048, 8192, false, 2048, 2048, true},
+        {16, 128, "16c-128", 2048, 8192, false, 2048, 8192, false},
+        {16, 160, "16c-top", 2048, 8192, false, 4096, 4096, true}};
     for (std::size_t i = 0; i < 4; ++i) {
         const auto& r = rows[i];
         const Want& w = want[i];
@@ -168,7 +168,6 @@ TEST_CASE("DeepSeek: the four hardware rows") {
         CHECK(r.cores == w.cores);
         CHECK(r.cap_mib == static_cast<std::uint64_t>(w.cap_gib) * 1024);
         CHECK(r.name == w.name);
-        CHECK(r.form == w.form);
         REQUIRE(r.forms.size() == 2);
         const auto check_form =
             [](const ttiom::engine::HardwareForm& f, const char* form, int chunk, int sweep, bool skip) {
@@ -179,7 +178,7 @@ TEST_CASE("DeepSeek: the four hardware rows") {
                 CHECK(f.values[2] == std::pair<std::string, nlohmann::json>{"prefill.layer_skip", skip});
             };
         check_form(r.forms[0], "mxfp4", w.mx_chunk, w.mx_sweep, w.mx_skip);
-        check_form(r.forms[1], "iq2_xs", w.iq_chunk, w.iq_sweep, w.iq_skip);
+        check_form(r.forms[1], "quantized", w.q_chunk, w.q_sweep, w.q_skip);
     }
 }
 

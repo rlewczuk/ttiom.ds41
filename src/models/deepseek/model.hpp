@@ -15,6 +15,7 @@
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engine/hardware_defaults.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/model_dir.hpp"
 #include "ttiom/moe/moe_shape.hpp"
 
@@ -53,11 +54,15 @@ ModelFiles model_files();
 std::vector<std::string> kv_files(std::string_view host_form);
 engine::LedgerModel ledger();
 std::unique_ptr<engine::Codec> open_codec(const ModelDir& dir);
+std::unique_ptr<engine::Codec> open_codec(const GgufSet& gguf);
 std::vector<std::int32_t> end_ids(const engine::Codec& codec);
 const engine::FakeCodec& fake_codec();
 std::unique_ptr<Recipe> open_recipe(const ModelDir& dir, const dense::Config& config);
+std::unique_ptr<Recipe> open_recipe(const GgufSet& gguf, const dense::Config& config);
 moe::MoeShape moe_shape(const ModelDir& dir);
+moe::MoeShape moe_shape(const GgufSet& gguf);
 std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const ModelDir& dir);
+std::unique_ptr<ttiom::engram::HashPolicy> engram_policy(const GgufSet& gguf);
 std::unique_ptr<Format1Policy> kv_policy();
 std::unique_ptr<KvReach> reach_rule(const engine::Config& config, std::int32_t sets, std::int64_t layer_skip_tail);
 std::unique_ptr<FakeFormat1Policy> fake_kv_policy();

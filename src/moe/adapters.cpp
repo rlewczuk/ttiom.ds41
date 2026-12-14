@@ -78,6 +78,13 @@ public:
         const ExpertCacheConfig& config,
         reader::Reader& reader) :
         reader_(cache::make_reader_expert_reader(reader)), cache_(device, pack, placement, config, *reader_) {}
+    RealCache(
+        ttnn::MeshDevice& device,
+        const GgufSet& gguf,
+        const placement::CardPlacement& placement,
+        const ExpertCacheConfig& config,
+        reader::Reader& reader) :
+        reader_(cache::make_reader_expert_reader(reader)), cache_(device, gguf, placement, config, *reader_) {}
     int slot(int layer, int expert) const override { return cache_.slot(layer, expert); }
     const SlotTensors& slots(int layer) const override { return cache_.slots(layer); }
     std::vector<placement::Result> commit() override { return cache_.commit(); }
@@ -280,31 +287,55 @@ public:
         config_(config),
         reader_(reader),
         host_config_(host_config),
-        pack_(pack),
+        pack_(&pack),
+        reads_(reader),
+        demand_reads_(reads_) {}
+    RealBackend(
+        const MoeShape& shape,
+        const host::HostForm& form,
+        const GgufSet& gguf,
+        host::ThreadPool& pool,
+        const ExpertCacheConfig& config,
+        reader::Reader& reader,
+        const HostCacheConfig& host_config) :
+        shape_(shape),
+        form_(form),
+        pool_(pool),
+        config_(config),
+        reader_(reader),
+        host_config_(host_config),
+        gguf_(&gguf),
         reads_(reader),
         demand_reads_(reads_) {}
     void bind(ttnn::MeshDevice& device) override { device_ = &device; }
-    placement::TraceDims dims() const override { return pack_dims(pack_, shape_); }
+    placement::TraceDims dims() const override {
+        return gguf_ != nullptr ? pack_dims(*gguf_, shape_) : pack_dims(*pack_, shape_);
+    }
     std::unique_ptr<HotSeam> make_hot(int max_rows) override {
         return std::make_unique<RealHot>(device(), shape_, max_rows);
     }
     std::unique_ptr<ColdSeam> make_cold(int max_rows) override {
         return make_cold_seam(form_.make_kernel(pool_, max_rows));
     }
-    placement::CardBudget budgets() override { return ExpertCache::budgets(device(), pack_, config_); }
+    placement::CardBudget budgets() override {
+        return gguf_ != nullptr ? ExpertCache::budgets(device(), *gguf_, config_)
+                                : ExpertCache::budgets(device(), *pack_, config_);
+    }
     std::vector<placement::Drive> drives() const override {
         const std::span<const placement::Drive> d = reader_.drives();
         return {d.begin(), d.end()};
     }
     placement::IoSnapshot io() override { return reader_.snapshot(); }
     std::unique_ptr<CacheSeam> make_cache(const placement::CardPlacement& placement) override {
-        return std::make_unique<RealCache>(device(), pack_, placement, config_, reader_);
+        return gguf_ != nullptr ? std::make_unique<RealCache>(device(), *gguf_, placement, config_, reader_)
+                                : std::make_unique<RealCache>(device(), *pack_, placement, config_, reader_);
     }
     std::unique_ptr<DeviceWork> make_device_work(int decode_rows, int chunk_tokens, int chunk_sets) override {
         return std::make_unique<RealDeviceWork>(device(), shape_.dim, decode_rows, chunk_tokens, chunk_sets);
     }
     std::unique_ptr<HostSeam> make_host(const placement::HostBudget& budget) override {
-        const int layers = static_cast<int>(pack_.layers()), experts = static_cast<int>(pack_.experts());
+        const int layers = gguf_ != nullptr ? gguf_->layers() : static_cast<int>(pack_->layers());
+        const int experts = gguf_ != nullptr ? gguf_->experts() : static_cast<int>(pack_->experts());
         return std::make_unique<RealHost>(
             budget, records_of(form_, layers, experts), experts, demand_reads_, host_config_);
     }
@@ -324,7 +355,8 @@ private:
     const ExpertCacheConfig& config_;
     reader::Reader& reader_;
     const HostCacheConfig& host_config_;
-    const CodedPack& pack_;
+    const CodedPack* pack_ = nullptr;
+    const GgufSet* gguf_ = nullptr;
     ReaderReads reads_;
     DemandReads demand_reads_;  // the Host Cache's reads; outlives it (MoeStep drops it first)
     ttnn::MeshDevice* device_ = nullptr;
@@ -368,6 +400,13 @@ placement::TraceDims pack_dims(const CodedPack& pack, const MoeShape& shape) {
         .picks = static_cast<std::uint16_t>(shape.k)};
 }
 
+placement::TraceDims pack_dims(const GgufSet& gguf, const MoeShape& shape) {
+    return {
+        .layers = static_cast<std::uint16_t>(gguf.layers()),
+        .experts = static_cast<std::uint16_t>(gguf.experts()),
+        .picks = static_cast<std::uint16_t>(shape.k)};
+}
+
 std::unique_ptr<Backend> make_backend(
     const MoeShape& shape,
     const host::HostForm& form,
@@ -377,6 +416,17 @@ std::unique_ptr<Backend> make_backend(
     reader::Reader& reader,
     const HostCacheConfig& host_config) {
     return std::make_unique<RealBackend>(shape, form, pack, pool, config, reader, host_config);
+}
+
+std::unique_ptr<Backend> make_backend(
+    const MoeShape& shape,
+    const host::HostForm& form,
+    const GgufSet& gguf,
+    host::ThreadPool& pool,
+    const ExpertCacheConfig& config,
+    reader::Reader& reader,
+    const HostCacheConfig& host_config) {
+    return std::make_unique<RealBackend>(shape, form, gguf, pool, config, reader, host_config);
 }
 
 }  // namespace ttiom::moe

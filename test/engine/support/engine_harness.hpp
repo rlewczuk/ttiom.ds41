@@ -220,7 +220,7 @@ inline ttiom::engine::Config fake_config(const std::vector<std::string>& sets = 
     for (int c = 0; c < 8; ++c) {
         o.topology->cores.push_back({c});
     }
-    o.model_dir_env = "";
+    o.model_env = "";
     ttiom::engine::Config c(o);
     for (const std::string& s : sets) {
         c.apply_set(s);

@@ -42,30 +42,17 @@
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engram/engram.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/checksum.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/placement/trace.hpp"
 #include "ttiom/tokenizer.hpp"
 
 namespace ttiom::engine {
 
-namespace {
-// The IQ2_XS kernel's scratch a row (src/host/iq2xs_form.cpp, its x quants and windows), which the prefill-window
-// slope holds at R and its scratch_bytes does not count: the prefill-sweep entry's per-row part past R (§ 10.8).
-constexpr std::uint64_t kIq2xsSweepRowScratch = 21'912;
-
-// host.form's value of the form device_params parsed.
-std::string_view form_name(host::FormKind form) {
-    switch (form) {
-        case host::FormKind::iq2_xs: return "iq2_xs";
-        case host::FormKind::mxfp4: return "mxfp4";
-    }
-    return "?";
-}
-}  // namespace
-
 DeviceParams device_params(const Config& c) {
     DeviceParams p;
-    p.model_dir = c.get_string("model_dir");
+    p.model = c.get_string("model");
+    p.host_model = c.get_string("host_model");
     p.sessions = static_cast<int>(c.get_int("sessions"));
     p.dense.sessions = kv_sets(c);
     p.dense.context_length = c.get_int("context_length");
@@ -99,15 +86,16 @@ DeviceParams device_params(const Config& c) {
     p.reader.replica_dirs = c.get_paths("reader.replica_dirs");
     p.reader.round_robin = c.get_string("reader.replica_choice") == "round_robin";
     p.reader.cards = {p.device.device_id};  // card index 0 is the one card (§ 8.3 decision 21)
+    p.reader.calibration_file = c.get_string("reader.calibration_file");
     p.cache.part_bytes = p.reader.part_bytes;
     p.cache.cpus = p.reader.cpus;
     p.host_cache.fill_cpus = p.reader.cpus;
     const auto& engram_depth = c.value("reader.engram_drive_depth");
     p.reader.engram_drive_depth = engram_depth.is_string() ? 0 : engram_depth.get<int>();
     p.placement = c.placement();
-    p.placement.profile.learned = placement::learned_profile_path(p.placement, p.model_dir);
+    p.placement.profile.learned = placement::learned_profile_path(p.placement, p.model);
     p.profile = {
-        .shipped = p.placement.profile.shipped,  // empty: step usage profile resolves it from the manifest
+        .shipped = p.placement.profile.shipped,  // empty: step usage profile checks next to model, else uniform
         .learned = p.placement.profile.learned,
         .read_only = p.placement.profile.read_only,
         .shipped_only = p.placement.profile.shipped_only};
@@ -136,13 +124,6 @@ DeviceParams device_params(const Config& c) {
     p.dense.alternates = skip.candidates != SkipCandidates::off && skip.substitute
                              ? static_cast<int>(c.get_int("moe.skip.substitute_top")) - constants.k
                              : 0;
-    if (const std::string form = c.get_string("host.form"); form == "mxfp4") {
-        p.host_form = host::FormKind::mxfp4;
-    } else if (form == "iq2_xs") {
-        p.host_form = host::FormKind::iq2_xs;
-    } else {
-        throw std::logic_error("device_params: host.form " + form + " is not one of Config's choices");
-    }
     p.debug = c.get_string("log.level") == "debug";
     p.breakdown = c.get_bool("perf.breakdown");
     p.sync_segments = c.get_bool("perf.sync_segments");
@@ -155,16 +136,34 @@ DeviceParams device_params(const Config& c) {
     return p;
 }
 
-std::string kv_identity(
-    const nlohmann::json& manifest, std::span<const std::string> roles, std::string_view host_form) {
-    std::string out;
-    for (const auto& f : manifest.at("files")) {
-        const std::string role = f.at("role").get<std::string>();
-        if (std::find(roles.begin(), roles.end(), role) != roles.end()) {
-            out += f.at("name").get<std::string>() + ":" + f.at("checksum").get<std::string>() + "\n";
+std::string kv_identity(const GgufSet& main, const GgufSet* host) {
+    io::AlignedBuffer buf(std::size_t{1} << 20);
+    std::vector<std::string> lines;
+    const auto append = [&](std::string_view tag, const GgufSet& set) {
+        std::vector<std::string> set_lines;
+        set_lines.reserve(set.shard_count());
+        const auto paths = set.shard_paths();
+        for (std::uint32_t s = 0; s < set.shard_count(); ++s) {
+            const Checksum fp = checksum(set.reader(s), 0, set.shard_header(s).data_offset(), buf);
+            set_lines.push_back(
+                std::string(tag) + ":" + paths[s].filename().string() + ":" + std::to_string(set.reader(s).size()) +
+                ":" + fp.hex());
         }
+        std::sort(set_lines.begin(), set_lines.end());
+        lines.insert(lines.end(), set_lines.begin(), set_lines.end());
+    };
+    append("main", main);
+    if (host != nullptr) {
+        append("host", *host);
     }
-    return out + "host.form=" + std::string(host_form);
+    std::string out;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (i > 0) {
+            out += '\n';
+        }
+        out += lines[i];
+    }
+    return out;
 }
 
 int resolve_stream_slots(std::optional<int> explicit_slots, int lanes, int workers) {
@@ -175,10 +174,10 @@ LedgerInputs ledger_inputs(
     const DeviceParams& p,
     std::uint64_t cap,
     CapSource source,
-    const ModelDir& dir,
+    const GgufSet& main,
     const host::HostForm& form,
     const reader::Reader& reader) {
-    const int layers = dir.coded_pack().layers(), experts = dir.coded_pack().experts();
+    const int layers = main.layers(), experts = main.experts();
     std::vector<std::uint64_t> slot_bytes;
     slot_bytes.reserve(static_cast<std::size_t>(layers) * static_cast<std::size_t>(experts));
     for (int l = 0; l < layers; ++l) {
@@ -186,7 +185,7 @@ LedgerInputs ledger_inputs(
             slot_bytes.push_back(form.slot_bytes(l, e));
         }
     }
-    const auto pack = static_cast<reader::Pack>(form.locate(0, 0).file);
+    const reader::Pack pack = reader::file_pack(form.locate(0, 0).file);
     const int lanes = reader.lanes(pack), workers = static_cast<int>(p.pool.cpus.size());
     const int floor = std::max(lanes + workers, resolve_stream_slots(p.stream_slots, lanes, workers));
     return LedgerInputs{
@@ -201,9 +200,9 @@ LedgerInputs ledger_inputs(
         .model = models::deepseek::ledger(),
         .slot_bytes = std::move(slot_bytes),
         .host_form_scratch = form.scratch_bytes(p.dense.chunk_tokens),
-        .sweep_row_scratch = p.host_form == host::FormKind::iq2_xs ? kIq2xsSweepRowScratch : 0,
+        .sweep_row_scratch = form.sweep_row_scratch(),
         .reserve_floor = static_cast<std::uint32_t>(floor),
-        .copies_feed_promotions = form.slots_hold_coded_form()};
+        .copies_feed_promotions = form.copies_feed_promotions()};
 }
 
 namespace {
@@ -218,8 +217,13 @@ auto at_host_form(F&& f) {
 }
 }  // namespace
 
-std::unique_ptr<host::HostForm> open_host_form(const ModelDir& dir, host::FormKind kind, const moe::MoeShape& shape) {
-    return at_host_form([&] { return host::make_host_form(kind, dir, shape); });
+std::unique_ptr<host::HostForm> open_host_form(const GgufSet& main, const GgufSet* host, const moe::MoeShape& shape) {
+    return at_host_form([&] {
+        if (host != nullptr) {
+            host->validate_overlay(main);
+        }
+        return host::make_host_form(host != nullptr ? *host : main, shape, host == nullptr);
+    });
 }
 
 bool sweeps_run(const DeviceParams& p) { return !(p.moe.reproducible && p.sessions > 1); }
@@ -324,6 +328,36 @@ nlohmann::json reader_diag(
              {"cache", std::move(cache)}});
     }
     return {{"reader", {{"choice", round_robin ? "round_robin" : "expected"}, {"drives", std::move(drives)}}}};
+}
+
+std::unique_ptr<placement::UsageProfile> open_usage_profile(
+    placement::ProfileOptions opts,
+    const GgufSet& main,
+    const moe::MoeShape& shape,
+    const std::function<void(const nlohmann::json&)>& on_diag) {
+    return at_step("usage profile", [&] {
+        opts.layers = static_cast<std::uint16_t>(main.layers());
+        opts.experts = static_cast<std::uint16_t>(main.experts());
+        opts.k = static_cast<std::uint32_t>(shape.k);
+        // placement.profile.shipped empty: optional <model-dir>/usage-profile.shipped, else uniform heat.
+        if (opts.shipped.empty()) {
+            const std::filesystem::path candidate = main.shard_paths()[0].parent_path() / "usage-profile.shipped";
+            std::error_code ec;
+            if (std::filesystem::exists(candidate, ec)) {
+                opts.shipped = candidate;
+            } else if (on_diag) {
+                on_diag({{"usage_profile", {{"shipped", "uniform"}, {"missing", candidate.string()}}}});
+            }
+        }
+        auto profile = std::make_unique<placement::UsageProfile>(placement::UsageProfile::load(opts));
+        // The file's k counts its picks; Placement weighs them as the Model's k per token, so they must agree.
+        if (profile->k() != static_cast<std::uint32_t>(shape.k)) {
+            throw std::runtime_error(
+                opts.shipped.string() + ": k " + std::to_string(profile->k()) + ", but the Model routes " +
+                std::to_string(shape.k) + " experts per token");
+        }
+        return profile;
+    });
 }
 
 namespace {
@@ -646,44 +680,36 @@ public:
 private:
     // Spec § Startup, steps 2-9 (PROCESS pinned this thread, step 1); docs/engine.md § Startup gives the order.
     void open(const Config& config) {
-        dir_ = at_step("model_dir", [&] { return ModelDir::open(p_.model_dir, models::deepseek::model_files()); });
-        // Before the device opens: a Device Pack unlike DeepSeek's constants, or a layout that does not qualify
+        main_ = at_step("model", [&] { return GgufSet(p_.model); });
+        if (!p_.host_model.empty()) {
+            host_model_ = at_step("host_model", [&] {
+                GgufSet h(p_.host_model);
+                h.validate_overlay(*main_);
+                return h;
+            });
+        }
+        // Before the device opens: a GGUF unlike DeepSeek's constants, or a layout that does not qualify
         // for prefill.layer_skip, refuses.
-        recipe_ = at_step("recipe", [&] { return models::deepseek::open_recipe(*dir_, p_.dense); });
+        recipe_ = at_step("recipe", [&] { return models::deepseek::open_recipe(*main_, p_.dense); });
         layer_skip_tail_ = recipe_->layer_skip_tail();
-        logit_columns_ = recipe_->logits_width();  // the head's width is the Device Pack's
+        logit_columns_ = recipe_->logits_width();
         moe_shape_ = recipe_->moe_shape();
-        form_ = open_host_form(*dir_, p_.host_form, moe_shape_);
+        form_ = open_host_form(*main_, host_model_ ? &*host_model_ : nullptr, moe_shape_);
         at_step("reader", [&] { open_reader(); });
-        at_step("usage profile", [&] {
-            // placement.profile.shipped empty: the Model Directory's, which every Model's files require.
-            if (p_.profile.shipped.empty()) {
-                p_.profile.shipped = dir_->shipped_profile();
-            }
-            p_.profile.layers = static_cast<std::uint16_t>(dir_->coded_pack().layers());
-            p_.profile.experts = static_cast<std::uint16_t>(dir_->coded_pack().experts());
-            profile_ = std::make_unique<placement::UsageProfile>(placement::UsageProfile::load(p_.profile));
-            // The file's k counts its picks; Placement weighs them as the Model's k per token, so they must agree.
-            if (profile_->k() != static_cast<std::uint32_t>(moe_shape_.k)) {
-                throw std::runtime_error(
-                    p_.profile.shipped.string() + ": k " + std::to_string(profile_->k()) + ", but the Model routes " +
-                    std::to_string(moe_shape_.k) + " experts per token");
-            }
-        });
+        profile_ =
+            open_usage_profile(p_.profile, *main_, moe_shape_, [this](const nlohmann::json& j) { notices_.diag(j); });
         open_memory();
-        at_step("tokenizer", [&] { codec_ = models::deepseek::open_codec(*dir_); });
+        at_step("tokenizer", [&] { codec_ = models::deepseek::open_codec(*main_); });
         at_step("thread pool", [&] { pool_ = make_cold_pool(p_.pool); });
-        at_step("trace", [&] {
-            trace_ = placement::open_trace(p_.placement, moe::pack_dims(dir_->coded_pack(), moe_shape_));
-        });
+        at_step("trace", [&] { trace_ = placement::open_trace(p_.placement, moe::pack_dims(*main_, moe_shape_)); });
         const auto warn = [this](std::string_view code, std::string_view message) { notices_.warning(code, message); };
         p_.cache.warn = warn;
         // CACHE's I/O thread: card 0's uploads, for the reader's shared-link flag (SHARED-LINK); reader_ outlives the
         // cache.
         p_.cache.upload = [r = reader_.get()](bool on) { r->uploading(0, on); };
         p_.host_cache.warn = warn;
-        p_.host_cache.layers = static_cast<std::uint16_t>(model_dir().coded_pack().layers());
-        p_.host_cache.experts = static_cast<std::uint16_t>(model_dir().coded_pack().experts());
+        p_.host_cache.layers = static_cast<std::uint16_t>(main_->layers());
+        p_.host_cache.experts = static_cast<std::uint16_t>(main_->experts());
         // On the fill thread, also before ready; dropped once close() has begun.
         p_.moe.host_cache_loaded = [this](const HostCacheLoadReport& r) {
             if (!closing_.load()) {
@@ -705,7 +731,7 @@ private:
             moe_ = std::make_unique<MoeStep>(
                 moe_shape_,
                 *form_,
-                dir_->coded_pack(),
+                *main_,
                 *pool_,
                 p_.placement,
                 *profile_,
@@ -717,7 +743,7 @@ private:
                 p_.moe);
         });
         at_step("engram", [&] {
-            engram_policy_ = models::deepseek::engram_policy(*dir_);
+            engram_policy_ = models::deepseek::engram_policy(*main_);
             if (!engram_policy_ || engram_policy_->history() != models::deepseek::kConstants.restore_ids) {
                 throw std::invalid_argument(
                     "deepseek: Engram policy history is " +
@@ -725,7 +751,7 @@ private:
                     std::to_string(models::deepseek::kConstants.restore_ids));
             }
             if (engram_policy_) {
-                engram_ = std::make_unique<engram::EngramStage>(dir_->engram(), *engram_policy_, p_.engram);
+                engram_ = std::make_unique<engram::EngramStage>(*main_, *engram_policy_, p_.engram);
             }
         });
         at_step("device", [&] {
@@ -737,7 +763,7 @@ private:
                                                    ", context_length=" + std::to_string(p_.dense.context_length) + ")"
                                              : std::string("layer_stack");
         at_step(stack_step, [&] {
-            stack_ = dense::LayerStack::open(*device_, *dir_, p_.dense, std::move(recipe_), *moe_, engram_.get());
+            stack_ = dense::LayerStack::open(*device_, *main_, p_.dense, std::move(recipe_), *moe_, engram_.get());
         });
         at_step("kv_io", [&] {
             kv_policy_ = models::deepseek::kv_policy();
@@ -789,8 +815,7 @@ private:
                 .chunk_tokens = p_.dense.chunk_tokens,
                 .sweep_tokens = dense::sweep_rows(p_.dense),
                 .layer_skip_tail = layer_skip_tail_,
-                .kv_identity = kv_identity(
-                    dir_->manifest(), models::deepseek::kv_files(form_name(p_.host_form)), form_name(p_.host_form)),
+                .kv_identity = kv_identity(*main_, host_model_ ? &*host_model_ : nullptr),
                 .prompt_cache_host_bytes = prompt_cache_host_.bytes,
                 .prompt_cache_host_source =
                     prompt_cache_host_.bytes == 0 ? "" : prompt_cache_source_name(prompt_cache_host_.source),
@@ -807,13 +832,6 @@ private:
         });
     }
 
-    const ModelDir& model_dir() const {
-        if (!dir_) {
-            throw std::logic_error("DeviceBackend: the Model Directory is not open");
-        }
-        return *dir_;
-    }
-
     // Step reader (docs/architecture.md § 10.4): the drive pools, before the device opens; one diag of the drives.
     // The Replica check (reader.replica_dirs) runs first.
     void open_reader() {
@@ -823,7 +841,8 @@ private:
         for (const PromptCacheDir& d : prompt_cache_dirs_) {
             p_.reader.cache_dirs.push_back(d.path);
         }
-        replicas_.emplace(reader::Replicas::open(model_dir(), model_dir().coded_pack(), p_.reader.replica_dirs));
+        replicas_.emplace(
+            reader::Replicas::open(*main_, host_model_ ? &*host_model_ : nullptr, p_.reader.replica_dirs));
         reader_ = std::make_unique<reader::Reader>(replicas_->files(), p_.reader);
         notices_.diag(reader_diag(*reader_, *replicas_, p_.reader.round_robin, p_.reader.cache_dirs));
     }
@@ -835,17 +854,17 @@ private:
         try {
             ledger_ = resolve_sweep(
                 p_.sweep_tokens,
-                ledger_inputs(p_, cap, source, model_dir(), *form_, *reader_),
+                ledger_inputs(p_, cap, source, *main_, *form_, *reader_),
                 [&](int rows) { return form_->scratch_bytes(rows); },
                 *profile_,
                 sweeps_run(p_));
             p_.dense.sweep_tokens = ledger_.sweep_tokens;
             p_.moe.stream_slots = resolve_stream_slots(
                 p_.stream_slots,
-                reader_->lanes(static_cast<reader::Pack>(form_->locate(0, 0).file)),
+                reader_->lanes(reader::file_pack(form_->locate(0, 0).file)),
                 static_cast<int>(p_.pool.cpus.size()));
             if (p_.prompt_cache) {  // after the sweep, whose "auto" decision is made without the entry
-                LedgerInputs in = ledger_inputs(p_, cap, source, model_dir(), *form_, *reader_);
+                LedgerInputs in = ledger_inputs(p_, cap, source, *main_, *form_, *reader_);
                 in.sweep_tokens = ledger_.sweep_tokens;
                 in.host_form_scratch = form_->scratch_bytes(std::max(in.chunk_tokens, ledger_.sweep_tokens));
                 auto [l, host] = resolve_prompt_cache(p_.prompt_cache_mib, in, *profile_, ledger_);
@@ -911,7 +930,8 @@ private:
         profile_.reset();
         trace_.reset();
         codec_.reset();
-        dir_.reset();
+        host_model_.reset();
+        main_.reset();
     }
 
     // sessions > 1: one 32-row step of the parts' rows in their order (SCHEDULER's: score, prompt, decode), each row
@@ -1079,10 +1099,11 @@ private:
     DeviceParams p_;  // MoeStep refers to its placement and cache members
     Notices& notices_;
     perf::Breakdown breakdown_;  // the stages' timers; before them, so it outlives them
-    std::optional<ModelDir> dir_;
+    std::optional<GgufSet> main_;
+    std::optional<GgufSet> host_model_;
     std::unique_ptr<models::deepseek::Recipe> recipe_;  // from step recipe until step layer_stack takes it
     moe::MoeShape moe_shape_{};                         // the recipe's, at step recipe
-    std::unique_ptr<host::HostForm> form_;              // refers into dir_
+    std::unique_ptr<host::HostForm> form_;              // refers into main_ or host_model_
     MemoryLedger ledger_;                               // MoeStep's Host Cache takes its classes from ledger_.host
     PromptCacheHost prompt_cache_host_;                 // bytes 0: the Prompt Cache is off
     std::vector<PromptCacheDir> prompt_cache_dirs_;     // the usable prompt_cache.ssd.dirs, the reader's cache_dirs
