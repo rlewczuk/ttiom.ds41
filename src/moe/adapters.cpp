@@ -2,6 +2,8 @@
 
 #include "moe/adapters.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -98,13 +100,13 @@ private:
     ExpertCache cache_;
 };
 
-// Every (layer, expert)'s record in the form's pack, layer-major.
-std::vector<FileRange> records_of(const host::HostForm& form, int layers, int experts) {
-    std::vector<FileRange> r;
+// Every (layer, expert)'s 3 stacked slices (gate, up, down) in the form's pack, layer-major.
+std::vector<std::array<FileRange, 3>> records_of(const host::HostForm& form, int layers, int experts) {
+    std::vector<std::array<FileRange, 3>> r;
     r.reserve(static_cast<std::size_t>(layers) * static_cast<std::size_t>(experts));
     for (int l = 0; l < layers; ++l) {
         for (int e = 0; e < experts; ++e) {
-            r.push_back(form.locate(l, e));
+            r.push_back(form.locate_slices(l, e));
         }
     }
     return r;
@@ -137,7 +139,7 @@ class RealHost final : public HostSeam {
 public:
     RealHost(
         const placement::HostBudget& budget,
-        std::vector<FileRange> records,
+        std::vector<std::array<FileRange, 3>> records,
         int experts,
         DemandReads& reads,
         const HostCacheConfig& config) :
@@ -156,8 +158,11 @@ public:
         std::span<const placement::Prefetch> loads, std::function<void(const HostCacheLoadReport&)> done) override {
         cache_.start_fill(loads, std::move(done));
     }
-    std::uint64_t offset(int layer, int expert) const override { return record(layer, expert).offset; }
-    std::uint64_t size(int layer, int expert) const override { return record(layer, expert).size; }
+    std::uint64_t offset(int layer, int expert) const override { return record(layer, expert)[0].offset; }
+    std::uint64_t size(int layer, int expert) const override {
+        const auto& r = record(layer, expert);
+        return r[0].size + r[1].size + r[2].size;
+    }
     void pin(const HostSlot& s) override { cache_.pin(s); }
     void unpin(const HostSlot& s) override { cache_.unpin(s); }
     void touch(const HostSlot& s) override { cache_.touch(s); }
@@ -166,8 +171,8 @@ public:
     void stream_head(const HostSlot& s) override { cache_.stream_head(s); }
     HostCache::Digest resident_digest() const override { return cache_.resident_digest(); }
     void end_stream(std::span<const HostSlot> slots) override { cache_.end_stream(slots); }
-    reader::ReadRequest wave_read(const HostSlot& s, int layer, int expert) const override {
-        return cache_.wave_read(s, layer, expert);
+    std::array<reader::ReadRequest, 3> wave_reads(const HostSlot& s, int layer, int expert) const override {
+        return cache_.wave_reads(s, layer, expert);
     }
     void end_waves(std::span<const std::pair<HostSlot, placement::ExpertRef>> last) override { cache_.end_waves(last); }
     std::span<const placement::ExpertRef> transients() const override { return cache_.transients(); }
@@ -176,12 +181,12 @@ public:
     std::optional<reader::ReadResult> demand_result(const HostSlot& s) override { return reads_.take(s.data); }
 
 private:
-    const FileRange& record(int layer, int expert) const {
+    const std::array<FileRange, 3>& record(int layer, int expert) const {
         return records_.at(
             (static_cast<std::size_t>(layer) * static_cast<std::size_t>(experts_)) + static_cast<std::size_t>(expert));
     }
 
-    std::vector<FileRange> records_;
+    std::vector<std::array<FileRange, 3>> records_;
     int experts_;
     DemandReads& reads_;
     HostCache cache_;
@@ -282,7 +287,7 @@ public:
         host_config_(host_config),
         gguf_(gguf),
         reads_(reader),
-        demand_reads_(reads_) {}
+        demand_reads_(reads_, 3) {}
     void bind(ttnn::MeshDevice& device) override { device_ = &device; }
     placement::TraceDims dims() const override { return pack_dims(gguf_, shape_); }
     std::unique_ptr<HotSeam> make_hot(int max_rows) override {
@@ -304,10 +309,7 @@ public:
         return std::make_unique<RealDeviceWork>(device(), shape_.dim, decode_rows, chunk_tokens, chunk_sets);
     }
     std::unique_ptr<HostSeam> make_host(const placement::HostBudget& budget) override {
-        const int layers = gguf_.layers();
-        const int experts = gguf_.experts();
-        return std::make_unique<RealHost>(
-            budget, records_of(form_, layers, experts), experts, demand_reads_, host_config_);
+        return make_host_seam(budget, form_, gguf_.layers(), gguf_.experts(), demand_reads_, host_config_);
     }
     std::unique_ptr<ReaderSeam> make_reader() override { return std::make_unique<RealReader>(reads_); }
 
@@ -333,8 +335,31 @@ private:
 
 }  // namespace
 
+struct DemandReads::Group {
+    Group(const std::byte* b, int n) : base(b), remaining(n) {}
+
+    const std::byte* base;
+    std::mutex m;
+    int remaining;
+    bool aborted = false;
+    reader::ReadResult::Status status = reader::ReadResult::Status::done;
+    std::uint64_t bytes = 0;
+    double queue_ms = 0.0;
+    double read_ms = 0.0;
+    bool during_upload = false;
+};
+
+DemandReads::DemandReads(HostReads& inner, int slices) : inner_(inner), slices_(slices) {
+    if (slices_ < 1) {
+        throw std::invalid_argument("DemandReads: slices must be >= 1");
+    }
+}
+
 reader::Ticket DemandReads::submit(reader::ReadRequest q) {
-    if (q.cls == reader::ByteClass::demand) {
+    if (q.cls != reader::ByteClass::demand) {
+        return inner_.submit(std::move(q));
+    }
+    if (slices_ == 1) {
         q.done = [this, dst = static_cast<const std::byte*>(q.dst.data()), done = std::move(q.done)](
                      const reader::ReadResult& r) {
             {
@@ -343,8 +368,55 @@ reader::Ticket DemandReads::submit(reader::ReadRequest q) {
             }
             done(r);
         };
+        return inner_.submit(std::move(q));
     }
-    return inner_.submit(std::move(q));
+    if (batch_count_ == 0) {
+        batch_ = std::make_shared<Group>(static_cast<const std::byte*>(q.dst.data()), slices_);
+    }
+    std::shared_ptr<Group> group = batch_;
+    q.done = [this, group, done = std::move(q.done)](const reader::ReadResult& r) {
+        bool record = false;
+        reader::ReadResult agg{};
+        {
+            const std::lock_guard lock(group->m);
+            group->bytes += r.bytes;
+            group->queue_ms = std::max(group->queue_ms, r.queue_ms);
+            group->read_ms = std::max(group->read_ms, r.read_ms);
+            group->during_upload = group->during_upload || r.during_upload;
+            if (r.status == reader::ReadResult::Status::failed) {
+                group->status = reader::ReadResult::Status::failed;
+            } else if (
+                r.status == reader::ReadResult::Status::cancelled &&
+                group->status == reader::ReadResult::Status::done) {
+                group->status = reader::ReadResult::Status::cancelled;
+            }
+            if (--group->remaining == 0 && !group->aborted) {
+                record = true;
+                agg = {0, group->status, group->bytes, group->queue_ms, group->read_ms, group->during_upload};
+            }
+        }
+        if (record) {
+            const std::lock_guard lock(m_);
+            done_.insert_or_assign(group->base, agg);
+        }
+        done(r);
+    };
+    try {
+        const reader::Ticket t = inner_.submit(std::move(q));
+        if (++batch_count_ == slices_) {
+            batch_.reset();
+            batch_count_ = 0;
+        }
+        return t;
+    } catch (...) {
+        {
+            const std::lock_guard lock(group->m);
+            group->aborted = true;
+        }
+        batch_.reset();
+        batch_count_ = 0;
+        throw;
+    }
 }
 
 std::optional<reader::ReadResult> DemandReads::take(const std::byte* dst) {
@@ -356,6 +428,16 @@ std::optional<reader::ReadResult> DemandReads::take(const std::byte* dst) {
     const reader::ReadResult r = it->second;
     done_.erase(it);
     return r;
+}
+
+std::unique_ptr<HostSeam> make_host_seam(
+    const placement::HostBudget& budget,
+    const host::HostForm& form,
+    int layers,
+    int experts,
+    DemandReads& reads,
+    const HostCacheConfig& config) {
+    return std::make_unique<RealHost>(budget, records_of(form, layers, experts), experts, reads, config);
 }
 
 std::unique_ptr<ColdSeam> make_cold_seam(std::unique_ptr<host::HostKernel> kernel) {

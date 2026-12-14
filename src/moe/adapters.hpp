@@ -25,7 +25,7 @@ namespace ttiom::moe {
 // the job's wave reads bypass it (ReaderSeam), and MOE records their results itself.
 class DemandReads final : public HostReads {
 public:
-    explicit DemandReads(HostReads& inner) : inner_(inner) {}
+    explicit DemandReads(HostReads& inner, int slices = 1);
     reader::Ticket submit(reader::ReadRequest) override;
     void raise(reader::Ticket t, reader::Priority p) override { inner_.raise(t, p); }
     bool cancel(reader::Ticket t) override { return inner_.cancel(t); }
@@ -34,10 +34,19 @@ public:
     std::optional<reader::ReadResult> take(const std::byte* dst);
 
 private:
+    struct Group;
+
     HostReads& inner_;
+    int slices_ = 1;
+    std::shared_ptr<Group> batch_;
+    int batch_count_ = 0;
     std::mutex m_;
     std::map<const std::byte*, reader::ReadResult> done_;
 };
+
+// A HostSeam over HostCache in 3-slice stacked mode (records: form.locate_slices), for RealBackend and host tests.
+std::unique_ptr<HostSeam> make_host_seam(
+    const placement::HostBudget&, const host::HostForm&, int layers, int experts, DemandReads&, const HostCacheConfig&);
 
 // The GgufSet's layers and experts, and the Model's k (MoeShape::k): the real Backend's dims(), and the engine's
 // routing trace's.

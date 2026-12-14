@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -161,11 +162,12 @@ struct MoeStep::Impl {
     std::uint64_t stream_offline = 0;    // the layer's streamed Offline Experts' records, in whole 4 KiB pages
     std::vector<HostSlot> stream_slots;  // stream_slot's, and in a class that got none the chain heads' (stream_head)
     std::vector<float> zero_heat;
-    std::vector<std::size_t> issue_order;                       // waves indices by ascending expert
-    std::vector<std::size_t> issue_pos;                         // by waves index: its place in issue_order
-    std::vector<std::optional<reader::ReadRequest>> issue_req;  // by place: a ready read (none: refused)
-    std::unique_ptr<std::atomic<bool>[]> issue_ready;           // by place
-    std::atomic<std::size_t> issue_next{0};  // the first place not sent; changed only while issuing is held
+    std::vector<std::size_t> issue_order;  // waves indices by ascending expert
+    std::vector<std::size_t> issue_pos;    // by waves index: its place in issue_order
+    // by place: a ready read (none: refused)
+    std::vector<std::optional<std::array<reader::ReadRequest, 3>>> issue_req;
+    std::unique_ptr<std::atomic<bool>[]> issue_ready;  // by place
+    std::atomic<std::size_t> issue_next{0};            // the first place not sent; changed only while issuing is held
     std::function<void(const dense::MoeInput&, std::span<placement::Tier>, std::span<const std::uint8_t>)>
         skip_observer;
     struct Applied {  // a Promotion MOE applied, until its Result: the Host Cache's duplicate flags follow it
@@ -1062,7 +1064,7 @@ struct MoeStep::Impl {
     // waves[i]'s read: never blocks, never throws. A refused read settles as failed (its mark set), so the job ends
     // and check_reads reports it.
     void submit_read(std::size_t i, std::atomic<bool>& mark) {
-        std::optional<reader::ReadRequest> q = take_read(i, mark);
+        std::optional<std::array<reader::ReadRequest, 3>> q = take_read(i, mark);
         if (streaming) {
             issue(i, std::move(q));
         } else if (q) {
@@ -1073,7 +1075,7 @@ struct MoeStep::Impl {
     // The ordered issue: waves[i]'s read q (none: refused, settled) is ready; then the ready reads are sent in
     // ascending expert id by whoever holds `issuing`. One that finds it held leaves: the holder checks again after
     // it lets go (seq_cst on both sides), so a ready read is never left behind. Never blocks.
-    void issue(std::size_t i, std::optional<reader::ReadRequest> q) {
+    void issue(std::size_t i, std::optional<std::array<reader::ReadRequest, 3>> q) {
         const std::size_t k = issue_pos[i];
         issue_req[k] = std::move(q);
         issue_ready[k].store(true);
@@ -1081,7 +1083,7 @@ struct MoeStep::Impl {
         while (!issuing.exchange(true)) {
             std::size_t next = issue_next.load(std::memory_order_relaxed);
             for (; next < n && issue_ready[next].load(std::memory_order_acquire); ++next) {
-                if (std::optional<reader::ReadRequest>& r = issue_req[next]) {
+                if (std::optional<std::array<reader::ReadRequest, 3>>& r = issue_req[next]) {
                     send_read(issue_order[next], std::move(*r));
                     r.reset();
                 }
@@ -1094,11 +1096,11 @@ struct MoeStep::Impl {
         }
     }
 
-    // waves[i]'s request; wave_read clears the slot's mark. Refused: waves[i] settles as failed, its mark set.
-    std::optional<reader::ReadRequest> take_read(std::size_t i, std::atomic<bool>& mark) {
+    // waves[i]'s requests; wave_reads clears the slot's mark. Refused: waves[i] settles as failed, its mark set.
+    std::optional<std::array<reader::ReadRequest, 3>> take_read(std::size_t i, std::atomic<bool>& mark) {
         WaveSlot& v = waves[i];
         try {
-            return host->wave_read(v.slot, v.layer, v.expert);
+            return host->wave_reads(v.slot, v.layer, v.expert);
         } catch (...) {
             v.result = kRefusedRead;
             mark.store(true, std::memory_order_release);
@@ -1106,21 +1108,87 @@ struct MoeStep::Impl {
         }
     }
 
-    // Submits take_read's request q of waves[i]; a refused submit settles it as failed through q's done.
-    void send_read(std::size_t i, reader::ReadRequest q) {
+    struct WaveAgg {
+        WaveAgg(WaveSlot& slot, int n) : v(slot), remaining(n) {}
+
+        WaveSlot& v;
+        std::mutex m;
+        int remaining;
+        reader::ReadResult::Status status = reader::ReadResult::Status::done;
+        std::uint64_t bytes = 0;
+        double queue_ms = 0.0;
+        double read_ms = 0.0;
+        bool during_upload = false;
+        Clock::time_point landed{};
+
+        void on_slice_done(const reader::ReadResult& r) {
+            const Clock::time_point now = Clock::now();
+            const std::lock_guard lock(m);
+            bytes += r.bytes;
+            queue_ms = std::max(queue_ms, r.queue_ms);
+            read_ms = std::max(read_ms, r.read_ms);
+            during_upload = during_upload || r.during_upload;
+            if (r.status == reader::ReadResult::Status::failed) {
+                status = reader::ReadResult::Status::failed;
+            } else if (
+                r.status == reader::ReadResult::Status::cancelled && status == reader::ReadResult::Status::done) {
+                status = reader::ReadResult::Status::cancelled;
+            }
+            if (landed == Clock::time_point{} || now > landed) {
+                landed = now;
+            }
+            if (--remaining == 0) {
+                v.result = {0, status, bytes, queue_ms, read_ms, during_upload};
+                v.landed = landed;
+            }
+        }
+    };
+
+    // Submits take_read's active slice requests of waves[i]; a refused submit settles the failed and remaining active
+    // slices as failed through both WaveAgg and each slice's done so HostCache's SliceGroup always sets landed.
+    void send_read(std::size_t i, std::array<reader::ReadRequest, 3> qs) {
         WaveSlot& v = waves[i];
-        const std::function<void(const reader::ReadResult&)> done = std::move(q.done);
-        try {
-            q.done = [&v, done](const reader::ReadResult& r) {
-                v.result = r;
-                v.landed = Clock::now();
-                done(r);
-            };
-            v.sent = Clock::now();
-            wave_reader->submit(std::move(q));
-        } catch (...) {
+        int active = 0;
+        for (const reader::ReadRequest& q : qs) {
+            if (q.range.size > 0) {
+                ++active;
+            }
+        }
+        if (active == 0) {
             v.result = kRefusedRead;
-            done(kRefusedRead);
+            return;
+        }
+        auto agg = std::make_shared<WaveAgg>(v, active);
+        v.sent = Clock::now();
+        for (std::size_t s = 0; s < qs.size(); ++s) {
+            if (qs[s].range.size == 0) {
+                continue;
+            }
+            std::function<void(const reader::ReadResult&)> orig_done = std::move(qs[s].done);
+            qs[s].done = [agg, orig_done](const reader::ReadResult& r) {
+                agg->on_slice_done(r);
+                if (orig_done) {
+                    orig_done(r);
+                }
+            };
+            try {
+                wave_reader->submit(std::move(qs[s]));
+            } catch (...) {
+                agg->on_slice_done(kRefusedRead);
+                if (orig_done) {
+                    orig_done(kRefusedRead);
+                }
+                for (std::size_t rest_s = s + 1; rest_s < qs.size(); ++rest_s) {
+                    if (qs[rest_s].range.size == 0) {
+                        continue;
+                    }
+                    agg->on_slice_done(kRefusedRead);
+                    if (qs[rest_s].done) {
+                        qs[rest_s].done(kRefusedRead);
+                    }
+                }
+                return;
+            }
         }
     }
 
@@ -1397,7 +1465,7 @@ struct MoeStep::Impl {
         // They are submitted only once the job has started, so a start that throws leaves none in flight into the
         // slot or into waves: their marks are set again, the slots' bytes untouched.
         // A chunk step's first stream reads are such early reads too, all sent through the ordered issue.
-        std::vector<std::pair<std::size_t, std::optional<reader::ReadRequest>>> taken;
+        std::vector<std::pair<std::size_t, std::optional<std::array<reader::ReadRequest, 3>>>> taken;
         taken.reserve(waves.size() - early_from);
         const auto mark_of = [this](std::size_t i) -> std::atomic<bool>& {
             return const_cast<std::atomic<bool>&>(host->landed(waves[i].slot));

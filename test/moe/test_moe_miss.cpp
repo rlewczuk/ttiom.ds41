@@ -101,6 +101,129 @@ TEST_CASE("MOE: DemandReads records demand-class results by destination before t
     CHECK(inside->status == ReadResult::Status::failed);  // NOLINT(bugprone-unchecked-optional-access): REQUIREd
 }
 
+TEST_CASE("MOE: DemandReads aggregates 3 stacked slices under slice 0's destination") {
+    hc::FakeReads inner;
+    ttiom::moe::DemandReads reads(inner, 3);
+    std::vector<std::byte> slot(12288);
+
+    auto slice_req = [&](std::size_t off, std::size_t len, std::function<void(const ReadResult&)> done) {
+        return ReadRequest{
+            .range = {static_cast<std::uint32_t>(ttiom::reader::Pack::host), off, len},
+            .dst = std::span(slot).subspan(off, len),
+            .priority = Priority::demand,
+            .cls = ByteClass::demand,
+            .done = std::move(done)};
+    };
+
+    SUBCASE("all 3 done: sums bytes, takes max latencies, records before last done") {
+        std::optional<ReadResult> seen_on_last;
+        int dones = 0;
+        const auto on_done = [&](const ReadResult&) {
+            ++dones;
+            if (dones == 3) {
+                seen_on_last = reads.take(slot.data());
+            }
+        };
+        const auto t0 = reads.submit(slice_req(0, 4096, on_done));
+        const auto t1 = reads.submit(slice_req(4096, 4096, on_done));
+        const auto t2 = reads.submit(slice_req(8192, 4096, on_done));
+
+        // Complete out of order: slice 2, then slice 0, then slice 1.
+        inner.complete(t2, ReadResult::Status::done, 3000, 0.5, 4.0);
+        CHECK_FALSE(reads.take(slot.data()).has_value());
+        inner.complete(t0, ReadResult::Status::done, 1000, 2.5, 1.0);
+        CHECK_FALSE(reads.take(slot.data()).has_value());
+        inner.complete(t1, ReadResult::Status::done, 2000, 1.0, 3.0);
+
+        CHECK(dones == 3);
+        REQUIRE(seen_on_last.has_value());
+        const auto& r = *seen_on_last;  // NOLINT(bugprone-unchecked-optional-access): REQUIREd
+        CHECK(r.status == ReadResult::Status::done);
+        CHECK(r.bytes == 6000);
+        CHECK(r.queue_ms == 2.5);
+        CHECK(r.read_ms == 4.0);
+        CHECK_FALSE(r.during_upload);
+        CHECK_FALSE(reads.take(slot.data()).has_value());  // taken once
+    }
+
+    SUBCASE("during_upload is ORed across the 3 slices") {
+        struct UploadReads final : public ttiom::HostReads {
+            std::vector<std::function<void(const ReadResult&)>> dones;
+            ttiom::reader::Ticket submit(ReadRequest q) override {
+                dones.push_back(std::move(q.done));
+                return dones.size();
+            }
+            void raise(ttiom::reader::Ticket, Priority) override {}
+            bool cancel(ttiom::reader::Ticket) override { return true; }
+            int lanes(ttiom::reader::Pack) const override { return 1; }
+        } raw;
+        ttiom::moe::DemandReads ureads(raw, 3);
+        const auto noop = [](const ReadResult&) {};
+        ureads.submit(slice_req(0, 4096, noop));
+        ureads.submit(slice_req(4096, 4096, noop));
+        ureads.submit(slice_req(8192, 4096, noop));
+        raw.dones[0]({1, ReadResult::Status::done, 100, 0.1, 0.2, false});
+        raw.dones[1]({2, ReadResult::Status::done, 200, 0.2, 0.3, true});
+        raw.dones[2]({3, ReadResult::Status::done, 300, 0.3, 0.4, false});
+        const auto r = ureads.take(slot.data());
+        REQUIRE(r.has_value());
+        CHECK(r->during_upload);  // NOLINT(bugprone-unchecked-optional-access): REQUIREd
+        CHECK(r->bytes == 600);   // NOLINT(bugprone-unchecked-optional-access): REQUIREd
+    }
+
+    SUBCASE("status precedence: failed > cancelled > done") {
+        const auto noop = [](const ReadResult&) {};
+        const auto t0 = reads.submit(slice_req(0, 4096, noop));
+        const auto t1 = reads.submit(slice_req(4096, 4096, noop));
+        const auto t2 = reads.submit(slice_req(8192, 4096, noop));
+        inner.complete(t0, ReadResult::Status::done, 1000, 0.1, 0.2);
+        inner.complete(t1, ReadResult::Status::cancelled, 0, 0.3, 0.4);
+        inner.complete(t2, ReadResult::Status::done, 1000, 0.2, 0.3);
+        const auto r1 = reads.take(slot.data());
+        REQUIRE(r1.has_value());
+        CHECK(r1->status == ReadResult::Status::cancelled);  // NOLINT(bugprone-unchecked-optional-access): REQUIREd
+
+        const auto u0 = reads.submit(slice_req(0, 4096, noop));
+        const auto u1 = reads.submit(slice_req(4096, 4096, noop));
+        const auto u2 = reads.submit(slice_req(8192, 4096, noop));
+        inner.complete(u0, ReadResult::Status::cancelled, 0, 0.1, 0.2);
+        inner.complete(u1, ReadResult::Status::failed, 0, 0.3, 0.4);
+        inner.complete(u2, ReadResult::Status::done, 1000, 0.2, 0.3);
+        const auto r2 = reads.take(slot.data());
+        REQUIRE(r2.has_value());
+        CHECK(r2->status == ReadResult::Status::failed);  // NOLINT(bugprone-unchecked-optional-access): REQUIREd
+    }
+
+    SUBCASE("mid-batch submit throw aborts group and resets batch for next slot") {
+        const auto noop = [](const ReadResult&) {};
+        const auto t0 = reads.submit(slice_req(0, 4096, noop));
+        inner.refuse(1);
+        CHECK_THROWS_AS(reads.submit(slice_req(4096, 4096, noop)), std::invalid_argument);
+        inner.complete(t0, ReadResult::Status::cancelled);
+        CHECK_FALSE(reads.take(slot.data()).has_value());
+
+        // Next full 3-slice batch starts cleanly at slice 0.
+        std::vector<std::byte> slot2(12288);
+        auto req2 = [&](std::size_t off) {
+            return ReadRequest{
+                .range = {static_cast<std::uint32_t>(ttiom::reader::Pack::host), off, 4096},
+                .dst = std::span(slot2).subspan(off, 4096),
+                .priority = Priority::demand,
+                .cls = ByteClass::demand,
+                .done = noop};
+        };
+        const auto u0 = reads.submit(req2(0));
+        const auto u1 = reads.submit(req2(4096));
+        const auto u2 = reads.submit(req2(8192));
+        inner.complete(u0, ReadResult::Status::done, 100, 0.1, 0.2);
+        inner.complete(u1, ReadResult::Status::done, 200, 0.2, 0.3);
+        inner.complete(u2, ReadResult::Status::done, 300, 0.3, 0.4);
+        const auto r = reads.take(slot2.data());
+        REQUIRE(r.has_value());
+        CHECK(r->bytes == 600);  // NOLINT(bugprone-unchecked-optional-access): REQUIREd
+    }
+}
+
 namespace {
 
 using namespace ttiom::test::moe;

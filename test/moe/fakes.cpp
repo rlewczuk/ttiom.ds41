@@ -407,8 +407,8 @@ public:
     }
     void end_stream(std::span<const HostSlot> slots) override { w_.add("end_stream " + std::to_string(slots.size())); }
     HostCache::Digest resident_digest() const override { return {}; }
-    reader::ReadRequest wave_read(const HostSlot&, int, int) const override {
-        throw std::logic_error("FakeHost: wave_read");
+    std::array<reader::ReadRequest, 3> wave_reads(const HostSlot&, int, int) const override {
+        throw std::logic_error("FakeHost: wave_reads");
     }
     void end_waves(std::span<const std::pair<HostSlot, placement::ExpertRef>> last) override {
         w_.add("end_waves " + std::to_string(last.size()));
@@ -511,7 +511,11 @@ private:
 class LoggingHost final : public ttiom::moe::HostSeam {
 public:
     LoggingHost(World& w, HostRig& rig, const placement::HostBudget& b) :
-        w_(w), rig_(rig), cache_(b, rig.records, rig.demand, config()) {
+        w_(w),
+        rig_(rig),
+        cache_(
+            rig.stacked() ? HostCache(b, rig.stacked_records, rig.demand, config())
+                          : HostCache(b, rig.records, rig.demand, config())) {
         rig_.cache = &cache_;
     }
     LoggingHost(const LoggingHost&) = delete;
@@ -549,10 +553,16 @@ public:
         cache_.wait_fill();
     }
     std::uint64_t offset(int layer, int expert) const override {
-        return rig_.records.at((static_cast<std::size_t>(layer) * 384) + static_cast<std::size_t>(expert)).offset;
+        const auto idx = (static_cast<std::size_t>(layer) * 384) + static_cast<std::size_t>(expert);
+        return rig_.stacked() ? rig_.stacked_records.at(idx)[0].offset : rig_.records.at(idx).offset;
     }
     std::uint64_t size(int layer, int expert) const override {
-        return rig_.records.at((static_cast<std::size_t>(layer) * 384) + static_cast<std::size_t>(expert)).size;
+        const auto idx = (static_cast<std::size_t>(layer) * 384) + static_cast<std::size_t>(expert);
+        if (rig_.stacked()) {
+            const auto& r = rig_.stacked_records.at(idx);
+            return r[0].size + r[1].size + r[2].size;
+        }
+        return rig_.records.at(idx).size;
     }
     void pin(const HostSlot& s) override {
         w_.add("pin " + name(s));
@@ -594,12 +604,15 @@ public:
             }
         }
     }
-    reader::ReadRequest wave_read(const HostSlot& s, int layer, int expert) const override {
+    std::array<reader::ReadRequest, 3> wave_reads(const HostSlot& s, int layer, int expert) const override {
         w_.add("wave_read " + std::to_string(layer) + " " + std::to_string(expert));
         if (w_.refuse_wave_read && w_.refuse_wave_read(layer, expert)) {
             throw std::runtime_error("LoggingHost: wave_read refused");
         }
-        return cache_.wave_read(s, layer, expert);
+        if (rig_.stacked()) {
+            return cache_.wave_reads(s, layer, expert);
+        }
+        return {cache_.wave_read(s, layer, expert), reader::ReadRequest{}, reader::ReadRequest{}};
     }
     void end_waves(std::span<const std::pair<HostSlot, placement::ExpertRef>> last) override {
         w_.add("end_waves " + std::to_string(last.size()));
@@ -782,8 +795,10 @@ HostRig::HostRig(
 
 HostRig::HostRig(Setup s) :
     inner(s.reads != nullptr ? *s.reads : reads),
+    demand(inner, s.stacked_records.empty() ? 1 : 3),
     budget(std::move(s.budget)),
     records(std::move(s.records)),
+    stacked_records(std::move(s.stacked_records)),
     cold(std::move(s.cold)) {
     reads.set_lanes(64);
     world.max_stream_slots = s.options.stream_slots;
@@ -852,6 +867,16 @@ void HostRig::land_fill(std::size_t n, const std::function<bool(const FileRange&
 }
 
 std::string HostRig::named(std::uint64_t offset) const {
+    if (!stacked_records.empty()) {
+        for (std::size_t i = 0; i < stacked_records.size(); ++i) {
+            for (const FileRange& fr : stacked_records[i]) {
+                if (fr.offset == offset) {
+                    return std::to_string(i / 384) + " " + std::to_string(i % 384);
+                }
+            }
+        }
+        return "? ?";
+    }
     for (std::size_t i = 0; i < records.size(); ++i) {
         if (records[i].offset == offset) {
             return std::to_string(i / 384) + " " + std::to_string(i % 384);

@@ -308,6 +308,8 @@ struct HostRig {
     struct Setup {  // any budget and records (40 × 384), over any HostReads (null: the rig's FakeReads)
         placement::HostBudget budget;
         std::vector<FileRange> records;
+        // non-empty: 3-slice stacked HostCache + DemandReads(3)
+        std::vector<std::array<FileRange, 3>> stacked_records{};
         HostReads* reads = nullptr;
         std::function<std::unique_ptr<ttiom::moe::ColdSeam>(int max_rows)> cold{};  // unset: FakeCold
         MoeOptions options{};
@@ -316,14 +318,17 @@ struct HostRig {
     World world;
     hostcache::FakeReads reads;  // outlives the step
     HostReads& inner;            // reads, or the Setup's
-    ttiom::moe::DemandReads demand{inner};
+    ttiom::moe::DemandReads demand;
     placement::HostBudget budget;
     std::vector<FileRange> records;
+    std::vector<std::array<FileRange, 3>> stacked_records;
     std::function<std::unique_ptr<ttiom::moe::ColdSeam>(int max_rows)> cold;
     placement::UsageProfile profile = load_profile();
     RecordingPolicy* policy = nullptr;
     std::unique_ptr<MoeStep> step;
     HostCache* cache = nullptr;  // LoggingHost's, once prepared
+
+    bool stacked() const { return !stacked_records.empty(); }
 
     explicit HostRig(
         std::pair<std::uint32_t, std::uint32_t> even = {12, 2},
