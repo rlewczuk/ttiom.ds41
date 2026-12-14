@@ -58,17 +58,24 @@ def _pattern(name: str) -> str:
 
 
 def _mapping_classes() -> dict[str, tuple[str, str, str]]:
-    """§ Mapping from the checkpoint, first table: name pattern -> (format column, layout, orientation)."""
+    """§ Tensors § Dense, embedding, and head tensors: checkpoint name -> (format, layout, orientation)."""
     out = {}
-    for line in section("Mapping from the checkpoint").splitlines():
+    for line in section("Dense, embedding, and head tensors").splitlines():
         cells = [c.strip() for c in line.split("|")[1:-1]]
-        if len(cells) != 9 or not cells[0].startswith("`"):
+        if len(cells) != 6 or not cells[0].startswith("`"):
             continue
-        fmt, layout = cells[3], cells[4]
-        kind, orientation = (x.strip() for x in layout.split(","))
-        for name in re.findall(r"`([^`]+)`", cells[0]):
+        upload = cells[5]
+        if "row-major" in upload:
+            spec = ("bf16", "row-major", "nk")
+        else:
+            ori = re.search(r"`(nk|kn)`", upload)
+            fmt = re.search(r"`(bf16|fp32)`", upload)
+            assert ori and fmt, f"cannot parse upload column {upload!r}"
+            spec = (fmt.group(1), "tiled", ori.group(1))
+        for name in re.findall(r"`([^`]+)`", cells[1]):
             if name != ".scale":
-                out[name] = (fmt, kind, orientation)
+                out[name] = spec
+    assert len(out) == 34
     return out
 
 

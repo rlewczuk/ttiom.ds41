@@ -39,8 +39,12 @@ def ista(mini_ista):
 
 
 def _slice_table() -> dict[Q, tuple[int, int]]:
-    """docs/formats.md § Host Variants: T -> (b, s), values per block and bytes per block."""
-    rows = re.findall(r"^\| (IQ\w+) \| (\d+) \| (\d+) \|$", section("Host Variants: the ISTA shards"), re.M)
+    """docs/formats.md § Supported GGML types and stacked-slice offset formula: T -> (b, s), values and bytes/block."""
+    rows = re.findall(
+        r"^\| ISTA I-quants \| `(IQ\w+)` \| \d+ \| (\d+) \| (\d+) \|$",
+        section("Supported GGML types and stacked-slice offset formula"),
+        re.M,
+    )
     assert len(rows) == 4
     return {Q[t]: (int(b), int(s)) for t, b, s in rows}
 

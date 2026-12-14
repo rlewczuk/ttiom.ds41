@@ -196,16 +196,23 @@ EXPECTED_LAYERS = {
 
 
 def _doc_classes() -> dict[str, bool]:
-    """Each name of the first column of § Mapping from the checkpoint's two tables -> whether `.scale` goes with it."""
+    """Each checkpoint tensor pattern of § Tensors -> whether `.scale` goes with it."""
     classes = {}
-    for line in section("Mapping from the checkpoint").splitlines():
-        if not line.startswith("| `"):
+    for line in section("Tensors").splitlines():
+        if line.startswith("Excluded checkpoint tensors"):
+            for name in re.findall(r"`([^`]+)`", line):
+                classes[name] = False
             continue
-        first = line.split("|")[1]
-        names = re.findall(r"`([^`]+)`", first)
-        for name in names:
-            if name != ".scale":
-                classes[name] = ".scale" in names
+        cells = [c.strip() for c in line.split("|")[1:-1]]
+        if len(cells) == 6 and cells[0].startswith("`"):
+            names = re.findall(r"`([^`]+)`", cells[1])
+            for name in names:
+                if name != ".scale":
+                    classes[name] = ".scale" in names
+        elif len(cells) == 5 and cells[1].startswith("`layers.") and cells[1].endswith(".{weight,scale}`"):
+            name = cells[1].strip("`").removesuffix(".{weight,scale}") + ".weight"
+            name = re.sub(r"^layers\.(1|14)\.engram\.embed\.weight$", "layers.{1,14}.engram.embed.weight", name)
+            classes[name] = True
     return classes
 
 

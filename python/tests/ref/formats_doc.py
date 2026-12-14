@@ -8,10 +8,10 @@ FORMATS_MD = Path(__file__).resolve().parents[3] / "docs" / "formats.md"
 
 
 def section(title: str) -> str:
-    """The text from the `## `/`### ` heading `title` to the next heading of the same or a higher level."""
+    """The text from the `## `/`### `/`#### ` heading `title` to the next heading of the same or a higher level."""
     lines = FORMATS_MD.read_text(encoding="utf-8").splitlines()
     for i, line in enumerate(lines):
-        m = re.match(r"(#{2,3}) (.*)$", line)
+        m = re.match(r"(#{2,4}) (.*)$", line)
         if m and m.group(2).strip() == title:
             level = len(m.group(1))
             end = next(
