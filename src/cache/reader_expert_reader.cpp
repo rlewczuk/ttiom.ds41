@@ -22,15 +22,21 @@ public:
     explicit ReaderExpertReader(reader::Reader& r) : reader_(r) {}
 
     Ticket submit(std::uint64_t offset, std::span<std::byte> dst) override {
+        return submit(FileRange{0, offset, dst.size()}, dst);
+    }
+
+    Ticket submit(FileRange range, std::span<std::byte> dst) override {
+        const std::uint32_t shard = range.file;
+        const std::uint64_t offset = range.offset;
         return reader_.submit(
-            {.range = {static_cast<std::uint32_t>(reader::Pack::coded), offset, dst.size()},
+            {.range = {reader::file_id(reader::Pack::coded, shard), offset, range.size},
              .dst = dst,
              .priority = reader::Priority::promotion,
              .cls = reader::ByteClass::promotion,
-             .done = [this, offset](const reader::ReadResult& r) {
+             .done = [this, shard, offset](const reader::ReadResult& r) {
                  // Notified under the lock: once wait() has the result, done touches nothing of this, which may go.
                  const std::lock_guard lock(mu_);
-                 settled_.emplace(r.ticket, Settled{r, offset});
+                 settled_.emplace(r.ticket, Settled{r, shard, offset});
                  cv_.notify_all();
              }});
     }
@@ -42,7 +48,9 @@ public:
         lock.unlock();
         const reader::ReadResult& r = node.mapped().result;
         if (r.status == reader::ReadResult::Status::failed) {
-            throw std::runtime_error("the reader failed the part at offset " + std::to_string(node.mapped().offset));
+            throw std::runtime_error(
+                "the reader failed the part at shard " + std::to_string(node.mapped().shard) + " offset " +
+                std::to_string(node.mapped().offset));
         }
         return {r.bytes, r.read_ms};
     }
@@ -52,6 +60,7 @@ public:
 private:
     struct Settled {
         reader::ReadResult result;
+        std::uint32_t shard;
         std::uint64_t offset;
     };
 

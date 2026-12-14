@@ -33,10 +33,12 @@ add_executable(test_cache
         test_cache.cpp
         test_cache_copy.cpp
         test_cache_device.cpp
+        test_cache_gguf.cpp
         test_cache_model.cpp
         test_cache_parts.cpp
         test_cache_perf.cpp
         test_cache_upload.cpp
+        test_mxfp4_coded.cpp
 )
 
 target_link_libraries(test_cache
@@ -45,6 +47,7 @@ target_link_libraries(test_cache
         libttiom
         ttiom_placement
         ttiom_dense_test_support
+        ttiom_devexp_testkit
 )
 
 # placement_test.hpp: the Usage Profile writer; src/: cache/pipeline.hpp, for the staging ring's allocated bytes.
@@ -79,3 +82,10 @@ ttiom_add_test(NAME model_cache_model_pack COMMAND test_cache --test-suite=model
                LABEL model TIMEOUT 2700 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
 ttiom_add_test(NAME model_cache_promotion COMMAND test_cache --test-suite=model --test-case=promotion*
                LABEL model TIMEOUT 2700 LOCKS device ram NEEDS TTIOM_MODEL_DIR)
+
+# Throughput micro-benchmark for MXFP4 -> Coded Form conversion: built, not registered.
+add_executable(cache_mxfp4_bench
+        mxfp4_bench.cpp
+)
+target_include_directories(cache_mxfp4_bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(cache_mxfp4_bench PRIVATE libttiom)

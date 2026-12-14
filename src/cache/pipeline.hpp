@@ -39,6 +39,7 @@ struct Job {
     std::uint16_t layer;
     std::uint16_t slot;
     bool load;
+    bool raw_mxfp4 = false;
     Clock::time_point applied;
     const ExpertSource* pack;
     // A HostCopy's bytes (pack->region): its parts are cut like read ones but skip the reader; empty: read.
@@ -156,6 +157,7 @@ private:
 
     // CACHE's thread only.
     std::vector<io::AlignedBuffer> buffers_;
+    io::AlignedBuffer convert_buf_;  // output buffer for on-the-fly MXFP4 -> Coded Form conversion
     std::vector<int> free_;
     std::deque<Part> parts_;  // submitted, in submission order
 

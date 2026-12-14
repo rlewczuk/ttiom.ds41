@@ -16,30 +16,41 @@
 #include "ttiom/loader/coded_pack.hpp"
 #include "ttiom/loader/io.hpp"
 
+namespace ttiom {
+class GgufSet;
+}
+
 namespace ttiom::cache::detail {
 
 struct MatrixSource {
     std::string name;
-    FileRange bytes;  // in the pack's file 0
+    FileRange bytes;  // in the pack's file 0, or in GgufSet's shard bytes.file
     Checksum checksum;
+    std::uint64_t copy_offset = 0;  // offset inside HostCopy::bytes
+    std::uint32_t cols = 0;         // K (nonzero when raw_mxfp4 is true)
 };
 
 struct ExpertSource {
     std::array<MatrixSource, 3> matrices;  // gate, up, down
-    FileRange region;                      // gate's start to down's payload end: what a HostCopy holds
+    FileRange region;                      // CodedPack: gate's start to down's payload end
+    std::uint64_t copy_bytes = 0;          // expected HostCopy::bytes size
 };
 
 // One (layer, matrix)'s slot, the same for every expert of the layer: P pages of
 // CodedPack::page_bytes, the unit of reads and write calls.
 struct MatrixKind {
-    std::uint32_t pages;
+    std::uint32_t pages = 0;
+    std::uint32_t rows = 0;  // N (nonzero when raw_mxfp4 is true)
+    std::uint32_t cols = 0;  // K (nonzero when raw_mxfp4 is true)
 
     std::uint64_t bytes() const { return std::uint64_t{pages} * CodedPack::page_bytes; }
+    std::uint64_t strip_bytes() const { return std::uint64_t{17} * cols; }
 };
 
 struct ExpertTable {
     std::filesystem::path path;
     int layers = 0, experts = 0;
+    bool raw_mxfp4 = false;                        // true: GgufSet block_mxfp4 converted on the fly
     std::vector<std::array<MatrixKind, 3>> kinds;  // per layer
     std::vector<ExpertSource> sources;             // layer * experts + expert
 
@@ -50,5 +61,8 @@ struct ExpertTable {
 
 // Throws std::runtime_error when a (layer, matrix)'s experts differ in page count or size.
 ExpertTable make_table(const CodedPack&);
+// Throws std::runtime_error when any routed expert tensor is not MXFP4, has N % 32 != 0 or K % 64 != 0,
+// or has non-uniform slice sizes.
+ExpertTable make_table(const GgufSet&);
 
 }  // namespace ttiom::cache::detail

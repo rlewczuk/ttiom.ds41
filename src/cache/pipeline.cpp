@@ -14,6 +14,8 @@
 #include <numeric>
 #include <utility>
 
+#include "cache/mxfp4_coded.hpp"
+
 namespace ttiom::cache::detail {
 
 namespace {
@@ -23,6 +25,17 @@ double ms_between(Clock::time_point a, Clock::time_point b) {
 }
 
 std::size_t round_up(std::size_t n, std::size_t to) { return (n + to - 1) / to * to; }
+
+// Strip-aligned part step for raw MXFP4: keeps reads 4 KiB-aligned when unit >= lcm(strip, 4096)
+// and never splits a 32-row strip.
+std::uint64_t mxfp4_part_step(std::uint64_t unit, std::uint32_t cols) {
+    const std::uint64_t strip = mxfp4_strip_bytes(cols);
+    const std::uint64_t aligned = std::lcm<std::uint64_t>(strip, io::AlignedBuffer::alignment);
+    if (unit >= aligned) {
+        return (unit / aligned) * aligned;
+    }
+    return std::max(strip, (unit / strip) * strip);
+}
 
 }  // namespace
 
@@ -75,7 +88,8 @@ Pipeline::Pipeline(const ExpertCacheConfig& config, SlotWriter& writer, ExpertRe
     write_bytes_(config.write_bytes),
     verify_(config.verify_checksums),
     cpus_(config.cpus),
-    upload_(config.upload) {
+    upload_(config.upload),
+    convert_buf_(unit_) {
     for (int b = 0; b < staging_buffers; ++b) {
         buffers_.emplace_back(unit_);
         free_.push_back(b);
@@ -84,7 +98,7 @@ Pipeline::Pipeline(const ExpertCacheConfig& config, SlotWriter& writer, ExpertRe
 }
 
 std::uint64_t Pipeline::allocated_staging_bytes() const {
-    std::uint64_t total = 0;
+    std::uint64_t total = convert_buf_.size();
     for (const io::AlignedBuffer& b : buffers_) {
         total += b.size();
     }
@@ -299,9 +313,11 @@ void Pipeline::top_up(std::shared_ptr<Job>& current) {
 void Pipeline::queue_copy(const std::shared_ptr<Job>& job) {
     job->first_submit = Clock::now();
     for (int m = 0; m < 3; ++m) {
-        const std::uint64_t matrix_size = job->pack->matrices[m].bytes.size;
-        for (std::uint64_t offset = 0; offset < matrix_size; offset += unit_) {
-            const std::uint64_t size = std::min(unit_, matrix_size - offset);
+        const MatrixSource& matrix = job->pack->matrices[m];
+        const std::uint64_t matrix_size = matrix.bytes.size;
+        const std::uint64_t step = job->raw_mxfp4 ? mxfp4_part_step(unit_, matrix.cols) : unit_;
+        for (std::uint64_t offset = 0; offset < matrix_size; offset += step) {
+            const std::uint64_t size = std::min(step, matrix_size - offset);
             parts_.push_back(Part{job, -1, m, offset, size, size, 0});
             ++job->outstanding;
         }
@@ -312,15 +328,21 @@ void Pipeline::queue_copy(const std::shared_ptr<Job>& job) {
 
 void Pipeline::submit_part(const std::shared_ptr<Job>& job) {
     const MatrixSource& matrix = job->pack->matrices[job->matrix];
-    const std::uint64_t size = std::min(unit_, matrix.bytes.size - job->offset);
-    const std::uint64_t read_size = round_up(size, io::AlignedBuffer::alignment);
+    const std::uint64_t step = job->raw_mxfp4 ? mxfp4_part_step(unit_, matrix.cols) : unit_;
+    const std::uint64_t size = std::min(step, matrix.bytes.size - job->offset);
+    const std::uint64_t read_size = job->raw_mxfp4 ? size : round_up(size, io::AlignedBuffer::alignment);
     const int buffer = free_.back();
     if (job->first_submit == Clock::time_point{}) {
         job->first_submit = Clock::now();
     }
     Ticket ticket = 0;
     try {
-        ticket = reader_.submit(matrix.bytes.offset + job->offset, buffers_[buffer].span().first(read_size));
+        if (job->raw_mxfp4) {
+            const FileRange range{matrix.bytes.file, matrix.bytes.offset + job->offset, read_size};
+            ticket = reader_.submit(range, buffers_[buffer].span().first(read_size));
+        } else {
+            ticket = reader_.submit(matrix.bytes.offset + job->offset, buffers_[buffer].span().first(read_size));
+        }
     } catch (const std::exception& e) {
         stop(*job, placement::Result::Status::failed, std::string("read error in ") + matrix.name + ": " + e.what());
         end_if_settled(*job);
@@ -371,10 +393,9 @@ void Pipeline::arrive(Part& part) {
         error = "short read in " + matrix.name + ": " + std::to_string(read.bytes) + " of " +
                 std::to_string(part.read_size) + " bytes at offset " + std::to_string(part.offset);
     }
-    const std::span<const std::byte> bytes =
-        copy ? job.copy.subspan(matrix.bytes.offset - job.pack->region.offset + part.offset, part.size)
-             : std::span<const std::byte>(buffers_[part.buffer].span().first(part.size));
-    if (error.empty() && verify_) {
+    std::span<const std::byte> bytes = copy ? job.copy.subspan(matrix.copy_offset + part.offset, part.size)
+                                            : std::span<const std::byte>(buffers_[part.buffer].span().first(part.size));
+    if (error.empty() && verify_ && !job.raw_mxfp4) {
         if (part.offset == 0) {
             job.hash.emplace();
         }
@@ -383,6 +404,18 @@ void Pipeline::arrive(Part& part) {
         hash.update(bytes);
         if (part.offset + part.size == matrix.bytes.size && hash.digest() != matrix.checksum) {
             error = "checksum mismatch in " + matrix.name;
+        }
+    }
+    if (error.empty() && job.raw_mxfp4) {
+        const auto out = convert_buf_.span().first(part.size);
+        if (const auto err = mxfp4_strips_to_coded(bytes, out, matrix.cols)) {
+            const std::size_t row_base =
+                static_cast<std::size_t>(part.offset / mxfp4_strip_bytes(matrix.cols)) * kStripRows;
+            error = "out-of-range MXFP4 scale " + std::to_string(err->scale) + " in " + matrix.name + " at row " +
+                    std::to_string(row_base + err->row) + " block " + std::to_string(err->block) +
+                    " (valid range 3..252)";
+        } else {
+            bytes = out;
         }
     }
     if (!error.empty()) {

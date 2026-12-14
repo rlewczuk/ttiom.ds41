@@ -9,6 +9,9 @@ target_sources(libttiom
         expert_cache.cpp
         expert_table.cpp
         expert_table.hpp
+        mxfp4_coded.cpp
+        mxfp4_coded.hpp
+        mxfp4_coded_avx512.cpp
         pipeline.cpp
         pipeline.hpp
         reader_expert_reader.cpp
@@ -16,4 +19,15 @@ target_sources(libttiom
         residency.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/cache/expert_cache.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/cache/slot_writer.hpp
+)
+
+# Only the AVX-512 converter TU gets ISA flags; runtime dispatch via host::detail::cpu_features()
+# keeps baseline builds and valgrind safe. Registered in ttiom_host_isa_sources so
+# host_isa_static_init verifies zero dynamic initializers.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/mxfp4_coded_avx512.cpp
+    TARGET_DIRECTORY libttiom
+    PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl"
+)
+set_property(GLOBAL APPEND PROPERTY ttiom_host_isa_sources
+    ${CMAKE_CURRENT_SOURCE_DIR}/mxfp4_coded_avx512.cpp
 )

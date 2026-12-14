@@ -27,6 +27,8 @@
 
 namespace ttiom {
 
+class GgufSet;
+
 // The cache.* keys and CACHE's reader.* keys (ENGINE parses them). Sizes are in bytes, so
 // that tests can go below the keys' KiB.
 struct ExpertCacheConfig {
@@ -76,10 +78,13 @@ public:
     // cache.budget_mib, or under "auto" the device's free DRAM minus cache.reserve_mib.
     // Called after every other device buffer is allocated.
     static placement::CardBudget budgets(ttnn::MeshDevice&, const CodedPack&, const ExpertCacheConfig&);
-    // The slot bytes alone, from the pack.
+    static placement::CardBudget budgets(ttnn::MeshDevice&, const GgufSet&, const ExpertCacheConfig&);
+    // The slot bytes alone, from the pack or GgufSet.
     static std::vector<std::uint64_t> slot_bytes(const CodedPack&);
-    // The host bytes of CACHE's Promotion staging: 4 buffers of one Promotion part, cache.part_bytes floored to
-    // whole 69,632 B units (at least one). The memory ledger's Promotion staging entry (§ 10.8).
+    static std::vector<std::uint64_t> slot_bytes(const GgufSet&);
+    // The host bytes of CACHE's Promotion staging: 5 buffers (4 read + 1 conversion output) of one Promotion
+    // part, cache.part_bytes floored to whole 69,632 B units (at least one). The memory ledger's Promotion staging
+    // entry (§ 10.8).
     static std::uint64_t staging_bytes(const ExpertCacheConfig&);
 
     // Allocates placement.slots[l] slots per layer and matrix for the Coded Pack's pages
@@ -93,10 +98,22 @@ public:
         const placement::CardPlacement&,
         const ExpertCacheConfig&,
         cache::ExpertReader& reader);
+    ExpertCache(
+        ttnn::MeshDevice&,
+        const GgufSet&,
+        const placement::CardPlacement&,
+        const ExpertCacheConfig&,
+        cache::ExpertReader& reader);
     // Without a device: the slots exist only in the residency map, and every device call
     // goes to writer. Both outlive the cache.
     ExpertCache(
         const CodedPack&,
+        const placement::CardPlacement&,
+        const ExpertCacheConfig&,
+        cache::SlotWriter& writer,
+        cache::ExpertReader& reader);
+    ExpertCache(
+        const GgufSet&,
         const placement::CardPlacement&,
         const ExpertCacheConfig&,
         cache::SlotWriter& writer,

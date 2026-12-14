@@ -24,6 +24,8 @@
 
 #include "cache/pipeline.hpp"
 #include "cache_test.hpp"
+#include "gguf_writer.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 using namespace ttiom;
 using namespace ttiom::test::cache;
@@ -181,10 +183,10 @@ TEST_SUITE("host") {
             std::uint64_t part_bytes, want;
         };
         const std::vector<Shape> shapes{
-            {ExpertCacheConfig{}.part_bytes, std::uint64_t{4} * 4'177'920},  // the default: 60 units per part
-            {kUnit, 4 * kUnit},
-            {3 * kUnit + 4, 4 * (3 * kUnit)},  // floored to units
-            {kUnit - 1, 4 * kUnit},            // at least one unit
+            {ExpertCacheConfig{}.part_bytes, std::uint64_t{5} * 4'177'920},  // the default: 60 units per part
+            {kUnit, 5 * kUnit},
+            {3 * kUnit + 4, 5 * (3 * kUnit)},  // floored to units
+            {kUnit - 1, 5 * kUnit},            // at least one unit
         };
         for (const Shape& shape : shapes) {
             CAPTURE(shape.part_bytes);
@@ -362,5 +364,77 @@ TEST_SUITE("host") {
         CHECK(warnings[0].second.find("checksum mismatch in") != std::string::npos);
         // The bad matrix's parts were not written past the ones before its last.
         CHECK(writer.slot_bytes(2, 1, 0).size() <= 3 * kUnit);
+    }
+
+    TEST_CASE("ReaderExpertReader reads multi-shard GgufSet slices across shards 0, 1, 2") {
+        const auto dir = std::filesystem::path(TTIOM_PLACEMENT_SCRATCH) / "multishard-expert-reader";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const struct Cleanup {
+            std::filesystem::path p;
+            ~Cleanup() { std::filesystem::remove_all(p); }
+        } cleanup{dir};
+
+        constexpr std::uint32_t kHidden = 64, kInter = 64, kExperts = 2;
+        const std::size_t slice_bytes = kInter * (kHidden / 32) * 17;  // 2,176 B (unaligned to 4 KiB)
+        auto make_payload = [&](std::uint8_t tag) {
+            std::vector<std::byte> data(slice_bytes * kExperts);
+            for (std::size_t i = 0; i < data.size(); ++i) {
+                data[i] = static_cast<std::byte>((i * 37U + tag) & 0xFFU);
+            }
+            return data;
+        };
+        const auto gate_data = make_payload(11);
+        const auto up_data = make_payload(22);
+        const auto down_data = make_payload(33);
+
+        auto write_shard =
+            [&](std::uint16_t shard_no, const std::string& tensor_name, const std::vector<std::byte>& payload) {
+                ttiom::test::GgufWriter w;
+                w.set_alignment(4096);
+                w.add_u16("split.no", shard_no);
+                w.add_u16("split.count", 3);
+                w.add_i32("split.tensors.count", 3);
+                if (shard_no == 0) {
+                    w.add_string("general.architecture", "deepseek41");
+                    w.add_u32("deepseek41.block_count", 1);
+                    w.add_u32("deepseek41.expert_count", kExperts);
+                    w.add_u32("deepseek41.embedding_length", kHidden);
+                    w.add_u32("deepseek41.expert_feed_forward_length", kInter);
+                }
+                w.add_tensor(tensor_name, gguf::Type::MXFP4, {kHidden, kInter, kExperts}, payload);
+                const auto path = dir / ("model-0000" + std::to_string(shard_no + 1) + "-of-00003.gguf");
+                w.write(path, true);
+                return path;
+            };
+
+        const auto p0 = write_shard(0, "blk.0.ffn_gate_exps.weight", gate_data);
+        (void)write_shard(1, "blk.0.ffn_up_exps.weight", up_data);
+        (void)write_shard(2, "blk.0.ffn_down_exps.weight", down_data);
+
+        GgufSet set(p0);
+        REQUIRE(set.shard_count() == 3);
+        reader::Reader reader(set, nullptr, reader::ReaderConfig{});
+        auto expert_reader = ttiom::cache::make_reader_expert_reader(reader);
+
+        const std::array<std::pair<Matrix, const std::vector<std::byte>*>, 3> cases = {{
+            {Matrix::gate, &gate_data},
+            {Matrix::up, &up_data},
+            {Matrix::down, &down_data},
+        }};
+        for (std::uint32_t expected_shard = 0; expected_shard < 3; ++expected_shard) {
+            const auto& [mat, expected_all] = cases[expected_shard];
+            const FileRange range = set.expert_slice(0, mat, 1);
+            REQUIRE(range.file == expected_shard);
+            REQUIRE(range.size == slice_bytes);
+            io::AlignedBuffer buf(range.size);
+            const auto ticket = expert_reader->submit(range, buf.span().first(range.size));
+            const auto res = expert_reader->wait(ticket);
+            CHECK(res.bytes == range.size);
+            const std::vector<std::byte> got(buf.span().begin(), buf.span().begin() + range.size);
+            const std::vector<std::byte> want(
+                expected_all->begin() + slice_bytes, expected_all->begin() + 2 * slice_bytes);
+            CHECK(got == want);
+        }
     }
 }

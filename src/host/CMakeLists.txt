@@ -71,7 +71,7 @@ set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/mxfp4_kernels.cpp
 
 # Every TU above with ISA flags; test host_isa_static_init checks that none has a dynamic
 # initializer (it would run that ISA's code before main, ahead of the CPU check).
-set_property(GLOBAL PROPERTY ttiom_host_isa_sources
+set_property(GLOBAL APPEND PROPERTY ttiom_host_isa_sources
     ${ttiom_host_kernel_sources}
     ${CMAKE_CURRENT_SOURCE_DIR}/iq_avx512.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mxfp4_kernels.cpp
