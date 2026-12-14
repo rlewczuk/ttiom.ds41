@@ -19,7 +19,7 @@
 #include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::test::dense {
 
@@ -41,18 +41,17 @@ Setup& setup() {
     return s;
 }
 
-// $TTIOM_MODEL_DIR, opened once, or exit 77 (ctest's skip) while it holds no manifest.json.
-const ModelDir& model_dir() {
-    static const ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+// $TTIOM_MODEL, opened once, or exit 77 (ctest's skip) when the path does not exist.
+const GgufSet& model_gguf() {
+    static const GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::model_files());
+        return GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 struct Opened {
@@ -60,7 +59,7 @@ struct Opened {
         layers(c.layers),
         stack(testing::open(
             dev,
-            model_dir(),
+            model_gguf(),
             c.config,
             moe,
             &engram,
@@ -100,10 +99,10 @@ std::unique_ptr<Opened>& opened() {
 
 // The exit 77 before any case opens the device. It sits in this file, which every binary needs for blocks(), so
 // the static library links it in.
-struct CheckModelDirAtRunStart : doctest::IReporter {
-    explicit CheckModelDirAtRunStart(const doctest::ContextOptions&) {}
+struct CheckModelAtRunStart : doctest::IReporter {
+    explicit CheckModelAtRunStart(const doctest::ContextOptions&) {}
     void report_query(const doctest::QueryData&) override {}
-    void test_run_start() override { (void)model_dir(); }
+    void test_run_start() override { (void)model_gguf(); }
     void test_run_end(const doctest::TestRunStats&) override {}
     void test_case_start(const doctest::TestCaseData&) override {}
     void test_case_reenter(const doctest::TestCaseData&) override {}
@@ -116,7 +115,7 @@ struct CheckModelDirAtRunStart : doctest::IReporter {
     void test_case_skipped(const doctest::TestCaseData&) override {}
 };
 
-DOCTEST_REGISTER_LISTENER("ttiom_blocks_model_dir", 2, CheckModelDirAtRunStart);
+DOCTEST_REGISTER_LISTENER("ttiom_blocks_model", 2, CheckModelAtRunStart);
 
 }  // namespace
 
@@ -139,10 +138,8 @@ Blocks& blocks() {
     if (!opened()) {
         const auto start = std::chrono::steady_clock::now();
         // The embedding table (1.26 GiB) is read while the device opens, which leaves the disk idle.
-        auto table = std::async(std::launch::async, [] {
-            const ModelDir& d = model_dir();
-            return std::make_shared<const ttiom::dense::EmbeddingTable>(d.device_pack(), d.embedding());
-        });
+        auto table = std::async(
+            std::launch::async, [] { return std::make_shared<const ttiom::dense::EmbeddingTable>(model_gguf()); });
         ttnn::MeshDevice& dev = device();
         auto o = std::make_unique<Opened>(setup().chosen.value_or(setup().fallback), dev, table.get());
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;

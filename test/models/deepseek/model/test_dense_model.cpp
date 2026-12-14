@@ -37,7 +37,7 @@
 #include "stack_hooks.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/device.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 using namespace ttiom::test::dense;
 namespace testing = ttiom::models::deepseek::testing;
@@ -47,10 +47,9 @@ using ttiom::dense::Step;
 
 namespace {
 
-const ttiom::ModelDir& model_dir() {
-    static const ttiom::ModelDir dir =
-        ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::model_files());
-    return dir;
+const ttiom::GgufSet& model_gguf() {
+    static const ttiom::GgufSet gguf(ttiom::test::require_path("TTIOM_MODEL"));
+    return gguf;
 }
 
 std::deque<Golden> opened(const std::string& set) {
@@ -64,7 +63,12 @@ struct Rig {
     Rig(const std::string& first_set, const ttiom::dense::Config& config) :
         golden(opened(first_set)),
         stack(testing::open(
-            device(), model_dir(), config, moe, &engram, testing::OpenOptions{.engram = testing::EngramChoice::delta})),
+            device(),
+            model_gguf(),
+            config,
+            moe,
+            &engram,
+            testing::OpenOptions{.engram = testing::EngramChoice::delta})),
         blocks{
             .stack = *stack,
             .log = log,
@@ -291,14 +295,14 @@ TEST_SUITE("dense_128k") {
         ttnn::MeshDevice& dev = device();
         const std::shared_ptr<AllocationLog> log = AllocationLog::install(dev);
         std::unique_ptr<ttiom::dense::LayerStack> stack =
-            ttiom::dense::LayerStack::open(dev, model_dir(), ttiom::dense::Config{}, moe, nullptr);
+            ttiom::dense::LayerStack::open(dev, model_gguf(), ttiom::dense::Config{}, moe, nullptr);
         log->mark_open_done();
         const AllocTotals opened = alloc_totals(dev);
         const auto run = [&](const Step& s) { stack->run(s); };
 
         // MemoryReport by class, against docs/architecture.md § 4.2.
         const ttiom::dense::MemoryReport& report = testing::memory_report(*stack);
-        const WeightBytes w = weight_bytes(*stack, model_dir().device_pack());
+        const WeightBytes w = weight_bytes(*stack, model_gguf());
         std::clog << std::format(
             "dense_128k weights: {} B, Pack {} B + alignment {} B\n", report.weights, w.pack, w.alignment);
         CHECK(report.weights <= w.pack + w.alignment);

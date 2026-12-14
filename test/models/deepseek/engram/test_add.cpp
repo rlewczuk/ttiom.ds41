@@ -5,6 +5,7 @@
 // padding rows, and (PATH) the read-issue timestamps of a Lookup on the loader's synthetic Engram File.
 
 #include <doctest/doctest.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -12,16 +13,18 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <functional>
-#include <filesystem>
 #include <iostream>
 #include <map>
 #include <random>
 #include <set>
 #include <span>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <tt-metalium/distributed.hpp>
@@ -40,6 +43,7 @@
 #include "engram/lookup_source.hpp"
 #include "engram/testing_lookup.hpp"
 #include "fixture.hpp"
+#include "gguf_writer.hpp"
 #include "models/deepseek/dense/engram_testing.hpp"
 #include "ttiom/engram/policy.hpp"
 #include "reads_only_source.hpp"
@@ -47,7 +51,8 @@
 #include "replay_check.hpp"
 #include "transients.hpp"
 #include "ttiom/engram/engram.hpp"
-#include "ttiom/loader/engram_file.hpp"
+#include "ttiom/engram/lookup.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 using namespace ttiom::test::engram;
 using ttiom::dense::Mode;
@@ -395,16 +400,115 @@ TEST_SUITE("engram") {
         }
     }
 
-#ifdef TTIOM_LOADER_FIXTURES
-    // PATH spec § Timestamp case: a Decode step after a 16-row Prefill, with a Lookup of the synthetic Engram File
-    // (token ids < 300, its vocabulary) doing the reads and ReadsOnlySource handing the device zero rows. Both
-    // layers' reads are queued in Engram's begin, which DENSE calls before the MoE hook's begin and so before block 0
-    // is enqueued (docs/architecture.md § 1.5).
+    // PATH spec § Timestamp case: a Decode step after a 16-row Prefill, with a Lookup of an in-process synthetic
+    // portable GGUF (token ids < 300, its vocabulary) doing the reads and ReadsOnlySource handing the device zero
+    // rows. Both layers' reads are queued in Engram's begin, which DENSE calls before the MoE hook's begin and so
+    // before block 0 is enqueued (docs/architecture.md § 1.5).
     TEST_CASE("ENGRAM: reads issued before block 0") {
-        const auto file =
-            ttiom::EngramFile::open(std::filesystem::path(TTIOM_LOADER_FIXTURES) / "model" / "engram.gguf");
-        const auto policy = ttiom::engram::HashPolicy::open(file);
-        ttiom::engram::detail::LookupSource lookup(file, *policy, ttiom::engram::Config{});
+        struct TempDir {
+            std::filesystem::path path;
+            TempDir() {
+                const char* fast = std::getenv("TTIOM_TEST_TMP_DIR");
+                const std::filesystem::path base = (fast != nullptr && fast[0] != '\0')
+                                                       ? std::filesystem::path(fast)
+                                                       : std::filesystem::temp_directory_path();
+                path = base / ("engram-add-" + std::to_string(::getpid()));
+                std::filesystem::create_directories(path);
+            }
+            TempDir(const TempDir&) = delete;
+            TempDir& operator=(const TempDir&) = delete;
+            ~TempDir() {
+                std::error_code ec;
+                std::filesystem::remove_all(path, ec);
+            }
+        } tmp;
+
+        const auto to_bytes = []<class T>(std::span<const T> values) {
+            std::vector<std::byte> out(values.size() * sizeof(T));
+            if (!out.empty()) {
+                std::memcpy(out.data(), values.data(), out.size());
+            }
+            return out;
+        };
+
+        constexpr int kTables = ttiom::engram::kEngramLayers;
+        constexpr int kCols = ttiom::engram::kColumns;
+        constexpr int kMults = ttiom::engram::kMultipliers;
+        constexpr std::size_t kRowBytes = ttiom::engram::kRowBytes;
+        constexpr std::array<std::int32_t, kTables> kTableLayers{1, 14};
+        constexpr std::array<std::int32_t, kTables> kNumEmbeddings{256, 320};
+        constexpr std::uint32_t kVocab = 300;
+
+        std::vector<std::int32_t> token_map(kVocab);
+        for (std::uint32_t i = 0; i < kVocab; ++i) {
+            token_map[i] = static_cast<std::int32_t>((i * 3U) + 1U);
+        }
+        std::vector<std::int64_t> primes(std::size_t{kTables} * kCols);
+        std::vector<std::int64_t> offsets(std::size_t{kTables} * kCols);
+        std::vector<std::int64_t> multipliers(std::size_t{kTables} * kMults);
+        for (int t = 0; t < kTables; ++t) {
+            const std::int64_t rows = kNumEmbeddings[t];
+            for (int c = 0; c < kCols; ++c) {
+                const std::int64_t p = std::max<std::int64_t>(2, (rows / 2) - (c % 7));
+                const std::int64_t off = std::min<std::int64_t>(c % 11, rows - p);
+                primes[(static_cast<std::size_t>(t) * kCols) + static_cast<std::size_t>(c)] = p;
+                offsets[(static_cast<std::size_t>(t) * kCols) + static_cast<std::size_t>(c)] = off;
+            }
+            for (int m = 0; m < kMults; ++m) {
+                multipliers[(static_cast<std::size_t>(t) * kMults) + static_cast<std::size_t>(m)] =
+                    (1'000'003LL * (m + 1)) + (static_cast<std::int64_t>(t) * 97LL);
+            }
+        }
+
+        ttiom::test::GgufWriter w;
+        w.set_alignment(4096);
+        w.add_string("general.architecture", "deepseek41");
+        w.add_u32("deepseek41.block_count", 1);
+        w.add_u32("deepseek41.expert_count", 1);
+        w.add_u32("deepseek41.embedding_length", 32);
+        w.add_u32("deepseek41.expert_feed_forward_length", 32);
+        w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::MXFP4, {32, 32, 1});
+        w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::MXFP4, {32, 32, 1});
+        w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::MXFP4, {32, 32, 1});
+        w.add_bool("deepseek41.engram.present", true);
+        w.add_i32_array("deepseek41.engram.layer_ids", kTableLayers);
+        w.add_i32_array("deepseek41.engram.num_embeddings", kNumEmbeddings);
+        w.add_u32("deepseek41.engram_head_dim", 256);
+        w.add_u32("deepseek41.engram_n_heads", 8);
+        w.add_u32("deepseek41.engram_max_ngram_size", 4);
+        w.add_u32("deepseek41.engram_pad_token_id", 2);
+        w.add_tensor(
+            "engram_token_map.weight",
+            ttiom::gguf::Type::I32,
+            {kVocab},
+            to_bytes(std::span<const std::int32_t>(token_map)));
+        w.add_tensor(
+            "engram_primes.weight",
+            ttiom::gguf::Type::I64,
+            {static_cast<std::uint64_t>(kCols), static_cast<std::uint64_t>(kTables)},
+            to_bytes(std::span<const std::int64_t>(primes)));
+        w.add_tensor(
+            "engram_offsets.weight",
+            ttiom::gguf::Type::I64,
+            {static_cast<std::uint64_t>(kCols), static_cast<std::uint64_t>(kTables)},
+            to_bytes(std::span<const std::int64_t>(offsets)));
+        w.add_tensor(
+            "engram_multipliers.weight",
+            ttiom::gguf::Type::I64,
+            {static_cast<std::uint64_t>(kMults), static_cast<std::uint64_t>(kTables)},
+            to_bytes(std::span<const std::int64_t>(multipliers)));
+        for (int t = 0; t < kTables; ++t) {
+            w.add_tensor(
+                "blk." + std::to_string(kTableLayers[t]) + ".engram_embed.weight",
+                ttiom::gguf::Type::I8,
+                {kRowBytes, static_cast<std::uint64_t>(kNumEmbeddings[t])});
+        }
+        const std::filesystem::path gguf_path = tmp.path / "synthetic-model.gguf";
+        w.write(gguf_path);
+
+        const ttiom::GgufSet gguf(gguf_path);
+        const auto policy = ttiom::engram::HashPolicy::open(gguf);
+        ttiom::engram::detail::LookupSource lookup(gguf, *policy, ttiom::engram::Config{});
         ReadsOnlySource reads(lookup);
         EngramCase c;  // after the sources: its destructor sets the golden rows back while they are alive
         c->source.set(reads);
@@ -446,5 +550,4 @@ TEST_SUITE("engram") {
         CHECK(plain.hash_ms == 0);
         CHECK(lookup.lookup().timings().rows == std::size_t{48});
     }
-#endif
 }

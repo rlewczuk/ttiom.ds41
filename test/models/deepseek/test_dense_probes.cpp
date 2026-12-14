@@ -47,13 +47,11 @@
 #include "device_fixture.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/io.hpp"
-#include "ttiom/loader/model_dir.hpp"
 
-using ttiom::DevicePack;
-using ttiom::ModelDir;
-using ttiom::PackTensor;
+using ttiom::GgufSet;
+using ttiom::ShardTensor;
 using ttiom::dense::Config;
 using ttiom::dense::Context;
 using ttiom::dense::EagerMode;
@@ -72,12 +70,12 @@ using State = testing::State;
 
 namespace {
 
-const ModelDir& model_dir();
+const GgufSet& model_gguf();
 
-// The fixture's device, opened only after model_dir(): its exit 77 after the device opened would crash in static
+// The fixture's device, opened only after model_gguf(): its exit 77 after the device opened would crash in static
 // teardown.
 ttnn::MeshDevice& device() {
-    (void)model_dir();
+    (void)model_gguf();
     return ttiom::test::dense::device();
 }
 
@@ -470,30 +468,30 @@ constexpr int kVocab = 129'280;
 constexpr std::size_t kStreamsWidth = std::size_t{4} * kDim;
 constexpr int kScoreRows = 16;
 
-// $TTIOM_MODEL_DIR, opened once, or exit 77 (ctest's skip) while it holds no manifest.json.
-const ModelDir& model_dir() {
-    static const ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+// $TTIOM_MODEL, opened once, or exit 77 (ctest's skip) when the path does not exist.
+const GgufSet& model_gguf() {
+    static const GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::model_files());
+        return GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
-// The step's rows of embed.weight, read from the Pack by offset: rows × 5120 bf16 bits.
+// The step's rows of token_embd.weight, read from GgufSet by offset: rows × 5120 bf16 bits.
 std::vector<std::uint16_t> embedding_rows(std::span<const std::int32_t> tokens) {
-    const DevicePack& pack = model_dir().device_pack();
-    const PackTensor& embed = model_dir().embedding();
+    const GgufSet& gguf = model_gguf();
+    const auto embed = gguf.find("token_embd.weight");
+    REQUIRE(embed.has_value());
     const std::size_t row = std::size_t{kDim} * 2;
     std::vector<std::uint16_t> out(tokens.size() * kDim);
     ttiom::io::AlignedBuffer buf;
     for (std::size_t i = 0; i < tokens.size(); ++i) {
         const auto bytes =
-            pack.read({.file = embed.bytes.file, .offset = embed.bytes.offset + (tokens[i] * row), .size = row}, buf);
+            gguf.read({.file = embed->shard, .offset = embed->info->offset + (tokens[i] * row), .size = row}, buf);
         std::memcpy(out.data() + (i * kDim), bytes.data(), row);
     }
     return out;
@@ -604,7 +602,7 @@ Shared& shared() {
         auto s = std::make_unique<Shared>();
         s->stack = testing::open(
             device(),
-            model_dir(),
+            model_gguf(),
             Config{.context_length = 4'096, .chunk_tokens = 2'048},
             s->moe,
             &s->engram,

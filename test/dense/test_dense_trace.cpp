@@ -49,9 +49,9 @@
 #include "test_paths.hpp"
 #include "transients.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
-using ttiom::ModelDir;
+using ttiom::GgufSet;
 using ttiom::dense::Config;
 using ttiom::dense::Context;
 using ttiom::dense::EngramHook;
@@ -82,18 +82,17 @@ constexpr int kChunk = 128;
 const std::set<int> kEngramLayers{1, 14};  // the config's engram_layer_ids
 const std::set<std::string> kDevicePhases{"moe.combine", "moe.hot", "engram.rows"};
 
-// $TTIOM_MODEL_DIR, opened once, or exit 77 (ctest's skip) while it holds no manifest.json.
-const ModelDir& model_dir() {
-    static const ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+// $TTIOM_MODEL, opened once, or exit 77 (ctest's skip) if it does not exist.
+const GgufSet& model_gguf() {
+    static const GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::model_files());
+        return GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 int shape_of(const Step& step) { return step.tokens.size() <= kDecodeRows ? kDecodeRows : kChunk; }
@@ -284,7 +283,7 @@ std::unique_ptr<Shared> shared_state;
 
 Shared& shared() {
     if (!shared_state) {
-        (void)model_dir();  // opens the Model Directory (or skips) before the device
+        (void)model_gguf();  // opens the model (or skips) before the device
         auto s = std::make_unique<Shared>();
         s->allocations = AllocationLog::install(device());
         std::ostringstream log;
@@ -292,7 +291,7 @@ Shared& shared() {
         try {
             s->stack = testing::open(
                 device(),
-                model_dir(),
+                model_gguf(),
                 Config{.context_length = 1'024, .chunk_tokens = kChunk},
                 s->moe,
                 &s->engram,

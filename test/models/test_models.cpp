@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's constants, recipe checks, hardware rows, fake codec, model files, KV files, and memory ledger.
+// DeepSeek's constants, recipe checks, hardware rows, fake codec, and memory ledger.
 
 #include <doctest/doctest.h>
 
@@ -18,7 +18,6 @@
 #include "ttiom/chat/format.hpp"
 #include "ttiom/dense/stage.hpp"
 #include "ttiom/engine/codec.hpp"
-#include "ttiom/loader/model_dir.hpp"
 
 namespace {
 
@@ -212,37 +211,6 @@ TEST_CASE("DeepSeek: a codec without its end text is a runtime_error naming it")
         FAIL("no throw");
     } catch (const std::runtime_error& e) {
         CHECK(std::string(e.what()).find("<｜end▁of▁sentence｜>") != std::string::npos);
-    }
-}
-
-// SEAMS/MODEL-FILES' table: DeepSeek's file roles, shape, Prompt Cache files and ledger constants.
-TEST_CASE("DeepSeek: the Model Directory's roles and shape") {
-    using ttiom::FileRole;
-    const ttiom::ModelFiles f = deepseek::model_files();
-    CHECK(
-        f.required == std::vector<FileRole>{
-                          FileRole::device_pack,
-                          FileRole::coded_pack,
-                          FileRole::engram,
-                          FileRole::ista_shards,
-                          FileRole::usage_profile});
-    CHECK(f.optional == std::vector<FileRole>{FileRole::host_pack});
-    CHECK(f.shape.layers == 40);
-    CHECK(f.shape.experts == 384);
-    CHECK(f.shape.hidden == 5120);
-    CHECK(f.shape.intermediate == 2304);
-    CHECK(f.shape.ista_tensors == 1008);
-}
-
-TEST_CASE("DeepSeek: the Prompt Cache's files per host.form") {
-    CHECK(deepseek::kv_files("iq2_xs") == std::vector<std::string>{"device-pack", "coded-pack", "engram", "host-pack"});
-    CHECK(deepseek::kv_files("mxfp4") == std::vector<std::string>{"device-pack", "coded-pack", "engram"});
-    try {
-        (void)deepseek::kv_files("unknown_form");
-        FAIL("no throw");
-    } catch (const std::invalid_argument& e) {
-        CHECK(std::string(e.what()).find("unknown_form") != std::string::npos);
-        CHECK(std::string(e.what()).find("deepseek") != std::string::npos);
     }
 }
 

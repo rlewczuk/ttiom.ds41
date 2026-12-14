@@ -58,7 +58,7 @@ struct Blocks {
 };
 
 // Opened on the first call (and the first after close_blocks), printing its time; the log is empty after it. The
-// binary exits 77 before any case while $TTIOM_MODEL_DIR holds no manifest.json.
+// binary exits 77 before any case when $TTIOM_MODEL does not exist.
 Blocks& blocks();
 
 // Whether blocks() has opened the stack yet (BLOCKS: open's check that it runs first).

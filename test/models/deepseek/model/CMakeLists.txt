@@ -35,5 +35,5 @@ target_link_libraries(test_dense_model
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --preset model -R '^dense_sessions_model$'
 foreach(suite dense_full_c1 dense_full_cs1 dense_sweep_cs1 dense_long dense_128k dense_sessions_model)
   ttiom_add_test(NAME ${suite} COMMAND test_dense_model --test-suite=${suite} LABEL model TIMEOUT 1350
-                 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+                 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_DATA_DIR)
 endforeach()

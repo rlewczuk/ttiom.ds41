@@ -21,6 +21,7 @@
 #include <format>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -31,7 +32,7 @@
 #include "ttiom/dense/layer_stack.hpp"
 #include "ttiom/engram/engram.hpp"
 #include "ttiom/engram/lookup.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace dense = ttiom::test::dense;
 namespace engram = ttiom::engram;
@@ -85,7 +86,7 @@ void print_row(const std::string& what, const Samples& s) {
 
 TEST_SUITE("engram_bench") {
     TEST_CASE("ENGRAM bench: lookup latency") {
-        const ttiom::ModelDir& dir = dense::model_dir();
+        const ttiom::GgufSet& gguf = dense::model_gguf();
         std::vector<std::int32_t> tokens;
         {
             const dense::Golden g = dense::Golden::open("l1-inject");
@@ -94,7 +95,7 @@ TEST_SUITE("engram_bench") {
         }
         const std::string start_state = dense::machine_state();
         const auto start_time = std::chrono::system_clock::now();
-        dense::ModelStack model(dir);
+        dense::ModelStack model(gguf);
         std::unique_ptr<ttiom::dense::LayerStack>& stack = model.stack;
         REQUIRE(model.engram.has_value());
         const engram::EngramStage& stage = *model.engram;  // NOLINT(bugprone-unchecked-optional-access): REQUIREd
@@ -127,10 +128,18 @@ TEST_SUITE("engram_bench") {
         }
         pass(warm_chunk, warm_decode);
         {
-            const int fd = ::open(dir.engram().path().c_str(), O_RDONLY | O_CLOEXEC);
-            REQUIRE(fd >= 0);
-            REQUIRE(::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0);
-            ::close(fd);
+            std::set<std::filesystem::path> engram_shards;
+            for (const char* name : {"blk.1.engram_embed.weight", "blk.14.engram_embed.weight"}) {
+                const auto loc = gguf.find(name);
+                REQUIRE(loc.has_value());
+                engram_shards.insert(gguf.shard_paths()[loc->shard]);
+            }
+            for (const auto& shard_path : engram_shards) {
+                const int fd = ::open(shard_path.c_str(), O_RDONLY | O_CLOEXEC);
+                REQUIRE(fd >= 0);
+                REQUIRE(::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0);
+                ::close(fd);
+            }
         }
         pass(cold_chunk, cold_decode);
         stack.reset();

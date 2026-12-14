@@ -5,8 +5,8 @@
 // data: the last row's logits and greedy token, every KvState tensor (compressor state included), the last chunk's
 // streams and the x rows the MoE hook saw. Stacks: dense_blocks' layers (real layers for the binding, identity
 // layers for the carry copies), the same under a point sink that skips layers, and identity_stages. R = 128,
-// sweep_tokens 512 (W_max = 4), context 4,096. Also the store's bytes and § 1.5's phase order. Exits 77 while
-// $TTIOM_MODEL_DIR holds no manifest.json. The 4-Session chunk-ring case is opt-in (test suite sweep-sessions).
+// sweep_tokens 512 (W_max = 4), context 4,096. Also the store's bytes and § 1.5's phase order. Exits 77 when
+// $TTIOM_MODEL does not exist. The 4-Session chunk-ring case is opt-in (test suite sweep-sessions).
 
 #include <doctest/doctest.h>
 
@@ -47,9 +47,9 @@
 #include "sweep_hooks.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
-using ttiom::ModelDir;
+using ttiom::GgufSet;
 using ttiom::dense::Config;
 using ttiom::dense::LayerStack;
 using ttiom::dense::Logits;
@@ -67,23 +67,21 @@ constexpr int kR = 128;
 constexpr int kSweep = 512;
 constexpr std::size_t kRowBytes = 115'712;  // § 4.4's store table without MOE's Hot sum and DEVEXP's tables
 
-const ModelDir& model_dir() {
-    static const ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+const GgufSet& model_gguf() {
+    static const GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::model_files());
+        return GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 // One embedding table for every open of the binary.
 std::shared_ptr<const ttiom::dense::EmbeddingTable> embedding() {
-    static const auto table =
-        std::make_shared<const ttiom::dense::EmbeddingTable>(model_dir().device_pack(), model_dir().embedding());
+    static const auto table = std::make_shared<const ttiom::dense::EmbeddingTable>(model_gguf());
     return table;
 }
 
@@ -94,14 +92,14 @@ struct Open {
 };
 
 std::unique_ptr<Open> open_stack(int sessions, testing::OpenOptions options) {
-    (void)model_dir();
+    (void)model_gguf();
     auto o = std::make_unique<Open>();
     o->engram.log = &o->moe.calls;
     options.embedding = embedding();
     options.engram = testing::EngramChoice::delta;  // SweepEngramHook's rows are a delta
     o->stack = testing::open(
         device(),
-        model_dir(),
+        model_gguf(),
         Config{.context_length = 4'096, .chunk_tokens = kR, .sessions = sessions, .sweep_tokens = kSweep},
         o->moe,
         &o->engram,

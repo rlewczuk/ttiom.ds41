@@ -16,16 +16,16 @@
 
 namespace ttiom::test::dense {
 
-const ttiom::ModelDir& model_dir() {
-    static const ttiom::ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string() << "\n";
+const ttiom::GgufSet& model_gguf() {
+    static const ttiom::GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(path, ttiom::model_files());
+        return ttiom::GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 std::string machine_state() {
@@ -45,28 +45,30 @@ namespace {
 
 // The real Engram stage over DeepSeek's policy, opened into `engram` (the policy into `policy`).
 ttiom::dense::EngramHook* engram_hook(
-    const ttiom::ModelDir& dir,
+    const ttiom::GgufSet& gguf,
     std::unique_ptr<ttiom::engram::HashPolicy>& policy,
     std::optional<ttiom::engram::EngramStage>& engram) {
-    policy = ttiom::models::deepseek::engram_policy(dir);
-    return &engram.emplace(dir.engram(), *policy, ttiom::engram::Config{});
+    policy = ttiom::models::deepseek::engram_policy(gguf);
+    return &engram.emplace(gguf, *policy, ttiom::engram::Config{});
 }
 
 }  // namespace
 
 // The zero hook's rows are a zero delta: the testing open with EngramChoice::delta.
 ModelStack::ModelStack(
-    const ttiom::ModelDir& dir, ttiom::dense::MoeHook* moe, const ttiom::dense::Config& config, bool zero) :
+    const ttiom::GgufSet& gguf, ttiom::dense::MoeHook* moe, const ttiom::dense::Config& config, bool zero) :
     stack(
-        zero ? ttiom::models::deepseek::testing::open(
-                   device(),
-                   dir,
-                   config,
-                   moe != nullptr ? *moe : zero_moe,
-                   &zero_engram,
-                   ttiom::models::deepseek::testing::OpenOptions{
-                       .engram = ttiom::models::deepseek::testing::EngramChoice::delta})
-             : ttiom::dense::LayerStack::open(
-                   device(), dir, config, moe != nullptr ? *moe : zero_moe, engram_hook(dir, engram_policy, engram))) {}
+        zero
+            ? ttiom::models::deepseek::testing::open(
+                  device(),
+                  gguf,
+                  config,
+                  moe != nullptr ? *moe : zero_moe,
+                  &zero_engram,
+                  ttiom::models::deepseek::testing::OpenOptions{
+                      .engram = ttiom::models::deepseek::testing::EngramChoice::delta})
+            : ttiom::dense::LayerStack::open(
+                  device(), gguf, config, moe != nullptr ? *moe : zero_moe, engram_hook(gguf, engram_policy, engram))) {
+}
 
 }  // namespace ttiom::test::dense

@@ -39,10 +39,10 @@
 #include "ref_hooks.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/ops/row_write.hpp"
 
-using ttiom::ModelDir;
+using ttiom::GgufSet;
 using ttiom::dense::Config;
 using ttiom::dense::LayerStack;
 using ttiom::dense::Logits;
@@ -57,17 +57,16 @@ namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
-const ModelDir& model_dir() {
-    static const ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+const GgufSet& model_gguf() {
+    static const GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::model_files());
+        return GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 // The stack of the last config, the hook log it records into; one at a time, closed before the next opens.
@@ -95,7 +94,7 @@ LayerStack& stack_for(const Config& config) {
         o.config = config;
         o.stack = testing::open(
             device(),
-            model_dir(),
+            model_gguf(),
             config,
             o.moe,
             nullptr,

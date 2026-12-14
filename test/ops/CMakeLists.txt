@@ -112,13 +112,13 @@ ttiom_add_test(NAME dense_op_hc_mixes_host COMMAND test_ops_hc_mixes --test-case
 # 0.9 s in the Quickcheck with a warm kernel cache (load 15.5 -> 2.0, io 1.1 -> 4.5); writes 0.2 MiB, tt-metal's logs
 # 0.1 MiB.
 ttiom_add_test(NAME dense_op_hc_mixes_rows COMMAND test_ops_hc_mixes --test-case=rows*
-               LABEL device TIMEOUT 120 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
-# The device cases, opt-in: golden s2 and the Device Pack's layer 1 (TTIOM_MODEL_DIR); the largest upload is
+               LABEL device TIMEOUT 120 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
+# The device cases, opt-in: golden s2 and the GGUF model's layer 1 (TTIOM_MODEL); the largest upload is
 # R = 8,192's 671 MB (three launches, with an fp64 host reference of its rows). 8.2 s with a warm kernel cache (load
 # 10.3, io 6.1); writes 0.1 MiB, tt-metal's logs 0.6 MiB and its kernel cache (a cold compile adds its build).
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^dense_op_hc_mixes_long$'
 ttiom_add_test(NAME dense_op_hc_mixes_long COMMAND test_ops_hc_mixes --test-case=device*
-               LABEL long TIMEOUT 180 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               LABEL long TIMEOUT 180 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 add_executable(test_ops_hc_pre
         test_hc_pre.cpp
@@ -182,11 +182,11 @@ ttiom_add_test(NAME dense_op_block_norm_host COMMAND test_ops_block_norm --test-
 # The default device case: bf16 and fp32 out at R = 32, W = 5120 against fp64, on random inputs (no model files).
 ttiom_add_test(NAME dense_op_block_norm_device COMMAND test_ops_block_norm --test-case=*random* LABEL device TIMEOUT 90)
 # The device cases, opt-in (002-ENGINE/PERF/DECODE-OPS spec § Rules: no Quickcheck device time): golden s2 and the
-# Device Pack's layer 1 attn_norm.weight (TTIOM_MODEL_DIR), and random rows up to R = 8,192 (168 MB, three launches).
+# GGUF model's layer 1 attn_norm.weight (TTIOM_MODEL), and random rows up to R = 8,192 (168 MB, three launches).
 # The mock: case and the default *random* case are left out.
 #   scripts/device-run --device --ram --timeout 450 -- ctest --test-dir build -R '^dense_op_block_norm_long$'
 ttiom_add_test(NAME dense_op_block_norm_long COMMAND test_ops_block_norm --test-case-exclude=partition*,mock*,*random*
-               LABEL long TIMEOUT 180 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               LABEL long TIMEOUT 180 LOCKS device NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 add_executable(test_ops_index_list
         test_index_list.cpp

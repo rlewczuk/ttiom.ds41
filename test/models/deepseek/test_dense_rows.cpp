@@ -58,10 +58,10 @@
 #include "test_paths.hpp"
 #include "transients.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttnn_compat/indexer_ops.hpp"
 
-using ttiom::ModelDir;
+using ttiom::GgufSet;
 using ttiom::dense::Config;
 using ttiom::dense::LayerStack;
 using ttiom::dense::Logits;
@@ -363,17 +363,16 @@ namespace {
 constexpr int kSessions = 4;
 constexpr int kVocab = 129'280;
 
-const ModelDir& model_dir() {
-    static const ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+const GgufSet& model_gguf() {
+    static const GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::model_files());
+        return GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 // dense_blocks' layers (2: a ratio-2 KV source; 20: the candidate blocks; 24: their mask), zero MoE, no Engram: one
@@ -385,13 +384,13 @@ struct Open {
 };
 Open& opened() {
     static Open* o = [] {
-        (void)model_dir();  // opens the Model Directory (or skips) before the device
+        (void)model_gguf();  // opens the model (or skips) before the device
         auto* p = new Open;
         before_device_close([p] { p->stack.reset(); });
         p->allocations = ttiom::test::dense::AllocationLog::install(device());
         p->stack = ttiom::models::deepseek::testing::open(
             device(),
-            model_dir(),
+            model_gguf(),
             Config{.context_length = 4'096, .chunk_tokens = 2'048, .sessions = kSessions},
             p->moe,
             nullptr,
@@ -537,8 +536,7 @@ void write_rows_at(ttnn::Tensor& t, std::int64_t first, const std::vector<std::u
 TEST_CASE("Ring copy: Session 2's ring into the chunk ring and back, the other Sessions' rings unchanged") {
     using namespace ttiom::dense;             // NOLINT(google-build-using-namespace)
     using namespace ttiom::models::deepseek;  // NOLINT(google-build-using-namespace)
-    const ModelArgs args =
-        ModelArgs::parse(model_dir().device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
+    const ModelArgs args = ModelArgs::from_gguf(model_gguf().metadata());
     const LayerTable table = LayerTable::build(args, 4'096, 2'048, kSessions);
     KvState kv = allocate_kv_state(device(), table, ttnn::DataType::BFLOAT16);
     const std::int64_t S = table.ring_slots();

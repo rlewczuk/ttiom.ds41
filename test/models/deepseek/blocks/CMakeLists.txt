@@ -77,7 +77,7 @@ target_link_libraries(test_dense_blocks
         ttiom_deepseek_blocks_fixture
 )
 
-# Exits 77 before any case while $TTIOM_MODEL_DIR holds no manifest.json. BLOCKS: open is the entry's one open
+# Exits 77 before any case when $TTIOM_MODEL does not exist. BLOCKS: open is the entry's one open
 # (~4.6 s quiet, up to ~9 s while other jobs read nvme1n1; its reason is at the case), shared by every part's cases.
 # Recorded exception (docs/TESTING_MANUAL.md § Recorded exceptions): 67.5 s quiet (load 1.3), x 2 = 135 s over the
 # Epic's 90 s; INDEXER's four cases (8.8 s) and COMPRESS's each keep one path their Spec requires
@@ -85,17 +85,17 @@ target_link_libraries(test_dense_blocks
 # HEAD's row sampling times print architecture.md § 3.6's numbers and check nothing, so they run only in
 # dense_blocks_times (007-QWEN4-35B/QUICKCHECK-OPTIMIZE: 2.2 s of the device phase).
 ttiom_add_test(NAME dense_blocks COMMAND test_dense_blocks "--test-case-exclude=HEAD: row sampling times*" LABEL device
-               NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 # HEAD: row sampling times, printed: the open and the case, ~8 s quiet; writes nothing but tt-metal's logs.
 #   scripts/device-run --device --timeout 600 -- ctest --test-dir build -R '^dense_blocks_times$'
 ttiom_add_test(NAME dense_blocks_times COMMAND test_dense_blocks "--test-case=HEAD: row sampling times*" LABEL long
-               LOCKS device TIMEOUT 300 NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               LOCKS device TIMEOUT 300 NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 # ttiom_dense_full_test(<part> [TIMEOUT <s>] <sources>...): a part's opt-in breadth
 # (test/models/deepseek/blocks/<part>_full.cpp). Adds test_dense_<part>_full from the sources, linked with
 # ttiom_deepseek_block_checks, and registers dense_<part>_full: LABEL long, LOCKS device, TIMEOUT <s> (default 900),
-# NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR. It opens kFullLayers (dense-fast's 9 layers) unless its source calls
+# NEEDS TTIOM_DATA_DIR TTIOM_MODEL. It opens kFullLayers (dense-fast's 9 layers) unless its source calls
 # configure_blocks. Each runs as its own device job of <= 7.5 minutes:
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^dense_<part>_full$'
 function(ttiom_dense_full_test part)
@@ -109,7 +109,7 @@ function(ttiom_dense_full_test part)
     target_link_libraries(${target}
         PRIVATE ttiom_deepseek_block_checks ttiom_deepseek_blocks_fixture ttiom_deepseek_full_default)
     ttiom_add_test(NAME dense_${part}_full COMMAND ${target} LABEL long LOCKS device TIMEOUT ${arg_TIMEOUT}
-                   NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+                   NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 endfunction()
 
 # FFN's breadth: golden s2 and c1 at layers 0, 20 and 39, and the padding rows at layers 14 and 39 too (~1 minute).

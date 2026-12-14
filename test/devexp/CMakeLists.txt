@@ -34,24 +34,24 @@ ttiom_add_test(NAME devexp_device COMMAND test_devexp --test-suite=device LABEL 
 ttiom_add_test(NAME devexp_long COMMAND test_devexp --test-suite=long LABEL long TIMEOUT 810 LOCKS device
                NEEDS TTIOM_DATA_DIR)
 
-# HotExpertFfn on the real Coded Pack and the golden sets s1 and s2 (Acceptance 5, 6; 004-IQUANTS/CODED-FFN), per-call
-# PCC >= 0.9995 and rel L2 <= 0.03, the per-pick bound 0.05 in every layer; each exits 77 while the Model Directory has
-# no manifest.json or no coded-pack.gguf. Measured 2026-11-18 (load 2.8-9.4, io full avg60 3.4-4.8, warm kernel cache):
+# HotExpertFfn on the portable GGUF model and the golden sets s1 and s2 (Acceptance 5, 6; 004-IQUANTS/CODED-FFN), per-call
+# PCC >= 0.9995 and rel L2 <= 0.03, the per-pick bound 0.05 in every layer; each exits 77 when $TTIOM_MODEL does not
+# exist. Measured 2026-11-18 (load 2.8-9.4, io full avg60 3.4-4.8, warm kernel cache):
 # devexp_model 88 s, devexp_full_a 36 s, devexp_full_b 30 s; peak RSS 5.4-6.1 GB. Each reads the picked experts'
-# Coded Form pages (18.8 MB per expert) and writes nothing but tt-metal's kernel cache and logs (0.3-1.9 MB, the logs;
+# MXFP4 slices (18.8 MB per expert) and writes nothing but tt-metal's kernel cache and logs (0.3-1.9 MB, the logs;
 # a cold first run also compiles mxfp4_matmul's programs, ~70 MB of cache). Run each as its own job:
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^devexp_model$'
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^devexp_full_a$'
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^devexp_full_b$'
 ttiom_add_test(NAME devexp_model COMMAND test_devexp --test-suite=model --test-case=model:*
-               LABEL model TIMEOUT 1800 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               LABEL model TIMEOUT 1800 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_DATA_DIR)
 ttiom_add_test(NAME devexp_full_a COMMAND test_devexp --test-suite=model "--test-case=full a*"
-               LABEL model TIMEOUT 1800 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               LABEL model TIMEOUT 1800 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_DATA_DIR)
 ttiom_add_test(NAME devexp_full_b COMMAND test_devexp --test-suite=model "--test-case=full b*"
-               LABEL model TIMEOUT 1800 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               LABEL model TIMEOUT 1800 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_DATA_DIR)
 # The losslessness of the Coded Form decode on whole real matrices: gate, up and down of experts 0 and 1 in layers 0
-# and 9, read back through mxfp4_matmul with unit rows, bitwise against the host decode of the Coded Pack's pages.
+# and 9, read back through mxfp4_matmul with unit rows, bitwise against the host decode of the GGUF MXFP4 slices.
 # 3.7 s (load 2.8, io full avg60 3.4-3.7), peak RSS 0.4 GB, writes 0.2 MB besides tt-metal's kernel cache and logs.
 #   scripts/device-run --device --ram --timeout 1350 -- ctest --test-dir build -R '^devexp_lossless$'
 ttiom_add_test(NAME devexp_lossless COMMAND test_devexp --test-suite=model "--test-case=lossless*"
-               LABEL model TIMEOUT 450 LOCKS device ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               LABEL model TIMEOUT 450 LOCKS device ram NEEDS TTIOM_MODEL TTIOM_DATA_DIR)

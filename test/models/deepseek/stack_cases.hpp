@@ -19,7 +19,7 @@
 #include "fixture.hpp"
 #include "selection.hpp"
 #include "transients.hpp"
-#include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::test::dense {
 
@@ -52,12 +52,12 @@ private:
     BlocksCase case_;
 };
 
-// The Pack's bytes of the dense tensors the stack uploaded, and Σ over them of (device buffer size − Pack size): each
-// buffer's aligned_size_per_bank() × the DRAM bank count, the hc_*_fn halves together (plan.md Decision 11).
+// The logical tilized bytes of the dense tensors the stack uploaded, and Σ over them of (device buffer size − tilized
+// size): each buffer's aligned_size_per_bank() × the DRAM bank count, the hc_*_fn halves together.
 struct WeightBytes {
     std::size_t pack = 0, alignment = 0;
 };
-WeightBytes weight_bytes(ttiom::dense::LayerStack&, const ttiom::DevicePack&);
+WeightBytes weight_bytes(ttiom::dense::LayerStack&, const ttiom::GgufSet&);
 
 // Σ over the KV state's tensors (KV Groups, index keys, compressor state) of (device buffer size − logical bytes):
 // aligned_size_per_bank() × the DRAM bank count against volume × element size (plan.md Decision 13).

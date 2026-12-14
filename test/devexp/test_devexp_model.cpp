@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// HotExpertFfn on the real Coded Pack ($TTIOM_MODEL_DIR) against the golden sets s1 and s2 (002-ENGINE/DEVEXP
+// HotExpertFfn on the portable GGUF model ($TTIOM_MODEL) against the golden sets s1 and s2 (002-ENGINE/DEVEXP
 // acceptance 5, 6; 004-IQUANTS/CODED-FFN). Per layer, the experts the tested rows pick are placed into 33 slots
 // through ExpertCache, group by group (a fresh cache per group, load i in slot i); per group, the placed picks run on
-// the device and in the emulation on the host decode of the same pages, against the golden routed.each. Each case
-// exits 77 while the Model Directory has no manifest.json or no coded-pack.gguf.
+// the device and in the emulation on the host decode of the same slices, against the golden routed.each. Each case
+// exits 77 when $TTIOM_MODEL does not exist.
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cstddef>
@@ -37,8 +38,7 @@
 #include "test_paths.hpp"
 #include "ttiom/cache/expert_cache.hpp"
 #include "ttiom/devexp/hot_expert_ffn.hpp"
-#include "ttiom/loader/coded_pack.hpp"
-#include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/ops/mxfp4_matmul.hpp"
 #include "ttiom/reader/reader.hpp"
 
@@ -54,35 +54,16 @@ constexpr int kSlots = 33;       // the largest real S_l (docs/architecture.md Â
 constexpr int kChunkRows = 224;  // s2's 200 prefill rows in one chunk, a multiple of 32
 constexpr int kPicks = 6;
 
-const std::filesystem::path& model_path() {
-    static const std::filesystem::path path = [] {
-        const auto p = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(p / "manifest.json")) {
-            std::cerr << "skipped: no " << (p / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
-            std::exit(77);
-        }
-        return p;
-    }();
-    return path;
-}
-
-// The Device Pack, only as CodedPack::open's same-model check.
-const DevicePack& model_pack() {
-    static const DevicePack pack = DevicePack::open(model_path() / "device-pack.gguf");
-    return pack;
-}
-
-const CodedPack& coded_pack() {
-    static const CodedPack pack = [] {
-        const auto path = model_path() / "coded-pack.gguf";
+const GgufSet& model_gguf() {
+    static const GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
         if (!std::filesystem::exists(path)) {
-            std::cerr << "skipped: no " << path.string() << "; run ttiom-convert build\n";
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return CodedPack::open(path, model_pack());
+        return GgufSet(path);
     }();
-    return pack;
+    return gguf;
 }
 
 HotExpertFfn& ffn() {
@@ -189,11 +170,11 @@ void check_layer(int layer, const std::vector<Call>& layer_calls, Totals& totals
                  static_cast<placement::Expert>(group[i]),
                  -1});
         }
-        reader::Reader reader(reader::ReaderFiles{.coded = {model_path() / "coded-pack.gguf"}}, {});
+        reader::Reader reader(model_gguf(), nullptr, {});
         const auto expert_reader = cache::make_reader_expert_reader(reader);
-        ExpertCache cache(device(), coded_pack(), placement, ExpertCacheConfig{}, *expert_reader);
+        ExpertCache cache(device(), model_gguf(), placement, ExpertCacheConfig{}, *expert_reader);
         cache.start_initial_load();
-        const std::map<int, Expert> emu = decode_coded_experts(coded_pack(), layer, group);  // meanwhile
+        const std::map<int, Expert> emu = decode_coded_experts(model_gguf(), layer, group);  // meanwhile
         cache.wait_initial_load();
         for (const Call& c : layer_calls) {
             CAPTURE(c.what);
@@ -288,7 +269,7 @@ void report(const Totals& t) {
 }
 
 void check_layers(int first, int last, bool window_and_chunk, std::initializer_list<int> only = {}) {
-    (void)coded_pack();
+    (void)model_gguf();
     Totals totals;
     for (int layer = first; layer <= last; ++layer) {
         if (only.size() != 0 && std::find(only.begin(), only.end(), layer) == only.end()) {
@@ -351,7 +332,7 @@ std::vector<std::vector<float>> device_decode(const ttnn::Tensor& w, int slots, 
 }
 
 // The values that differ in bits between got and want's matrix (-0 as +0 on both sides).
-std::size_t bit_differences(const std::vector<float>& got, const Matrix& want) {
+std::size_t bit_differences(const std::vector<float>& got, const ttiom::test::devexp::Matrix& want) {
     std::size_t differ = 0;
     for (int r = 0; r < want.rows; ++r) {
         const float* row = want.row(r);
@@ -376,9 +357,8 @@ TEST_SUITE("model") {
     TEST_CASE("full b: layers 20-39, the decode rows of s1 and s2") { check_layers(20, 39, false); }
 
     TEST_CASE("lossless: whole matrices of two experts in layers 0 and 9") {
-        (void)coded_pack();
-        // One layer of each kind: layer 0 is the first IQ2_XXS-sourced layer, layer 9 the first of the other kind, the
-        // two layers the Device Pack's format scan resolved to (004-IQUANTS/CODED-FFN).
+        (void)model_gguf();
+        // One layer of each kind: layer 0 is the first IQ2_XXS-sourced layer, layer 9 the first of the other kind.
         constexpr int kLossless[] = {0, 9};
         constexpr int kExperts = 2;  // experts 0 and 1, in slots 0 and 1
         placement::CardPlacement placement;
@@ -394,13 +374,15 @@ TEST_SUITE("model") {
                      -1});
             }
         }
-        reader::Reader reader(reader::ReaderFiles{.coded = {model_path() / "coded-pack.gguf"}}, {});
+        reader::Reader reader(model_gguf(), nullptr, {});
         const auto expert_reader = cache::make_reader_expert_reader(reader);
-        ExpertCache cache(device(), coded_pack(), placement, ExpertCacheConfig{}, *expert_reader);
+        ExpertCache cache(device(), model_gguf(), placement, ExpertCacheConfig{}, *expert_reader);
         cache.start_initial_load();
         cache.wait_initial_load();
+        const std::array<int, kExperts> expert_ids{0, 1};
         for (const int l : kLossless) {
             CAPTURE(l);
+            const std::map<int, Expert> emu = decode_coded_experts(model_gguf(), l, expert_ids);
             const SlotTensors& slots = cache.slots(l);
             REQUIRE(slots.count == kExperts);
             for (int e = 0; e < kExperts; ++e) {
@@ -423,9 +405,10 @@ TEST_SUITE("model") {
                           << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s\n";
                 for (int e = 0; e < kExperts; ++e) {
                     CAPTURE(e);
-                    const CodedMatrix& t = coded_pack().expert(l, e).matrices[m];
-                    io::AlignedBuffer buf;
-                    CHECK(bit_differences(got[e], decode_coded(coded_pack().read(t.bytes, buf), n, k)) == 0);
+                    const ttiom::test::devexp::Matrix& want = m == 0   ? emu.at(e).gate
+                                                              : m == 1 ? emu.at(e).up
+                                                                       : emu.at(e).down;
+                    CHECK(bit_differences(got[e], want) == 0);
                 }
             }
         }

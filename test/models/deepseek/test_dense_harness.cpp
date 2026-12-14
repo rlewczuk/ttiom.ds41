@@ -38,10 +38,10 @@
 #include "selection.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 using namespace ttiom::test::dense;
-using ttiom::ModelDir;
+using ttiom::GgufSet;
 using ttiom::dense::Config;
 using ttiom::dense::EagerMode;
 using ttiom::dense::LayerStack;
@@ -52,18 +52,17 @@ namespace testing = ttiom::models::deepseek::testing;
 
 namespace {
 
-// $TTIOM_MODEL_DIR, opened once, or exit 77 (ctest's skip) while it holds no manifest.json.
-const ModelDir& model_dir() {
-    static const ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+// $TTIOM_MODEL, opened once, or exit 77 (ctest's skip) when the path does not exist.
+const GgufSet& model_gguf() {
+    static const GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return ModelDir::open(path, ttiom::model_files());
+        return GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 struct Shared {
@@ -86,7 +85,7 @@ Shared& shared() {
         auto s = std::make_unique<Shared>();
         s->stack = testing::open(
             device(),
-            model_dir(),
+            model_gguf(),
             Config{.context_length = 4'096, .chunk_tokens = 2'048},
             s->rec_moe,
             &s->rec_engram,
@@ -104,7 +103,7 @@ Shared& shared() {
 struct FreeStackAtRunEnd : doctest::IReporter {
     explicit FreeStackAtRunEnd(const doctest::ContextOptions&) {}
     void report_query(const doctest::QueryData&) override {}
-    void test_run_start() override { (void)model_dir(); }  // the exit 77, before any case opens the device
+    void test_run_start() override { (void)model_gguf(); }  // the exit 77, before any case opens the device
     void test_run_end(const doctest::TestRunStats&) override { shared_state.reset(); }
     void test_case_start(const doctest::TestCaseData&) override {}
     void test_case_reenter(const doctest::TestCaseData&) override {}

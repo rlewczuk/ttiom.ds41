@@ -31,14 +31,16 @@
 #include "alloc_check.hpp"
 #include "block_checks.hpp"
 #include "dense/eager_mode.hpp"
+#include "dense/tilize.hpp"
 #include "models/deepseek/dense/eager_state.hpp"
+#include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/testing.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "ref_report.hpp"
 #include "replay_check.hpp"
 #include "test_paths.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/dense/device.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 #include "models/deepseek/dense/upload_rule.hpp"
@@ -80,14 +82,14 @@ void configure_stack() { configure_blocks(BlocksConfig{.layers = stack_layers(),
 
 std::shared_ptr<const ttiom::dense::Weights> stack_weights() {
     static std::shared_ptr<const ttiom::dense::Weights> weights = [] {
-        static const ttiom::ModelDir dir =
-            ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::model_files());
+        static const ttiom::GgufSet gguf(ttiom::test::require_path("TTIOM_MODEL"));
+        const int o_groups = ttiom::models::deepseek::ModelArgs::from_gguf(gguf.metadata()).o_groups;
         const auto t0 = std::chrono::steady_clock::now();
         auto w = std::make_shared<const ttiom::dense::Weights>(
             device(),
-            dir.device_pack(),
+            gguf,
             ttiom::models::deepseek::kDramShardedTable,
-            ttiom::models::deepseek::upload_rule(),
+            ttiom::models::deepseek::gguf_upload_rule(o_groups),
             std::nullopt,
             true);
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - t0;
@@ -100,32 +102,58 @@ std::shared_ptr<const ttiom::dense::Weights> stack_weights() {
 
 StackCase::StackCase() : log_(AllocationLog::install(device())) {}
 
-WeightBytes weight_bytes(ttiom::dense::LayerStack& stack, const ttiom::DevicePack& pack) {
+WeightBytes weight_bytes(ttiom::dense::LayerStack& stack, const ttiom::GgufSet& gguf) {
     const ttiom::dense::Weights& w = testing::weights(stack);
     const std::size_t banks = stack.device().allocator()->get_num_banks(tt::tt_metal::BufferType::DRAM);
     const auto device_bytes = [&](const ttnn::Tensor& t) { return t.buffer()->aligned_size_per_bank() * banks; };
-    WeightBytes out;
-    for (const ttiom::PackTensor& t : pack.tensors()) {
-        const std::optional<int> layer = ttiom::models::deepseek::uploaded_layer(t.name);
-        if (!layer) {
-            continue;
+    const int o_groups = ttiom::models::deepseek::ModelArgs::from_gguf(gguf.metadata()).o_groups;
+    const auto upload_rule = ttiom::models::deepseek::gguf_upload_rule(o_groups);
+    const auto tiles = [](std::uint64_t d) -> std::size_t { return static_cast<std::size_t>((d + 31U) / 32U); };
+    const auto tilized_size = [&](const ttiom::gguf::TensorInfo& info, const ttiom::dense::GgufTensorRule& rule) {
+        const std::size_t tile_bytes =
+            rule.dtype == ttnn::DataType::BFLOAT16 ? ttiom::dense::kBf16TileBytes : ttiom::dense::kFp32TileBytes;
+        if (rule.split_bf16) {
+            return 2U * tiles(info.ne[0]) * tiles(info.ne[1]) * ttiom::dense::kBf16TileBytes;
         }
-        const std::string rest = *layer < 0 ? t.name : t.name.substr(t.name.find('.', 7) + 1);
-        const auto get = [&](const std::string& name) {  // the head: ds's chunks
-            if (name == "head.weight") {
-                std::size_t sum = 0;
-                for (const ttnn::Tensor& c : w.top_chunks(name)) {
-                    sum += device_bytes(c);
-                }
-                return sum;
+        if (rule.orientation == ttiom::dense::Orientation::nk) {
+            const std::uint64_t r = info.ne.size() == 1 ? 1U : info.ne[1];
+            const std::uint64_t c = info.ne[0];
+            return tiles(r) * tiles(c) * tile_bytes;
+        }
+        const std::uint64_t k = info.ne[0];
+        const std::uint64_t n = info.ne[1];
+        if (rule.groups > 1) {
+            return static_cast<std::size_t>(rule.groups) * tiles(k) *
+                   tiles(n / static_cast<std::uint64_t>(rule.groups)) * tile_bytes;
+        }
+        return tiles(k) * tiles(n) * tile_bytes;
+    };
+    WeightBytes out;
+    for (std::uint32_t shard = 0; shard < gguf.shard_count(); ++shard) {
+        for (const ttiom::gguf::TensorInfo& info : gguf.shard_header(shard).tensors()) {
+            const auto rule = upload_rule.resolve(info.name);
+            if (!rule) {
+                continue;
             }
-            return device_bytes(*layer < 0 ? w.top(name) : w.at(*layer, name));
-        };
-        const bool split = t.name.ends_with(".hc_attn_fn") || t.name.ends_with(".hc_ffn_fn");
-        // alignment includes ds's padding of N (the router, the head)
-        const std::size_t bytes = split ? get(rest + ".hi") + get(rest + ".lo") : get(rest);
-        out.pack += t.bytes.size;
-        out.alignment += bytes - t.bytes.size;
+            const int layer = rule->layer;
+            const std::string rest =
+                layer < 0 ? rule->internal_name : rule->internal_name.substr(rule->internal_name.find('.', 7) + 1);
+            const auto get = [&](const std::string& name) {  // the head: ds's chunks
+                if (name == "head.weight") {
+                    std::size_t sum = 0;
+                    for (const ttnn::Tensor& c : w.top_chunks(name)) {
+                        sum += device_bytes(c);
+                    }
+                    return sum;
+                }
+                return device_bytes(layer < 0 ? w.top(name) : w.at(layer, name));
+            };
+            // alignment includes ds's padding of N (the router, the head)
+            const std::size_t bytes = rule->split_bf16 ? get(rest + ".hi") + get(rest + ".lo") : get(rest);
+            const std::size_t logical = tilized_size(info, *rule);
+            out.pack += logical;
+            out.alignment += bytes - logical;
+        }
     }
     return out;
 }
@@ -151,9 +179,8 @@ std::size_t kv_alignment(ttiom::dense::LayerStack& stack) {
 
 void check_open(Blocks& b, double seconds) {
     {
-        const ttiom::ModelDir dir =
-            ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::model_files());
-        const WeightBytes w = weight_bytes(b.stack, dir.device_pack());
+        const ttiom::GgufSet gguf(ttiom::test::require_path("TTIOM_MODEL"));
+        const WeightBytes w = weight_bytes(b.stack, gguf);
         const std::size_t report = testing::memory_report(b.stack).weights;
         std::clog << std::format(
             "STACK weights: Pack {} B + alignment {} B = {} B; MemoryReport {} B\n",

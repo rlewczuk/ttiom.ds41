@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// RUNTIME on the host: ModelArgs' keys of RUNTIME, the embedding gather on the synthetic Device Pack, the
-// E0 region plan and BLOCKS-ENTRY's per-layer choice of real or identity stages. Expected bytes come from
-// record.json's offsets, never from the PackTensor under test.
+// RUNTIME on the host: ModelArgs' keys of RUNTIME, the embedding gather on an in-process synthetic GGUF, the
+// E0 region plan and BLOCKS-ENTRY's per-layer choice of real or identity stages.
 
 #include <doctest/doctest.h>
+#include <unistd.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -24,13 +29,9 @@
 #include "models/deepseek/dense/testing.hpp"
 #include "dense_model_config.hpp"
 #include "gguf_writer.hpp"
-#include "loader_test.hpp"
-#include "ttiom/loader/device_pack.hpp"
 #include "ttiom/loader/gguf.hpp"
 #include "ttiom/loader/gguf_set.hpp"
-#include "ttiom/loader/io.hpp"
 
-using ttiom::DevicePack;
 using ttiom::dense::Config;
 using ttiom::dense::e0_regions;
 using ttiom::dense::E0Region;
@@ -39,24 +40,30 @@ using ttiom::models::deepseek::LayerStages;
 using ttiom::models::deepseek::ModelArgs;
 using ttiom::models::deepseek::testing::check_open;
 using ttiom::test::dense::kModelConfigJson;
-using ttiom::test::loader::fixture;
-using ttiom::test::loader::record;
 
 namespace {
 
-const DevicePack& synthetic_pack() {
-    static const DevicePack pack = DevicePack::open(fixture("model/device-pack.gguf"));
-    return pack;
-}
+struct TempDir {
+    std::filesystem::path path;
 
-const nlohmann::json& record_tensor(const std::string& name) {
-    for (const auto& t : record()["pack"]["tensors"]) {
-        if (t["name"] == name) {
-            return t;
-        }
+    explicit TempDir(std::string_view tag) {
+        const char* fast = std::getenv("TTIOM_TEST_TMP_DIR");
+        const std::filesystem::path base =
+            (fast != nullptr && fast[0] != '\0') ? std::filesystem::path(fast) : std::filesystem::temp_directory_path();
+        static std::uint64_t seq = 0;
+        path = base / ("dense-runtime-host-" + std::to_string(::getpid()) + "-" + std::to_string(++seq) + "-" +
+                       std::string(tag));
+        std::filesystem::create_directories(path);
     }
-    throw std::runtime_error("no tensor " + name + " in record.json");
-}
+
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
 
 }  // namespace
 
@@ -225,7 +232,8 @@ void add_model_args_kv(
 }  // namespace
 
 TEST_CASE("ModelArgs::from_gguf matches ModelArgs::parse on all 31 keys and rejects malformed headers") {
-    const auto dir = ttiom::test::loader::scratch_dir() / "model_args_gguf";
+    const TempDir tmp("model_args_gguf");
+    const auto& dir = tmp.path;
     const ModelArgs want = ModelArgs::parse(kModelConfigJson);
 
     {
@@ -332,78 +340,59 @@ TEST_CASE("ModelArgs::from_gguf matches ModelArgs::parse on all 31 keys and reje
     }
 }
 
-TEST_CASE("EmbeddingTable::gather returns each token's row of the Pack") {
-    const DevicePack& pack = synthetic_pack();
-    const auto& rec = record_tensor("embed.weight");
-    const auto vocab = record()["pack"]["vocab"].get<int>();
-    const auto width = rec["shape"][2].get<std::size_t>();
-    const std::size_t row = width * 2;
-    REQUIRE(rec["size"].get<std::size_t>() == static_cast<std::size_t>(vocab) * row);
+TEST_CASE("EmbeddingTable::load(GgufSet) gathers written rows bitwise, checks bounds, and rejects malformed tensors") {
+    const TempDir tmp("embedding_gguf");
+    const auto& dir = tmp.path;
+    constexpr std::uint64_t kWidth = 64;
+    constexpr std::uint64_t kVocab = 600;
+    constexpr std::size_t kRowBytes = kWidth * sizeof(std::uint16_t);
 
-    const EmbeddingTable table(pack, *pack.find("embed.weight"));
-    CHECK(table.vocab() == vocab);
-    CHECK(table.width() == static_cast<int>(width));
-
-    const std::vector<std::int32_t> tokens{0, 7, vocab - 1, 7, 513};
-    std::vector<std::byte> out(tokens.size() * row);
-    table.gather(tokens, out);
-    ttiom::io::AlignedBuffer buf;
-    for (std::size_t i = 0; i < tokens.size(); ++i) {
-        CAPTURE(i);
-        const ttiom::FileRange range{
-            .file = 0, .offset = rec["offset"].get<std::uint64_t>() + tokens[i] * row, .size = row};
-        const auto expected = pack.read(range, buf);
-        CHECK(std::memcmp(out.data() + i * row, expected.data(), row) == 0);
+    std::vector<std::byte> emb_payload(kVocab * kRowBytes);
+    for (std::size_t i = 0; i < emb_payload.size(); ++i) {
+        emb_payload[i] = static_cast<std::byte>((i * 131U + 29U) & 0xFFU);
     }
-
-    CHECK_THROWS_AS(table.gather(std::vector<std::int32_t>{vocab}, std::span(out).first(row)), std::out_of_range);
-    CHECK_THROWS_AS(table.gather(std::vector<std::int32_t>{-1}, std::span(out).first(row)), std::out_of_range);
-    CHECK_THROWS_AS(table.gather(tokens, std::span(out).first(row)), std::out_of_range);
-}
-
-TEST_CASE("EmbeddingTable::load(GgufSet) matches DevicePack gather bitwise and rejects malformed tensors") {
-    const auto dir = ttiom::test::loader::scratch_dir() / "embedding_gguf";
-    const DevicePack& pack = synthetic_pack();
-    const ttiom::PackTensor& pack_emb = *pack.find("embed.weight");
-    const EmbeddingTable pack_table(pack, pack_emb);
-    const auto width = static_cast<std::uint64_t>(pack_table.width());
-    const auto vocab = static_cast<std::uint64_t>(pack_table.vocab());
-
-    ttiom::io::AlignedBuffer pack_buf;
-    const auto pack_bytes = pack.read(pack_emb.bytes, pack_buf);
-    std::vector<std::byte> emb_payload(pack_bytes.begin(), pack_bytes.end());
 
     const auto make_base = [&](ttiom::test::GgufWriter& w) {
         w.set_alignment(4096);
         w.add_string("general.architecture", "deepseek41");
         w.add_u32("deepseek41.block_count", 1);
         w.add_u32("deepseek41.expert_count", 1);
-        w.add_u32("deepseek41.embedding_length", static_cast<std::uint32_t>(width));
+        w.add_u32("deepseek41.embedding_length", static_cast<std::uint32_t>(kWidth));
         w.add_u32("deepseek41.expert_feed_forward_length", 32);
-        w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::MXFP4, {width, 32, 1});
-        w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::MXFP4, {width, 32, 1});
-        w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::MXFP4, {32, width, 1});
+        w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::MXFP4, {kWidth, 32, 1});
+        w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::MXFP4, {kWidth, 32, 1});
+        w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::MXFP4, {32, kWidth, 1});
     };
 
-    // Valid token_embd.weight: bitwise identical gather() vs DevicePack and raw bytes.
+    // Valid token_embd.weight: bitwise identical gather() vs raw bytes, plus bounds checks.
     {
         ttiom::test::GgufWriter w;
         make_base(w);
-        w.add_tensor("token_embd.weight", ttiom::gguf::Type::BF16, {width, vocab}, emb_payload);
+        w.add_tensor("token_embd.weight", ttiom::gguf::Type::BF16, {kWidth, kVocab}, emb_payload);
         const auto path = dir / "valid.gguf";
         w.write(path);
 
         const ttiom::GgufSet gguf(path);
         const EmbeddingTable table = EmbeddingTable::load(gguf);
-        CHECK(table.vocab() == pack_table.vocab());
-        CHECK(table.width() == pack_table.width());
+        CHECK(table.vocab() == static_cast<int>(kVocab));
+        CHECK(table.width() == static_cast<int>(kWidth));
+        CHECK(table.row_bytes() == kRowBytes);
 
-        const std::vector<std::int32_t> tokens{0, 7, pack_table.vocab() - 1, 7, 513};
-        std::vector<std::byte> got(tokens.size() * table.row_bytes());
-        std::vector<std::byte> want(tokens.size() * pack_table.row_bytes());
+        const std::vector<std::int32_t> tokens{0, 7, static_cast<std::int32_t>(kVocab) - 1, 7, 513};
+        std::vector<std::byte> got(tokens.size() * kRowBytes);
         table.gather(tokens, got);
-        pack_table.gather(tokens, want);
-        CHECK(got == want);
+        for (std::size_t i = 0; i < tokens.size(); ++i) {
+            CAPTURE(i);
+            const std::size_t off = static_cast<std::size_t>(tokens[i]) * kRowBytes;
+            CHECK(std::memcmp(got.data() + i * kRowBytes, emb_payload.data() + off, kRowBytes) == 0);
+        }
+
+        CHECK_THROWS_AS(
+            table.gather(std::vector<std::int32_t>{static_cast<std::int32_t>(kVocab)}, std::span(got).first(kRowBytes)),
+            std::out_of_range);
+        CHECK_THROWS_AS(
+            table.gather(std::vector<std::int32_t>{-1}, std::span(got).first(kRowBytes)), std::out_of_range);
+        CHECK_THROWS_AS(table.gather(tokens, std::span(got).first(kRowBytes)), std::out_of_range);
     }
 
     // Missing token_embd.weight
@@ -420,7 +409,7 @@ TEST_CASE("EmbeddingTable::load(GgufSet) matches DevicePack gather bitwise and r
     {
         ttiom::test::GgufWriter w;
         make_base(w);
-        w.add_tensor("token_embd.weight", ttiom::gguf::Type::F32, {width, 4});
+        w.add_tensor("token_embd.weight", ttiom::gguf::Type::F32, {kWidth, 4});
         const auto path = dir / "wrong_dtype.gguf";
         w.write(path);
         const ttiom::GgufSet gguf(path);
@@ -431,7 +420,7 @@ TEST_CASE("EmbeddingTable::load(GgufSet) matches DevicePack gather bitwise and r
     {
         ttiom::test::GgufWriter w;
         make_base(w);
-        w.add_tensor("token_embd.weight", ttiom::gguf::Type::BF16, {width});
+        w.add_tensor("token_embd.weight", ttiom::gguf::Type::BF16, {kWidth});
         const auto path = dir / "wrong_rank.gguf";
         w.write(path);
         const ttiom::GgufSet gguf(path);

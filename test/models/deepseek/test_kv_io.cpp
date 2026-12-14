@@ -68,7 +68,7 @@ using ttiom::models::deepseek::LayerTable;
 using ttiom::test::dense::before_device_close;
 using ttiom::test::dense::device;
 using ttiom::test::dense::machine_state;
-using ttiom::test::dense::model_dir;
+using ttiom::test::dense::model_gguf;
 namespace kv_io = ttiom::models::deepseek::kv_io;
 namespace testing = ttiom::models::deepseek::testing;
 using Bytes = std::vector<std::byte>;
@@ -103,10 +103,9 @@ struct Open {
 };
 Open& opened() {
     static Open* o = [] {
-        (void)model_dir();
+        (void)model_gguf();
         auto* p = new Open;
-        p->embedding =
-            std::make_shared<const ttiom::dense::EmbeddingTable>(model_dir().device_pack(), model_dir().embedding());
+        p->embedding = std::make_shared<const ttiom::dense::EmbeddingTable>(model_gguf());
         before_device_close([p] {
             p->stack.reset();
             p->blocks.reset();
@@ -143,19 +142,20 @@ LayerStack& stack_for(const Config& config, Weights weights) {
         } else if (weights == Weights::blocks) {
             what = "dense_blocks' layers (shared, uploaded before)";
             if (!o.blocks) {
+                const int o_groups = ttiom::models::deepseek::ModelArgs::from_gguf(model_gguf().metadata()).o_groups;
                 o.blocks = std::make_shared<const ttiom::dense::Weights>(
                     device(),
-                    model_dir().device_pack(),
+                    model_gguf(),
                     ttiom::models::deepseek::kDramShardedTable,
-                    ttiom::models::deepseek::upload_rule(),
+                    ttiom::models::deepseek::gguf_upload_rule(o_groups),
                     ttiom::test::dense::kBlocksLayers,
-                    false);  // no head.weight: 1.32 GB less to read from the Model Directory disk
+                    false);  // no head.weight: 1.32 GB less to read from disk
                 what = "dense_blocks' layers (shared, uploaded now)";
             }
             options.weights = o.blocks;
         }
         options.embedding = o.embedding;
-        o.stack = testing::open(device(), model_dir(), config, *o.moe, nullptr, options);
+        o.stack = testing::open(device(), model_gguf(), config, *o.moe, nullptr, options);
         std::cout << "kv_io open: sessions " << config.sessions << ", context " << config.context_length << ", " << what
                   << ": " << std::chrono::duration<double>(Clock::now() - t0).count() << " s\n";
     }

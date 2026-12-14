@@ -37,13 +37,14 @@
 
 #include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/stages/hc_shared.hpp"
+#include "models/deepseek/dense/upload_rule.hpp"
 #include "dense/weights.hpp"
 #include "device_fixture.hpp"
 #include "golden.hpp"
 #include "ops/block_norm/block_norm_detail.hpp"
 #include "ops/block_norm/partition.hpp"
 #include "test_paths.hpp"
-#include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/ops/block_norm.hpp"
 
 using ttiom::ops::detail::block_norm_l1_bytes;
@@ -261,17 +262,16 @@ struct Weight {
     Floats v;
 };
 
-const ttiom::DevicePack& pack() {
-    static const ttiom::DevicePack p =
-        ttiom::DevicePack::open(ttiom::test::require_path("TTIOM_MODEL_DIR") / "device-pack.gguf");
-    return p;
+const ttiom::GgufSet& model_gguf() {
+    static const ttiom::GgufSet gguf(ttiom::test::require_path("TTIOM_MODEL"));
+    return gguf;
 }
 
-// The Device Pack's layers.1.attn_norm.weight, uploaded as Weights does.
+// The GGUF model's blk.1.attn_norm.weight, uploaded as Weights does.
 Weight pack_weight(const MemoryConfig& memory = dram) {
-    const ttiom::PackTensor* p = pack().find("layers.1.attn_norm.weight");
-    REQUIRE(p != nullptr);
-    ttnn::Tensor t = ttiom::dense::upload_pack_tensor(device(), pack(), *p);
+    const auto rule = ttiom::models::deepseek::resolve_gguf_tensor("blk.1.attn_norm.weight", 8);
+    REQUIRE(rule.has_value());
+    ttnn::Tensor t = ttiom::dense::upload_gguf_tensor(device(), model_gguf(), "blk.1.attn_norm.weight", *rule);
     REQUIRE(t.dtype() == DataType::BFLOAT16);
     REQUIRE(t.logical_shape() == ttnn::Shape({1, kW}));
     Floats v = t.to_vector<float>();
@@ -335,9 +335,8 @@ Floats golden_rows(std::uint32_t width = kW) {
 }
 
 float norm_eps() {
-    static const float eps = static_cast<float>(
-        ttiom::models::deepseek::ModelArgs::parse(pack().metadata().get<std::string>("ttiom-pack.config.inference"))
-            .norm_eps);
+    static const float eps =
+        static_cast<float>(ttiom::models::deepseek::ModelArgs::from_gguf(model_gguf().metadata()).norm_eps);
     return eps;
 }
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# segment_profile (docs/PERF.md § Segment profiles): the Traced Segments and eager prefill chunks of the Model
-# Directory's stack (--model-dir) under tt-metal's device profiler, opt-in.
+# segment_profile (docs/PERF.md § Segment profiles): the Traced Segments and eager prefill chunks of the portable GGUF
+# model's stack (--model) under tt-metal's device profiler, opt-in.
 add_executable(test_segment_profile
         segment_profile.cpp
 )
@@ -35,7 +35,7 @@ target_compile_definitions(test_segment_profile
 #     ctest --test-dir build -R '^segment_profile$' -V
 #   TTIOM_SEGMENT_PROFILE_ARGS='--segments all' (the same command as the profiled one)
 ttiom_add_test(NAME segment_profile COMMAND test_segment_profile --tracy LABEL model TIMEOUT 1350 LOCKS device ram
-               NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               NEEDS TTIOM_MODEL TTIOM_DATA_DIR)
 # The fixed port keeps tracy-capture off other processes' Tracy clients; without TRACY_SYMBOL_OFFLINE_RESOLVE the
 # runner crashes at exit while a capture is connected (docs/DEBUGGING.md § Tracy). A dropped-marker warning fails it.
 set_property(TEST segment_profile APPEND PROPERTY ENVIRONMENT_MODIFICATION

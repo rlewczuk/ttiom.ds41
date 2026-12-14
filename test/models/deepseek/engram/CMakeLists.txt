@@ -35,18 +35,11 @@ target_link_libraries(test_engram_add
         ttiom_deepseek_engram_test_support
 )
 
-# Exits 77 before any case while $TTIOM_MODEL_DIR holds no manifest.json. One LayerStack::open of layers {1, 14},
+# Exits 77 before any case when $TTIOM_MODEL does not exist. One LayerStack::open of layers {1, 14},
 # shared by every case: 14.1 s quiet (open 4.8 s, every case <= 2.4 s, the read-issue case 0.09 s), counted in the
-# device label's budget (docs/TESTING_MANUAL.md § Test duration). The read-issue case opens the
-# loader's synthetic Engram File, so it is compiled only where loader_fixtures is registered (cached: 0.02 s).
-ttiom_add_test(NAME engram_device COMMAND test_engram_add LABEL device NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
-if(UV_EXECUTABLE)
-  target_compile_definitions(test_engram_add
-      PRIVATE
-          TTIOM_LOADER_FIXTURES="${PROJECT_BINARY_DIR}/test/loader/fixtures"
-  )
-  set_tests_properties(engram_device PROPERTIES FIXTURES_REQUIRED loader_fixtures)
-endif()
+# device label's budget (docs/TESTING_MANUAL.md § Test duration). The read-issue case builds an in-process synthetic
+# portable GGUF.
+ttiom_add_test(NAME engram_device COMMAND test_engram_add LABEL device NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 add_executable(test_engram_add_full
         test_add_full.cpp
@@ -61,7 +54,7 @@ target_link_libraries(test_engram_add_full
 # to disk.
 #   scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^engram_full$'
 ttiom_add_test(NAME engram_full COMMAND test_engram_add_full LABEL long LOCKS device TIMEOUT 900
-               NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+               NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 
 # engram_model: the whole path on the Model Directory's Engram File (PATH spec § engram_model), one 40-layer stack at
@@ -91,7 +84,7 @@ target_link_libraries(test_engram_model
 )
 
 ttiom_add_test(NAME engram_model COMMAND test_engram_model LABEL model TIMEOUT 1350 LOCKS device ram
-               NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               NEEDS TTIOM_MODEL TTIOM_DATA_DIR)
 
 # engram_bench: Engram lookup latency, warm and after POSIX_FADV_DONTNEED on the Engram File, while a 40-layer stack
 # at Config{} runs 8 Prefill chunks and 256 Decode steps (PATH spec § engram_bench); measures only. Run it on a quiet
@@ -108,4 +101,4 @@ target_link_libraries(test_engram_bench
 )
 
 ttiom_add_test(NAME engram_bench COMMAND test_engram_bench LABEL model TIMEOUT 1350 LOCKS device ram
-               NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               NEEDS TTIOM_MODEL TTIOM_DATA_DIR)

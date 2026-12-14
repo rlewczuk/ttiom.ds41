@@ -29,7 +29,6 @@
 #include "stack_hooks.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/model_dir.hpp"
 
 using ttiom::dense::Config;
 using ttiom::dense::LayerStack;
@@ -135,12 +134,6 @@ std::vector<std::int64_t> check_plan(const Plan& plan) {
     return positions;
 }
 
-const ttiom::ModelDir& model_dir() {
-    static const ttiom::ModelDir dir =
-        ttiom::ModelDir::open(ttiom::test::require_path("TTIOM_MODEL_DIR"), ttiom::model_files());
-    return dir;
-}
-
 double seconds_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -172,10 +165,15 @@ void print_phase(const std::string& name, const Record& r, std::size_t first, st
 // The stack: all 40 layers, every stage real, the Padding hooks over zero MoE and Engram (junk zero).
 struct Rig {
     Rig() {
-        (void)model_dir();
+        (void)model_gguf();
         const auto t0 = std::chrono::steady_clock::now();
         stack = testing::open(
-            device(), model_dir(), kConfig, moe, &engram, testing::OpenOptions{.engram = testing::EngramChoice::delta});
+            device(),
+            model_gguf(),
+            kConfig,
+            moe,
+            &engram,
+            testing::OpenOptions{.engram = testing::EngramChoice::delta});
         std::cout << std::format("dense_sessions_model open: {:.1f} s\n", seconds_since(t0));
         stack->memory().print(std::cout);
     }

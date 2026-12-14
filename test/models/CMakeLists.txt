@@ -27,7 +27,7 @@ target_link_libraries(test_models
 )
 
 ttiom_add_test(NAME host_models COMMAND test_models --test-suite-exclude=pack LABEL host)
-# Suite pack: the real Device Pack's headers and build/ttiom --print-config on it (no device, ≈ 1 s).
-ttiom_add_test(NAME host_models_pack COMMAND test_models --test-suite=pack LABEL host NEEDS TTIOM_MODEL_DIR)
+# Suite pack: the portable GGUF model's headers and build/ttiom --print-config on it (no device, ≈ 1 s).
+ttiom_add_test(NAME host_models_pack COMMAND test_models --test-suite=pack LABEL host NEEDS TTIOM_MODEL)
 
 add_subdirectory(deepseek)

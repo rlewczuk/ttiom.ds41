@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The 40-layer stack of the opt-in model benchmarks (engram_bench, segment_profile): Config{} by default, real
-// weights, a zero MoE hook and the Model Directory's Engram File, or the zero Engram hook.
+// weights, a zero MoE hook and the portable GGUF model's Engram tables, or the zero Engram hook.
 
 #pragma once
 
@@ -12,12 +12,12 @@
 #include "stack_hooks.hpp"
 #include "ttiom/dense/layer_stack.hpp"
 #include "ttiom/engram/engram.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::test::dense {
 
-// $TTIOM_MODEL_DIR, or exit 77 (ctest's skip) while it holds no manifest.json.
-const ttiom::ModelDir& model_dir();
+// $TTIOM_MODEL, or exit 77 (ctest's skip) when the path does not exist.
+const ttiom::GgufSet& model_gguf();
 
 // "1-min load <l>, io full avg60 <p>": /proc/loadavg's first field and /proc/pressure/io's full avg60.
 std::string machine_state();
@@ -27,7 +27,7 @@ std::string machine_state();
 // yet); `engram` is then empty.
 struct ModelStack {
     explicit ModelStack(
-        const ttiom::ModelDir& dir,
+        const ttiom::GgufSet& gguf,
         ttiom::dense::MoeHook* moe = nullptr,
         const ttiom::dense::Config& config = {},
         bool zero_engram = false);

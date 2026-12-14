@@ -44,7 +44,8 @@
 #include "hc_reference.hpp"
 #include "ops/hc_mixes/partition.hpp"
 #include "test_paths.hpp"
-#include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/gguf_set.hpp"
+#include "ttiom/loader/io.hpp"
 #include "ttiom/ops/hc_mixes.hpp"
 
 using ttiom::ops::detail::hc_mixes_l1_bytes;
@@ -304,18 +305,6 @@ struct Weight {
     Floats fn;
 };
 
-// The Device Pack's layers.<layer>.<name>, uploaded as Weights does (upload_pack_tensor_split).
-Weight pack_weight(const char* name, int layer = 1) {
-    static const ttiom::DevicePack pack =
-        ttiom::DevicePack::open(ttiom::test::require_path("TTIOM_MODEL_DIR") / "device-pack.gguf");
-    const ttiom::PackTensor* t = pack.find("layers." + std::to_string(layer) + "." + name);
-    REQUIRE(t != nullptr);
-    auto [hi, lo] = ttiom::dense::upload_pack_tensor_split(device(), pack, *t);
-    Floats fn = ttiom::dense::upload_pack_tensor(device(), pack, *t).to_vector<float>();
-    REQUIRE(fn.size() == std::size_t{kK} * kMix);
-    return {std::move(hi), std::move(lo), std::move(fn)};
-}
-
 // fn's halves from fp32 values on the host, [1, 1, 20480, 24] bf16 TILE.
 Weight host_weight(Floats fn) {
     std::vector<std::uint16_t> h(fn.size()), l(fn.size());
@@ -328,6 +317,35 @@ Weight host_weight(Floats fn) {
         return ttnn::typecast(fp32(v, kK, kMix), DataType::BFLOAT16);  // exact: bf16 values
     };
     return {half(h), half(l), std::move(fn)};
+}
+
+const ttiom::GgufSet& model_gguf() {
+    static const ttiom::GgufSet gguf(ttiom::test::require_path("TTIOM_MODEL"));
+    return gguf;
+}
+
+// The GGUF model's blk.<layer>.<name>.weight (F32 [N, K]), transposed to [K, N] and split via host_weight.
+Weight pack_weight(const char* name, int layer = 1) {
+    const ttiom::GgufSet& gguf = model_gguf();
+    const std::string gguf_name = "blk." + std::to_string(layer) + "." + name + ".weight";
+    const auto loc = gguf.find(gguf_name);
+    REQUIRE(loc.has_value());
+    REQUIRE(loc->info->type == ttiom::gguf::Type::F32);
+    REQUIRE(loc->info->ne.size() == 2);
+    REQUIRE(loc->info->ne[0] == kK);
+    REQUIRE(loc->info->ne[1] == kMix);
+    ttiom::io::AlignedBuffer buf;
+    const auto raw = gguf.read({.file = loc->shard, .offset = loc->info->offset, .size = loc->info->size}, buf);
+    Floats nk(std::size_t{kMix} * kK);
+    REQUIRE(raw.size() == nk.size() * sizeof(float));
+    std::memcpy(nk.data(), raw.data(), raw.size());
+    Floats fn(std::size_t{kK} * kMix);
+    for (std::size_t n = 0; n < kMix; ++n) {
+        for (std::size_t k = 0; k < kK; ++k) {
+            fn[(k * kMix) + n] = nk[(n * kK) + k];
+        }
+    }
+    return host_weight(std::move(fn));
 }
 
 // Golden s2 streams of `layer` at `point` ("in" or "attn.stream"), rows 0-31, unmodified.
@@ -350,13 +368,8 @@ Floats golden_streams(const char* point) {
 }
 
 float norm_eps() {
-    static const float eps = [] {
-        const ttiom::DevicePack pack =
-            ttiom::DevicePack::open(ttiom::test::require_path("TTIOM_MODEL_DIR") / "device-pack.gguf");
-        return static_cast<float>(
-            ttiom::models::deepseek::ModelArgs::parse(pack.metadata().get<std::string>("ttiom-pack.config.inference"))
-                .norm_eps);
-    }();
+    static const float eps =
+        static_cast<float>(ttiom::models::deepseek::ModelArgs::from_gguf(model_gguf().metadata()).norm_eps);
     return eps;
 }
 

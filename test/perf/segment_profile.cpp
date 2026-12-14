@@ -113,7 +113,7 @@ struct Options {
     int replays = 5, steps = 8, warmup = 3, chunks = 1;
     std::optional<std::string> segments;  // nullopt: the target's default
     bool profiler = true, tracy = false, list = false;
-    std::optional<std::filesystem::path> out, model_dir;
+    std::optional<std::filesystem::path> out, model;
     int program_support =
         20000;  // TT_METAL_PROFILER_PROGRAM_SUPPORT_COUNT: programs per core between reads (a step: 13,143)
     int sessions = 1, slot = 0, position = 0;  // the measured Session: its slot and its first Decode position
@@ -176,8 +176,8 @@ std::vector<std::string> parse_options(const std::vector<std::string>& args) {
             if (v != "prefill") {
                 throw std::invalid_argument("--position-fill is prefill, not '" + v + "'");
             }
-        } else if (a == "--model-dir") {
-            options.model_dir = value();
+        } else if (a == "--model") {
+            options.model = value();
         } else if (a == "--segments") {
             options.segments = value();
         } else if (a == "--profiler") {
@@ -359,19 +359,19 @@ void check_session_options() {
     }
 }
 
-void init_deepseek(const std::filesystem::path& dir) {
-    if (!std::filesystem::exists(dir / "manifest.json")) {
-        std::cerr << "skipped: no " << (dir / "manifest.json").string() << "\n";
+void init_deepseek(const std::filesystem::path& model_path) {
+    if (!std::filesystem::exists(model_path)) {
+        std::cerr << "skipped: no " << model_path.string() << "\n";
         std::exit(77);
     }
-    const std::string name = json::parse(std::ifstream(dir / "manifest.json")).at("model").get<std::string>();
-    if (name != ds::kManifestName) {
-        throw std::invalid_argument("unknown manifest name \"" + name + "\"");
+    ::setenv("TTIOM_MODEL", model_path.c_str(), 1);  // dense::model_gguf()'s
+    const ttiom::GgufSet& gguf = dense::model_gguf();
+    const std::string arch = gguf.metadata().get<std::string>("general.architecture");
+    if (arch != "deepseek41") {
+        throw std::invalid_argument("unknown architecture \"" + arch + "\"");
     }
-    ::setenv("TTIOM_MODEL_DIR", dir.c_str(), 1);  // dense::model_dir()'s
     const ttiom::dense::Config config = stack_config();
-    const auto args = ds::ModelArgs::parse(
-        dense::model_dir().device_pack().metadata().get<std::string>("ttiom-pack.config.inference"));
+    const auto args = ds::ModelArgs::from_gguf(gguf.metadata());
     layer_table.emplace(ds::LayerTable::build(args, config.context_length, config.chunk_tokens));
 }
 
@@ -756,7 +756,7 @@ TEST_CASE("segment_profile") {
 
     const auto open_start = clock_type::now();
     hook.reading = options.profiler;
-    model.emplace(dense::model_dir(), &hook, stack_config(), options.zero_engram);
+    model.emplace(dense::model_gguf(), &hook, stack_config(), options.zero_engram);
     ttiom::dense::LayerStack& stack = *model->stack;
     hook.reading = false;
     ttnn::MeshDevice& device = stack.device();
@@ -1008,10 +1008,10 @@ int main(int argc, char** argv) {
     std::vector<std::string> rest;
     try {
         rest = parse_options(args);
-        if (!options.model_dir) {
-            options.model_dir = ttiom::test::require_path("TTIOM_MODEL_DIR");
+        if (!options.model) {
+            options.model = ttiom::test::require_path("TTIOM_MODEL");
         }
-        init_deepseek(*options.model_dir);
+        init_deepseek(*options.model);
         if (!options.segments) {
             options.segments = "layers=0,2,20";
         }
@@ -1045,8 +1045,8 @@ int main(int argc, char** argv) {
             {"tt_metal_version", tp::command_output("dpkg-query -W -f '${Version}' tt-metalium 2>/dev/null")},
             {"build_type", TTIOM_BUILD_TYPE},
             {"args", args_seen},
-            {"model", std::string(ds::kModelId)},
-            {"model_dir", options.model_dir->string()},
+            {"model_id", std::string(ds::kModelId)},
+            {"model", options.model->string()},
             {"mode", kModeNames[static_cast<std::size_t>(options.mode)]},
             {"replays", options.replays},
             {"steps", options.steps},

@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Device bitwise-equivalence test: builds a synthetic GgufSet and a matching pre-tilized DevicePack from the
-// exact same row-major matrices (covering interleaved nk F32/F32->BF16/BF16, interleaved kn BF16, width-sharded
-// unpadded and padded, multi-chunk head.weight (8 chunks) and engram.wkv.weight (2 chunks), height-sharded and
-// interleaved wo_a, and split_bf16 hc_attn_fn), uploads both via dense::Weights / dense::upload_sharded, and
-// asserts bitwise-identical raw device buffer pages.
+// Device bitwise test: builds a synthetic GgufSet (covering interleaved nk F32/F32->BF16/BF16, interleaved kn BF16,
+// width-sharded unpadded and padded, multi-chunk head.weight (8 chunks) and engram.wkv.weight (2 chunks),
+// height-sharded and interleaved wo_a, and split_bf16 hc_attn_fn), uploads via dense::Weights / dense::upload_sharded
+// / dense::upload_gguf_tensor, and verifies raw device buffer pages bitwise against independent host expectations.
 
 #include <doctest/doctest.h>
-#include <fcntl.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -20,7 +17,6 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <utility>
 #include <vector>
 
 #include <tt-metalium/distributed.hpp>
@@ -37,21 +33,17 @@
 #include "gguf_writer.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 #include "models/deepseek/dense/upload_rule.hpp"
-#include "ttiom/loader/device_pack.hpp"
 #include "ttiom/loader/gguf_set.hpp"
 
 namespace {
 
 namespace fs = std::filesystem;
-using ttiom::DevicePack;
+namespace ds = ttiom::dense::ds;
 using ttiom::GgufSet;
-using ttiom::TensixFormat;
-using ttiom::dense::Orientation;
 using ttiom::dense::Weights;
 using ttiom::models::deepseek::gguf_upload_rule;
 using ttiom::models::deepseek::kDramShardedTable;
 using ttiom::models::deepseek::resolve_gguf_tensor;
-using ttiom::models::deepseek::upload_rule;
 using ttiom::test::GgufWriter;
 using ttiom::test::dense::device;
 
@@ -77,13 +69,21 @@ std::vector<std::byte> raw_device_bytes(const ttnn::Tensor& t) {
     return bytes;
 }
 
-void check_tensors_bitwise_equal(const ttnn::Tensor& got, const ttnn::Tensor& want, const std::string& label) {
+void check_tensor_pages(
+    const ttnn::Tensor& got,
+    ttnn::DataType want_dtype,
+    const ttnn::Shape& want_shape,
+    const tt::tt_metal::MemoryConfig& want_mc,
+    std::span<const std::byte> want_bytes,
+    const std::string& label) {
     CAPTURE(label);
-    CHECK(got.dtype() == want.dtype());
-    CHECK(got.layout() == want.layout());
-    CHECK(got.logical_shape() == want.logical_shape());
-    CHECK(got.memory_config() == want.memory_config());
-    CHECK(raw_device_bytes(got) == raw_device_bytes(want));
+    CHECK(got.dtype() == want_dtype);
+    CHECK(got.layout() == ttnn::Layout::TILE);
+    CHECK(got.logical_shape() == want_shape);
+    CHECK(got.memory_config() == want_mc);
+    const auto got_bytes = raw_device_bytes(got);
+    REQUIRE(got_bytes.size() == want_bytes.size());
+    CHECK(std::memcmp(got_bytes.data(), want_bytes.data(), want_bytes.size()) == 0);
 }
 
 template <typename T>
@@ -113,213 +113,7 @@ std::vector<float> make_f32(std::size_t n, std::uint32_t seed) {
     return v;
 }
 
-// Writes a minimal sparse DevicePack v2 file (data_offset = 16 MiB via a sparse file hole so actual disk/tmpfs
-// writes are < 2 MiB) holding pre-tilized payloads built from an independent element-by-element TILED_NFACES pack.
-class SparseDevicePackWriter {
-public:
-    struct Entry {
-        std::string name;
-        TensixFormat format;
-        std::uint8_t orientation;  // 0 = nk, 1 = kn
-        std::array<std::uint32_t, 3> shape;
-        std::vector<std::byte> tiled_payload;
-    };
-
-    void add(Entry e) { entries_.push_back(std::move(e)); }
-
-    void write(const fs::path& path) const {
-        constexpr std::uint32_t kAlign = 4096;
-        constexpr std::uint64_t kDataOffset = 16'777'216;  // 16 MiB (DevicePack D)
-
-        auto append_val = [](std::vector<std::byte>& out, auto v) {
-            const std::size_t old = out.size();
-            out.resize(old + sizeof(v));
-            std::memcpy(out.data() + old, &v, sizeof(v));
-        };
-        auto append_bytes = [](std::vector<std::byte>& out, const void* p, std::size_t n) {
-            const std::size_t old = out.size();
-            out.resize(old + n);
-            std::memcpy(out.data() + old, p, n);
-        };
-        auto append_str = [&](std::vector<std::byte>& out, std::string_view s) {
-            append_val(out, static_cast<std::uint64_t>(s.size()));
-            append_bytes(out, s.data(), s.size());
-        };
-        auto append_kv_u32 = [&](std::vector<std::byte>& out, std::string_view k, std::uint32_t v) {
-            append_str(out, k);
-            append_val(out, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT32));
-            append_val(out, v);
-        };
-        auto append_kv_str = [&](std::vector<std::byte>& out, std::string_view k, std::string_view v) {
-            append_str(out, k);
-            append_val(out, static_cast<std::uint32_t>(ttiom::gguf::ValueType::STRING));
-            append_str(out, v);
-        };
-
-        const auto round_up_32 = [](std::uint32_t x) { return (x + 31U) / 32U * 32U; };
-        const auto round_up = [](std::uint64_t x, std::uint64_t a) { return (x + a - 1U) / a * a; };
-
-        // Build all KVs except ttiom-pack.header_pad, plus tensor info table, to compute exact header_pad length.
-        std::vector<std::byte> kvs;
-        append_kv_u32(kvs, "general.alignment", kAlign);
-        append_kv_str(kvs, "general.architecture", "ttiom-pack");
-        append_kv_u32(kvs, "ttiom-pack.version_major", 2);
-        append_kv_u32(kvs, "ttiom-pack.expert.layers", 2);
-        append_kv_u32(kvs, "ttiom-pack.expert.count", 1);
-
-        // ttiom-pack.source.files = ["synthetic"]
-        append_str(kvs, "ttiom-pack.source.files");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::STRING));
-        append_val(kvs, std::uint64_t{1});
-        append_str(kvs, "synthetic");
-
-        const std::uint64_t n = entries_.size();
-        // Per-tensor arrays
-        append_str(kvs, "ttiom-pack.tensor.format");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT8));
-        append_val(kvs, n);
-        for (const auto& e : entries_) {
-            append_val(kvs, static_cast<std::uint8_t>(e.format));
-        }
-
-        append_str(kvs, "ttiom-pack.tensor.orientation");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT8));
-        append_val(kvs, n);
-        for (const auto& e : entries_) {
-            append_val(kvs, e.orientation);
-        }
-
-        append_str(kvs, "ttiom-pack.tensor.tile");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT8));
-        append_val(kvs, n * 4U);
-        for (std::size_t i = 0; i < entries_.size(); ++i) {
-            append_val(kvs, std::uint8_t{32});
-            append_val(kvs, std::uint8_t{32});
-            append_val(kvs, std::uint8_t{16});
-            append_val(kvs, std::uint8_t{16});
-        }
-
-        append_str(kvs, "ttiom-pack.tensor.shape");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT32));
-        append_val(kvs, n * 3U);
-        for (const auto& e : entries_) {
-            for (std::uint32_t d : e.shape) {
-                append_val(kvs, d);
-            }
-        }
-
-        append_str(kvs, "ttiom-pack.tensor.padded_shape");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT32));
-        append_val(kvs, n * 3U);
-        for (const auto& e : entries_) {
-            append_val(kvs, e.shape[0]);
-            append_val(kvs, round_up_32(e.shape[1]));
-            append_val(kvs, round_up_32(e.shape[2]));
-        }
-
-        append_str(kvs, "ttiom-pack.tensor.source");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::STRING));
-        append_val(kvs, n);
-        for (const auto& e : entries_) {
-            append_str(kvs, e.name);
-        }
-
-        append_str(kvs, "ttiom-pack.tensor.source_file");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT16));
-        append_val(kvs, n);
-        for (std::size_t i = 0; i < entries_.size(); ++i) {
-            append_val(kvs, std::uint16_t{0});
-        }
-
-        append_str(kvs, "ttiom-pack.tensor.checksum");
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(kvs, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT64));
-        append_val(kvs, n * 2U);
-        for (std::size_t i = 0; i < entries_.size(); ++i) {
-            append_val(kvs, std::uint64_t{0});
-            append_val(kvs, std::uint64_t{0});
-        }
-
-        std::vector<std::byte> tinfos;
-        std::uint64_t rel = 0;
-        std::vector<std::uint64_t> offsets;
-        for (const auto& e : entries_) {
-            const std::uint64_t tile_b = e.format == TensixFormat::bf16 ? 2048U : 4096U;
-            const std::uint64_t tiles = e.tiled_payload.size() / tile_b;
-            append_str(tinfos, e.name);
-            append_val(tinfos, std::uint32_t{2});
-            append_val(tinfos, tile_b);
-            append_val(tinfos, tiles);
-            append_val(tinfos, static_cast<std::uint32_t>(ttiom::gguf::Type::I8));
-            append_val(tinfos, rel);
-            offsets.push_back(rel);
-            rel += round_up(e.tiled_payload.size(), kAlign);
-        }
-
-        // Fixed GGUF preamble (24 B) + kvs + header_pad KV header + pad_bytes + tinfos == kDataOffset.
-        // header_pad KV: string("ttiom-pack.header_pad") + u32(ARRAY) + u32(UINT8) + u64(pad_bytes) + pad_bytes
-        std::vector<std::byte> pad_kv_hdr;
-        append_str(pad_kv_hdr, "ttiom-pack.header_pad");
-        append_val(pad_kv_hdr, static_cast<std::uint32_t>(ttiom::gguf::ValueType::ARRAY));
-        append_val(pad_kv_hdr, static_cast<std::uint32_t>(ttiom::gguf::ValueType::UINT8));
-        const std::uint64_t fixed = 24U + kvs.size() + pad_kv_hdr.size() + sizeof(std::uint64_t) + tinfos.size();
-        REQUIRE(fixed < kDataOffset);
-        const std::uint64_t pad_bytes = kDataOffset - fixed;
-        append_val(pad_kv_hdr, pad_bytes);
-
-        std::vector<std::byte> preamble;
-        append_bytes(preamble, "GGUF", 4);
-        append_val(preamble, std::uint32_t{3});
-        append_val(preamble, n);
-        append_val(preamble, std::uint64_t{15});  // 6 scalar/source KVs + 8 per-tensor arrays + 1 header_pad
-
-        fs::create_directories(path.parent_path());
-        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        REQUIRE(fd >= 0);
-        const auto pwrite_all = [&](std::uint64_t off, const void* data, std::size_t len) {
-            const auto* p = static_cast<const std::byte*>(data);
-            std::size_t done = 0;
-            while (done < len) {
-                const ssize_t w = ::pwrite(fd, p + done, len - done, static_cast<off_t>(off + done));
-                REQUIRE(w > 0);
-                done += static_cast<std::size_t>(w);
-            }
-        };
-
-        std::uint64_t pos = 0;
-        pwrite_all(pos, preamble.data(), preamble.size());
-        pos += preamble.size();
-        pwrite_all(pos, kvs.data(), kvs.size());
-        pos += kvs.size();
-        pwrite_all(pos, pad_kv_hdr.data(), pad_kv_hdr.size());
-        pos += pad_kv_hdr.size();
-        // Skip pad_bytes as a sparse hole!
-        pos += pad_bytes;
-        pwrite_all(pos, tinfos.data(), tinfos.size());
-        pos += tinfos.size();
-        REQUIRE(pos == kDataOffset);
-
-        for (std::size_t i = 0; i < entries_.size(); ++i) {
-            pwrite_all(kDataOffset + offsets[i], entries_[i].tiled_payload.data(), entries_[i].tiled_payload.size());
-        }
-        const std::uint64_t final_size = kDataOffset + rel;
-        REQUIRE(::ftruncate(fd, static_cast<off_t>(final_size)) == 0);
-        ::close(fd);
-    }
-
-private:
-    std::vector<Entry> entries_;
-};
-
-// Independent element-by-element TILED_NFACES packer for the synthetic DevicePack side.
+// Independent element-by-element TILED_NFACES packer.
 template <typename T>
 std::vector<std::byte> ref_tilize(std::span<const T> mat, std::uint32_t B, std::uint32_t R, std::uint32_t C) {
     const std::uint32_t rt = (R + 31U) / 32U;
@@ -354,10 +148,12 @@ std::vector<T> transpose_2d(const std::vector<T>& src, std::uint32_t N, std::uin
 
 }  // namespace
 
-TEST_CASE("GgufSet Weights, upload_sharded, and upload_gguf_tensor match DevicePack bitwise on Blackhole") {
+TEST_CASE("GgufSet Weights, upload_sharded, and upload_gguf_tensor match host reference pages bitwise on Blackhole") {
     TempDir tmp;
     constexpr std::uint32_t kDim = 256;
     constexpr std::uint32_t kInter = 32;
+    const ds::Device facts = ds::device_facts(device());
+    const tt::tt_metal::MemoryConfig kInterleaved{};
 
     GgufWriter gw;
     gw.set_alignment(4096);
@@ -374,9 +170,8 @@ TEST_CASE("GgufSet Weights, upload_sharded, and upload_gguf_tensor match DeviceP
         gw.add_tensor(p + "ffn_down_exps.weight", ttiom::gguf::Type::MXFP4, {kInter, kDim, 1});
     }
 
-    SparseDevicePackWriter pw;
-
     // 1. Interleaved nk F32->BF16 norm (top: output_norm.weight -> norm.weight)
+    std::vector<std::byte> want_norm;
     {
         const auto f32 = make_f32(kDim, 10);
         gw.add_tensor("output_norm.weight", ttiom::gguf::Type::F32, {kDim}, to_bytes(f32));
@@ -384,149 +179,227 @@ TEST_CASE("GgufSet Weights, upload_sharded, and upload_gguf_tensor match DeviceP
         for (std::size_t i = 0; i < kDim; ++i) {
             bf16[i] = ttiom::dense::to_bf16(f32[i]);
         }
-        pw.add({"norm.weight", TensixFormat::bf16, 0, {1, 1, kDim}, ref_tilize<std::uint16_t>(bf16, 1, 1, kDim)});
+        want_norm = ref_tilize<std::uint16_t>(bf16, 1, 1, kDim);
     }
 
     // 2. Interleaved nk F32 (blk.0.attn_sinks.weight -> layers.0.attn.attn_sink, 1-D [64])
+    std::vector<std::byte> want_sink;
     {
         const auto f32 = make_f32(64, 20);
         gw.add_tensor("blk.0.attn_sinks.weight", ttiom::gguf::Type::F32, {64}, to_bytes(f32));
-        pw.add({"layers.0.attn.attn_sink", TensixFormat::fp32, 0, {1, 1, 64}, ref_tilize<float>(f32, 1, 1, 64)});
+        want_sink = ref_tilize<float>(f32, 1, 1, 64);
     }
 
     // 3. Interleaved kn BF16 (blk.0.indexer.attn_k.weight -> layers.0.attn.indexer.wk.weight, [256, 128])
+    std::vector<std::byte> want_wk;
     {
         constexpr std::uint32_t K = 256, N = 128;
         const auto bf16 = make_bf16(std::size_t{N} * K, 30);
         gw.add_tensor("blk.0.indexer.attn_k.weight", ttiom::gguf::Type::BF16, {K, N}, to_bytes(bf16));
         const auto t = transpose_2d(bf16, N, K);
-        pw.add(
-            {"layers.0.attn.indexer.wk.weight",
-             TensixFormat::bf16,
-             1,
-             {1, K, N},
-             ref_tilize<std::uint16_t>(t, 1, K, N)});
+        want_wk = ref_tilize<std::uint16_t>(t, 1, K, N);
     }
 
     // 4. Width-sharded unpadded (blk.0.attn_q_a.weight -> layers.0.attn.wq_a.weight, [256, 256], readers=1)
+    std::vector<std::byte> want_wq_a;
+    const ds::Plan wq_a_plan = ds::plan(*ds::entry(kDramShardedTable, "attn.wq_a.weight"), 256, 256, facts);
     {
         constexpr std::uint32_t K = 256, N = 256;
         const auto bf16 = make_bf16(std::size_t{N} * K, 40);
         gw.add_tensor("blk.0.attn_q_a.weight", ttiom::gguf::Type::BF16, {K, N}, to_bytes(bf16));
         const auto t = transpose_2d(bf16, N, K);
-        pw.add({"layers.0.attn.wq_a.weight", TensixFormat::bf16, 1, {1, K, N}, ref_tilize<std::uint16_t>(t, 1, K, N)});
+        want_wq_a = ref_tilize<std::uint16_t>(t, 1, K, N);
     }
 
     // 5. Width-sharded padded (blk.0.ffn_gate_inp.weight -> layers.0.ffn.gate.weight, [256, 384] -> padded to 512)
+    std::vector<std::byte> want_gate;
+    const ds::Plan gate_plan = ds::plan(*ds::entry(kDramShardedTable, "ffn.gate.weight"), 256, 384, facts);
     {
         constexpr std::uint32_t K = 256, N = 384;
         const auto bf16 = make_bf16(std::size_t{N} * K, 50);
         gw.add_tensor("blk.0.ffn_gate_inp.weight", ttiom::gguf::Type::BF16, {K, N}, to_bytes(bf16));
         const auto t = transpose_2d(bf16, N, K);
-        pw.add({"layers.0.ffn.gate.weight", TensixFormat::bf16, 1, {1, K, N}, ref_tilize<std::uint16_t>(t, 1, K, N)});
+        const auto tiled = ref_tilize<std::uint16_t>(t, 1, K, N);
+        want_gate = ds::column_pages(tiled, ttiom::dense::kBf16TileBytes, K / 32U, N / 32U, 0, gate_plan.chunk_tiles);
     }
 
     // 6. Multi-chunk head.weight (output.weight -> head.weight, 8 chunks; N=544 exercises full, partial, and zero
     // chunks)
+    std::vector<std::byte> head_tiled;
+    const ds::Plan head_plan = ds::plan(*ds::entry(kDramShardedTable, "head.weight"), 256, 544, facts);
     {
         constexpr std::uint32_t K = 256, N = 544;
         const auto bf16 = make_bf16(std::size_t{N} * K, 60);
         gw.add_tensor("output.weight", ttiom::gguf::Type::BF16, {K, N}, to_bytes(bf16));
         const auto t = transpose_2d(bf16, N, K);
-        pw.add({"head.weight", TensixFormat::bf16, 1, {1, K, N}, ref_tilize<std::uint16_t>(t, 1, K, N)});
+        head_tiled = ref_tilize<std::uint16_t>(t, 1, K, N);
     }
 
     // 7. Height-sharded wo_a (blk.0.attn_output_a.weight -> layers.0.attn.wo_a.weight, o_groups=8, [8, 256, 64])
+    std::vector<std::byte> want_wo_a;
+    std::vector<std::uint16_t> wo_a_raw;
+    const ds::BatchedPlan wo_a_plan = ds::plan_batched(8, 256, 64, facts);
     {
         constexpr std::uint32_t K = 256, N = 512, G = 8, ng = N / G;
-        const auto bf16 = make_bf16(std::size_t{N} * K, 70);
-        gw.add_tensor("blk.0.attn_output_a.weight", ttiom::gguf::Type::BF16, {K, N}, to_bytes(bf16));
+        wo_a_raw = make_bf16(std::size_t{N} * K, 70);
+        gw.add_tensor("blk.0.attn_output_a.weight", ttiom::gguf::Type::BF16, {K, N}, to_bytes(wo_a_raw));
         std::vector<std::uint16_t> grouped(std::size_t{G} * K * ng);
         for (std::uint32_t g = 0; g < G; ++g) {
             for (std::uint32_t n = 0; n < ng; ++n) {
                 for (std::uint32_t k = 0; k < K; ++k) {
-                    grouped[(((std::size_t{g} * K) + k) * ng) + n] = bf16[(std::size_t{g * ng + n} * K) + k];
+                    grouped[(((std::size_t{g} * K) + k) * ng) + n] = wo_a_raw[(std::size_t{g * ng + n} * K) + k];
                 }
             }
         }
-        pw.add(
-            {"layers.0.attn.wo_a.weight",
-             TensixFormat::bf16,
-             1,
-             {G, K, ng},
-             ref_tilize<std::uint16_t>(grouped, G, K, ng)});
+        want_wo_a = ref_tilize<std::uint16_t>(grouped, G, K, ng);
     }
 
     // 8. split_bf16 (blk.0.hc_attn_fn.weight -> layers.0.hc_attn_fn.{hi,lo}, F32 [256, 24])
+    std::vector<std::byte> want_hc_hi;
+    std::vector<std::byte> want_hc_lo;
     {
         constexpr std::uint32_t K = 256, N = 24;
         const auto f32 = make_f32(std::size_t{N} * K, 80);
         gw.add_tensor("blk.0.hc_attn_fn.weight", ttiom::gguf::Type::F32, {K, N}, to_bytes(f32));
         const auto t = transpose_2d(f32, N, K);
-        pw.add({"layers.0.hc_attn_fn", TensixFormat::fp32, 1, {1, K, N}, ref_tilize<float>(t, 1, K, N)});
+        std::vector<std::uint16_t> hi(t.size());
+        std::vector<std::uint16_t> lo(t.size());
+        ttiom::dense::split_bf16(t, hi, lo);
+        want_hc_hi = ref_tilize<std::uint16_t>(hi, 1, K, N);
+        want_hc_lo = ref_tilize<std::uint16_t>(lo, 1, K, N);
     }
 
     // 9. Engram tensors (excluded from Weights; uploaded via upload_sharded and upload_gguf_tensor)
+    std::vector<std::byte> wkv_tiled;
+    const ds::Plan wkv_plan = ds::plan(*ds::entry(kDramShardedTable, "engram.wkv.weight"), 256, 1024, facts);
     {
         // Multi-chunk engram.wkv.weight (2 chunks of 16 tiles = 512 cols each)
         constexpr std::uint32_t K = 256, N = 1024;
         const auto bf16 = make_bf16(std::size_t{N} * K, 90);
         gw.add_tensor("blk.1.engram_wkv.weight", ttiom::gguf::Type::BF16, {K, N}, to_bytes(bf16));
         const auto t = transpose_2d(bf16, N, K);
-        pw.add({"layers.1.engram.wkv.weight", TensixFormat::bf16, 1, {1, K, N}, ref_tilize<std::uint16_t>(t, 1, K, N)});
+        wkv_tiled = ref_tilize<std::uint16_t>(t, 1, K, N);
     }
+    std::vector<std::byte> want_engram_q;
     {
         // Interleaved nk BF16 engram.q_weight ([4, 256])
         constexpr std::uint32_t R = 4, C = 256;
         const auto bf16 = make_bf16(std::size_t{R} * C, 100);
         gw.add_tensor("blk.1.engram_q.weight", ttiom::gguf::Type::BF16, {C, R}, to_bytes(bf16));
-        pw.add(
-            {"layers.1.engram.q_weight", TensixFormat::bf16, 0, {1, R, C}, ref_tilize<std::uint16_t>(bf16, 1, R, C)});
+        want_engram_q = ref_tilize<std::uint16_t>(bf16, 1, R, C);
     }
 
     const fs::path gguf_path = tmp.path / "synthetic.gguf";
-    const fs::path pack_path = tmp.path / "synthetic-pack.gguf";
     gw.write(gguf_path);
-    pw.write(pack_path);
 
     const GgufSet gguf(gguf_path);
-    const DevicePack pack = DevicePack::open(pack_path);
 
-    // Upload both via Weights (layer 0 + top)
+    // Upload via Weights (layer 0 + top)
     const Weights w_gguf(device(), gguf, kDramShardedTable, gguf_upload_rule(8), std::vector<int>{0}, true);
-    const Weights w_pack(device(), pack, kDramShardedTable, upload_rule(), std::vector<int>{0}, true);
 
-    CHECK(w_gguf.size() == w_pack.size());
+    CHECK(w_gguf.size() == 9);  // 2 top (norm.weight, head.weight) + 7 layer-0 (incl. hc_attn_fn.{hi,lo})
     CHECK(w_gguf.has_layer(0));
     CHECK(!w_gguf.has_layer(1));
     CHECK(w_gguf.has_top());
 
-    check_tensors_bitwise_equal(w_gguf.top("norm.weight"), w_pack.top("norm.weight"), "norm.weight");
+    check_tensor_pages(
+        w_gguf.top("norm.weight"),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Shape({1, kDim}),
+        kInterleaved,
+        want_norm,
+        "norm.weight");
+
     const auto g_head = w_gguf.top_chunks("head.weight");
-    const auto p_head = w_pack.top_chunks("head.weight");
     REQUIRE(g_head.size() == 8);
-    REQUIRE(g_head.size() == p_head.size());
+    const auto head_mc = ds::weight_memory_config(head_plan, device());
     for (std::size_t c = 0; c < g_head.size(); ++c) {
-        check_tensors_bitwise_equal(g_head[c], p_head[c], "head.weight chunk " + std::to_string(c));
+        const auto want_chunk = ds::column_pages(
+            head_tiled,
+            ttiom::dense::kBf16TileBytes,
+            256 / 32U,
+            544 / 32U,
+            static_cast<std::uint32_t>(c) * head_plan.chunk_tiles,
+            head_plan.chunk_tiles);
+        check_tensor_pages(
+            g_head[c],
+            ttnn::DataType::BFLOAT16,
+            ttnn::Shape({256, head_plan.chunk_tiles * 32U}),
+            head_mc,
+            want_chunk,
+            "head.weight chunk " + std::to_string(c));
     }
 
-    for (const char* name :
-         {"attn.attn_sink",
-          "attn.indexer.wk.weight",
-          "attn.wq_a.weight",
-          "ffn.gate.weight",
-          "attn.wo_a.weight",
-          "hc_attn_fn.hi",
-          "hc_attn_fn.lo"}) {
-        check_tensors_bitwise_equal(w_gguf.at(0, name), w_pack.at(0, name), name);
-    }
+    check_tensor_pages(
+        w_gguf.at(0, "attn.attn_sink"),
+        ttnn::DataType::FLOAT32,
+        ttnn::Shape({1, 64}),
+        kInterleaved,
+        want_sink,
+        "attn.attn_sink");
+    check_tensor_pages(
+        w_gguf.at(0, "attn.indexer.wk.weight"),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Shape({256, 128}),
+        kInterleaved,
+        want_wk,
+        "attn.indexer.wk.weight");
+    check_tensor_pages(
+        w_gguf.at(0, "attn.wq_a.weight"),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Shape({256, 256}),
+        ds::weight_memory_config(wq_a_plan, device()),
+        want_wq_a,
+        "attn.wq_a.weight");
+    check_tensor_pages(
+        w_gguf.at(0, "ffn.gate.weight"),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Shape({256, gate_plan.chunk_tiles * 32U}),
+        ds::weight_memory_config(gate_plan, device()),
+        want_gate,
+        "ffn.gate.weight");
+    check_tensor_pages(
+        w_gguf.at(0, "attn.wo_a.weight"),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Shape({8, 256, 64}),
+        ds::batched_weight_memory_config(wo_a_plan, device()),
+        want_wo_a,
+        "attn.wo_a.weight");
+    check_tensor_pages(
+        w_gguf.at(0, "hc_attn_fn.hi"),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Shape({256, 24}),
+        kInterleaved,
+        want_hc_hi,
+        "hc_attn_fn.hi");
+    check_tensor_pages(
+        w_gguf.at(0, "hc_attn_fn.lo"),
+        ttnn::DataType::BFLOAT16,
+        ttnn::Shape({256, 24}),
+        kInterleaved,
+        want_hc_lo,
+        "hc_attn_fn.lo");
 
     // Interleaved wo_a fallback when o_groups does not divide banks (o_groups = 4 on 8-bank Blackhole)
     {
         const Weights w_interleaved(device(), gguf, kDramShardedTable, gguf_upload_rule(4), std::vector<int>{0}, false);
         const ttnn::Tensor& wo_a = w_interleaved.at(0, "attn.wo_a.weight");
-        CHECK(wo_a.logical_shape() == ttnn::Shape({4, 256, 128}));
-        CHECK(wo_a.memory_config().memory_layout() == tt::tt_metal::TensorMemoryLayout::INTERLEAVED);
+        constexpr std::uint32_t K = 256, N = 512, G = 4, ng = N / G;
+        std::vector<std::uint16_t> grouped(std::size_t{G} * K * ng);
+        for (std::uint32_t g = 0; g < G; ++g) {
+            for (std::uint32_t n = 0; n < ng; ++n) {
+                for (std::uint32_t k = 0; k < K; ++k) {
+                    grouped[(((std::size_t{g} * K) + k) * ng) + n] = wo_a_raw[(std::size_t{g * ng + n} * K) + k];
+                }
+            }
+        }
+        check_tensor_pages(
+            wo_a,
+            ttnn::DataType::BFLOAT16,
+            ttnn::Shape({4, 256, 128}),
+            kInterleaved,
+            ref_tilize<std::uint16_t>(grouped, G, K, ng),
+            "attn.wo_a.weight interleaved");
     }
 
     // upload_sharded: engram.wkv.weight (2 chunks)
@@ -535,12 +408,23 @@ TEST_CASE("GgufSet Weights, upload_sharded, and upload_gguf_tensor match DeviceP
         REQUIRE(rule.has_value());
         const auto g_wkv =
             ttiom::dense::upload_sharded(device(), gguf, kDramShardedTable, "blk.1.engram_wkv.weight", *rule);
-        const auto p_wkv =
-            ttiom::dense::upload_sharded(device(), pack, kDramShardedTable, *pack.find("layers.1.engram.wkv.weight"));
         REQUIRE(g_wkv.size() == 2);
-        REQUIRE(g_wkv.size() == p_wkv.size());
+        const auto wkv_mc = ds::weight_memory_config(wkv_plan, device());
         for (std::size_t c = 0; c < g_wkv.size(); ++c) {
-            check_tensors_bitwise_equal(g_wkv[c], p_wkv[c], "engram.wkv.weight chunk " + std::to_string(c));
+            const auto want_chunk = ds::column_pages(
+                wkv_tiled,
+                ttiom::dense::kBf16TileBytes,
+                256 / 32U,
+                1024 / 32U,
+                static_cast<std::uint32_t>(c) * wkv_plan.chunk_tiles,
+                wkv_plan.chunk_tiles);
+            check_tensor_pages(
+                g_wkv[c],
+                ttnn::DataType::BFLOAT16,
+                ttnn::Shape({256, wkv_plan.chunk_tiles * 32U}),
+                wkv_mc,
+                want_chunk,
+                "engram.wkv.weight chunk " + std::to_string(c));
         }
     }
 
@@ -549,8 +433,8 @@ TEST_CASE("GgufSet Weights, upload_sharded, and upload_gguf_tensor match DeviceP
         const auto rule = resolve_gguf_tensor("blk.1.engram_q.weight", 8);
         REQUIRE(rule.has_value());
         const auto g_q = ttiom::dense::upload_gguf_tensor(device(), gguf, "blk.1.engram_q.weight", *rule);
-        const auto p_q = ttiom::dense::upload_pack_tensor(device(), pack, *pack.find("layers.1.engram.q_weight"));
-        check_tensors_bitwise_equal(g_q, p_q, "engram.q_weight");
+        check_tensor_pages(
+            g_q, ttnn::DataType::BFLOAT16, ttnn::Shape({4, 256}), kInterleaved, want_engram_q, "engram.q_weight");
     }
 
     // Error paths: missing tensor, non-table tensor in upload_sharded

@@ -47,7 +47,7 @@ target_link_libraries(test_dense_tables
 ttiom_add_test(NAME device_dense_tables COMMAND test_dense_tables LABEL device)
 
 # KV at several Sessions (BATCH/ROWS/KV): the layout, its bytes, reset(session), a chunk at four Sessions, 32 × 16K's memory;
-# exits 77 while $TTIOM_MODEL_DIR holds no manifest.json.
+# exits 77 when $TTIOM_MODEL does not exist.
 add_executable(test_dense_kv_sessions
         test_dense_kv_sessions.cpp
 )
@@ -62,10 +62,10 @@ target_link_libraries(test_dense_kv_sessions
         ttiom_deepseek_test_support
 )
 
-ttiom_add_test(NAME dense_kv_sessions COMMAND test_dense_kv_sessions LABEL device NEEDS TTIOM_MODEL_DIR)
+ttiom_add_test(NAME dense_kv_sessions COMMAND test_dense_kv_sessions LABEL device NEEDS TTIOM_MODEL)
 
 # PROBES: the test-only eager mode, on the test's own tensors and through the LayerStack; exits 77 before any
-# case while $TTIOM_MODEL_DIR holds no manifest.json.
+# case when $TTIOM_MODEL does not exist.
 add_executable(test_dense_probes
         test_dense_probes.cpp
 )
@@ -80,7 +80,7 @@ target_link_libraries(test_dense_probes
         ttiom_dense_test_support
 )
 
-ttiom_add_test(NAME device_dense_probes COMMAND test_dense_probes LABEL device NEEDS TTIOM_MODEL_DIR)
+ttiom_add_test(NAME device_dense_probes COMMAND test_dense_probes LABEL device NEEDS TTIOM_MODEL)
 
 # ATTN on the host: RoPE tables, index lists and the attn.topk point map.
 add_executable(test_dense_attn_host
@@ -152,8 +152,8 @@ target_link_libraries(test_dense_harness_host
 
 ttiom_add_test(NAME dense_harness_host COMMAND test_dense_harness_host LABEL host NEEDS TTIOM_DATA_DIR)
 
-# The device half: the golden hooks and drivers on RUNTIME's identity stages; exits 77 before any case while
-# $TTIOM_MODEL_DIR holds no manifest.json (testing::open reads the Device Pack's config and embedding).
+# The device half: the golden hooks and drivers on RUNTIME's identity stages; exits 77 before any case when
+# $TTIOM_MODEL does not exist (testing::open reads the GGUF model's config and embedding).
 # 8.8 s warm, 10.0-10.3 s cold (load 1.4-2.0, io full avg60 4-19, 2026-11-16), 13.5 s with 4 direct readers on
 # /v/data1 (io full avg60 up to 21); killed at 180 s once at io full avg60 45 (2026-11-14): I/O starvation of the golden
 # mmap reads and the open's reads on a contended disk, no stall. TIMEOUT 300 holds it under load.
@@ -171,11 +171,11 @@ target_link_libraries(test_dense_harness
         ttiom_deepseek_test_support
 )
 
-ttiom_add_test(NAME dense_harness COMMAND test_dense_harness LABEL device TIMEOUT 300 NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+ttiom_add_test(NAME dense_harness COMMAND test_dense_harness LABEL device TIMEOUT 300 NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 # STACK: the 40-layer stack end to end on BLOCKS-ENTRY's fixture, opened at every layer with Config{}; its checks
-# (stack_cases.hpp) are shared with dense_stack_full. Exits 77 before any case while $TTIOM_MODEL_DIR holds no
-# manifest.json. STACK: open is the fixture's open (the 40 layers' upload, stack_weights(), and the 81 captures).
+# (stack_cases.hpp) are shared with dense_stack_full. Exits 77 before any case when $TTIOM_MODEL does not exist.
+# STACK: open is the fixture's open (the 40 layers' upload, stack_weights(), and the 81 captures).
 # Then the sessions cases (BATCH/ROWS/SESSIONS-TEST, test_stack_sessions.cpp, suite "sessions"): the fixture's stack
 # closed, a stack of their own at 4 Sessions (each Session's logits and state rows bitwise those alone in another slot;
 # traced = eager) and at 32 (the trace region, no allocation in a step), on the same upload, so the binary uploads the
@@ -205,7 +205,7 @@ target_link_libraries(test_dense_stack
         ttiom_deepseek_blocks_fixture
 )
 
-ttiom_add_test(NAME dense_stack COMMAND test_dense_stack LABEL device TIMEOUT 300 NEEDS TTIOM_DATA_DIR TTIOM_MODEL_DIR)
+ttiom_add_test(NAME dense_stack COMMAND test_dense_stack LABEL device TIMEOUT 300 NEEDS TTIOM_DATA_DIR TTIOM_MODEL)
 
 # STACK's breadth: per-layer on s2 and c1 at dense-fast's 9 layers, forced at 40 layers on s2's three schedules, c1's
 # replay, allocation, hooks and padding, and the M = 32 weight bandwidth; writes nothing but tt-metal's kernel cache
@@ -226,7 +226,7 @@ ttiom_dense_full_test(chunk4096 TIMEOUT 1200 test_chunk4096_full.cpp stack_cases
 
 # ATTENTION (BATCH/ROWS): the per-row top-k and the scorer over the span on synthetic tensors, then one LayerStack at
 # four Sessions (blocks' weights, zero MoE): the compressor's partner and state, logit_rows; CHUNK-RING's ring copies
-# and a chunk in Session 3, each against the same rows alone; exits 77 while $TTIOM_MODEL_DIR holds no manifest.json.
+# and a chunk in Session 3, each against the same rows alone; exits 77 when $TTIOM_MODEL does not exist.
 add_executable(test_dense_rows
         test_dense_rows.cpp
 )
@@ -242,7 +242,7 @@ target_link_libraries(test_dense_rows
         ttiom_deepseek_test_support
 )
 
-ttiom_add_test(NAME dense_rows COMMAND test_dense_rows LABEL device NEEDS TTIOM_MODEL_DIR)
+ttiom_add_test(NAME dense_rows COMMAND test_dense_rows LABEL device NEEDS TTIOM_MODEL)
 
 # KV-DENSE (006-CACHE/KV-IO): LayerStack's read_rows, write_rows, read_point and restore over
 # src/models/deepseek/dense/kv_io.
@@ -254,11 +254,10 @@ ttiom_add_test(NAME dense_rows COMMAND test_dense_rows LABEL device NEEDS TTIOM_
 # carries it (Restore at 4 Sessions was 11.7 s with it at load 19-46). Then Restore at 4 Sessions (8 chunks of up to
 # 2,048 rows and 40 decodes), and Restore at 1 Session as two cases (one case was 10.3 s at load 9-16). Times, alone
 # (load 1.4-1.9, io full avg60 2.5-3.1, 2026-12-10): open 2.2 s, Restore at 4 Sessions 3.7 s, reference and mid-call
-# 3.1 s, odd and even 2.3 s, 11.3 s in all. The open is bound by ~2.1 GB of O_DIRECT reads of the QLC Model Directory
-# disk, which other jobs share: beside one competing O_DIRECT reader (dd of host-pack.gguf) it took 5.4-5.9 s, the
-# rest unchanged (007-QWEN4-35B/DENSE-KV-IO-OPEN4-SLOW-UNDER-LOAD; 12.8 s with the head's 1.32 GB too under an
-# engine's expert reads). Exit 77 while $TTIOM_MODEL_DIR holds no manifest.json. Writes nothing but tt-metal's logs and
-# kernel cache.
+# 3.1 s, odd and even 2.3 s, 11.3 s in all. The open is bound by ~2.1 GB of O_DIRECT reads of the QLC model disk,
+# which other jobs share: beside one competing O_DIRECT reader it took 5.4-5.9 s, the rest unchanged
+# (007-QWEN4-35B/DENSE-KV-IO-OPEN4-SLOW-UNDER-LOAD; 12.8 s with the head's 1.32 GB too under an engine's expert reads).
+# Exit 77 when $TTIOM_MODEL does not exist. Writes nothing but tt-metal's logs and kernel cache.
 add_executable(test_kv_io
         test_kv_io.cpp
 )
@@ -274,7 +273,7 @@ target_link_libraries(test_kv_io
         ttiom_deepseek_test_support
 )
 
-ttiom_add_test(NAME dense_kv_io COMMAND test_kv_io --test-case-exclude=Reach*,Rates LABEL device NEEDS TTIOM_MODEL_DIR)
+ttiom_add_test(NAME dense_kv_io COMMAND test_kv_io --test-case-exclude=Reach*,Rates LABEL device NEEDS TTIOM_MODEL)
 # dense_kv_io_reach (opt-in, every layer's dense weights): KV-ROUNDTRIP's ring reach per layer after every call
 # (chunks, short and decode steps, a Prefill Sweep at 1 Session; own and chunk ring at 4) against the bytes the
 # writing call left, and a dense round trip through write_rows + restore at each. Two opens of every layer (≈ 13.5 s
@@ -286,6 +285,6 @@ ttiom_add_test(NAME dense_kv_io COMMAND test_kv_io --test-case-exclude=Reach*,Ra
 # Run: scripts/device-run --device --timeout 900 -- ctest --test-dir build -R '^dense_kv_io_rates$'
 # Both write nothing but tt-metal's logs and kernel cache.
 ttiom_add_test(NAME dense_kv_io_reach COMMAND test_kv_io --test-case=Reach* LABEL long TIMEOUT 900 LOCKS device
-               NEEDS TTIOM_MODEL_DIR)
+               NEEDS TTIOM_MODEL)
 ttiom_add_test(NAME dense_kv_io_rates COMMAND test_kv_io --test-case=Rates LABEL long TIMEOUT 900 LOCKS device
-               NEEDS TTIOM_MODEL_DIR)
+               NEEDS TTIOM_MODEL)

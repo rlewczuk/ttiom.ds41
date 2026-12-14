@@ -37,7 +37,7 @@
 #include "test_paths.hpp"
 #include "ttiom/engram/engram.hpp"
 #include "ttiom/engram/lookup.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace dense = ttiom::test::dense;
 namespace engram = ttiom::engram;
@@ -49,17 +49,17 @@ namespace {
 
 constexpr int kTokenValues = engram::kTokenValues;  // 6144 per token and layer
 
-// $TTIOM_MODEL_DIR, opened once, or exit 77 (ctest's skip) while it holds no manifest.json.
-const ttiom::ModelDir& model_dir() {
-    static const ttiom::ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string() << "\n";
+// $TTIOM_MODEL, opened once, or exit 77 (ctest's skip) when the path does not exist.
+const ttiom::GgufSet& model_gguf() {
+    static const ttiom::GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(path, ttiom::model_files());
+        return ttiom::GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 // The stack of the stage cases, opened once per process.
@@ -67,11 +67,11 @@ struct Rig {
     Rig() :
         s2(dense::Golden::open("s2")),
         c1(dense::Golden::open("c1")),
-        policy(engram::HashPolicy::open(model_dir().engram())),
-        stage(model_dir().engram(), *policy, engram::Config{}),
+        policy(engram::HashPolicy::open(model_gguf())),
+        stage(model_gguf(), *policy, engram::Config{}),
         stack(ttiom::models::deepseek::testing::open(
             dense::device(),
-            model_dir(),
+            model_gguf(),
             ttiom::dense::Config{},
             stamp,
             &stage,
@@ -139,11 +139,11 @@ TEST_SUITE("engram_model") {
     // sequence: Prefill chunks of 2,048, then one Decode step per decode position (both reader pools).
     TEST_CASE("ENGRAM model: rows") {
         const dense::Timed t("ENGRAM model: rows");
-        const auto policy = engram::HashPolicy::open(model_dir().engram());
-        engram::Lookup lookup(model_dir().engram(), *policy, engram::Config{});
+        const auto policy = engram::HashPolicy::open(model_gguf());
+        engram::Lookup lookup(model_gguf(), *policy, engram::Config{});
         std::vector<std::string> sets;
         for (const auto& entry : std::filesystem::directory_iterator(dense::refdata_dir() / "model" / "real")) {
-            if (entry.is_directory() && std::filesystem::exists(entry.path() / "manifest.json")) {
+            if (entry.is_directory()) {
                 sets.push_back(entry.path().filename().string());
             }
         }

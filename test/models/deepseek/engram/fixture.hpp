@@ -37,7 +37,7 @@ struct Engram {
 };
 
 // Opened on the first call, once per binary, printing its time and the memory report's engram bytes. The binary
-// exits 77 before any case while $TTIOM_MODEL_DIR holds no manifest.json.
+// exits 77 before any case when $TTIOM_MODEL does not exist.
 Engram& engram();
 double engram_open_seconds();  // the open's time; engram() first
 

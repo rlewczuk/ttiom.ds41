@@ -42,7 +42,7 @@
 #include "stack_hooks.hpp"
 #include "test_paths.hpp"
 #include "ttiom/dense/layer_stack.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 using ttiom::dense::Config;
 using ttiom::dense::LayerStack;
@@ -130,17 +130,16 @@ void check_plan(const Plan& plan, int sessions) {
     }
 }
 
-const ttiom::ModelDir& model_dir() {
-    static const ttiom::ModelDir dir = [] {
-        const auto path = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(path / "manifest.json")) {
-            std::cerr << "skipped: no " << (path / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
+const ttiom::GgufSet& model_gguf() {
+    static const ttiom::GgufSet gguf = [] {
+        const auto path = ttiom::test::require_path("TTIOM_MODEL");
+        if (!std::filesystem::exists(path)) {
+            std::cerr << "skipped: no " << path.string() << "; set TTIOM_MODEL to a portable GGUF model\n";
             std::exit(77);
         }
-        return ttiom::ModelDir::open(path, ttiom::model_files());
+        return ttiom::GgufSet(path);
     }();
-    return dir;
+    return gguf;
 }
 
 double seconds_since(std::chrono::steady_clock::time_point t0) {
@@ -149,8 +148,7 @@ double seconds_since(std::chrono::steady_clock::time_point t0) {
 
 // One embedding table for both opens.
 std::shared_ptr<const ttiom::dense::EmbeddingTable> embedding() {
-    static const auto table =
-        std::make_shared<const ttiom::dense::EmbeddingTable>(model_dir().device_pack(), model_dir().embedding());
+    static const auto table = std::make_shared<const ttiom::dense::EmbeddingTable>(model_gguf());
     return table;
 }
 
@@ -159,12 +157,12 @@ std::shared_ptr<const ttiom::dense::EmbeddingTable> embedding() {
 // cannot turn stages into identity.
 struct Rig {
     explicit Rig(int sessions) {
-        (void)model_dir();  // the Model Directory (or the skip) before the device
-        close_blocks();     // one LayerStack at a time on the device
+        (void)model_gguf();  // the model (or the skip) before the device
+        close_blocks();      // one LayerStack at a time on the device
         const testing::OpenOptions options{
             .engram = testing::EngramChoice::delta, .embedding = embedding(), .weights = stack_weights()};
         const auto t0 = std::chrono::steady_clock::now();
-        stack = testing::open(device(), model_dir(), config(sessions), moe, &engram, options);
+        stack = testing::open(device(), model_gguf(), config(sessions), moe, &engram, options);
         std::cout << std::format(
             "dense_sessions open at {} Sessions (weights shared): {:.1f} s\n", sessions, seconds_since(t0));
         const ttiom::dense::Weights& w = testing::weights(*stack);
