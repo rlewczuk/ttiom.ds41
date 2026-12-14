@@ -52,6 +52,7 @@ struct GgufLayout {
 };
 
 std::uint64_t gguf_scratch_bytes(const GgufLayout& layout, int max_rows) {
+    constexpr std::size_t kBudgetWorkers = 16;
     const int rows = std::max(max_rows, 1);
     const int picks = PickTable::max_picks_for(kWho, rows, layout.shape.k);
     std::size_t x_total = 0;
@@ -61,7 +62,98 @@ std::uint64_t gguf_scratch_bytes(const GgufLayout& layout, int max_rows) {
         }
     }
     const std::size_t h_total = static_cast<std::size_t>(picks) * layout.max_h_row_bytes;
-    return x_total + h_total + PickTable::bytes_for(rows, picks, std::max(layout.shape.experts, 1)) + kFixedBytes;
+    const std::size_t worker_bytes =
+        layout.max_workspace_bytes +
+        (2 * static_cast<std::size_t>(kChunk) * static_cast<std::size_t>(layout.gate_up_cols) +
+         static_cast<std::size_t>(layout.gate_up_cols) +
+         static_cast<std::size_t>(kChunk) * static_cast<std::size_t>(layout.down_cols)) *
+            sizeof(float);
+    return x_total + h_total + PickTable::bytes_for(rows, picks, std::max(layout.shape.experts, 1)) +
+           kBudgetWorkers * worker_bytes + kFixedBytes;
+}
+
+GgufLayout build_gguf_layout(
+    const moe::MoeShape& shape,
+    std::span<const std::array<gguf::Type, 3>> layer_types,
+    const GgufSet* source,
+    bool& all_mxfp4) {
+    if (shape.layers < 1 || shape.experts < 1 || shape.k < 1 || shape.dim < 1 || shape.inter < 1 ||
+        !(shape.swiglu_limit > 0.0F)) {
+        invalid("invalid MoeShape");
+    }
+    if (static_cast<int>(layer_types.size()) != shape.layers) {
+        invalid(
+            "layer_types has " + std::to_string(layer_types.size()) + " entries, expected " +
+            std::to_string(shape.layers));
+    }
+
+    GgufLayout layout;
+    layout.shape = shape;
+    layout.layers.resize(static_cast<std::size_t>(shape.layers));
+    int gu_lcm = 1;
+    int down_lcm = 1;
+    all_mxfp4 = true;
+    const auto& reg = QuantRegistry::instance();
+    constexpr std::array<Matrix, 3> kMats = {Matrix::gate, Matrix::up, Matrix::down};
+
+    for (int l = 0; l < shape.layers; ++l) {
+        LayerMeta& lm = layout.layers[static_cast<std::size_t>(l)];
+        for (std::size_t m = 0; m < 3; ++m) {
+            const gguf::Type type = layer_types[static_cast<std::size_t>(l)][m];
+            all_mxfp4 = all_mxfp4 && (type == gguf::Type::MXFP4);
+            const QuantKernel& kern = reg.require(type);
+            lm.kernels[m] = &kern;
+
+            const int in_k = (m == 2) ? shape.inter : shape.dim;
+            const int out_n = (m == 2) ? shape.dim : shape.inter;
+            const auto tr = gguf::traits(type);
+            if (in_k % kern.min_k_multiple != 0 || in_k % act_block_elems(kern.act_format) != 0 ||
+                in_k % static_cast<int>(tr.block_elems) != 0) {
+                invalid(
+                    "layer " + std::to_string(l) + " K=" + std::to_string(in_k) + " is not divisible by " +
+                    std::string(gguf::type_name(type)) + " block requirements");
+            }
+            if (out_n % kern.col_block != 0) {
+                invalid(
+                    "layer " + std::to_string(l) + " N=" + std::to_string(out_n) +
+                    " is not divisible by col_block=" + std::to_string(kern.col_block));
+            }
+            lm.row_bytes[m] = static_cast<std::size_t>(in_k / static_cast<int>(tr.block_elems)) * tr.block_bytes;
+            lm.slice_bytes[m] = static_cast<std::size_t>(out_n) * lm.row_bytes[m];
+            if (source != nullptr) {
+                const FileRange sample = source->expert_slice(l, kMats[m], 0);
+                if (sample.size != lm.slice_bytes[m]) {
+                    invalid(
+                        "layer " + std::to_string(l) + " slice size " + std::to_string(sample.size) + " != expected " +
+                        std::to_string(lm.slice_bytes[m]));
+                }
+            }
+
+            layout.max_workspace_bytes = std::max(layout.max_workspace_bytes, kern.workspace_bytes);
+            if (m < 2) {
+                const std::size_t fi = format_index(kern.act_format);
+                layout.used_x_formats[fi] = true;
+                layout.x_row_bytes[fi] = act_bytes(kern.act_format, shape.dim);
+                gu_lcm = std::lcm(gu_lcm, kern.col_block);
+            } else {
+                const std::size_t hb = act_bytes(kern.act_format, shape.inter);
+                layout.max_h_row_bytes = std::max(layout.max_h_row_bytes, hb);
+                gu_lcm = std::lcm(gu_lcm, act_block_elems(kern.act_format));
+                down_lcm = std::lcm(down_lcm, kern.col_block);
+            }
+        }
+        lm.up_offset = lm.slice_bytes[0];
+        lm.down_offset = lm.slice_bytes[0] + lm.slice_bytes[1];
+        const std::uint64_t payload = lm.slice_bytes[0] + lm.slice_bytes[1] + lm.slice_bytes[2];
+        lm.slot_bytes = (payload + 4095) / 4096 * 4096;
+    }
+
+    if (shape.inter % gu_lcm != 0 || shape.dim % down_lcm != 0) {
+        invalid("MoeShape dims are not divisible by unified sweep block sizes");
+    }
+    layout.gate_up_cols = gu_lcm;
+    layout.down_cols = down_lcm;
+    return layout;
 }
 
 class GgufHostKernel final : public HostKernel {
@@ -242,7 +334,7 @@ private:
                         const float gv = std::min(gp[i][j], limit);
                         const float uv = std::clamp(up_p[i][j], -limit, limit);
                         const float silu = gv / (1.0F + std::exp(-gv));
-                        h_buf[j] = weight * silu * uv;
+                        h_buf[j] = weight * (silu * uv);
                     }
                 }
                 quantize_act_row(fmt_h, h_buf, cols, m.h_slot(s0 + i) + h_off);
@@ -329,69 +421,16 @@ public:
                 ", " + std::to_string(shape.inter) + "]");
         }
 
-        layout_.shape = shape;
-        layout_.layers.resize(static_cast<std::size_t>(shape.layers));
-        int gu_lcm = 1;
-        int down_lcm = 1;
-        bool all_mxfp4 = true;
-        const auto& reg = QuantRegistry::instance();
-        constexpr std::array<Matrix, 3> kMats = {Matrix::gate, Matrix::up, Matrix::down};
-
+        std::vector<std::array<gguf::Type, 3>> layer_types(static_cast<std::size_t>(shape.layers));
         for (int l = 0; l < shape.layers; ++l) {
-            LayerMeta& lm = layout_.layers[static_cast<std::size_t>(l)];
-            for (std::size_t m = 0; m < 3; ++m) {
-                const gguf::Type type = source.expert_type(l, kMats[m]);
-                all_mxfp4 = all_mxfp4 && (type == gguf::Type::MXFP4);
-                const QuantKernel& kern = reg.require(type);
-                lm.kernels[m] = &kern;
-
-                const int in_k = (m == 2) ? shape.inter : shape.dim;
-                const int out_n = (m == 2) ? shape.dim : shape.inter;
-                const auto tr = gguf::traits(type);
-                if (in_k % kern.min_k_multiple != 0 || in_k % act_block_elems(kern.act_format) != 0 ||
-                    in_k % static_cast<int>(tr.block_elems) != 0) {
-                    invalid(
-                        "layer " + std::to_string(l) + " K=" + std::to_string(in_k) + " is not divisible by " +
-                        std::string(gguf::type_name(type)) + " block requirements");
-                }
-                if (out_n % kern.col_block != 0) {
-                    invalid(
-                        "layer " + std::to_string(l) + " N=" + std::to_string(out_n) +
-                        " is not divisible by col_block=" + std::to_string(kern.col_block));
-                }
-                lm.row_bytes[m] = static_cast<std::size_t>(in_k / static_cast<int>(tr.block_elems)) * tr.block_bytes;
-                lm.slice_bytes[m] = static_cast<std::size_t>(out_n) * lm.row_bytes[m];
-                const FileRange sample = source.expert_slice(l, kMats[m], 0);
-                if (sample.size != lm.slice_bytes[m]) {
-                    invalid(
-                        "layer " + std::to_string(l) + " slice size " + std::to_string(sample.size) + " != expected " +
-                        std::to_string(lm.slice_bytes[m]));
-                }
-
-                layout_.max_workspace_bytes = std::max(layout_.max_workspace_bytes, kern.workspace_bytes);
-                if (m < 2) {
-                    const std::size_t fi = format_index(kern.act_format);
-                    layout_.used_x_formats[fi] = true;
-                    layout_.x_row_bytes[fi] = act_bytes(kern.act_format, shape.dim);
-                    gu_lcm = std::lcm(gu_lcm, kern.col_block);
-                } else {
-                    const std::size_t hb = act_bytes(kern.act_format, shape.inter);
-                    layout_.max_h_row_bytes = std::max(layout_.max_h_row_bytes, hb);
-                    gu_lcm = std::lcm(gu_lcm, act_block_elems(kern.act_format));
-                    down_lcm = std::lcm(down_lcm, kern.col_block);
-                }
-            }
-            lm.up_offset = lm.slice_bytes[0];
-            lm.down_offset = lm.slice_bytes[0] + lm.slice_bytes[1];
-            const std::uint64_t payload = lm.slice_bytes[0] + lm.slice_bytes[1] + lm.slice_bytes[2];
-            lm.slot_bytes = (payload + 4095) / 4096 * 4096;
+            layer_types[static_cast<std::size_t>(l)] = {
+                source.expert_type(l, Matrix::gate),
+                source.expert_type(l, Matrix::up),
+                source.expert_type(l, Matrix::down),
+            };
         }
-
-        if (shape.inter % gu_lcm != 0 || shape.dim % down_lcm != 0) {
-            invalid("MoeShape dims are not divisible by unified sweep block sizes");
-        }
-        layout_.gate_up_cols = gu_lcm;
-        layout_.down_cols = down_lcm;
+        bool all_mxfp4 = false;
+        layout_ = build_gguf_layout(shape, layer_types, &source, all_mxfp4);
         copies_feed_promotions_ = is_lossless_main && all_mxfp4;
     }
 
@@ -452,50 +491,29 @@ std::unique_ptr<HostForm> make_gguf_host_form(
     return std::make_unique<GgufHostForm>(source, shape, is_lossless_main);
 }
 
+std::unique_ptr<HostKernel> make_gguf_kernel(
+    std::span<const std::array<gguf::Type, 3>> layer_types,
+    const moe::MoeShape& shape,
+    ThreadPool& pool,
+    int max_rows) {
+    bool all_mxfp4 = false;
+    const GgufLayout layout = build_gguf_layout(shape, layer_types, nullptr, all_mxfp4);
+    return std::make_unique<GgufHostKernel>(layout, pool, max_rows);
+}
+
 std::unique_ptr<HostKernel> make_uniform_gguf_kernel(
     gguf::Type type, const moe::MoeShape& shape, ThreadPool& pool, int max_rows) {
-    if (shape.layers < 1 || shape.experts < 1 || shape.k < 1 || shape.dim < 1 || shape.inter < 1 ||
-        !(shape.swiglu_limit > 0.0F)) {
-        invalid("invalid MoeShape");
-    }
-    const QuantKernel& kern = QuantRegistry::instance().require(type);
-    const auto tr = gguf::traits(type);
-    const int k_req =
-        std::lcm(std::lcm(kern.min_k_multiple, act_block_elems(kern.act_format)), static_cast<int>(tr.block_elems));
-    if (shape.dim % k_req != 0 || shape.inter % k_req != 0) {
-        invalid("MoeShape dims are not divisible by " + std::string(gguf::type_name(type)) + " block requirements");
-    }
-    const int gu_cols = std::lcm(kern.col_block, act_block_elems(kern.act_format));
-    const int down_cols = kern.col_block;
-    if (shape.inter % gu_cols != 0 || shape.dim % down_cols != 0) {
-        invalid("MoeShape dims are not divisible by unified sweep block sizes");
-    }
+    const std::vector<std::array<gguf::Type, 3>> layer_types(
+        static_cast<std::size_t>(std::max(shape.layers, 0)), {type, type, type});
+    return make_gguf_kernel(layer_types, shape, pool, max_rows);
+}
 
-    GgufLayout layout;
-    layout.shape = shape;
-    layout.gate_up_cols = gu_cols;
-    layout.down_cols = down_cols;
-    layout.max_workspace_bytes = kern.workspace_bytes;
-    const std::size_t fi = format_index(kern.act_format);
-    layout.used_x_formats[fi] = true;
-    layout.x_row_bytes[fi] = act_bytes(kern.act_format, shape.dim);
-    layout.max_h_row_bytes = act_bytes(kern.act_format, shape.inter);
-
-    LayerMeta lm;
-    lm.kernels = {&kern, &kern, &kern};
-    lm.row_bytes[0] = static_cast<std::size_t>(shape.dim / static_cast<int>(tr.block_elems)) * tr.block_bytes;
-    lm.row_bytes[1] = lm.row_bytes[0];
-    lm.row_bytes[2] = static_cast<std::size_t>(shape.inter / static_cast<int>(tr.block_elems)) * tr.block_bytes;
-    lm.slice_bytes[0] = static_cast<std::size_t>(shape.inter) * lm.row_bytes[0];
-    lm.slice_bytes[1] = lm.slice_bytes[0];
-    lm.slice_bytes[2] = static_cast<std::size_t>(shape.dim) * lm.row_bytes[2];
-    lm.up_offset = lm.slice_bytes[0];
-    lm.down_offset = lm.slice_bytes[0] + lm.slice_bytes[1];
-    const std::uint64_t payload = lm.slice_bytes[0] + lm.slice_bytes[1] + lm.slice_bytes[2];
-    lm.slot_bytes = (payload + 4095) / 4096 * 4096;
-    layout.layers.assign(static_cast<std::size_t>(shape.layers), lm);
-
-    return std::make_unique<GgufHostKernel>(layout, pool, max_rows);
+std::uint64_t gguf_uniform_scratch_bytes(gguf::Type type, const moe::MoeShape& shape, int max_rows) {
+    const std::vector<std::array<gguf::Type, 3>> layer_types(
+        static_cast<std::size_t>(std::max(shape.layers, 0)), {type, type, type});
+    bool all_mxfp4 = false;
+    const GgufLayout layout = build_gguf_layout(shape, layer_types, nullptr, all_mxfp4);
+    return gguf_scratch_bytes(layout, max_rows);
 }
 
 }  // namespace ttiom::host::detail

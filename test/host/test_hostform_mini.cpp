@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The IQ2_XS and MXFP4 Host Forms on the mini Model Directory (ctest fixture convert_mini_dir): locate and slot sizes
-// on real file offsets, and make_host_form's and make_kernel's refusals.
+// GgufHostForm on the portable GGUF fixture (ctest fixture convert_portable_gguf): single-file and multi-shard
+// locate_slices, slot_bytes, copies_feed_promotions, scratch_bytes, shape refusals, and CPU feature gating.
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <stdexcept>
@@ -12,114 +13,139 @@
 
 #include "host/cpu_features.hpp"
 #include "host_test.hpp"
-#include "mini_model_dir.hpp"
 #include "ttiom/host/host_form.hpp"
-#include "ttiom/loader/model_dir.hpp"
+#include "ttiom/loader/gguf_set.hpp"
+#include "ttiom/moe/moe_shape.hpp"
+#include "ttiom/reader/reader.hpp"
 
 namespace fs = std::filesystem;
-using ttiom::host::FormKind;
+using ttiom::FileRange;
+using ttiom::GgufSet;
+using ttiom::Matrix;
 using ttiom::host::ThreadPool;
-using ttiom::host::ThreadPoolOptions;
+namespace hd = ttiom::host::detail;
 namespace th = ttiom::test::host;
 
 namespace {
 
-const fs::path mini_dir{TTIOM_CONVERT_MINI_DIR};
+const fs::path portable_dir{TTIOM_CONVERT_PORTABLE_DIR};
 
-ttiom::ModelShape mini_shape() { return ttiom::test::mini::shape(mini_dir); }
-ttiom::ModelFiles mini_files() { return ttiom::test::mini::files(mini_dir); }
+std::uint64_t pad4k(std::uint64_t x) { return (x + 4095) / 4096 * 4096; }
 
-std::uint64_t pad(std::uint64_t x) { return (x + 4095) / 4096 * 4096; }
+ttiom::moe::MoeShape shape_of(const GgufSet& gs) {
+    return {
+        .layers = gs.layers(),
+        .experts = gs.experts(),
+        .k = 2,
+        .dim = static_cast<int>(gs.hidden_size()),
+        .inter = static_cast<int>(gs.intermediate_size()),
+        .swiglu_limit = 10.0F,
+    };
+}
 
-struct NoHostPackDir : ttiom::test::mini::NoHostPackDir {
-    NoHostPackDir() : ttiom::test::mini::NoHostPackDir(mini_dir) {}
-};
+fs::path find_multi_shard_0() {
+    for (const auto& entry : fs::directory_iterator(portable_dir)) {
+        const std::string name = entry.path().filename().string();
+        if (name.starts_with("multi-00001-of-") && entry.path().extension() == ".gguf") {
+            return entry.path();
+        }
+    }
+    throw std::runtime_error("multi-00001-of-*.gguf not found in " + portable_dir.string());
+}
+
+void check_form_slices(const GgufSet& gs, const ttiom::host::HostForm& form, ttiom::reader::Pack expected_pack) {
+    constexpr std::array<Matrix, 3> kMats = {Matrix::gate, Matrix::up, Matrix::down};
+    int checked = 0;
+    for (int l = 0; l < gs.layers(); ++l) {
+        for (int e = 0; e < gs.experts(); ++e) {
+            CAPTURE(l);
+            CAPTURE(e);
+            const auto slices = form.locate_slices(l, e);
+            std::uint64_t payload = 0;
+            for (std::size_t m = 0; m < 3; ++m) {
+                FileRange want = gs.expert_slice(l, kMats[m], e);
+                want.file = ttiom::reader::file_id(expected_pack, want.file);
+                CHECK(slices[m] == want);
+                payload += want.size;
+            }
+            CHECK(form.slot_bytes(l, e) == pad4k(payload));
+            ++checked;
+        }
+    }
+    CHECK(checked == gs.layers() * gs.experts());
+    CHECK(checked > 0);
+}
 
 }  // namespace
 
 TEST_SUITE("hostform_mini") {
-    TEST_CASE("the IQ2_XS form locates every record of the mini Host Pack, and make_kernel refuses its shape") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", mini_files());
-        REQUIRE(dir.has_host_pack());
-        const ttiom::HostPack& pack = dir.host_pack();
-        const auto form = ttiom::host::make_host_form(FormKind::iq2_xs, dir, th::deepseek_shape);
-        CHECK(form->kind() == FormKind::iq2_xs);
-        CHECK_FALSE(form->slots_hold_coded_form());
-        CHECK(form->scratch_bytes(2048) == 0);
-        // docs/formats.md § Host Pack, Records: off(L, E) = D + experts · Σ_{l<L} pad(rec(l)) + E · pad(rec(L))
-        const ttiom::ModelShape shape = mini_shape();
-        std::uint64_t layer_start = ttiom::HostPack::data_offset;
-        int checked = 0;
-        for (int l = 0; l < pack.layers(); ++l) {
-            const auto types = pack.layer_types(l);
-            std::uint64_t rec = 0;
-            for (const auto t : types) {
-                const auto traits = ttiom::gguf::traits(t);
-                rec += std::uint64_t{shape.hidden} * shape.intermediate / traits.block_elems * traits.block_bytes;
-            }
-            CHECK(pack.rec(l) == rec);
-            for (int e = 0; e < pack.experts(); ++e) {
-                CAPTURE(l);
-                CAPTURE(e);
-                const ttiom::FileRange want{
-                    static_cast<std::uint32_t>(ttiom::reader::Pack::host), layer_start + e * pad(rec), rec};
-                checked += form->locate(l, e) == want && form->slot_bytes(l, e) == pad(rec) ? 1 : 0;
-            }
-            layer_start += static_cast<std::uint64_t>(pack.experts()) * pad(rec);
-        }
-        CHECK(checked == pack.layers() * pack.experts());
+    TEST_CASE("single-file portable GGUF: locate_slices, slot_bytes, copies_feed_promotions, and make_kernel") {
+        const GgufSet gs(portable_dir / "single.gguf");
+        REQUIRE(gs.shard_count() == 1);
+        const auto shape = shape_of(gs);
+
+        const auto main_form = ttiom::host::make_host_form(gs, shape, /*is_lossless_main=*/true);
+        const auto overlay_form = ttiom::host::make_host_form(gs, shape, /*is_lossless_main=*/false);
+
+        CHECK(main_form->copies_feed_promotions() == true);
+        CHECK(overlay_form->copies_feed_promotions() == false);
+        CHECK(main_form->scratch_bytes(32) > 0);
+        CHECK(main_form->sweep_row_scratch() > 0);
+
+        check_form_slices(gs, *main_form, ttiom::reader::Pack::coded);
+        check_form_slices(gs, *overlay_form, ttiom::reader::Pack::host);
+
         ThreadPool pool(th::pool_options(1));
-        try {
-            (void)form->make_kernel(pool, 32);
-            FAIL("make_kernel accepted the mini shape");
-        } catch (const std::invalid_argument& e) {
-            CHECK(std::string(e.what()).find("5,120 × 2,304") != std::string::npos);
-        }
+        CHECK(main_form->make_kernel(pool, 32) != nullptr);
+        CHECK_THROWS_AS((void)main_form->make_kernel(pool, 0), std::invalid_argument);
     }
 
-    TEST_CASE("make_host_form(iq2_xs) throws std::runtime_error without a Host Pack") {
-        const NoHostPackDir copy;
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, mini_files());
-        REQUIRE_FALSE(dir.has_host_pack());
-        CHECK_THROWS_WITH_AS(
-            (void)ttiom::host::make_host_form(FormKind::iq2_xs, dir, th::deepseek_shape),
-            doctest::Contains("HostForm (iq2_xs): needs host-pack.gguf"),
-            std::runtime_error);
+    TEST_CASE("multi-shard portable GGUF: locate_slices encodes shard indices across shards") {
+        const GgufSet gs(find_multi_shard_0());
+        REQUIRE(gs.shard_count() > 1);
+        const auto shape = shape_of(gs);
+
+        const auto main_form = ttiom::host::make_host_form(gs, shape, /*is_lossless_main=*/true);
+        const auto overlay_form = ttiom::host::make_host_form(gs, shape, /*is_lossless_main=*/false);
+
+        CHECK(main_form->copies_feed_promotions() == true);
+        CHECK(overlay_form->copies_feed_promotions() == false);
+
+        check_form_slices(gs, *main_form, ttiom::reader::Pack::coded);
+        check_form_slices(gs, *overlay_form, ttiom::reader::Pack::host);
     }
 
-    TEST_CASE(
-        "the MXFP4 form locates every Coded Pack region without a Host Pack; make_kernel and the CPU check refuse") {
-        namespace hd = ttiom::host::detail;
-        const NoHostPackDir copy;
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(copy.dir, mini_files());
-        REQUIRE_FALSE(dir.has_host_pack());
-        const auto form = ttiom::host::make_host_form(FormKind::mxfp4, dir, th::deepseek_shape);
-        CHECK(form->kind() == FormKind::mxfp4);
-        CHECK(form->slots_hold_coded_form());
-        const ttiom::CodedPack& pack = dir.coded_pack();
-        int checked = 0;
-        for (int l = 0; l < pack.layers(); ++l) {
-            for (int e = 0; e < pack.experts(); ++e) {
-                const ttiom::CodedExpert& x = pack.expert(l, e);
-                const ttiom::FileRange want{
-                    static_cast<std::uint32_t>(ttiom::reader::Pack::coded), x.bytes.offset, x.bytes.size};
-                checked += form->locate(l, e) == want && form->slot_bytes(l, e) == pad(x.bytes.size) ? 1 : 0;
-            }
-        }
-        CHECK(checked == pack.layers() * pack.experts());
-        CHECK(checked > 0);
-        ThreadPool pool(th::pool_options(1));
-        CHECK_THROWS_WITH_AS(
-            (void)form->make_kernel(pool, 32), doctest::Contains("5,120 × 2,304"), std::invalid_argument);
+    TEST_CASE("make_host_form refuses mismatched shapes and missing MXFP4 CPU features") {
+        const GgufSet gs(portable_dir / "single.gguf");
+        const auto ok = shape_of(gs);
+
+        auto bad = ok;
+        bad.dim = ok.dim * 2;
+        CHECK_THROWS_AS((void)ttiom::host::make_host_form(gs, bad, true), std::invalid_argument);
+
+        bad = ok;
+        bad.inter = ok.inter * 2;
+        CHECK_THROWS_AS((void)ttiom::host::make_host_form(gs, bad, true), std::invalid_argument);
+
+        bad = ok;
+        bad.layers = ok.layers + 1;
+        CHECK_THROWS_AS((void)ttiom::host::make_host_form(gs, bad, true), std::invalid_argument);
+
+        bad = ok;
+        bad.experts = ok.experts + 1;
+        CHECK_THROWS_AS((void)ttiom::host::make_host_form(gs, bad, true), std::invalid_argument);
+
+        bad = ok;
+        bad.swiglu_limit = 0.0F;
+        CHECK_THROWS_AS((void)ttiom::host::make_host_form(gs, bad, true), std::invalid_argument);
+
         for (const char* feature : {"AVX512_BF16", "AVX512DQ"}) {
             CAPTURE(feature);
             hd::CpuFeatures fake = hd::detect_cpu_features();
             (std::string(feature) == "AVX512_BF16" ? fake.avx512bf16 : fake.avx512dq) = false;
             const hd::ScopedCpuFeatures scoped(fake);
             CHECK_THROWS_WITH_AS(
-                (void)ttiom::host::make_host_form(FormKind::mxfp4, dir, th::deepseek_shape),
-                doctest::Contains(feature),
-                std::runtime_error);
+                (void)ttiom::host::make_host_form(gs, ok, true), doctest::Contains(feature), std::runtime_error);
         }
     }
 }

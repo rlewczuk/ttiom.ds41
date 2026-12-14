@@ -111,21 +111,19 @@ ttiom_add_test(NAME host_hostexp_quant_ista COMMAND test_hostexp --test-suite=qu
 # suite has a 10 ms bound on a return without tasks.
 set_tests_properties(host_hostexp_ffn host_hostexp_determinism host_hostexp_hostform host_hostexp_mxfp4
                      host_hostexp_pool host_hostexp_quant_ista PROPERTIES RUN_SERIAL TRUE)
-# The IQ2_XS form on the mini Model Directory's Host Pack: test/convert's fixture, which it registers only with uv
+# GgufHostForm on the portable GGUF fixture: test/convert's fixture, which it registers only with uv
 # (if(TEST) does not see another directory's tests).
-target_compile_definitions(test_hostexp PRIVATE TTIOM_CONVERT_MINI_DIR="${PROJECT_BINARY_DIR}/test/convert/mini")
+target_compile_definitions(test_hostexp PRIVATE TTIOM_CONVERT_PORTABLE_DIR="${PROJECT_BINARY_DIR}/test/convert/portable")
 if(UV_EXECUTABLE)
   ttiom_add_test(NAME host_hostexp_hostform_mini COMMAND test_hostexp --test-suite=hostform_mini LABEL host)
-  set_tests_properties(host_hostexp_hostform_mini PROPERTIES FIXTURES_REQUIRED convert_mini_dir)
+  set_tests_properties(host_hostexp_hostform_mini PROPERTIES FIXTURES_REQUIRED convert_portable_gguf)
 endif()
 
-# REF-ISTA's Host Variant dumps against the IQ2_XS kernel on the real Host Pack's records (mapped, read through the
-# page cache). fast: 5.9 s warm (load 26.9 -> 9.9, 2026-11-21), 14.9 s cold (load 5.0, io 1.1 -> 14.5; on the ISTA
-# mapping 8.7 s); full: 68.7 s (load 7.7 -> 14.5, io 14.5 -> 52.4; on the ISTA mapping 74.5 s at io 5 -> 48).
+# REF-ISTA's Host Variant dumps against GgufHostForm on upstream ISTA GGUF shards (TTIOM_HOST_MODEL).
 ttiom_add_test(NAME hostexp_ista_fast COMMAND test_hostexp --test-suite=ista --test-case=*fast*
-               LABEL model LOCKS ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               LABEL model LOCKS ram NEEDS TTIOM_HOST_MODEL TTIOM_DATA_DIR)
 ttiom_add_test(NAME hostexp_ista_full COMMAND test_hostexp --test-suite=ista --test-case=*all*
-               LABEL model LOCKS ram NEEDS TTIOM_MODEL_DIR TTIOM_DATA_DIR)
+               LABEL model LOCKS ram NEEDS TTIOM_HOST_MODEL TTIOM_DATA_DIR)
 
 # REF-ISTA's Host Variant dumps against GgufHostForm + HostCache O_DIRECT reads directly on unmodified upstream ISTA
 # GGUF shards (fast: ~2.6 GiB read by O_DIRECT, 0 B written; full: ~26 GiB read by O_DIRECT, 0 B written; ~1 GiB RAM):
@@ -137,11 +135,11 @@ ttiom_add_test(NAME hostexp_ista_gguf_fast COMMAND test_hostexp --test-suite=ist
 ttiom_add_test(NAME hostexp_ista_gguf_full COMMAND test_hostexp --test-suite=ista_gguf --test-case=*all*
                LABEL model LOCKS ram NEEDS TTIOM_HOST_MODEL TTIOM_DATA_DIR)
 
-# The MXFP4 kernel on 24 real Coded Pack records (451,215,360 B read by O_DIRECT, 0 B written; ≈ 4 GB of RAM):
+# The MXFP4 kernel on 24 real GGUF expert records (TTIOM_MODEL):
 #   set -a; . .cswd/machine.env; set +a
 #   scripts/device-run --ram --timeout 600 -- ctest --test-dir build -R hostexp_mxfp4_model --output-on-failure
 ttiom_add_test(NAME hostexp_mxfp4_model COMMAND test_hostexp --test-suite=mxfp4_model
-               LABEL model TIMEOUT 600 LOCKS ram NEEDS TTIOM_MODEL_DIR)
+               LABEL model TIMEOUT 600 LOCKS ram NEEDS TTIOM_MODEL)
 
 # The throughput benchmark (docs/PERF.md § Host kernels): built, not registered.
 add_executable(hostexp_bench
@@ -153,6 +151,5 @@ target_include_directories(hostexp_bench
 )
 target_link_libraries(hostexp_bench
     PRIVATE
-        ttiom_devexp_testkit
         libttiom
 )

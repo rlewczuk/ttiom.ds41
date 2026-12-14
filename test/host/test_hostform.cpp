@@ -22,7 +22,6 @@
 
 #include "alloc_hook.hpp"
 #include "ffn_fixture.hpp"
-#include "host/iq2xs_form.hpp"
 #include "host/sweep.hpp"
 #include "host_test.hpp"
 #include "record_fixture.hpp"
@@ -54,9 +53,7 @@ ThreadPool& pool_of(int workers) {
     return workers == 1 ? one : many;
 }
 
-std::unique_ptr<HostKernel> kernel_on(ThreadPool& pool) {
-    return hd::make_iq2xs_kernel(th::RecordModel::get().layout(), pool, kMaxRows);
-}
+std::unique_ptr<HostKernel> kernel_on(ThreadPool& pool) { return th::RecordModel::get().make_kernel(pool, kMaxRows); }
 
 std::vector<float> run_cold(int layer, const th::Batch& b) {
     ColdExpertFfn ffn(th::RecordModel::get().source(), th::deepseek_shape, pool_of(14), kMaxRows);
@@ -214,7 +211,7 @@ TEST_SUITE("hostform") {
                 big.picks.push_back({r, (e + 5) % kExperts, static_cast<float>(rng.uniform(0.05, 0.5))});
             }
         }
-        auto k = hd::make_iq2xs_kernel(th::RecordModel::get().layout(), pool_of(14), kRows);
+        auto k = th::RecordModel::get().make_kernel(pool_of(14), kRows);
         const int layer = 2;
         const std::vector<float> y = run_kernel(*k, layer, big, th::with_records(big.picks, layer));
         for (const int c : {0, 3}) {

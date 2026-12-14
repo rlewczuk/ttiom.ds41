@@ -23,13 +23,15 @@
 #include "alloc_hook.hpp"
 #include "emulation.hpp"
 #include "ggml/ref_mxfp4.h"
-#include "host/mxfp4_form.hpp"
+#include "host/gguf_host_form.hpp"
 #include "host/mxfp4_kernels.hpp"
 #include "host_test.hpp"
 #include "mxfp4_fixture.hpp"
 #include "sweep_harness.hpp"
 #include "synthetic.hpp"
 #include "ttiom/host/host_form.hpp"
+#include "ttiom/loader/gguf.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 
 using ttiom::host::ColdPick;
 using ttiom::host::HostKernel;
@@ -45,7 +47,16 @@ namespace {
 constexpr int kDim = 5120;
 constexpr int kMaxRows = 2048;
 
-hd::Mxfp4Layout layout() { return {th::mxfp4_layers, th::mxfp4_experts, 6, 10.0F, 5120, 2304}; }
+ttiom::moe::MoeShape shape() {
+    return {
+        .layers = th::mxfp4_layers,
+        .experts = th::mxfp4_experts,
+        .k = 6,
+        .dim = 5120,
+        .inter = 2304,
+        .swiglu_limit = 10.0F,
+    };
+}
 
 ThreadPool& pool_of(int workers) {
     static std::unique_ptr<ThreadPool> pools[15];
@@ -82,7 +93,7 @@ Batch batch(
                  e,
                  static_cast<float>(rng.uniform(0.05, 0.5)),
                  0,
-                 th::Mxfp4Records::get().record(layer, e),
+                 th::BlockMxfp4Records::get().record(layer, e),
                  nullptr});
         }
     }
@@ -135,7 +146,7 @@ Batch six_experts(int layer) {
                      experts[i],
                      static_cast<float>(rng.uniform(0.05, 0.5)),
                      0,
-                     th::Mxfp4Records::get().record(layer, experts[i]),
+                     th::BlockMxfp4Records::get().record(layer, experts[i]),
                      nullptr});
             }
         }
@@ -158,10 +169,10 @@ void check_rows(int layer, const Batch& b) {
     std::vector<devexp::Pick> picks;
     picks.reserve(b.picks.size());
     for (const auto& p : b.picks) {
-        picks.push_back({p.row, p.expert, p.weight, &th::Mxfp4Records::get().expert(layer, p.expert)});
+        picks.push_back({p.row, p.expert, p.weight, &th::BlockMxfp4Records::get().expert(layer, p.expert)});
     }
     const auto want = devexp::row_sums(b.n_rows, picks, devexp::pick_outputs(xq, picks));
-    auto k = hd::make_mxfp4_kernel(layout(), pool_of(14), kMaxRows);
+    auto k = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool_of(14), kMaxRows);
     const auto y = run(*k, layer, b);
     double worst = 0;
     for (int r = 0; r < b.n_rows; ++r) {
@@ -181,17 +192,17 @@ void check_rows(int layer, const Batch& b) {
 
 // gate, up and down of one expert on n_rows seeded rows: x for gate and up, rows of h's scale for down.
 void check_expert(int layer, int expert, int n_rows, bool edge_only) {
-    const auto& recs = th::Mxfp4Records::get();
+    const auto& recs = th::BlockMxfp4Records::get();
     const auto& w = recs.expert(layer, expert);
     const std::byte* rec = recs.record(layer, expert);
     const auto x = th::mxfp4_rows(n_rows, 5120, 1.0, 900 + static_cast<std::uint64_t>(n_rows));
     const auto h = th::mxfp4_rows(n_rows, 2304, 0.5, 901 + static_cast<std::uint64_t>(n_rows));
     const char* names[3] = {"gate", "up", "down"};
     const ttiom::test::devexp::Matrix* mats[3] = {&w.gate, &w.up, &w.down};
+    const std::size_t offsets[3] = {0, recs.up_offset(), recs.down_offset()};
     for (int m = 0; m < 3; ++m) {
         CAPTURE(names[m]);
-        const auto c = th::ggml_check(
-            rec + static_cast<std::size_t>(m) * th::mxfp4_matrix_bytes, *mats[m], m == 2 ? h : x, n_rows, edge_only);
+        const auto c = th::raw_ggml_check(rec + offsets[m], *mats[m], m == 2 ? h : x, n_rows, edge_only);
         std::printf(
             "ggml check, %d rows, %s: worst err / bound %.4f over %ld outputs\n", n_rows, names[m], c.worst, c.outputs);
         CHECK(c.over == 0);
@@ -236,9 +247,10 @@ TEST_SUITE("mxfp4") {
 
     TEST_CASE("a synthetic wide shape (dim 2,048, inter 512, k 8) against devexp's emulation") {
         // 2 layers × 16 experts at 2,048 / 512 (≈ 53 MB); clamped at 10.0 and FP8-rounded.
-        static const th::Mxfp4RecordSet recs(2, 16, 2048, 512);
+        static const th::BlockMxfp4RecordSet recs(2, 16, 2048, 512);
         constexpr int dim = 2048, rows = 9, k = 8;
-        const hd::Mxfp4Layout wide{2, 16, k, 10.0F, dim, 512};
+        const ttiom::moe::MoeShape wide{
+            .layers = 2, .experts = 16, .k = k, .dim = dim, .inter = 512, .swiglu_limit = 10.0F};
         const int layer = 1;
         const std::vector<float> x = th::mxfp4_rows(rows, dim, 0.004, 970);
         const std::vector<float> xq = devexp::act_quant_fp8(std::span<const float>(x));
@@ -257,7 +269,7 @@ TEST_SUITE("mxfp4") {
             }
         }
         const auto want = devexp::row_sums(rows, want_picks, devexp::pick_outputs(xq, want_picks, dim, 10.0F), dim);
-        auto kernel = hd::make_mxfp4_kernel(wide, pool_of(14), kMaxRows);
+        auto kernel = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, wide, pool_of(14), kMaxRows);
         std::vector<float> y(static_cast<std::size_t>(rows) * dim, 123.0F);
         kernel->start(layer, x, rows, picks, y, -1, {});
         kernel->wait();
@@ -274,25 +286,30 @@ TEST_SUITE("mxfp4") {
         std::printf("wide FFN rows, %d rows, %zu picks: worst rel L2 %.2e\n", rows, picks.size(), worst);
     }
 
-    TEST_CASE("mxfp4_matrix_stride: the pages padded to 4 KiB") {
-        CHECK(hd::mxfp4_matrix_stride(2304, 5120) == hd::mxfp4_matrix_bytes(2304, 5120));
-        CHECK(hd::mxfp4_matrix_stride(512, 2048) == hd::mxfp4_matrix_bytes(512, 2048));
-        CHECK(hd::mxfp4_matrix_bytes(64, 64) == 2176);
-        CHECK(hd::mxfp4_matrix_stride(64, 64) == 4096);
-        CHECK(hd::mxfp4_record_bytes(64, 64) == (2 * 4096) + 2176);  // down's pages end the region
-        CHECK(hd::mxfp4_record_bytes(5120, 2304) == 3 * hd::mxfp4_matrix_bytes(2304, 5120));
+    TEST_CASE("block_mxfp4 slice and slot alignment") {
+        CHECK(th::block_mxfp4_matrix_bytes(2304, 5120) == 6266880);
+        CHECK(th::block_mxfp4_matrix_bytes(5120, 2304) == 6266880);
+        CHECK(th::block_mxfp4_matrix_bytes(64, 64) == 2176);
+        CHECK(th::block_mxfp4_record_bytes(64, 64) == 3 * 2176);
+        CHECK(th::block_mxfp4_slot_bytes(64, 64) == 8192);
+        CHECK(th::block_mxfp4_record_bytes(5120, 2304) == 3 * 6266880);
+        CHECK(th::block_mxfp4_slot_bytes(5120, 2304) == 3 * 6266880);
     }
 
-    TEST_CASE("make_mxfp4_kernel and h_block refuse dims off the tile grid and non-positive limit") {
-        hd::Mxfp4Layout bad{2, 16, 8, 10.0F, 2048 + 16, 512};
-        CHECK_THROWS_WITH_AS(
-            (void)hd::make_mxfp4_kernel(bad, pool_of(1), 32), doctest::Contains("dim 2064"), std::invalid_argument);
-        bad = {2, 16, 8, 10.0F, 2048, 512 + 32};
-        CHECK_THROWS_AS((void)hd::make_mxfp4_kernel(bad, pool_of(1), 32), std::invalid_argument);
-        bad = {2, 16, 8, 0.0F, 2048, 512};
-        CHECK_THROWS_AS((void)hd::make_mxfp4_kernel(bad, pool_of(1), 32), std::invalid_argument);
-        bad = {2, 16, 8, -1.0F, 2048, 512};
-        CHECK_THROWS_AS((void)hd::make_mxfp4_kernel(bad, pool_of(1), 32), std::invalid_argument);
+    TEST_CASE("make_uniform_gguf_kernel and h_block refuse dims off the block grid and non-positive limit") {
+        ttiom::moe::MoeShape bad{
+            .layers = 2, .experts = 16, .k = 8, .dim = 2048 + 16, .inter = 512, .swiglu_limit = 10.0F};
+        CHECK_THROWS_AS(
+            (void)hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, bad, pool_of(1), 32), std::invalid_argument);
+        bad = {.layers = 2, .experts = 16, .k = 8, .dim = 2048, .inter = 512 + 16, .swiglu_limit = 10.0F};
+        CHECK_THROWS_AS(
+            (void)hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, bad, pool_of(1), 32), std::invalid_argument);
+        bad = {.layers = 2, .experts = 16, .k = 8, .dim = 2048, .inter = 512, .swiglu_limit = 0.0F};
+        CHECK_THROWS_AS(
+            (void)hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, bad, pool_of(1), 32), std::invalid_argument);
+        bad = {.layers = 2, .experts = 16, .k = 8, .dim = 2048, .inter = 512, .swiglu_limit = -1.0F};
+        CHECK_THROWS_AS(
+            (void)hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, bad, pool_of(1), 32), std::invalid_argument);
         alignas(64) float g[32]{}, u[32]{}, h[32]{};
         CHECK_THROWS_AS(hd::mxfp4::h_block(g, u, 1.0F, 0.0F, h), std::invalid_argument);
         CHECK_THROWS_AS(hd::mxfp4::h_block(g, u, 1.0F, -1.0F, h), std::invalid_argument);
@@ -304,14 +321,14 @@ TEST_SUITE("mxfp4") {
         std::vector<float> want;
         for (const int workers : {1, 2, 5, 14}) {
             CAPTURE(workers);
-            auto k = hd::make_mxfp4_kernel(layout(), pool_of(workers), kMaxRows);
+            auto k = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool_of(workers), kMaxRows);
             const auto y = run(*k, 1, b32);
             if (want.empty()) {
                 want = y;
             }
             CHECK(th::same_bits(y, want));
         }
-        auto k = hd::make_mxfp4_kernel(layout(), pool_of(14), kMaxRows);
+        auto k = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool_of(14), kMaxRows);
         const auto y = run(*k, 1, big);
         CHECK(th::same_bits(std::span<const float>(y).first(std::size_t{32} * kDim), want));
         for (const int r : {0, 2047}) {
@@ -325,7 +342,7 @@ TEST_SUITE("mxfp4") {
         // docs/architecture.md § 10.7 Accuracy, item 2: the sweep's one Cold job has n = 4 × 2,048 rows, ≈ 768 rows
         // an expert here (1 or 2 picks a row over 16 experts), against ≈ 192 in a chunk's job.
         const Batch big = batch(1, 4 * kMaxRows, {1, 2}, first_experts(16), 940);
-        auto k = hd::make_mxfp4_kernel(layout(), pool_of(14), 4 * kMaxRows);
+        auto k = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool_of(14), 4 * kMaxRows);
         const auto y = run(*k, 1, big);
         for (const int c : {0, 3}) {
             CAPTURE(c);
@@ -336,35 +353,39 @@ TEST_SUITE("mxfp4") {
     }
 
     TEST_CASE("start refuses a pick without a record and an expert with two records, before writing y") {
-        auto k = hd::make_mxfp4_kernel(layout(), pool_of(14), kMaxRows);
+        auto k = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool_of(14), kMaxRows);
         const Batch b = batch(0, 2, {6}, first_experts(16), 940);
         std::vector<float> y(std::size_t{2} * kDim, 7.0F);
         auto none = b.picks;
         none[3].record = nullptr;
         CHECK_THROWS_WITH_AS(
-            k->start(0, b.x, 2, none, y, -1, {}), doctest::Contains("HostKernel (mxfp4)"), std::invalid_argument);
+            k->start(0, b.x, 2, none, y, -1, {}), doctest::Contains("HostKernel (gguf)"), std::invalid_argument);
         auto two = b.picks;
         two.push_back(
-            {1, two[0].expert, 0.1F, 0, th::Mxfp4Records::get().record(0, (two[0].expert + 1) % 16), nullptr});
+            {1, two[0].expert, 0.1F, 0, th::BlockMxfp4Records::get().record(0, (two[0].expert + 1) % 16), nullptr});
         CHECK_THROWS_WITH_AS(
             k->start(0, b.x, 2, two, y, -1, {}),
             doctest::Contains("differ in record or landed"),
             std::invalid_argument);
         CHECK_THROWS_AS(k->start(2, b.x, 2, b.picks, y, -1, {}), std::invalid_argument);
         CHECK(std::all_of(y.begin(), y.end(), [](float v) { return v == 7.0F; }));
-        CHECK_THROWS_AS((void)hd::make_mxfp4_kernel(layout(), pool_of(1), 0), std::invalid_argument);
+        CHECK_THROWS_AS(
+            (void)hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool_of(1), 0),
+            std::invalid_argument);
     }
 
     TEST_CASE(
         "make_kernel allocates at most scratch_bytes, at R 2,048 on 16 workers at least 95 %; start and wait nothing") {
         ThreadPool pool(th::pool_options(16));
-        const std::size_t want = hd::mxfp4_scratch_bytes(layout(), kMaxRows);
+        const std::size_t want = hd::gguf_uniform_scratch_bytes(ttiom::gguf::Type::MXFP4, shape(), kMaxRows);
         th::start_counting_allocations();
-        auto k = hd::make_mxfp4_kernel(layout(), pool, kMaxRows);
+        auto k = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool, kMaxRows);
         th::stop_counting_allocations();
         const std::size_t got = th::allocated_bytes();
         // The fixture has 16 experts; docs/architecture.md § 10.5 gives the model's figure (384 experts, 6 picks).
-        const std::size_t model = hd::mxfp4_scratch_bytes({40, 384, 6, 10.0F, 5120, 2304}, kMaxRows);
+        const ttiom::moe::MoeShape model_shape{
+            .layers = 40, .experts = 384, .k = 6, .dim = 5120, .inter = 2304, .swiglu_limit = 10.0F};
+        const std::size_t model = hd::gguf_uniform_scratch_bytes(ttiom::gguf::Type::MXFP4, model_shape, kMaxRows);
         std::printf(
             "scratch_bytes(2,048) = %zu B (model layout: %zu B); make_kernel allocated %zu B\n", want, model, got);
         CHECK(got <= want);
@@ -410,11 +431,12 @@ TEST_SUITE("mxfp4") {
         const int layer = 1;
         const Batch b = six_experts(layer);
         const std::vector<int> experts = {1, 3, 6, 8, 11, 14};
-        auto k = hd::make_mxfp4_kernel(layout(), pool_of(14), kMaxRows);
+        auto k = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool_of(14), kMaxRows);
         const auto want = run(*k, layer, b);
-        auto k4 = hd::make_mxfp4_kernel(layout(), pool_of(4), kMaxRows);
+        auto k4 = hd::make_uniform_gguf_kernel(ttiom::gguf::Type::MXFP4, shape(), pool_of(4), kMaxRows);
         th::Slots slots(
-            {hd::mxfp4_record_bytes(5120, 2304), [](int e) { return th::Mxfp4Records::get().record(layer, e); }},
+            {th::block_mxfp4_record_bytes(5120, 2304),
+             [](int e) { return th::BlockMxfp4Records::get().record(layer, e); }},
             th::mxfp4_experts);
         th::Rng rng(962);
         int same = 0;

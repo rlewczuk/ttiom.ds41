@@ -21,6 +21,51 @@ inline constexpr int mxfp4_experts = 16;
 inline constexpr std::size_t mxfp4_matrix_bytes = 6266880;  // 5,760 pages
 inline constexpr std::size_t mxfp4_record_bytes = 3 * mxfp4_matrix_bytes;
 
+inline constexpr std::size_t block_mxfp4_matrix_bytes(int N, int K) {
+    return static_cast<std::size_t>(N) * static_cast<std::size_t>(K / 32) * 17;
+}
+inline constexpr std::size_t block_mxfp4_record_bytes(int dim, int inter) {
+    return 2 * block_mxfp4_matrix_bytes(inter, dim) + block_mxfp4_matrix_bytes(dim, inter);
+}
+inline constexpr std::size_t block_mxfp4_slot_bytes(int dim, int inter) {
+    const std::size_t payload = block_mxfp4_record_bytes(dim, inter);
+    return (payload + 4095) / 4096 * 4096;
+}
+
+// Decodes a raw row-major GGML_TYPE_MXFP4 matrix [N, K] (17 B / 32 weights) into fp32 weights.
+ttiom::test::devexp::Matrix decode_block_mxfp4(std::span<const std::byte> mat, int N, int K);
+
+// layers × experts raw block_mxfp4 records at (dim, inter): gate | up | down back to back, each expert at a
+// 4 KiB-aligned slot_bytes stride, with rows rotated by 32 * (3e mod (N / 32)) per expert.
+class BlockMxfp4RecordSet {
+public:
+    BlockMxfp4RecordSet(int layers, int experts, int dim, int inter);
+    const std::byte* record(int layer, int expert) const;
+    const ttiom::test::devexp::Expert& expert(int layer, int e) const;
+    int dim() const { return dim_; }
+    int inter() const { return inter_; }
+    std::size_t record_bytes() const { return record_bytes_; }
+    std::size_t slot_bytes() const { return slot_bytes_; }
+    std::size_t up_offset() const { return up_offset_; }
+    std::size_t down_offset() const { return down_offset_; }
+
+private:
+    int experts_per_layer_, dim_, inter_;
+    std::size_t up_offset_, down_offset_, record_bytes_, slot_bytes_;
+    std::unique_ptr<AlignedBytes> records_;
+    std::vector<ttiom::test::devexp::Expert> experts_;
+};
+
+// 2 layers × 16 experts, real dimensions (5,120 × 2,304), built once per process (≈ 0.9 GB).
+class BlockMxfp4Records : public BlockMxfp4RecordSet {
+public:
+    static const BlockMxfp4Records& get();
+
+private:
+    BlockMxfp4Records();
+};
+
+// Temporary compatibility Coded Form fixtures for test/moe/ until TEST-MOE and REMOVE-LEGACY-OVERLOADS finish.
 // layers × experts records at (dim, inter): per layer one page set per matrix from devexp::make_coded_pages (scale
 // bytes 117-127); expert e's matrices are those pages rotated by 3e mod Rt whole tile rows (devexp::Matrix::shifted by
 // 32 times that), its record gate | up | down back to back in 4 KiB-aligned memory.
@@ -58,11 +103,9 @@ struct GgmlCheck {
     long over = 0;     // outputs over their bound
 };
 
-// The ggml check of one matrix (pages mat, weights w [N, K]) on n_rows rows x (bf16-exact): the kernel's
-// mxfp4::matmul_rows over all n_rows at once, or with edge_only only its first and last tile row (rows_dot, the same
-// path), against quantize_row_q8_0_ref + ggml_vec_dot_mxfp4_q8_0_generic on the pages as block_mxfp4 rows, with
-// |y − y_ggml| ≤ Σ_b (ε_b + ε′_b) ‖w_b‖₁ + 2 K 2⁻²⁴ Σ_k |w_k x_k|. The reference runs on 16 threads.
-GgmlCheck ggml_check(
+// The ggml check of one raw row-major block_mxfp4 matrix (mat, weights w [N, K]) on n_rows rows x (bf16-exact):
+// mxfp4::block_matmul_rows against quantize_row_q8_0_ref + ggml_vec_dot_mxfp4_q8_0_generic directly on raw rows.
+GgmlCheck raw_ggml_check(
     const std::byte* mat, const ttiom::test::devexp::Matrix& w, std::span<const float> x, int n_rows, bool edge_only);
 
 }  // namespace ttiom::test::host

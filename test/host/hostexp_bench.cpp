@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// hostexp_bench: the IQ2_XS Host Form's HostKernel (the engine's Cold Experts' FFN) on the
-// Host Pack records of layers 0, 17, 23 and 25, for decode (1 row, 6 experts), batches of R
+// hostexp_bench: GgufHostForm's HostKernel (the engine's Cold Experts' FFN) on the
+// expert records of layers 0, 17, 23 and 25, for decode (1 row, 6 experts), batches of R
 // rows per expert over 64 experts, n sessions in decode (G=n: n rows, row i in group i, 6 picks
 // each, shared experts or spread over 384) and a prefill chunk (2,048 rows, layer 0).
 // Prints a Markdown table: ms per run, rows/s and GB/s of expert weights read (the record
@@ -12,10 +12,12 @@
 //
 //   hostexp_bench [--host-model SHARD.gguf] [--cpus LIST | --unpinned N]... [--seconds S]
 //                 [--kernels ggml|own|both] [--path auto|vec_dot|tiled|both] [--stream]
-//   hostexp_bench --idle-us N [--spin-us N] [--cpus LIST | --unpinned N]... [--seconds S]
-//   hostexp_bench --form mxfp4 [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds S] [--stream]
-//   hostexp_bench --form mxfp4 --synthetic --dim D --inter I --k K --experts E [--cases ...] [--cpus ...]...
-//                 [--seconds S] [--stream]
+//   hostexp_bench [--host-model SHARD.gguf] --idle-us N [--spin-us N]
+//                 [--cpus LIST | --unpinned N]... [--seconds S]
+//   hostexp_bench --form mxfp4 [--model SHARD.gguf] [--cases decode,G,chunk,R]
+//                 [--cpus LIST | --unpinned N]... [--seconds S] [--stream]
+//   hostexp_bench --form mxfp4|q4_0|... --synthetic --dim D --inter I --k K --experts E
+//                 [--cases ...] [--cpus ...]... [--seconds S] [--stream]
 //
 // Without --cpus or --unpinned: the core sets 0-15 (16 threads) and 2-15 (one worker per core from the third). --cpus:
 // one pinned worker per CPU; --unpinned N: N workers that the OS places over the process's affinity at start. Each
@@ -25,10 +27,9 @@
 // path: by its rows (auto, as the engine), forced to the vec_dots or the tiled kernel, or
 // both in turn for the cases from R=7 on (default; auto below). --stream: each worker reads
 // its share of a 2 GiB buffer with 512-bit loads, best of 5, printed as GB/s.
-// The records are read by O_DIRECT from $TTIOM_MODEL_DIR/host-pack.gguf (only the cases' experts, at most 16 GB),
-// or directly from --host-model <shard.gguf> via GgufSet + GgufHostForm without host-pack.gguf.
-// --form mxfp4: the MXFP4 HostKernel on $TTIOM_MODEL_DIR/coded-pack.gguf's records instead (mxfp4_mode).
-// --synthetic: the MXFP4 kernel on synthetic records in RAM at the given dims, no model (synthetic_mode).
+// Overlay records are read from --host-model <shard.gguf> (or $TTIOM_HOST_MODEL) via GgufSet + GgufHostForm.
+// --form mxfp4: the MXFP4 HostKernel on --model <shard.gguf> (or $TTIOM_MODEL) via GgufSet + GgufHostForm.
+// --synthetic: the uniform GGUF kernel on synthetic records in RAM at the given dims, no model (synthetic_mode).
 
 #include <immintrin.h>
 #include <sys/mman.h>
@@ -55,17 +56,13 @@
 #include <thread>
 #include <vector>
 
-#include "coded.hpp"
 #include "host/gguf_host_form.hpp"
 #include "host/kernels.hpp"
-#include "host/mxfp4_form.hpp"
-#include "models/deepseek/model.hpp"
 #include "synthetic.hpp"
 #include "ttiom/host/host_form.hpp"
 #include "ttiom/host/quant_registry.hpp"
 #include "ttiom/loader/gguf.hpp"
 #include "ttiom/loader/gguf_set.hpp"
-#include "ttiom/loader/model_dir.hpp"
 #include "ttiom/moe/moe_shape.hpp"
 
 using ttiom::host::ColdPick;
@@ -334,21 +331,10 @@ std::uint64_t fnv1a(std::uint64_t h, const float* y, std::size_t n) {
     return h;
 }
 
-// The form's records of the cases' experts, read by O_DIRECT from the form's pack file (reader) into one anonymous
-// region at their slot sizes, if they fit max_bytes.
+// The form's records of the cases' experts, read from GgufSet shards into one anonymous region at their slot sizes,
+// if they fit max_bytes.
 class Records {
 public:
-    Records(
-        const ttiom::io::DirectReader& reader,
-        const ttiom::host::HostForm& form,
-        const std::vector<Case>& cases,
-        std::uint64_t max_bytes) :
-        max_bytes_(max_bytes) {
-        init_and_load(form, cases, [&](int l, int e, std::byte* dst) {
-            const ttiom::FileRange r = form.locate(l, e);
-            reader.read(r.offset, {dst, r.size});
-        });
-    }
     Records(
         const ttiom::GgufSet& gs,
         const ttiom::host::HostForm& form,
@@ -552,10 +538,21 @@ int distinct(const std::vector<ColdPick>& p) {
 // MXFP4-KERNEL-BENCH's K-BF16 tables.
 constexpr std::uint64_t branch_basis = 1469598103934665603ULL;
 
-int mxfp4_mode(const std::vector<Pool>& pools, const std::string& cases_arg, double seconds, bool stream) {
-    const char* model = std::getenv("TTIOM_MODEL_DIR");
-    if (model == nullptr || *model == '\0') {
-        std::fprintf(stderr, "hostexp_bench: --form mxfp4 needs TTIOM_MODEL_DIR\n");
+int mxfp4_mode(
+    const std::vector<Pool>& pools,
+    const std::string& model_arg,
+    const std::string& cases_arg,
+    double seconds,
+    bool stream) {
+    std::string model_path = model_arg;
+    if (model_path.empty()) {
+        const char* env = std::getenv("TTIOM_MODEL");
+        if (env != nullptr) {
+            model_path = env;
+        }
+    }
+    if (model_path.empty()) {
+        std::fprintf(stderr, "hostexp_bench: --form mxfp4 needs --model or TTIOM_MODEL\n");
         return 64;
     }
     const auto want = [&](const char* c) {
@@ -593,9 +590,9 @@ int mxfp4_mode(const std::vector<Pool>& pools, const std::string& cases_arg, dou
         std::fprintf(stderr, "hostexp_bench: --form mxfp4 needs --cases of decode,G,chunk,R\n");
         return 64;
     }
-    const ttiom::ModelDir dir = ttiom::ModelDir::open(model, ttiom::model_files());
-    const auto form =
-        ttiom::host::make_host_form(ttiom::host::FormKind::mxfp4, dir, ttiom::models::deepseek::moe_shape(dir));
+    const ttiom::GgufSet gs(model_path);
+    const auto form = ttiom::host::make_host_form(gs, moe_shape_from_gguf(gs), /*is_lossless_main=*/true);
+    const std::string source_label = std::filesystem::path(model_path).filename().string();
     int max_rows = 1;
     for (const auto& g : groups) {
         for (const auto& c : g) {
@@ -616,16 +613,17 @@ int mxfp4_mode(const std::vector<Pool>& pools, const std::string& cases_arg, dou
         if (cases.empty()) {
             continue;
         }
-        const Records rec(dir.coded_pack().reader(0), *form, cases, 12'000'000'000ULL);
+        const Records rec(gs, *form, cases, 12'000'000'000ULL);
         if (!rec.loaded()) {
             std::printf(
                 "records: %.2f GB over the budget of 12 GB, not read\n", static_cast<double>(rec.bytes()) / 1e9);
             return 2;
         }
         std::printf(
-            "\nrecords: %zu, %.2f GB read by O_DIRECT from coded-pack.gguf in %.1f s (%.2f GB/s), %s\n\n",
+            "\nrecords: %zu, %.2f GB read by O_DIRECT from %s in %.1f s (%.2f GB/s), %s\n\n",
             rec.count(),
             static_cast<double>(rec.bytes()) / 1e9,
+            source_label.c_str(),
             rec.load_s(),
             static_cast<double>(rec.bytes()) / 1e9 / rec.load_s(),
             rec.locked() ? "mlocked" : "not mlocked");
@@ -662,8 +660,8 @@ int mxfp4_mode(const std::vector<Pool>& pools, const std::string& cases_arg, dou
                     elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
                 } while (elapsed < seconds);
                 run(c.layers[0]);
-                const double gbs = static_cast<double>(c.experts) * static_cast<double>(form->locate(0, 0).size) *
-                                   runs / elapsed / 1e9;
+                const double gbs =
+                    static_cast<double>(c.experts) * static_cast<double>(layer_bytes(*form, 0)) * runs / elapsed / 1e9;
                 char pct[16] = "-";
                 if (stream) {
                     std::snprintf(pct, sizeof pct, "%ld %%", std::lround(100 * gbs / ceiling[p.set]));
@@ -741,6 +739,9 @@ std::optional<ttiom::gguf::Type> parse_synthetic_gguf_type(const std::string& fo
     for (char& ch : low) {
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
+    if (low == "mxfp4") {
+        return ttiom::gguf::Type::MXFP4;
+    }
     if (low == "q4_0") {
         return ttiom::gguf::Type::Q4_0;
     }
@@ -801,6 +802,7 @@ void fill_synthetic_gguf_blocks(ttiom::gguf::Type type, std::byte* dst, std::siz
         }
         const std::uint16_t d16 = kFiniteScales[rng.below(8)];
         switch (type) {
+            case ttiom::gguf::Type::MXFP4: blk[0] = static_cast<std::byte>(117 + rng.below(11)); break;
             case ttiom::gguf::Type::IQ1_M: {
                 std::uint16_t sc[4];
                 std::memcpy(sc, blk + 48, sizeof(sc));
@@ -835,40 +837,32 @@ void fill_synthetic_gguf_blocks(ttiom::gguf::Type type, std::byte* dst, std::siz
 
 int synthetic_mode(
     const std::vector<Pool>& pools, const SynthShape& s, const std::string& cases_arg, double seconds, bool stream) {
-    namespace devexp = ttiom::test::devexp;
     namespace hd = ttiom::host::detail;
     const auto want = [&](const char* c) {
         return ("," + cases_arg + ",").find(std::string(",") + c + ",") != std::string::npos;
     };
     const auto gguf_type = parse_synthetic_gguf_type(s.form);
     const int min_experts = want("R") ? 64 : s.k;
-    if (s.dim <= 0 || s.inter <= 0 || s.k <= 0 || s.experts < min_experts || s.k > s.experts) {
+    if (!gguf_type.has_value() || s.dim <= 0 || s.inter <= 0 || s.k <= 0 || s.experts < min_experts ||
+        s.k > s.experts) {
         std::fprintf(
             stderr,
             "hostexp_bench: --synthetic needs positive --dim, --inter, --k and --experts (at least %d)\n",
             min_experts);
         return 64;
     }
-    if (!gguf_type.has_value()) {
-        if (s.dim % 32 != 0 || s.inter % 64 != 0) {
-            std::fprintf(stderr, "hostexp_bench: --form mxfp4 --synthetic needs --dim (mult 32), --inter (mult 64)\n");
-            return 64;
-        }
-    } else {
-        const auto& kern = ttiom::host::QuantRegistry::instance().require(*gguf_type);
-        const auto tr = ttiom::gguf::traits(*gguf_type);
-        const int k_req = std::lcm(
-            std::lcm(kern.min_k_multiple, ttiom::host::act_block_elems(kern.act_format)),
-            static_cast<int>(tr.block_elems));
-        const int gu_cols = std::lcm(kern.col_block, ttiom::host::act_block_elems(kern.act_format));
-        if (s.dim % k_req != 0 || s.inter % k_req != 0 || s.inter % gu_cols != 0 || s.dim % kern.col_block != 0) {
-            std::fprintf(
-                stderr,
-                "hostexp_bench: --form %s --synthetic needs --dim and --inter divisible by %d\n",
-                s.form.c_str(),
-                std::lcm(k_req, gu_cols));
-            return 64;
-        }
+    const auto& kern = ttiom::host::QuantRegistry::instance().require(*gguf_type);
+    const auto tr = ttiom::gguf::traits(*gguf_type);
+    const int k_req = std::lcm(
+        std::lcm(kern.min_k_multiple, ttiom::host::act_block_elems(kern.act_format)), static_cast<int>(tr.block_elems));
+    const int gu_cols = std::lcm(kern.col_block, ttiom::host::act_block_elems(kern.act_format));
+    if (s.dim % k_req != 0 || s.inter % k_req != 0 || s.inter % gu_cols != 0 || s.dim % kern.col_block != 0) {
+        std::fprintf(
+            stderr,
+            "hostexp_bench: --form %s --synthetic needs --dim and --inter divisible by %d\n",
+            s.form.c_str(),
+            std::lcm(k_req, gu_cols));
+        return 64;
     }
     std::vector<SynthCase> cases;
     if (want("decode")) {
@@ -910,72 +904,40 @@ int synthetic_mode(
         return 64;
     }
 
-    // The records: one page/block set per matrix, rotated across experts.
-    std::size_t record_bytes = 0;
-    std::size_t stride = 0;
-    std::byte* region = nullptr;
+    // The records: one block set per matrix, rotated across experts.
     const auto t0 = std::chrono::steady_clock::now();
-    if (!gguf_type.has_value()) {
-        const int dims[3][2] = {{s.inter, s.dim}, {s.inter, s.dim}, {s.dim, s.inter}};  // N, K
-        const std::size_t matrix_bytes = hd::mxfp4_matrix_bytes(s.inter, s.dim);
-        const std::size_t matrix_stride = hd::mxfp4_matrix_stride(s.inter, s.dim);
-        record_bytes = 3 * matrix_stride;
-        stride = (record_bytes + 4095) / 4096 * 4096;
-        const std::size_t total = stride * static_cast<std::size_t>(s.experts);
-        region = static_cast<std::byte*>(std::aligned_alloc(4096, total));
-        if (region == nullptr) {
-            std::fprintf(stderr, "hostexp_bench: no memory for %zu B of records\n", total);
-            return 1;
-        }
-        for (int m = 0; m < 3; ++m) {
-            const int N = dims[m][0], K = dims[m][1];
-            const auto pages = devexp::make_coded_pages(N, K, 0x5EED00ULL + static_cast<std::uint64_t>(m));
-            const int rt = N / 32;
-            const std::size_t row_bytes = matrix_bytes / static_cast<std::size_t>(rt);
-            for (int e = 0; e < s.experts; ++e) {
-                const auto by = static_cast<std::size_t>(e % rt);
-                std::byte* dst =
-                    region + stride * static_cast<std::size_t>(e) + matrix_stride * static_cast<std::size_t>(m);
-                const std::size_t head = (static_cast<std::size_t>(rt) - by) * row_bytes;
-                std::memcpy(dst, pages.data() + by * row_bytes, head);
-                std::memcpy(dst + head, pages.data(), by * row_bytes);
-            }
-        }
-    } else {
-        const auto tr = ttiom::gguf::traits(*gguf_type);
-        const std::size_t gu_row_bytes =
-            static_cast<std::size_t>(s.dim / static_cast<int>(tr.block_elems)) * tr.block_bytes;
-        const std::size_t down_row_bytes =
-            static_cast<std::size_t>(s.inter / static_cast<int>(tr.block_elems)) * tr.block_bytes;
-        const std::size_t gu_bytes = static_cast<std::size_t>(s.inter) * gu_row_bytes;
-        const std::size_t down_bytes = static_cast<std::size_t>(s.dim) * down_row_bytes;
-        record_bytes = 2 * gu_bytes + down_bytes;
-        stride = (record_bytes + 4095) / 4096 * 4096;
-        const std::size_t total = stride * static_cast<std::size_t>(s.experts);
-        region = static_cast<std::byte*>(std::aligned_alloc(4096, total));
-        if (region == nullptr) {
-            std::fprintf(stderr, "hostexp_bench: no memory for %zu B of records\n", total);
-            return 1;
-        }
-        std::vector<std::byte> tmpl(record_bytes);
-        fill_synthetic_gguf_blocks(*gguf_type, tmpl.data(), record_bytes / tr.block_bytes, 0x5EED10ULL);
-        for (int e = 0; e < s.experts; ++e) {
-            std::byte* dst = region + stride * static_cast<std::size_t>(e);
-            const std::size_t shift_g = static_cast<std::size_t>(e % s.inter) * gu_row_bytes;
-            std::memcpy(dst, tmpl.data() + shift_g, gu_bytes - shift_g);
-            std::memcpy(dst + gu_bytes - shift_g, tmpl.data(), shift_g);
+    const std::size_t gu_row_bytes =
+        static_cast<std::size_t>(s.dim / static_cast<int>(tr.block_elems)) * tr.block_bytes;
+    const std::size_t down_row_bytes =
+        static_cast<std::size_t>(s.inter / static_cast<int>(tr.block_elems)) * tr.block_bytes;
+    const std::size_t gu_bytes = static_cast<std::size_t>(s.inter) * gu_row_bytes;
+    const std::size_t down_bytes = static_cast<std::size_t>(s.dim) * down_row_bytes;
+    const std::size_t record_bytes = 2 * gu_bytes + down_bytes;
+    const std::size_t stride = (record_bytes + 4095) / 4096 * 4096;
+    const std::size_t total = stride * static_cast<std::size_t>(s.experts);
+    auto* region = static_cast<std::byte*>(std::aligned_alloc(4096, total));
+    if (region == nullptr) {
+        std::fprintf(stderr, "hostexp_bench: no memory for %zu B of records\n", total);
+        return 1;
+    }
+    std::vector<std::byte> tmpl(record_bytes);
+    fill_synthetic_gguf_blocks(*gguf_type, tmpl.data(), record_bytes / tr.block_bytes, 0x5EED10ULL);
+    for (int e = 0; e < s.experts; ++e) {
+        std::byte* dst = region + stride * static_cast<std::size_t>(e);
+        const std::size_t shift_g = static_cast<std::size_t>(e % s.inter) * gu_row_bytes;
+        std::memcpy(dst, tmpl.data() + shift_g, gu_bytes - shift_g);
+        std::memcpy(dst + gu_bytes - shift_g, tmpl.data(), shift_g);
 
-            const std::byte* up_src = tmpl.data() + gu_bytes;
-            std::byte* up_dst = dst + gu_bytes;
-            std::memcpy(up_dst, up_src + shift_g, gu_bytes - shift_g);
-            std::memcpy(up_dst + gu_bytes - shift_g, up_src, shift_g);
+        const std::byte* up_src = tmpl.data() + gu_bytes;
+        std::byte* up_dst = dst + gu_bytes;
+        std::memcpy(up_dst, up_src + shift_g, gu_bytes - shift_g);
+        std::memcpy(up_dst + gu_bytes - shift_g, up_src, shift_g);
 
-            const std::size_t shift_d = static_cast<std::size_t>(e % s.dim) * down_row_bytes;
-            const std::byte* down_src = tmpl.data() + 2 * gu_bytes;
-            std::byte* down_dst = dst + 2 * gu_bytes;
-            std::memcpy(down_dst, down_src + shift_d, down_bytes - shift_d);
-            std::memcpy(down_dst + down_bytes - shift_d, down_src, shift_d);
-        }
+        const std::size_t shift_d = static_cast<std::size_t>(e % s.dim) * down_row_bytes;
+        const std::byte* down_src = tmpl.data() + 2 * gu_bytes;
+        std::byte* down_dst = dst + 2 * gu_bytes;
+        std::memcpy(down_dst, down_src + shift_d, down_bytes - shift_d);
+        std::memcpy(down_dst + down_bytes - shift_d, down_src, shift_d);
     }
     std::printf(
         "records: %d synthetic %s records of %zu B (dim %d, inter %d), %.2f GB in RAM, built in %.1f s; k %d\n\n",
@@ -1008,20 +970,12 @@ int synthetic_mode(
         if (stream && ceiling.count(p.set) == 0) {
             ceiling[p.set] = stream_gbps(pool);
         }
-        const auto kernel =
-            gguf_type.has_value()
-                ? hd::make_uniform_gguf_kernel(
-                      *gguf_type,
-                      ttiom::moe::MoeShape{
-                          .layers = 1,
-                          .experts = s.experts,
-                          .k = s.k,
-                          .dim = s.dim,
-                          .inter = s.inter,
-                          .swiglu_limit = 10.0F},
-                      pool,
-                      max_rows)
-                : hd::make_mxfp4_kernel(hd::Mxfp4Layout{1, s.experts, s.k, 10.0F, s.dim, s.inter}, pool, max_rows);
+        const auto kernel = hd::make_uniform_gguf_kernel(
+            *gguf_type,
+            ttiom::moe::MoeShape{
+                .layers = 1, .experts = s.experts, .k = s.k, .dim = s.dim, .inter = s.inter, .swiglu_limit = 10.0F},
+            pool,
+            max_rows);
         for (auto c : cases) {
             std::vector<int> experts_of;  // distinct experts per set
             for (auto& set : c.sets) {
@@ -1090,6 +1044,7 @@ int run(int argc, char** argv) {
     int idle_us = 0;   // the wake mode: the decode case only, the caller idle N µs between runs (A_L's ≈ 5,000)
     int spin_us = -1;  // the pool's spin_us (default: ThreadPoolOptions')
     std::string form = "records";
+    std::string model_path;
     std::string host_model;
     std::string mx_cases = "decode,G,chunk,R";
     bool synthetic = false;
@@ -1113,6 +1068,8 @@ int run(int argc, char** argv) {
             spin_us = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--form") == 0 && i + 1 < argc) {
             form = argv[++i];
+        } else if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+            model_path = argv[++i];
         } else if (std::strcmp(argv[i], "--host-model") == 0 && i + 1 < argc) {
             host_model = argv[++i];
         } else if (std::strcmp(argv[i], "--cases") == 0 && i + 1 < argc) {
@@ -1135,16 +1092,18 @@ int run(int argc, char** argv) {
     const bool synth_gguf_form = parse_synthetic_gguf_type(form).has_value();
     if ((kernels != "ggml" && kernels != "own" && kernels != "both") ||
         (path != "auto" && path != "vec_dot" && path != "tiled" && path != "both") ||
-        (form != "records" && form != "mxfp4" && !synth_gguf_form) || (synthetic && form == "records") ||
-        (synth_gguf_form && !synthetic) || (!host_model.empty() && (form != "records" || synthetic))) {
+        (form != "records" && !synth_gguf_form) || (synthetic && form == "records") ||
+        (!synthetic && form != "records" && form != "mxfp4") ||
+        (!host_model.empty() && (form != "records" || synthetic)) ||
+        (!model_path.empty() && (form != "mxfp4" || synthetic))) {
         std::fprintf(
             stderr,
             "usage: hostexp_bench [--host-model SHARD.gguf] [--cpus LIST | --unpinned N]... [--seconds S]\n"
             "                     [--kernels ggml|own|both] [--path auto|vec_dot|tiled|both] [--stream]\n"
             "       hostexp_bench [--host-model SHARD.gguf] --idle-us N [--spin-us N]\n"
             "                     [--cpus LIST | --unpinned N]... [--seconds S]\n"
-            "       hostexp_bench --form mxfp4 [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds "
-            "S] [--stream]\n"
+            "       hostexp_bench --form mxfp4 [--model SHARD.gguf] [--cases decode,G,chunk,R]\n"
+            "                     [--cpus LIST | --unpinned N]... [--seconds S] [--stream]\n"
             "       hostexp_bench --form mxfp4|q4_0|q4_1|q5_0|q5_1|q8_0|iq1_s|iq1_m|iq3_s|iq4_xs|iq4_nl|"
             "q2_k|q3_k|q4_k|q5_k|q6_k --synthetic --dim D --inter I --k K --experts E\n"
             "                     [--cases decode,G,chunk,R] [--cpus LIST | --unpinned N]... [--seconds S] "
@@ -1223,27 +1182,21 @@ int run(int argc, char** argv) {
             synth.form = form;
             return synthetic_mode(pools, synth, mx_cases, seconds, stream);
         }
-        return mxfp4_mode(pools, mx_cases, seconds, stream);
+        return mxfp4_mode(pools, model_path, mx_cases, seconds, stream);
     }
-    std::optional<ttiom::ModelDir> dir;
-    std::optional<ttiom::GgufSet> gs;
-    std::unique_ptr<ttiom::host::HostForm> iq2;
-    std::string source_label;
-    if (!host_model.empty()) {
-        gs.emplace(host_model);
-        iq2 = ttiom::host::make_host_form(*gs, moe_shape_from_gguf(*gs), /*is_lossless_main=*/false);
-        source_label = std::filesystem::path(host_model).filename().string();
-    } else {
-        const char* model = std::getenv("TTIOM_MODEL_DIR");
-        if (model == nullptr || *model == '\0') {
-            std::fprintf(stderr, "hostexp_bench: set TTIOM_MODEL_DIR or pass --host-model\n");
-            return 64;
+    if (host_model.empty()) {
+        const char* env = std::getenv("TTIOM_HOST_MODEL");
+        if (env != nullptr) {
+            host_model = env;
         }
-        dir.emplace(ttiom::ModelDir::open(model, ttiom::model_files()));
-        iq2 =
-            ttiom::host::make_host_form(ttiom::host::FormKind::iq2_xs, *dir, ttiom::models::deepseek::moe_shape(*dir));
-        source_label = "host-pack.gguf";
     }
+    if (host_model.empty()) {
+        std::fprintf(stderr, "hostexp_bench: set TTIOM_HOST_MODEL or pass --host-model\n");
+        return 64;
+    }
+    const ttiom::GgufSet gs(host_model);
+    const auto iq2 = ttiom::host::make_host_form(gs, moe_shape_from_gguf(gs), /*is_lossless_main=*/false);
+    const std::string source_label = std::filesystem::path(host_model).filename().string();
 
     std::vector<Case> cases{decode_case()};
     for (const int r : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 32, 48, 64, 128, 256}) {
@@ -1270,13 +1223,7 @@ int run(int argc, char** argv) {
         std::printf("L3 %zu: CPUs %s\n", g, l3_lists[g].c_str());
     }
     std::printf("\n");
-    std::unique_ptr<Records> rec_ptr;
-    if (gs.has_value()) {
-        rec_ptr = std::make_unique<Records>(*gs, *iq2, cases, 16'000'000'000ULL);
-    } else {
-        rec_ptr = std::make_unique<Records>(dir->host_pack().reader(0), *iq2, cases, 16'000'000'000ULL);
-    }
-    const Records& rec = *rec_ptr;
+    const Records rec(gs, *iq2, cases, 16'000'000'000ULL);
     std::printf(
         "records: %zu, %.2f GB (budget %.0f GB)",
         rec.count(),

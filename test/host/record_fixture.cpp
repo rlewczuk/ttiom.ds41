@@ -2,14 +2,17 @@
 
 #include "record_fixture.hpp"
 
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <new>
 #include <thread>
 
+#include "host/gguf_host_form.hpp"
 #include "host/kernels.hpp"
 #include "meta_gguf.hpp"
 #include "synthetic.hpp"
+#include "ttiom/moe/moe_shape.hpp"
 
 namespace ttiom::test::host {
 
@@ -89,6 +92,21 @@ RecordModel::RecordModel() : metadata_(ffn_metadata(4).read()) {
 }
 
 hd::ExpertSource RecordModel::source() const { return hd::ExpertSource{&metadata_, experts_, data_}; }
+
+std::unique_ptr<ttiom::host::HostKernel> RecordModel::make_kernel(
+    ttiom::host::ThreadPool& pool, int max_rows, int experts) const {
+    std::array<std::array<gguf::Type, 3>, 4> layer_types{};
+    for (int l = 0; l < 4; ++l) {
+        layer_types[static_cast<std::size_t>(l)] = {
+            static_cast<gguf::Type>(pairings[l].gate_up),
+            static_cast<gguf::Type>(pairings[l].gate_up),
+            static_cast<gguf::Type>(pairings[l].down),
+        };
+    }
+    const moe::MoeShape shape{
+        .layers = 4, .experts = experts, .k = 6, .dim = hidden, .inter = inter, .swiglu_limit = 10.0F};
+    return hd::make_gguf_kernel(layer_types, shape, pool, max_rows);
+}
 
 std::uint64_t RecordModel::rec(int layer) const { return layout_.layers.at(static_cast<std::size_t>(layer)).rec; }
 

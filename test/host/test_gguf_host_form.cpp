@@ -15,8 +15,10 @@
 #include <string>
 #include <vector>
 
+#include "alloc_hook.hpp"
 #include "gguf_writer.hpp"
 #include "host/cpu_features.hpp"
+#include "host/gguf_host_form.hpp"
 #include "host/mxfp4_kernels.hpp"
 #include "host_test.hpp"
 #include "synthetic.hpp"
@@ -488,6 +490,77 @@ TEST_SUITE("gguf_hostform") {
                 .layers = 1, .experts = 1, .k = 1, .dim = dim, .inter = inter, .swiglu_limit = 10.0F};
             CHECK_THROWS_AS(make_host_form(gs, ok_shape, true), std::runtime_error);
         }
+    }
+
+    TEST_CASE("make_gguf_kernel supports mixed per-layer types and gguf_uniform_scratch_bytes bounds allocation") {
+        ScopedRegistration guard(QuantKernel{
+            .type = gguf::Type::Q4_0,
+            .act_format = ActFormat::q8_0,
+            .col_block = 16,
+            .min_k_multiple = 32,
+            .workspace_bytes = 64,
+            .missing_cpu_feature = &no_features_needed,
+            .matmul_rows = &mock_q4_0_matmul,
+        });
+
+        constexpr int dim = 64;
+        constexpr int inter = 64;
+        const moe::MoeShape shape{.layers = 2, .experts = 2, .k = 1, .dim = dim, .inter = inter, .swiglu_limit = 10.0F};
+        const std::array<std::array<gguf::Type, 3>, 2> layer_types = {{
+            {gguf::Type::Q4_0, gguf::Type::MXFP4, gguf::Type::Q4_0},
+            {gguf::Type::MXFP4, gguf::Type::MXFP4, gguf::Type::MXFP4},
+        }};
+
+        ThreadPool pool(th::pool_options(2));
+        auto kern = detail::make_gguf_kernel(layer_types, shape, pool, 2);
+
+        // Wrong layer_types length must be refused.
+        CHECK_THROWS_AS(
+            detail::make_gguf_kernel(std::span(layer_types).first(1), shape, pool, 2), std::invalid_argument);
+
+        // Run layer 0 (mixed) and layer 1 (all MXFP4) with contiguous synthetic records.
+        std::vector<std::byte> rec0;
+        const std::size_t q4_slice = static_cast<std::size_t>(inter) * (dim / 32) * 18;
+        rec0.insert(rec0.end(), q4_slice, std::byte{160});
+        const auto mx_up = make_mxfp4_tensor(1, inter, dim, 11);
+        rec0.insert(rec0.end(), mx_up.begin(), mx_up.end());
+        rec0.insert(rec0.end(), q4_slice, std::byte{144});
+
+        std::vector<std::byte> rec1;
+        for (int m = 0; m < 3; ++m) {
+            const auto s = make_mxfp4_tensor(1, (m == 2 ? dim : inter), (m == 2 ? inter : dim), 20 + m);
+            rec1.insert(rec1.end(), s.begin(), s.end());
+        }
+
+        std::vector<float> x(2 * dim, 0.25F);
+        std::vector<float> y(2 * dim, -1.0F);
+        std::vector<ColdPick> p0 = {{0, 0, 1.0F, 0, rec0.data(), nullptr}};
+        kern->start(0, x, 2, p0, y, -1, {});
+        kern->wait();
+        for (int c = 0; c < dim; ++c) {
+            CHECK(std::isfinite(y[static_cast<std::size_t>(c)]));
+            CHECK(y[static_cast<std::size_t>(dim + c)] == 0.0F);
+        }
+
+        std::vector<ColdPick> p1 = {{1, 1, 0.5F, 0, rec1.data(), nullptr}};
+        kern->start(1, x, 2, p1, y, -1, {});
+        kern->wait();
+        for (int c = 0; c < dim; ++c) {
+            CHECK(y[static_cast<std::size_t>(c)] == 0.0F);
+            CHECK(std::isfinite(y[static_cast<std::size_t>(dim + c)]));
+        }
+
+        // gguf_uniform_scratch_bytes must bound actual allocation on 16 workers and be tight at R=2048.
+        const moe::MoeShape bench_shape{
+            .layers = 2, .experts = 16, .k = 6, .dim = 5120, .inter = 2304, .swiglu_limit = 10.0F};
+        ThreadPool pool16(th::pool_options(16));
+        const std::size_t budget = detail::gguf_uniform_scratch_bytes(gguf::Type::MXFP4, bench_shape, 2048);
+        th::start_counting_allocations();
+        auto k16 = detail::make_uniform_gguf_kernel(gguf::Type::MXFP4, bench_shape, pool16, 2048);
+        th::stop_counting_allocations();
+        const std::size_t got = th::allocated_bytes();
+        CHECK(got <= budget);
+        CHECK(static_cast<double>(got) >= 0.95 * static_cast<double>(budget));
     }
 }
 

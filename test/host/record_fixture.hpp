@@ -38,6 +38,8 @@ public:
 
     ttiom::host::detail::ExpertSource source() const;
     const ttiom::host::detail::RecordLayout& layout() const { return layout_; }
+    std::unique_ptr<ttiom::host::HostKernel> make_kernel(
+        ttiom::host::ThreadPool& pool, int max_rows, int experts = record_experts) const;
     const std::byte* record(int layer, int expert) const;
     std::uint64_t rec(int layer) const;
     std::uint64_t pad_rec(int layer) const;  // the record stride: rec rounded up to 4 KiB
