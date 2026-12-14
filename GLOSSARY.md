@@ -7,7 +7,7 @@ ttiom runs large Mixture-of-Experts language models on a Tenstorrent Blackhole c
 ### Models
 
 **Model**:
-DeepSeek-V4.1-Flash-1017, the language model `ttiom.ds41` runs from its Model Directory.
+DeepSeek-V4.1-Flash-1017, the language model `ttiom.ds41` runs from a portable GGUF file (single file or `split.*` shard set), optionally paired with a quantized upstream GGUF overlay for Cold Experts.
 _Avoid_: architecture, family (alone)
 
 ### Experts
@@ -62,7 +62,7 @@ The one configured limit on all host RAM the engine uses, Engram's page cache in
 The static split of the Host Memory Cap printed at startup, whose remainder is the Host Cache.
 
 **Size Class**:
-The Host Cache slots of one slot size, one per distinct record size of the run's Host Form: one for MXFP4, seven for IQ2_XS.
+The Host Cache slots of one slot size, one per distinct per-expert slice-sum slot size of the run's Host Form (one for MXFP4, variable for mixed-quant overlays).
 
 **Reserve**:
 The free Host Cache slots of a Size Class that Demand Reads and Stream Slots take, kept between its floor (reader lanes + CPU workers) and 2 % of the class.
@@ -104,40 +104,25 @@ _Avoid_: PLE, n-gram embedding
 The Model's speculative-decoding module (DeepSeek's DSpark).
 
 **Host Variant**:
-A Routed Expert's copy that the CPU computes, in IQ2_XS or MXFP4; held in host RAM unless the expert is Offline.
+A Routed Expert's copy that the CPU computes — lossless MXFP4 from the main GGUF or a supported GGML quant from an overlay GGUF; held in host RAM unless the expert is Offline.
 _Avoid_: CPU expert
 
 **Host Form**:
-The number format of every Host Variant in a run: IQ2_XS or MXFP4.
+The per-layer, per-matrix GGML quantization format(s) of a run's Host Variants, inferred from the main GGUF (lossless MXFP4) or the overlay GGUF's headers.
 
 **Device Variant**:
-A weight in the form the device stores, frozen in the Device Pack or the Coded Pack.
+A weight in the form the device stores (tilized Native Form for dense weights, Coded Form for Hot Experts), converted on the fly from the portable GGUF.
 _Avoid_: tensix expert
 
 **Native Form**:
 A Device Variant in a number format the Tensix hardware reads directly: bf16, fp32 or BFP8_b (block floating point, 16 values sharing an exponent).
 
 **Coded Form**:
-A Device Variant stored as codes and scales that the matmul kernel decodes while it computes.
+A Hot Expert's Device Variant stored as codes and scales that the matmul kernel decodes while it computes; exists only in Promotion staging and device DRAM, converted on the fly from MXFP4.
 _Avoid_: quantized weights (the FP8 dense weights are quantized too), instant dequantization, i-quants
 
-**Device Pack**:
-The frozen file holding every weight but the Routed Experts, in Native Form.
-
-**Coded Pack**:
-The frozen file holding the Routed Experts' Device Variants in Coded Form.
-
-**Host Pack**:
-The Model Directory file holding one aligned IQ2_XS record per Routed Expert.
-
 **Replica**:
-A fingerprint-checked copy of expert packs on another drive, used to spread reads.
-
-**Engram File**:
-The Engram tables repacked so that one lookup reads one row.
-
-**Model Directory**:
-The flat directory holding every file the engine loads for one model.
+A size- and header-validated copy of GGUF shard files on another drive, used to spread reads.
 
 ### Running a step
 

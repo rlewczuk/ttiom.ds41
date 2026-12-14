@@ -15,6 +15,8 @@ Amends `docs/adr/002-engine.md`, "IQ2_XXS Device Variants stay bfp4_b": in Coded
 
 ## Coded Form Device Variants are frozen in a Coded Pack
 _Amended by: docs/adr/retire-native.md, "The Device Pack holds no Routed Experts"_
+_Superseded by: docs/adr/011-portable-gguf.md, "Models are portable standard GGUF v3 files"_
+_Superseded by: docs/adr/011-portable-gguf.md, "Dense tilization and MXFP4 to Coded Form conversion happen on the fly"_
 
 _Issue: 004-IQUANTS_
 

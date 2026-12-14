@@ -4,6 +4,7 @@
 _Amended by: docs/adr/004-iquants.md, "A Routed Expert's Device Variant also exists in Coded Form"_
 _Amended by: docs/adr/retire-native.md, "Routed Experts' Device Variants exist only in Coded Form"_
 _Amended by: docs/adr/005-ssd-streaming.md, "Host Variants always live in a Host Cache"_
+_Amended by: docs/adr/011-portable-gguf.md, "Quantized CPU Cold Experts load directly from an unmodified upstream GGUF overlay"_
 
 _Issue: 002-ENGINE_
 
@@ -18,6 +19,8 @@ All device weights are converted from the original FP8/FP4 checkpoint rather tha
 ## Device Variants are frozen in a Device Pack
 _Amended by: docs/adr/004-iquants.md, "Coded Form Device Variants are frozen in a Coded Pack"_
 _Amended by: docs/adr/retire-native.md, "The Device Pack holds no Routed Experts"_
+_Superseded by: docs/adr/011-portable-gguf.md, "Models are portable standard GGUF v3 files"_
+_Superseded by: docs/adr/011-portable-gguf.md, "Dense tilization and MXFP4 to Coded Form conversion happen on the fly"_
 
 _Issue: 002-ENGINE_
 
