@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Shared helpers of the loader fixture parts: arguments, OUT, checksums, GGUF writing and records."""
+"""Shared helpers of the loader fixture generator: arguments, OUT, checksums, GGUF writing and records."""
 
 import argparse
 import shutil
@@ -9,15 +9,12 @@ from typing import Any
 
 import gguf
 import numpy as np
-from ttiom.convert import gguf as tg
-from ttiom.convert.gguf import (  # noqa: F401 (re-exported to the fixture parts as common.<name>)
+from ttiom.convert.gguf import (  # noqa: F401 (lohi re-exported to generic.py as common.lohi)
     PIECE,
     Writer,
     add_kvs,
-    cs,
     cs_file,
     cs_hex,
-    cs_lohi,
     lohi,
 )
 
@@ -27,30 +24,7 @@ MARKER = ".ttiom-fixtures"
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Write the loader's synthetic test files and their record.json.")
     parser.add_argument("out", type=Path, help="output directory (emptied first)")
-    parser.add_argument("--layers", type=int, default=4)
-    parser.add_argument("--experts", type=int, default=8)
-    parser.add_argument("--hidden", type=int, default=512)
-    parser.add_argument("--intermediate", type=int, default=256)
-    parser.add_argument(
-        "--only-pack", action="store_true", help="write only model/device-pack.gguf and record['pack'], no variants"
-    )
-    parser.add_argument(
-        "--coded",
-        action="store_true",
-        help="with --only-pack: also write model/coded-pack.gguf (record['coded']), without its variants",
-    )
-    args = parser.parse_args(argv)
-    if args.coded and not args.only_pack:
-        parser.error("--coded needs --only-pack (the full set always holds the Coded Pack)")
-    if args.layers < 3:
-        parser.error("--layers must be at least 3 (ISTA's 4 shards)")
-    if args.experts < 1:
-        parser.error("--experts must be at least 1")
-    for name in ("hidden", "intermediate"):
-        value = getattr(args, name)
-        if value < 256 or value % 256:
-            parser.error(f"--{name} must be a positive multiple of 256 (ISTA blocks), got {value}")
-    return args
+    return parser.parse_args(argv)
 
 
 def prepare_out(out: Path) -> None:
@@ -102,18 +76,6 @@ def write_gguf(path: Path, arch: str, kvs: Sequence[tuple], tensors: Sequence[tu
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file()
     writer.close()
-
-
-def write_fixed_d(
-    path: Path, arch: str, d: int, kvs: Sequence[tuple], tensors: Sequence[tuple], checksum_key: str, *, out: Path
-) -> dict:
-    """A ttiom GGUF whose data starts at d (docs/formats.md § Byte order and GGUF rules).
-
-    kvs as add_kvs, including checksum_key as ARRAY[UINT64] of 2 * len(tensors) zeros; tensors as write_gguf.
-    The checksums are patched in place after the payloads. Returns describe_gguf(path, out).
-    """
-    tg.write_fixed_d(path, arch, d, kvs, tensors, checksum_key)
-    return describe_gguf(path, out)
 
 
 # Records.

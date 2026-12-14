@@ -7,6 +7,7 @@ from pathlib import Path
 
 import gguf
 import numpy as np
+from ttiom.convert import gguf as tg
 
 from . import common
 
@@ -178,7 +179,8 @@ def write(args: argparse.Namespace, record: dict) -> None:
         rng, [("t.pages", T.I8, [4096, 2]), ("t.table", T.I32, [100, 3]), ("t.bias", T.F32, [33])]
     )
     path = out / "gguf" / "fixed-d.gguf"
-    fixed = common.write_fixed_d(path, ARCH, 65536, fixed_kvs, fixed_tensors, "ttiom-test.tensor.checksum", out=out)
+    tg.write_fixed_d(path, ARCH, 65536, fixed_kvs, fixed_tensors, "ttiom-test.tensor.checksum")
+    fixed = common.describe_gguf(path, out)
     checksums = [v for t in fixed["tensors"] for v in common.lohi(bytes.fromhex(t["checksum"]))]
     pad = gguf.GGUFReader(path).get_field("ttiom-test.header_pad").contents()
     fixed_kvs[1] = (*fixed_kvs[1][:2], checksums, V.UINT64)

@@ -104,7 +104,7 @@ struct ReaderFiles {
     // The copies of each pack (host empty without a Host Pack), all of one size; a drive reads its first copy of a
     // pack.
     std::vector<std::filesystem::path> coded{}, host{};
-    std::filesystem::path engram{};  // engram.gguf; empty: no Engram cap
+    std::filesystem::path engram{};  // single-file Engram source; empty: no Engram cap
     // Multi-shard GGUF sets (shard s -> replica paths for shard s). When coded_shards is non-empty, Reader uses
     // coded_shards/host_shards/engram_shards instead of coded/host/engram.
     std::vector<std::vector<std::filesystem::path>> coded_shards{}, host_shards{};

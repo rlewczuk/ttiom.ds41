@@ -95,17 +95,6 @@ const KvSources& kv_sources() {
     return kv;
 }
 
-// The Host Pack is the IQ2_XS Host Form's source; MXFP4's is the Coded Pack.
-std::vector<std::string> kv_files(std::string_view host_form) {
-    if (host_form == "iq2_xs") {
-        return {"device-pack", "coded-pack", "engram", "host-pack"};
-    }
-    if (host_form == "mxfp4") {
-        return {"device-pack", "coded-pack", "engram"};
-    }
-    throw std::invalid_argument("deepseek: no host.form " + std::string(host_form) + "; it has iq2_xs and mxfp4");
-}
-
 // The sources are .cswd/issues/005-SSD-STREAMING/RSS-BASELINE/findings.md § Ledger table (not committed).
 engine::LedgerModel ledger() {
     return {

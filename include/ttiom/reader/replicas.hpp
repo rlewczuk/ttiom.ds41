@@ -39,7 +39,7 @@ public:
         std::function<std::string(const std::filesystem::path&)> disk_of = {});
 
     std::span<const Copy> copies(Pack) const;  // the used ones: the Model Directory's first, then dirs in order
-    ReaderFiles files() const;                 // copies(coded/host), engram.gguf, sysfs, disk_of
+    ReaderFiles files() const;                 // copies(coded/host), engram shards, sysfs, disk_of
 
 private:
     std::array<std::vector<Copy>, 2> copies_;

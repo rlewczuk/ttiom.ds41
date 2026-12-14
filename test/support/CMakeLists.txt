@@ -11,7 +11,6 @@ add_library(ttiom_test_main STATIC
         test_times.hpp
         time_bound.hpp
         ref_dump.hpp
-        host_pack_map.hpp
         deepseek_shape.hpp
 )
 

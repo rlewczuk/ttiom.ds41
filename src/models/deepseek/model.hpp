@@ -49,7 +49,6 @@ struct KvSources {
 
 const std::vector<engine::HardwareRow>& hardware_rows();
 const KvSources& kv_sources();
-std::vector<std::string> kv_files(std::string_view host_form);
 engine::LedgerModel ledger();
 std::unique_ptr<engine::Codec> open_codec(const GgufSet& gguf);
 std::vector<std::int32_t> end_ids(const engine::Codec& codec);

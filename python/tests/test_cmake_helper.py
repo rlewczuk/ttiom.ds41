@@ -380,7 +380,7 @@ def test_while_measuring_the_guard_passes_term_and_int_on_to_its_command(tmp_pat
         ),
         pytest.param(
             "NAME t COMMAND true LABEL host NEEDS TTIOM_FOO",
-            "ttiom_add_test(t): NEEDS TTIOM_FOO is not one of TTIOM_MODEL, TTIOM_MODEL_DIR,",
+            "ttiom_add_test(t): NEEDS TTIOM_FOO is not one of TTIOM_MODEL, TTIOM_DATA_DIR,",
             id="NEEDS TTIOM_FOO",
         ),
         pytest.param(
@@ -552,38 +552,38 @@ def test_an_output_test_that_runs_writes_its_entry_line_and_a_generated_line_and
     assert rows(writes) == [["0", "gen", "-"]]
 
 
-SHOW_MODEL_DIR = "ttiom_add_test(NAME show COMMAND printenv TTIOM_MODEL_DIR LABEL host)\n"
+SHOW_MODEL = "ttiom_add_test(NAME show COMMAND printenv TTIOM_MODEL LABEL host)\n"
 
 
 def test_a_test_sees_a_path_option_from_ctest_environment_while_the_cache_is_empty(scratch):
-    scratch.configure(SHOW_MODEL_DIR)
-    statuses, output = scratch.run(TTIOM_MODEL_DIR="/tmp/from-env")
+    scratch.configure(SHOW_MODEL)
+    statuses, output = scratch.run(TTIOM_MODEL="/tmp/from-env")
     assert statuses == {"show": "Passed"}
     assert "1: /tmp/from-env\n" in output
 
 
 def test_the_cache_value_of_a_path_option_wins_over_ctest_environment(scratch):
-    scratch.configure(SHOW_MODEL_DIR, "-DTTIOM_MODEL_DIR=/tmp/from-cache")
-    statuses, output = scratch.run(TTIOM_MODEL_DIR="/tmp/from-env")
+    scratch.configure(SHOW_MODEL, "-DTTIOM_MODEL=/tmp/from-cache")
+    statuses, output = scratch.run(TTIOM_MODEL="/tmp/from-env")
     assert statuses == {"show": "Passed"}
     assert "1: /tmp/from-cache\n" in output
     assert "1: /tmp/from-env\n" not in output
 
 
-NEEDS_MODEL_DIR = "ttiom_add_test(NAME needs_model COMMAND true LABEL host NEEDS TTIOM_MODEL_DIR)\n"
+NEEDS_MODEL = "ttiom_add_test(NAME needs_model COMMAND true LABEL host NEEDS TTIOM_MODEL)\n"
 
 
-@pytest.mark.parametrize("environment", [{}, {"TTIOM_MODEL_DIR": ""}], ids=["unset", "empty"])
+@pytest.mark.parametrize("environment", [{}, {"TTIOM_MODEL": ""}], ids=["unset", "empty"])
 def test_a_test_whose_needs_option_is_empty_is_skipped_naming_it(scratch, environment):
-    scratch.configure(NEEDS_MODEL_DIR)
+    scratch.configure(NEEDS_MODEL)
     statuses, output = scratch.run(**environment)
     assert statuses == {"needs_model": "Skipped"}
-    assert "SKIP: needs_model needs TTIOM_MODEL_DIR\n" in output
+    assert "SKIP: needs_model needs TTIOM_MODEL\n" in output
 
 
 def test_a_test_whose_needs_option_is_set_runs(scratch):
-    scratch.configure(NEEDS_MODEL_DIR)
-    statuses, _ = scratch.run(TTIOM_MODEL_DIR="/tmp/model")
+    scratch.configure(NEEDS_MODEL)
+    statuses, _ = scratch.run(TTIOM_MODEL="/tmp/model")
     assert statuses == {"needs_model": "Passed"}
 
 
@@ -1211,8 +1211,8 @@ TEST_CASE("require_path gives the value of a set option") {
 }
 
 TEST_CASE("require_path throws naming an empty option") {
-    CHECK_THROWS_WITH_AS(ttiom::test::require_path("TTIOM_MODEL_DIR"),
-                         "TTIOM_MODEL_DIR is not set; see README \"Path options\"", std::runtime_error);
+    CHECK_THROWS_WITH_AS(ttiom::test::require_path("TTIOM_MODEL"),
+                         "TTIOM_MODEL is not set; see README \"Path options\"", std::runtime_error);
 }
 """
 
@@ -1447,7 +1447,7 @@ def test_without_a_wrapper_an_executable_target_runs_directly(cxx):
     assert statuses == {"target": "Passed", "imported": "Passed", "script": "Passed", "program": "Passed"}
 
 
-@pytest.mark.parametrize("environment", [{}, {"TTIOM_MODEL_DIR": ""}], ids=["unset", "empty"])
+@pytest.mark.parametrize("environment", [{}, {"TTIOM_MODEL": ""}], ids=["unset", "empty"])
 def test_require_path_gives_a_set_option_and_throws_naming_an_empty_one(cxx, environment):
     statuses, output = cxx.run("-R", "^paths$", **environment)
     assert statuses == {"paths": "Passed"}, output
