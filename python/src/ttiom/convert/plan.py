@@ -20,7 +20,9 @@ from ttiom.convert import gguf as ttgguf
 from ttiom.convert.sources import Checkpoint, TensorInfo
 
 if TYPE_CHECKING:
-    from ttiom.convert.rules import ModelRules, Sources, TensorClass
+    from ttiom.convert.rules import TensorClass
+    from ttiom.deepseek.convert.rules import DeepSeekRules
+    from ttiom.deepseek.convert.sources import Sources
 
 PACK_FILE = "device-pack.gguf"
 ENGRAM_FILE = "engram.gguf"
@@ -44,7 +46,6 @@ class Format(IntEnum):
 
     bf16 = 0
     fp32 = 1
-    bfp8_b = 2  # from version 3
 
 
 class Orientation(IntEnum):
@@ -122,7 +123,7 @@ NK, KN = Orientation.nk, Orientation.kn
 
 _DTYPE_FORMAT = {"F8_E4M3": Format.bf16, "BF16": Format.bf16, "F32": Format.fp32}
 _SCALED = ("F8_E4M3",)
-_TILE_BYTES = {Format.bf16: 2048, Format.fp32: 4096, Format.bfp8_b: 1088}  # § Tile byte layout
+_TILE_BYTES = {Format.bf16: 2048, Format.fp32: 4096}  # § Tile byte layout
 _STORED_AS = ("BF16", "F32")  # the source dtypes a class's own format applies to
 _ELEMENT_BYTES = {Format.bf16: 2, Format.fp32: 4}
 
@@ -144,28 +145,21 @@ class _Classes:
     all: dict[str, "TensorClass"]  # every checkpoint tensor
     weights: dict[str, "TensorClass"]  # the Pack's, in checkpoint order
     excluded: list[str]
-    parts: dict[str, list[str]]  # Pack weight -> the parts stored in it, in checkpoint order
 
 
-def _classify(rules: "ModelRules", src: "Sources") -> _Classes:
+def _classify(rules: "DeepSeekRules", src: "Sources") -> _Classes:
     """Every checkpoint name in exactly one class of the rules; a scale goes with its Pack weight."""
-    from ttiom.convert.rules import EXCLUDED, PACK, PART, SCALE
+    from ttiom.convert.rules import EXCLUDED, PACK, SCALE
 
     classes = {name: rules.classify(src, name) for name in src.checkpoint.tensors}
     weights = {name: c for name, c in classes.items() if c.kind == PACK}
-    parts: dict[str, list[str]] = {}
     for name, c in classes.items():
         if c.kind == SCALE:
             weight = name.removesuffix(".scale") + ".weight"
             if weight not in weights:
                 raise PlanError(f"{name}: a scale without its Pack weight {weight}")
-        if c.kind == PART:
-            if c.into not in weights:
-                raise PlanError(f"{name}: a part of {c.into}, which is no Pack weight")
-            check_dtype(src.checkpoint, name, c.dtype)
-            parts.setdefault(c.into, []).append(name)
     rules.check_classes(src, classes)
-    return _Classes(classes, weights, sorted(n for n, c in classes.items() if c.kind == EXCLUDED), parts)
+    return _Classes(classes, weights, sorted(n for n, c in classes.items() if c.kind == EXCLUDED))
 
 
 def check_dtype(checkpoint: Checkpoint, name: str, want: str | None) -> str:
@@ -213,19 +207,16 @@ def _stored(name: str, shape: list[int], orientation: Orientation, groups: int) 
     return (groups, n, k) if orientation == NK else (groups, k, n)
 
 
-def _format(name: str, cls: "TensorClass", dtype: str, dense_bf16: bool) -> Format:
-    """The stored format: the class's own (BF16 and F32 sources only; bfp8_b as bf16 with dense_bf16), else the
-    dtype's."""
+def _format(name: str, cls: "TensorClass", dtype: str) -> Format:
+    """The stored format: the class's own (BF16 and F32 sources only), else the dtype's."""
     if cls.format is None:
         return _DTYPE_FORMAT[dtype]
     if dtype not in _STORED_AS:
         raise PlanError(f"{name}: a {dtype} source cannot be stored {cls.format.name}")
-    if cls.format == Format.bfp8_b and dense_bf16:
-        return Format.bf16
     return cls.format
 
 
-def _pack_specs(rules: "ModelRules", checkpoint: Checkpoint, classes: _Classes, dense_bf16: bool) -> list[dict]:
+def _pack_specs(rules: "DeepSeekRules", checkpoint: Checkpoint, classes: _Classes) -> list[dict]:
     """The Pack entries' fields but index and offset, in file order (§ Tensor order and names): the layers' tensors
     by (layer, stored name), then the rules' pack_tail (stored names)."""
     file_index = {f: i for i, f in enumerate(checkpoint.files)}
@@ -237,12 +228,10 @@ def _pack_specs(rules: "ModelRules", checkpoint: Checkpoint, classes: _Classes, 
         if stored_name in names:
             raise PlanError(f"{name}: stored as {stored_name}, as {names[stored_name]} is")
         names[stored_name] = name
-        shape = list(cls.shape) if cls.shape is not None else _shape(info)
-        scale = _check_scale(checkpoint, classes, name, dtype, _shape(info))
+        shape = _shape(info)
+        scale = _check_scale(checkpoint, classes, name, dtype, shape)
         orientation, row_major = cls.orientation, cls.row_major
-        fmt = _format(name, cls, dtype, dense_bf16)
-        if fmt == Format.bfp8_b and row_major:
-            raise PlanError(f"{name}: bfp8_b is tiled only, not row-major")
+        fmt = _format(name, cls, dtype)
         b, r, c = _stored(name, shape, orientation, cls.groups)
         if row_major:
             if b != 1:
@@ -257,7 +246,7 @@ def _pack_specs(rules: "ModelRules", checkpoint: Checkpoint, classes: _Classes, 
             "ggml_type": Q.I8,
             "ne": ne,
             "bytes": size,
-            "sources": (name, scale) if scale else (name, *classes.parts.get(name, ())),
+            "sources": (name, scale) if scale else (name,),
             "source_file": file_index[info.file],
             "format": fmt,
             "orientation": orientation,
@@ -290,67 +279,24 @@ V = GGUFValueType
 
 # § Engram File § Rows and blocks: a row is 264 bytes, 15 rows per 4 KiB block (version 1)
 ROW_BYTES, ROWS_PER_BLOCK, BLOCK_BYTES = 264, 15, 4096
-# § Engram File § Version 2: a row format's stored bytes per 32 values, the one table of row formats. The names are
-# FAKE-QUANT's: ttiom.convert.rtn.<name> is the format's encoder (engram._chunk_v2).
-ROW_FORMATS = {"q8_0": 34}
 
 
-@dataclasses.dataclass(frozen=True)
-class RowLayout:
-    """A version-2 Engram File's rows: each row_values values stored in row_format, whole rows per 4 KiB block."""
-
-    row_format: str
-    row_values: int
-
-    def __post_init__(self):
-        if self.row_format not in ROW_FORMATS or self.row_values <= 0 or self.row_values % 32:
-            raise PlanError(
-                f"row layout: {self.row_format} rows of {self.row_values} values; the formats are "
-                f"{', '.join(ROW_FORMATS)}, the values a positive multiple of 32"
-            )
-
-    @property
-    def row_bytes(self) -> int:
-        return self.row_values // 32 * ROW_FORMATS[self.row_format]
-
-    @property
-    def rows_per_block(self) -> int:
-        return BLOCK_BYTES // self.row_bytes
-
-    def blocks(self, rows: int) -> int:
-        return -(-rows // self.rows_per_block)
-
-
-def config_kvs(rules: "ModelRules", checkpoint: Checkpoint, arch: str) -> list[tuple]:
+def config_kvs(rules: "DeepSeekRules", checkpoint: Checkpoint, arch: str) -> list[tuple]:
     """The rules' config keys of a Pack of architecture `arch`: each checkpoint file verbatim, in key order."""
     return [(f"{arch}.{key}", V.STRING, checkpoint.text(file)) for key, file in rules.config_keys.items()]
 
 
-def _engram_kvs(
-    name: str, model: list[tuple], files: list[str], engram: tuple[Entry, ...], conv: str, layout: RowLayout | None
-) -> list[tuple]:
-    """§ Engram File § Keys without general.architecture, general.alignment and the filler: version 1 without a row
-    layout, else version 2 (§ Version 2)."""
+def _engram_kvs(name: str, model: list[tuple], files: list[str], engram: tuple[Entry, ...], conv: str) -> list[tuple]:
+    """§ Engram File § Keys without general.architecture, general.alignment and the filler (version 1)."""
     a = ENGRAM_ARCH
-    if layout is None:
-        rows = [
-            (f"{a}.row_bytes", V.UINT32, ROW_BYTES),
-            (f"{a}.rows_per_block", V.UINT32, ROWS_PER_BLOCK),
-        ]
-    else:
-        rows = [
-            (f"{a}.row_values", V.UINT32, layout.row_values),
-            (f"{a}.row_format", V.STRING, layout.row_format),
-            (f"{a}.row_bytes", V.UINT32, layout.row_bytes),
-            (f"{a}.rows_per_block", V.UINT32, layout.rows_per_block),
-        ]
     return [
         ("general.name", V.STRING, name),
-        (f"{a}.version_major", V.UINT32, 1 if layout is None else 2),
+        (f"{a}.version_major", V.UINT32, 1),
         (f"{a}.version_minor", V.UINT32, 0),
         (f"{a}.converter", V.STRING, conv),
         *model,
-        *rows,
+        (f"{a}.row_bytes", V.UINT32, ROW_BYTES),
+        (f"{a}.rows_per_block", V.UINT32, ROWS_PER_BLOCK),
         (f"{a}.block_bytes", V.UINT32, BLOCK_BYTES),
         (f"{a}.source.files", V.ARRAY, list(files), V.STRING),
         (f"{a}.tensor.source", V.ARRAY, [",".join(e.sources) for e in engram], V.STRING),
@@ -359,18 +305,17 @@ def _engram_kvs(
     ]
 
 
-def _pack_kvs(rules: "ModelRules", src: "Sources", pack: tuple[Entry, ...], conv: str) -> list[tuple]:
+def _pack_kvs(rules: "DeepSeekRules", src: "Sources", pack: tuple[Entry, ...], conv: str) -> list[tuple]:
     """§ Device Pack § Keys without general.architecture, general.alignment and the filler."""
     a, checkpoint, shape = PACK_ARCH, src.checkpoint, src.shape
     return [
         ("general.name", V.STRING, rules.manifest_name),
-        (f"{a}.version_major", V.UINT32, pack_major(pack)),
+        (f"{a}.version_major", V.UINT32, 2),
         (f"{a}.version_minor", V.UINT32, 0),
         (f"{a}.converter", V.STRING, conv),
         *config_kvs(rules, checkpoint, a),
         (f"{a}.expert.layers", V.UINT32, shape["layers"]),
         (f"{a}.expert.count", V.UINT32, shape["experts"]),
-        *rules.tokenizer_keys(src),
         (f"{a}.source.files", V.ARRAY, list(checkpoint.files), V.STRING),
         (f"{a}.tensor.format", V.ARRAY, [int(e.format) for e in pack], V.UINT8),
         (f"{a}.tensor.orientation", V.ARRAY, [int(e.orientation) for e in pack], V.UINT8),
@@ -381,11 +326,6 @@ def _pack_kvs(rules: "ModelRules", src: "Sources", pack: tuple[Entry, ...], conv
         (f"{a}.tensor.source_file", V.ARRAY, [e.source_file for e in pack], V.UINT16),
         (f"{a}.tensor.checksum", V.ARRAY, [0] * (2 * len(pack)), V.UINT64),
     ]
-
-
-def pack_major(pack: tuple[Entry, ...]) -> int:
-    """§ Magic and version: 3 when a tensor is bfp8_b (a format code version 2 does not have), else 2."""
-    return 3 if any(e.format == Format.bfp8_b for e in pack) else 2
 
 
 def _header(arch: str, d: int, kvs: list[tuple], entries: tuple[Entry, ...]) -> int:
@@ -401,22 +341,22 @@ def _header(arch: str, d: int, kvs: list[tuple], entries: tuple[Entry, ...]) -> 
     return size
 
 
-def lists(rules: "ModelRules", name: str) -> bool:
+def lists(rules: "DeepSeekRules", name: str) -> bool:
     """Whether the Model's files hold `name`: the one source of which of the shared GGUFs a Model has."""
     return any(f.name == name for f in rules.files)
 
 
-def make_plan(rules: "ModelRules", src: "Sources", profile: Path | str | None = None, dense_bf16: bool = False) -> Plan:
+def make_plan(rules: "DeepSeekRules", src: "Sources", profile: Path | str | None = None) -> Plan:
     """The plan of the Model Directory from the Model's sources `src`; `profile` is the Usage Profile to copy (None:
-    the rules' default); `dense_bf16` stores every tensor the rules give bfp8_b as bf16. The Engram File is planned
-    when the rules' files list it (lists), and is empty (no entries, 0 bytes) otherwise."""
+    the rules' default). The Engram File is planned when the rules' files list it (lists), and is empty (no entries,
+    0 bytes) otherwise."""
     classes = _classify(rules, src)
-    pack, pack_bytes = _entries(_pack_specs(rules, src.checkpoint, classes, dense_bf16), PACK_D)
+    pack, pack_bytes = _entries(_pack_specs(rules, src.checkpoint, classes), PACK_D)
     conv = converter()
     if lists(rules, ENGRAM_FILE):
         eplan = rules.engram_plan(src)
         engram, engram_bytes = _entries(eplan.specs, ENGRAM_D)
-        engram_kvs = _engram_kvs(rules.manifest_name, eplan.model_kvs, eplan.files, engram, conv, eplan.layout)
+        engram_kvs = _engram_kvs(rules.manifest_name, eplan.model_kvs, eplan.files, engram, conv)
         engram_header = _header(ENGRAM_ARCH, ENGRAM_D, engram_kvs, engram)
     else:
         engram, engram_bytes, engram_kvs, engram_header = (), 0, [], 0

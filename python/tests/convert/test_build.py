@@ -23,17 +23,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ttiom.convert import build, cli, coded, journal, plan, registry, step, verify
-from ttiom.convert import gguf as ttgguf
+from ttiom.convert import build, cli, coded, journal, plan, step, verify
 from ttiom.convert.gguf import cs_file
 from ttiom.convert.plan import ENGRAM_D, ENGRAM_FILE, PACK_D, PACK_FILE, PROFILE_FILE, make_plan
-from ttiom.convert.rules import EXCLUDED, TensorClass
 from ttiom.convert.sources import Checkpoint
-from ttiom.convert.testing import LINKED, restore_blocks, write_hollow_header
+from ttiom.convert.testing import LINKED, restore_blocks
 from ttiom.deepseek.convert import rules as ds_rules
 from ttiom.deepseek.convert import sources as ds_sources
 from ttiom.deepseek.convert import testing
-from ttiom.deepseek.convert.rules import RULES, DeepSeekRules
+from ttiom.deepseek.convert.rules import RULES
 from ttiom.deepseek.convert.sources import MODEL_NAME, shard_name
 from ttiom.ref import usage_profile
 
@@ -615,57 +613,6 @@ def _build(sources: Path, model: Path, jobs: int = 2, restart: bool = False) -> 
     )
 
 
-class _PackOnly(DeepSeekRules):
-    """A Model of a Device Pack and a Usage Profile only: DeepSeek's sources and classes but its Engram tensors
-    excluded (the two wkv are 12 of the Pack's 16 MiB at SHAPE), no Engram File, ISTA copies, Coded Pack or finish
-    step. Registered under the mini checkpoint's model_type, so build picks it; the build's
-    workers (forkserver children, without the test's monkeypatch) look the type up as DeepSeek's rules, whose Pack
-    tensor writes need only the checkpoint, as the stub's do."""
-
-    manifest_name = "Stub-1"
-    files = (RULES.files[0], next(f for f in RULES.files if f.name == PROFILE_FILE))
-    restart_files = ()
-
-    def __init__(self, shape: verify.ModelShape):
-        self.shape = shape
-
-    def classify(self, src, name):
-        return TensorClass(EXCLUDED) if ".engram." in name else super().classify(src, name)
-
-    def engram_plan(self, src):
-        raise AssertionError("no Engram File listed: never planned")
-
-    def coded_tensors(self, src):
-        raise AssertionError("no Coded Pack listed: never planned")
-
-    def copies(self, src, profile):
-        return super().copies(src, profile)[-1:]  # the Usage Profile
-
-    def finish(self, model_dir, jobs):
-        return None
-
-
-# ~4 MiB: one build of the Device Pack alone (SHAPE's dense tensors but Engram's; the header hollow and no reservation,
-# as test_host.py's), the only way to run build's paths for a Model without an Engram File or a Coded Pack.
-def test_a_model_of_a_device_pack_and_a_profile_builds_only_those(sources, tmp_path, monkeypatch):
-    stub = _PackOnly(_shape())
-    monkeypatch.setattr(registry, "_MODELS", {stub.model_type: stub})
-    monkeypatch.setattr(ttgguf, "write_header", write_hollow_header)
-    monkeypatch.setattr(build, "fallocate", lambda path, size: None)
-    model = tmp_path / "model"
-    summary = _build(sources, model)
-    assert list(summary.files) == [PACK_FILE, PROFILE_FILE]
-    assert sorted(os.listdir(model)) == sorted([PACK_FILE, PROFILE_FILE, MANIFEST, journal.NAME])
-    manifest = json.loads((model / MANIFEST).read_text())
-    assert manifest["model"] == "Stub-1"
-    assert [(f["name"], f["role"]) for f in manifest["files"]] == [
-        (PACK_FILE, "device-pack"),
-        (PROFILE_FILE, "usage-profile"),
-    ]
-    assert verify.quick_check(model)["files"] == manifest["files"]
-    assert _build(sources, model).up_to_date
-
-
 def _journal_lines(model: Path) -> list[str]:
     return (model / journal.NAME).read_text().splitlines(keepends=True)
 
@@ -933,7 +880,6 @@ def test_help_and_the_other_subcommands_still_parse(capsys, monkeypatch):
     assert cli.main() == 0
     out = capsys.readouterr().out
     assert "build" in out and "strata" in out and "verify" in out
-    assert "coded-pack-bfp8" in out  # the optional BFP8_b Coded Pack's step
-    assert "coded-pack" not in out.replace("coded-pack-bfp8", "")  # build writes the Coded Pack
+    assert "coded-pack" not in out  # build writes the Coded Pack
     assert cli.main(["coded-pack"]) == 2  # build, which takes no positional argument
     assert cli.main(["build", "--jobs", "0"]) == 2

@@ -9,8 +9,7 @@ import datetime
 import os
 import time
 from pathlib import Path
-
-import torch
+from typing import TYPE_CHECKING
 
 from ttiom import paths
 from ttiom.convert import coded, engram, journal, pack, plan, registry, step, verify
@@ -19,7 +18,6 @@ from ttiom.convert.coded import CODED_D, CODED_FILE, CodedPlan
 from ttiom.convert.gguf import Hasher, cs_file
 from ttiom.convert.journal import Copy, Header, Tensor
 from ttiom.convert.plan import ENGRAM_D, ENGRAM_FILE, PACK_D, PACK_FILE, PROFILE_FILE, Entry, Plan, PlanError
-from ttiom.convert.rules import ModelRules
 from ttiom.convert.sources import Checkpoint
 from ttiom.convert.step import (
     MANIFEST_TMP,
@@ -30,6 +28,9 @@ from ttiom.convert.step import (
     fallocate,
 )
 
+if TYPE_CHECKING:
+    from ttiom.deepseek.convert.rules import DeepSeekRules
+
 MANIFEST = verify.MANIFEST
 
 # build runs the Model's finish step last (DeepSeek's host-pack: docs/formats.md § Manifest, Adding the Host Pack);
@@ -37,21 +38,16 @@ MANIFEST = verify.MANIFEST
 HOST_PACK = True
 _COPY_READ = 1 << 24
 
-
-_FORM_OF = {file: form for form, (file, _) in coded.FORMS.items()}
-
 # Workers: module globals set once per process by _init; tasks are top-level functions of picklable arguments.
 
 _W: dict = {}
 
 
-def _open(rules: ModelRules, checkpoint_dir: Path, dirs: dict):
+def _open(rules: "DeepSeekRules", checkpoint_dir: Path, dirs: dict):
     return rules.open(Checkpoint(checkpoint_dir, rules.metadata), dirs)
 
 
 def _init(model_type: str, checkpoint_dir: Path, dirs: dict, model_dir: Path) -> None:
-    # One torch thread a worker: M2's pages are bit-equal only at a fixed thread count; parallelism is --jobs.
-    torch.set_num_threads(1)
     rules = registry.by_model_type(model_type)
     _W["rules"], _W["src"], _W["model"] = rules, _open(rules, checkpoint_dir, dirs), Path(model_dir)
 
@@ -59,9 +55,9 @@ def _init(model_type: str, checkpoint_dir: Path, dirs: dict, model_dir: Path) ->
 def _tensor(file: str, entry: Entry) -> bytes:
     path, rules, src = _W["model"] / file, _W["rules"], _W["src"]
     if file == PACK_FILE:
-        return pack.write_tensor(path, entry, src.checkpoint, stored=rules.stored(src, entry))
-    if (form := _FORM_OF.get(file)) is not None:
-        return coded.write_tensor(path, entry, rules, src, form)
+        return pack.write_tensor(path, entry, src.checkpoint)
+    if file == CODED_FILE:
+        return coded.write_tensor(path, entry, rules, src)
     return engram.write_tensor(path, entry, rules, src)
 
 
@@ -116,7 +112,7 @@ def _kv(kvs: list[tuple], key: str):
 
 
 def _manifest(
-    rules: ModelRules,
+    rules: "DeepSeekRules",
     p: Plan,
     cp: CodedPlan | None,
     model_dir: Path,
@@ -211,12 +207,12 @@ class _Build(step.Journaled):
     RESTART = "rerun with --restart to build it afresh"
 
     def __init__(
-        self, rules: ModelRules, checkpoint_dir, dirs: dict, model_dir, jobs: int, profile, dense_bf16, summary, usage
+        self, rules: "DeepSeekRules", checkpoint_dir, dirs: dict, model_dir, jobs: int, profile, summary, usage
     ):
         super().__init__(model_dir, journal.NAME, jobs, summary, usage)
         self.rules, self.checkpoint_dir = rules, Path(checkpoint_dir).absolute()
         self.dirs = {k: Path(v).absolute() for k, v in dirs.items()}
-        self.profile, self.dense_bf16 = profile, dense_bf16
+        self.profile = profile
         # The GGUFs build writes, in this order; each only when the Model's files list it.
         self.ggufs = [f for f in (PACK_FILE, ENGRAM_FILE, CODED_FILE) if plan.lists(rules, f)]
 
@@ -248,7 +244,7 @@ class _Build(step.Journaled):
         rules = self.rules
         self.src = _open(rules, self.checkpoint_dir, self.dirs)
         self.checkpoint = self.src.checkpoint
-        self.plan = plan.make_plan(rules, self.src, self.profile, self.dense_bf16)
+        self.plan = plan.make_plan(rules, self.src, self.profile)
         hashes = plan.plan_hash(self.plan, self.src)
         self.coded = None
         if CODED_FILE in self.ggufs:
@@ -365,7 +361,7 @@ class _Build(step.Journaled):
                 module.patch_checksums(self.dir / file, p, tensors)
 
 
-def source_dirs(rules: ModelRules, dirs) -> dict[str, Path]:
+def source_dirs(rules: "DeepSeekRules", dirs) -> dict[str, Path]:
     """The Model's extra source directories: those given, the others from their environment variables. A directory
     of no source of this Model (another Model's flag), or a source neither given nor set, is refused."""
     dirs = dict(dirs or {})
@@ -386,13 +382,12 @@ def source_dirs(rules: ModelRules, dirs) -> dict[str, Path]:
     return out
 
 
-def build(checkpoint_dir, model_dir, jobs: int, restart: bool, *, dirs=None, profile=None, dense_bf16=False) -> Summary:
+def build(checkpoint_dir, model_dir, jobs: int, restart: bool, *, dirs=None, profile=None) -> Summary:
     """Builds or resumes the Model Directory model_dir from the checkpoint, whose config.json's model_type names the
     Model, and the Model's other sources `dirs` (DeepSeek: {"ista": ISTA's shards}; a missing one from its
     environment variable), then runs the Model's finish step (DeepSeek's host-pack, also when the build itself is up
     to date; HOST_PACK); returns once manifest.json is in place and the checks passed. `profile` replaces the
-    committed Usage Profile (tests only). `dense_bf16` stores the tensors the rules give bfp8_b as bf16 (the plan
-    hash covers it, so a resume with the other setting is refused). An unknown Model or a foreign source directory is
+    committed Usage Profile (tests only). An unknown Model or a foreign source directory is
     refused before model_dir is touched. Raises BuildError (or the PlanError, SourceError or OSError of its cause).
     Samples the resources of this process and its workers."""
     start = time.monotonic()
@@ -400,7 +395,7 @@ def build(checkpoint_dir, model_dir, jobs: int, restart: bool, *, dirs=None, pro
     dirs = source_dirs(rules, dirs)
 
     def make(summary, usage):
-        return _Build(rules, checkpoint_dir, dirs, model_dir, jobs, profile, dense_bf16, summary, usage)
+        return _Build(rules, checkpoint_dir, dirs, model_dir, jobs, profile, summary, usage)
 
     summary = step.run_step(make, jobs, restart)
     if HOST_PACK and (h := rules.finish(model_dir, jobs)) is not None:
@@ -433,9 +428,6 @@ def add_parser(subparsers) -> argparse.ArgumentParser:
         parser.add_argument(f"--{flag}-dir", type=Path, help=f"default: ${var}")
     step.add_jobs(parser)
     parser.add_argument("--restart", action="store_true", help="delete the outputs and the journal, then build afresh")
-    parser.add_argument(
-        "--dense-bf16", action="store_true", help="store every tensor the Model's rules give bfp8_b as bf16"
-    )
     return parser
 
 
@@ -443,7 +435,7 @@ def run(args: argparse.Namespace) -> int:
     checkpoint_dir = args.checkpoint_dir if args.checkpoint_dir is not None else paths.checkpoint_dir()
     dirs = {key: d for key in _source_flags() if (d := getattr(args, f"{key.replace('-', '_')}_dir")) is not None}
     model_dir = args.model_dir if args.model_dir is not None else paths.model_dir()
-    summary = build(checkpoint_dir, model_dir, args.jobs, args.restart, dirs=dirs, dense_bf16=args.dense_bf16)
+    summary = build(checkpoint_dir, model_dir, args.jobs, args.restart, dirs=dirs)
     for line in summary.lines():
         print(line)
     return 0

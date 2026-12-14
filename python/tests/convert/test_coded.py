@@ -3,16 +3,26 @@
 file. Expected bytes come from docs/formats.md § Coded Pack (its example 2, the nibble table, the region formulas)
 and from the tests' own decoder (coded_decode.py), never from the packer."""
 
+import hashlib
+
 import numpy as np
 import pytest
 
 from ttiom.convert import coded, quant
+from ttiom.convert import gguf as ttgguf
+from ttiom.convert.testing import CONVERTER, write_hollow_header
+from ttiom.deepseek.convert import sources as ds_sources
+from ttiom.deepseek.convert.rules import RULES as DS_RULES
 
 from . import coded_decode
 
 D = 16_777_216
 PAGE = 1088
-CONV = "ttiom-convert 0.0.0+g0000000"
+CONV = CONVERTER
+# DeepSeek's mini coded-pack.gguf (coded_base's sources, CONV, a hollow header), recorded at da614605, before
+# version 2 existed. A real header gives 6305372871c0feee038d2ba368102585bce6743eb61da6301207c5c26ba4f01c.
+DEEPSEEK_V1_SHA256 = "ca51ec25825b2352b9a618c17700b4527b6658cc64e012d577da00a7eca656b6"
+DEEPSEEK_V1_BYTES = 17_661_952
 
 
 def _matrix(n: int, k: int, seed: int = 0, lo: int = 110, hi: int = 135) -> tuple[np.ndarray, np.ndarray]:
@@ -86,4 +96,13 @@ def test_the_pages_decode_to_the_checkpoint_bytes_and_values(n, k):
     assert np.array_equal(coded_decode.device_path(out, n, k).view(np.uint32), ref.view(np.uint32))
 
 
-# The plan, from header-only checkpoints: an object with Checkpoint's fields and no files.
+def test_deepseeks_version_1_coded_pack_is_byte_identical(coded_base, tmp_path, monkeypatch):
+    monkeypatch.setattr(ttgguf, "write_header", write_hollow_header)
+    src = ds_sources.load(coded_base / "checkpoint", coded_base / "ista")
+    p = coded.make_plan(DS_RULES, src, conv=CONV)
+    path = tmp_path / "coded-pack.gguf"
+    coded.write_header(path, p)
+    digests = {e.name: coded.write_tensor(path, e, DS_RULES, src) for e in p.entries}
+    coded.patch_checksums(path, p, digests)
+    assert path.stat().st_size == DEEPSEEK_V1_BYTES
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == DEEPSEEK_V1_SHA256

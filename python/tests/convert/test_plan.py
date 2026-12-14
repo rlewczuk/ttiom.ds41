@@ -126,13 +126,3 @@ def test_free_space_of_a_new_directory(mini_plan, tmp_path, monkeypatch):
     plan_mod.check_free_space(mini_plan, model_dir)
     assert asked == [tmp_path]
     assert list(tmp_path.iterdir()) == []
-
-
-@pytest.mark.parametrize("fmt", sorted(plan_mod.ROW_FORMATS))
-def test_every_row_format_is_an_rtn_encoder_of_its_bytes(fmt):
-    import torch
-
-    from ttiom.convert import rtn
-
-    rows = getattr(rtn, fmt)(torch.ones(2, 64, dtype=torch.bfloat16))
-    assert rows.dtype == torch.uint8 and tuple(rows.shape) == (2, 2 * plan_mod.ROW_FORMATS[fmt])

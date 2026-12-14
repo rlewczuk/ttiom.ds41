@@ -10,7 +10,6 @@ dependencies = [
     "pyarrow==26.0.1",
     "safetensors>=0.7",
     "sympy>=1.14.0",
-    "tiktoken==0.14.0",
     "tokenizers>=0.23.3",
     "torch>=2.10",
     "xxhash==4.0.2",
@@ -29,15 +28,12 @@ build-backend = "uv_build"
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-# Vendored verbatim (Strata's compare, the test oracle of ttiom.quality; DeepSeek's encoding and its test; Qwen's
-# encoder and tool-call detector): neither
+# Vendored verbatim (Strata's compare, the test oracle of ttiom.quality; DeepSeek's encoding and its test): neither
 # reformatted nor linted
 extend-exclude = [
     "tests/oracle/strata_quant_quality.py",
     "src/ttiom/client/encoding.py",
     "tests/client/encoding/test_encoding.py",
-    "src/ttiom/qwen4/encoding_qwen4.py",
-    "src/ttiom/qwen4/qwen4_detector.py",
 ]
 
 [tool.ruff.lint]

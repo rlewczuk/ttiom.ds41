@@ -156,12 +156,6 @@ class DeepSeekRules:
             name = f"layers.{layer}.ffn.experts.{e}.{list(_W_ORDER)[w]}.weight"
             raise PlanError(f"{name}: missing, with {len(missing)} expert matrices in all")
 
-    def stored(self, src: Sources, entry: Entry) -> None:
-        return None  # every Pack tensor is its checkpoint tensor
-
-    def tokenizer_keys(self, src: Sources) -> list[tuple]:
-        return []  # the tokenizer is ISTA shard 1's
-
     def coded_tensors(self, src: Sources) -> list[dict]:
         args = src.args
         file_index = {f: i for i, f in enumerate(src.checkpoint.files)}
@@ -172,13 +166,9 @@ class DeepSeekRules:
             for w in _W_ORDER
         ]
 
-    def expert_pages(
-        self, src: Sources, entry: Entry, form: str, budget: int = coded.CHUNK_BUDGET
-    ) -> Iterable[np.ndarray]:
+    def expert_pages(self, src: Sources, entry: Entry, budget: int = coded.CHUNK_BUDGET) -> Iterable[np.ndarray]:
         """The checkpoint's FP4 codes and E8M0 scales, in bands of whole tile rows, as MXFP4 pages. A scale byte
         outside S_MIN..S_MAX fails here, before the first band."""
-        if form != "mxfp4":
-            raise ValueError(f"{entry.name}: DeepSeek's experts have the mxfp4 form only, not {form}")
         checkpoint = src.checkpoint
         weight, scale = entry.sources
         n, k = entry.shape
@@ -187,9 +177,6 @@ class DeepSeekRules:
         band = min(n, max(32, budget // (k // 2) // 32 * 32))
         bands = (range(row, min(row + band, n)) for row in range(0, n, band))
         return (coded.pages(checkpoint.read(weight, rows=r), scales[r.start : r.stop], entry.name) for r in bands)
-
-    def coded_quant(self, src: Sources, form: str) -> str:
-        return "checkpoint"  # the checkpoint's own FP4 codes; never written while its Coded Pack is version 1
 
     def engram_plan(self, src: Sources) -> EngramPlan:
         specs, files = engram.engram_specs(src.checkpoint, src.args, src.ista)

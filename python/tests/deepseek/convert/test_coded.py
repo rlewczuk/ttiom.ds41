@@ -126,7 +126,7 @@ def _written(tmp_path, entry, src, budget=coded.CHUNK_BUDGET) -> tuple[bytes, by
     path = tmp_path / "t"
     path.write_bytes(b"")
     os.truncate(path, entry.offset + _pad4096(entry.bytes))
-    digest = coded.write_tensor(path, entry, RULES, src, "mxfp4", budget)
+    digest = coded.write_tensor(path, entry, RULES, src, budget)
     with open(path, "rb") as f:
         f.seek(entry.offset)
         return digest, f.read(entry.bytes)

@@ -44,8 +44,8 @@ def test_interface():
     assert pack.CHUNK_BUDGET == 64 << 20
     params = {
         "write_header": ["path", "plan"],
-        "payload": ["entry", "checkpoint", "budget", "stored"],
-        "write_tensor": ["path", "entry", "checkpoint", "budget", "stored"],
+        "payload": ["entry", "checkpoint", "budget"],
+        "write_tensor": ["path", "entry", "checkpoint", "budget"],
         "patch_checksums": ["path", "plan", "digests"],
     }
     for name, want in params.items():

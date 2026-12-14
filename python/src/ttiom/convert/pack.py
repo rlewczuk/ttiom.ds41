@@ -63,7 +63,7 @@ def patch_checksums(path: Path | str, plan: Plan, digests: Mapping[str, bytes]) 
 # row-major; its values come from the source rows (nk) or source columns (kn) behind them.
 
 _FORMATS = {
-    "BF16": (Format.bf16, Format.bfp8_b),
+    "BF16": (Format.bf16,),
     "F32": (Format.fp32,),
     "F8_E4M3": (Format.bf16,),
 }
@@ -149,41 +149,11 @@ class _Source:
 
 
 def _encode(entry: Entry, values: np.ndarray) -> np.ndarray:
-    """values: bf16 or fp32 bits (bf16 for bfp8_b), or fp32 values for bfp8_b."""
+    """values: bf16 or fp32 bits."""
     if entry.tile == ROW_MAJOR:
         return values.astype(_BITS[entry.format], copy=False).reshape(-1).view(np.uint8)
     t = tiles.to_tiles(values)
-    if entry.format == Format.bfp8_b:
-        return tiles.to_bfp8(t, entry.name).reshape(-1)
     return tiles.to_faces(t).astype(_BITS[entry.format], copy=False).reshape(-1).view(np.uint8)
-
-
-def _stored_values(entry: Entry, values: np.ndarray) -> np.ndarray:
-    """A rules transform's fp32 values, HF layout [B·N, K] (or [n]) → the stored [B, R, C] matrices, as bits for bf16
-    and fp32 (bf16 must hold them exactly) or fp32 for bfp8_b."""
-    b, r, c = entry.shape
-    kn = entry.orientation == Orientation.kn
-    want = (b * c, r) if kn else (b * r, c)
-    v = np.asarray(values, np.float32)
-    v = v.reshape(1, -1) if v.ndim == 1 else v
-    if v.shape != want:
-        raise ValueError(f"{entry.name}: the rules' values {list(values.shape)}, the stored shape needs {list(want)}")
-    m = v.reshape(b, -1, v.shape[1])
-    m = np.ascontiguousarray(m.transpose(0, 2, 1) if kn else m)
-    bits = m.view(np.uint32)
-    if ((bits & 0x7F800000) == 0x7F800000).any():
-        i = np.argwhere((bits & 0x7F800000) == 0x7F800000)[0]
-        raise ValueError(f"{entry.name}: a non-finite value at stored (b, r, c) = {tuple(int(x) for x in i)}")
-    if entry.format == Format.bfp8_b:
-        return m
-    if entry.format == Format.fp32:
-        return np.where(bits == 0x80000000, 0, bits).astype(np.uint32)
-    if (bits & 0xFFFF).any():
-        i = np.argwhere(bits & 0xFFFF)[0]
-        raise ValueError(f"{entry.name}: a value not exact in bf16 at stored (b, r, c) = {tuple(int(x) for x in i)}")
-    out = (bits >> 16).astype(np.uint16)
-    out[out == 0x8000] = 0
-    return out
 
 
 def _chunks(entry: Entry, budget: int) -> Iterator[tuple[int, int, int]]:
@@ -216,16 +186,8 @@ def _columns(src: _Source, b: int, start: int, stop: int, budget: int) -> np.nda
     return slab
 
 
-def payload(
-    entry: Entry, checkpoint: Checkpoint, budget: int = CHUNK_BUDGET, stored: np.ndarray | None = None
-) -> Iterator[np.ndarray]:
-    """The entry's payload as 1-D uint8 chunks, each whole tile rows of one matrix (or whole rows for row-major).
-    `stored`: the rules' transformed values of the entry (ModelRules.stored), encoded whole instead of the source."""
-    if stored is not None:
-        if entry.tile == ROW_MAJOR:
-            raise ValueError(f"{entry.name}: transformed values are for tiled tensors only")
-        yield _encode(entry, _stored_values(entry, stored))
-        return
+def payload(entry: Entry, checkpoint: Checkpoint, budget: int = CHUNK_BUDGET) -> Iterator[np.ndarray]:
+    """The entry's payload as 1-D uint8 chunks, each whole tile rows of one matrix (or whole rows for row-major)."""
     src = _Source(entry, checkpoint)
     chunks = list(_chunks(entry, budget))
     for i, (b, start, stop) in enumerate(chunks, start=1):
@@ -239,16 +201,9 @@ def payload(
         del values
 
 
-def write_tensor(
-    path: Path | str,
-    entry: Entry,
-    checkpoint: Checkpoint,
-    budget: int = CHUNK_BUDGET,
-    stored: np.ndarray | None = None,
-) -> bytes:
-    """Writes the entry's payload (payload's `stored` as there) at its offset of the existing file and returns its 16-B
-    canonical digest."""
-    return write_chunks(path, entry, payload(entry, checkpoint, budget, stored))
+def write_tensor(path: Path | str, entry: Entry, checkpoint: Checkpoint, budget: int = CHUNK_BUDGET) -> bytes:
+    """Writes the entry's payload at its offset of the existing file and returns its 16-B canonical digest."""
+    return write_chunks(path, entry, payload(entry, checkpoint, budget))
 
 
 def write_chunks(path: Path | str, entry: Entry, chunks: Iterable[np.ndarray]) -> bytes:

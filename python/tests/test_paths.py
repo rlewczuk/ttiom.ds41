@@ -86,7 +86,4 @@ def test_names_are_the_path_options_in_readme_order():
         "TTIOM_DEVICE_RESET",
         "TTIOM_CHECKPOINT_DIR",
         "TTIOM_ISTA_DIR",
-        "TTIOM_QWEN4_CHECKPOINT_DIR",
-        "TTIOM_QWEN4_MODEL_DIR",
-        "TTIOM_QWEN4_EXPERT_STATS_DIR",
     )

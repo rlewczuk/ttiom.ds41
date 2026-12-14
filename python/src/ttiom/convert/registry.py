@@ -1,44 +1,44 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The Models the converter knows (the counterpart of src/models/registry.cpp): the only module of ttiom.convert
-that names one. Each Model's rules module is imported on its first lookup, so no Model's package is imported by
-ttiom.convert's own imports."""
+"""The Model the converter knows (DeepSeek-V4.1-Flash): lazily imports ttiom.deepseek.convert.rules on call so
+ttiom.convert's own imports stay free of circular dependencies."""
 
-import importlib
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ttiom.convert.plan import PlanError
-from ttiom.convert.rules import ModelRules
 
-# model_type -> the module whose RULES are the Model's rules (a test may put a rules object in its place)
-_MODELS: dict[str, "str | ModelRules"] = {
-    "deepseek_v41": "ttiom.deepseek.convert.rules",
-    "qwen4_moe": "ttiom.qwen4.convert.rules",
-}
+if TYPE_CHECKING:
+    from ttiom.deepseek.convert.rules import DeepSeekRules
+
+MODEL_TYPE = "deepseek_v41"
 
 
-def _load(entry) -> ModelRules:
-    return importlib.import_module(entry).RULES if isinstance(entry, str) else entry
+def _rules() -> "DeepSeekRules":
+    from ttiom.deepseek.convert.rules import RULES
+
+    return RULES
 
 
-def known() -> list[ModelRules]:
-    """Every registered Model's rules, in registration order."""
-    return [_load(entry) for entry in _MODELS.values()]
+def known() -> "list[DeepSeekRules]":
+    """The registered Model's rules."""
+    return [_rules()]
 
 
-def by_model_type(model_type: str) -> ModelRules:
-    if not isinstance(model_type, str) or model_type not in _MODELS:
-        raise PlanError(f"model_type {model_type!r} is no known Model; known: {', '.join(_MODELS)}")
-    return _load(_MODELS[model_type])
+def by_model_type(model_type: str) -> "DeepSeekRules":
+    if not isinstance(model_type, str) or model_type != MODEL_TYPE:
+        raise PlanError(f"model_type {model_type!r} is no known Model; known: {MODEL_TYPE}")
+    return _rules()
 
 
-def by_manifest_name(name: str) -> ModelRules | None:
-    """The rules whose manifest_name is `name`, None for none."""
-    return next((r for r in known() if r.manifest_name == name), None)
+def by_manifest_name(name: str) -> "DeepSeekRules | None":
+    """The rules if `name` is the known manifest_name, None otherwise."""
+    rules = _rules()
+    return rules if rules.manifest_name == name else None
 
 
-def for_checkpoint(checkpoint_dir: Path | str) -> ModelRules:
-    """The Model of the checkpoint's config.json model_type; PlanError naming the file, the value and the known types
+def for_checkpoint(checkpoint_dir: Path | str) -> "DeepSeekRules":
+    """The Model of the checkpoint's config.json model_type; PlanError naming the file, the value and the known type
     for a missing or unknown one."""
     path = Path(checkpoint_dir) / "config.json"
     try:
@@ -47,7 +47,7 @@ def for_checkpoint(checkpoint_dir: Path | str) -> ModelRules:
         raise PlanError(f"{path}: no readable config.json to take the Model from: {e}") from e
     model_type = config.get("model_type") if isinstance(config, dict) else None
     if model_type is None:
-        raise PlanError(f"{path}: no model_type; known: {', '.join(_MODELS)}")
-    if not isinstance(model_type, str) or model_type not in _MODELS:
-        raise PlanError(f"{path}: model_type {model_type!r} is no known Model; known: {', '.join(_MODELS)}")
-    return _load(_MODELS[model_type])
+        raise PlanError(f"{path}: no model_type; known: {MODEL_TYPE}")
+    if not isinstance(model_type, str) or model_type != MODEL_TYPE:
+        raise PlanError(f"{path}: model_type {model_type!r} is no known Model; known: {MODEL_TYPE}")
+    return _rules()

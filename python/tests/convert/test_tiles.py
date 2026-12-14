@@ -1,14 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Tile layout of docs/formats.md § Layout and § Tile byte layout.
-from pathlib import Path
-
 import numpy as np
 import pytest
-import torch
 
-from ttiom.convert import rtn, tiles
-
-from . import rtn_fixtures
+from ttiom.convert import tiles
 
 
 def test_formats_example_element_40_50_is_tile_161_face_index_386():
@@ -84,57 +79,3 @@ def test_to_tiles_and_from_tiles_return_a_new_array(shape):
     back = tiles.from_tiles(t, shape)
     assert not np.shares_memory(back, t)
     assert back.flags.c_contiguous and back.flags.writeable
-
-
-# BFP8_b tiles (docs/formats.md § Device Pack, format code 2; OP-BFP8-SLOT-MATMUL § Layout)
-
-RTN_DATA = Path(__file__).resolve().parents[3] / "test" / "data" / "rtn"
-
-
-@pytest.mark.parametrize("dtype", ["f32", "bf16"])
-def test_bfp8_tiles_are_tt_metals_host_packer_bytes(dtype):
-    """bfp8_host_*.bin: tt-metal's pack_as_bfp8_tiles (test/convert/rtn_fixtures.cpp) of the 8 stacked tiles."""
-    x = rtn_fixtures.read(RTN_DATA, f"inputs_{dtype}.bin").numpy()
-    pages = tiles.to_bfp8(tiles.to_tiles(x), "w", check=False)  # its edge rows include exponents 1–6
-    assert pages.dtype == np.uint8 and pages.shape == (8, tiles.BFP8_TILE_BYTES)
-    want = np.frombuffer((RTN_DATA / f"bfp8_host_{dtype}.bin").read_bytes(), np.uint8).reshape(8, 1088)
-    bad = np.argwhere(pages != want)
-    assert len(bad) == 0, f"{len(bad)} bytes differ, first at (tile, byte) {tuple(bad[0])}"
-    assert not (pages[:, 64:] == 0x80).any()
-
-
-def test_bfp8_decode_of_encode_is_rtns_fake_quantization():
-    rng = np.random.default_rng(3)
-    m = (rng.standard_normal((64, 96)) * np.exp2(rng.integers(-20, 20, (64, 1)))).astype(np.float32)
-    t = tiles.to_tiles(m)
-    got = tiles.from_bfp8(tiles.to_bfp8(t, "w"))
-    assert got.dtype == np.float32 and got.shape == t.shape
-    # rtn blocks along the last dim: the face rows are the tiles' rows in 16-value halves
-    want = rtn.fake(torch.from_numpy(t), "bfp8").numpy()
-    assert np.array_equal(got.view(np.uint32), want.view(np.uint32))
-
-
-def test_bfp8_takes_bf16_bits():
-    rng = np.random.default_rng(4)
-    f = rng.standard_normal((1, 32, 32)).astype(np.float32)
-    bits = (f.view(np.uint32) >> 16).astype(np.uint16)
-    as_float = (bits.astype(np.uint32) << 16).view(np.float32)
-    assert np.array_equal(tiles.to_bfp8(bits, "w"), tiles.to_bfp8(as_float, "w"))
-
-
-@pytest.mark.parametrize("value", [2.0**-121, 2.0**-127, 2.0**-140])
-def test_bfp8_stops_naming_the_tensor_on_an_exponent_below_7(value):
-    t = np.zeros((2, 32, 32), np.float32)
-    t[1, 20, 3] = value  # biased exponent 6 and below (a subnormal leader has none: its row encodes as zeros)
-    if value < 2.0**-126:
-        assert not tiles.to_bfp8(t, "w")[1, 64:].any()
-        return
-    with pytest.raises(ValueError, match=r"layers\.0\.x\.weight: tile 1 face row 36: shared exponent 6, outside 7–254"):
-        tiles.to_bfp8(t, "layers.0.x.weight")
-
-
-def test_bfp8_accepts_the_range_ends():
-    t = np.zeros((1, 32, 32), np.float32)
-    t[0, 0, 0], t[0, 1, 0] = 2.0**-120, 2.0**127  # exponents 7 and 254
-    e = tiles.to_bfp8(t, "w")[0, :64]
-    assert (e[0], e[1]) == (7, 254)

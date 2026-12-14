@@ -21,6 +21,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import gguf
 import numpy as np
@@ -29,7 +30,10 @@ import xxhash
 from ttiom import paths
 from ttiom.convert import coded, registry
 from ttiom.convert.gguf import PIECE, combine_pieces, cs_file
-from ttiom.convert.rules import FileRole, ModelRules
+from ttiom.convert.rules import FileRole
+
+if TYPE_CHECKING:
+    from ttiom.deepseek.convert.rules import DeepSeekRules
 
 
 @dataclass(frozen=True)
@@ -217,7 +221,7 @@ def _majors_text(majors: tuple[int, int]) -> str:
     return str(majors[1]) if majors[0] == majors[1] else f"{majors[0]}–{majors[1]}"
 
 
-def _check_model(r: _Manifest, manifest) -> ModelRules:
+def _check_model(r: _Manifest, manifest) -> "DeepSeekRules":
     """The rules of the manifest's model: the files and the shape the checks hold it to."""
     model = r.string(manifest, "model", "")
     rules = registry.by_manifest_name(model)
@@ -391,9 +395,8 @@ class _Tensor:
 # The Device Pack (LOADER's DevicePack::open, items 1-3).
 
 PACK_ARCH = "ttiom-pack"
-_FORMATS = ("bf16", "fp32", "bfp8_b")
-_TILE_BYTES = (2048, 4096, 1088)
-_BFP8_B, _BFP8_B_MAJOR = 2, 3  # format code 2 and the first major that has it
+_FORMATS = ("bf16", "fp32")
+_TILE_BYTES = (2048, 4096)
 # docs/formats.md § Keys: the per-tensor arrays of n, 4n, 3n and 2n elements.
 _PACK_ARRAYS = (
     ("tensor.format", _VT.UINT8, 1),
@@ -443,7 +446,7 @@ def _open_pack(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
 
     # 1. Architecture, major version, alignment, data offset; 2. the per-tensor arrays.
     infos, source_file_count, major = _open_header(g, PACK_ARCH, _PACK_ARRAYS, majors)
-    codes = len(_FORMATS) if major >= _BFP8_B_MAJOR else _BFP8_B
+    codes = len(_FORMATS)
     formats = g.array(key("tensor.format"), _VT.UINT8).tolist()
     orientations = g.array(key("tensor.orientation"), _VT.UINT8).tolist()
     tiles = g.array(key("tensor.tile"), _VT.UINT8).tolist()
@@ -464,16 +467,13 @@ def _open_pack(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
             fail("", f"GGUF type {info.tensor_type.name} with {len(ne)} dimensions, expected I8 with 2")
         format_ = formats[i]
         if format_ >= codes:
-            expected = ", ".join(map(str, range(codes - 1))) + f" or {codes - 1}"
-            fail("tensor.format", f"code {format_} in a version {major} Pack, expected {expected}")
+            fail("tensor.format", f"code {format_} in a version {major} Pack, expected 0 or 1")
         if orientations[i] > 1:
             fail("tensor.orientation", f"code {orientations[i]}, expected 0 or 1")
         tile = tuple(tiles[4 * i : 4 * i + 4])
         tiled, row_major = tile == (32, 32, 16, 16), tile == (0, 0, 0, 0)
         if not tiled and not row_major:
             fail("tensor.tile", f"{', '.join(map(str, tile))}, expected 32, 32, 16, 16 or 0, 0, 0, 0")
-        if row_major and format_ == _BFP8_B:
-            fail("tensor.tile", "a bfp8_b tensor is row-major; bfp8_b is tiled only")
         shape = tuple(shapes[3 * i : 3 * i + 3])
         padded = tuple(padded_shapes[3 * i : 3 * i + 3])
         expected_padded = (shape[0], *(shape[1:] if row_major else map(_round_up_32, shape[1:])))
@@ -506,12 +506,10 @@ def _open_pack(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
 ENGRAM_ARCH = "ttiom-engram"
 _ROW_BYTES, _ROWS_PER_BLOCK, _BLOCK_BYTES = 264, 15, 4096
 _TABLES, _COLUMNS, _MULTIPLIERS, _ENGRAM_TENSORS = 2, 24, 4, 6  # version 1
-# § Version 2: the hash tensors after the row tables, one row per table
-_V2_HASH = ("engram_multipliers.weight", "engram_primes.weight", "engram_offsets.weight")
 
 
 def _open_engram(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
-    """Version 1 (DeepSeek's two tables of 264-B rows) or version 2 (§ Version 2: its keys give the layout)."""
+    """Version 1 (DeepSeek's two tables of 264-B rows)."""
 
     def key(name: str) -> str:
         return f"{ENGRAM_ARCH}.{name}"
@@ -538,8 +536,6 @@ def _open_engram(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
         g.fail(f"{key('version_major')} is {major}, not {_majors_text(majors)}")
     equal("general.alignment", g.alignment, 4096)
     equal(f"the data section (at the end of {key('header_pad')})", g.data_offset, ENGRAM_D)
-    if major >= 2:
-        return _open_engram_v2(g, key, equal, key_equal, tensor)
     key_equal("row_bytes", _ROW_BYTES)
     key_equal("rows_per_block", _ROWS_PER_BLOCK)
     key_equal("block_bytes", _BLOCK_BYTES)
@@ -556,16 +552,12 @@ def _open_engram(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
     return _engram_tensors(g, key, equal)
 
 
-def _engram_tables(g: _Gguf, key, equal, tensor, tables: int | None, others: int, rows_per_block: int) -> list[int]:
-    """Both versions' row tables: layer_ids and num_embeddings as long as each other (and `tables`, unless None), at
-    least one, every table at least one row; the tensor count (the tables, then `others`) and each row table's tensor.
-    Returns num_embeddings."""
+def _engram_tables(g: _Gguf, key, equal, tensor, tables: int, others: int, rows_per_block: int) -> list[int]:
+    """The row tables: layer_ids and num_embeddings of length `tables`, every table at least one row; the tensor
+    count (the tables, then `others`) and each row table's tensor. Returns num_embeddings."""
     layer_ids = g.array(key("layer_ids"), _VT.INT32).tolist()
     num_embeddings = g.array(key("num_embeddings"), _VT.INT32).tolist()
-    if tables is not None:
-        equal(f"{key('layer_ids')} length", len(layer_ids), tables)
-    elif not layer_ids:
-        g.fail(f"{key('layer_ids')} is empty")
+    equal(f"{key('layer_ids')} length", len(layer_ids), tables)
     equal(f"{key('num_embeddings')} length", len(num_embeddings), len(layer_ids))
     for i, rows in enumerate(num_embeddings):
         if rows < 1:
@@ -577,8 +569,8 @@ def _engram_tables(g: _Gguf, key, equal, tensor, tables: int | None, others: int
 
 
 def _engram_tensors(g: _Gguf, key, equal) -> list[_Tensor]:
-    """Both versions' per-tensor arrays, one entry per tensor (two checksum words), every source file index in
-    source.files; the tensors with their checksums."""
+    """Per-tensor arrays, one entry per tensor (two checksum words), every source file index in source.files; the
+    tensors with their checksums."""
     count = len(g.tensors)
     equal(f"{key('tensor.source')} length", len(g.array(key("tensor.source"), _VT.STRING)), count)
     source_files = len(g.array(key("source.files"), _VT.STRING))
@@ -595,42 +587,6 @@ def _engram_tensors(g: _Gguf, key, equal) -> list[_Tensor]:
     ]
 
 
-def _open_engram_v2(g: _Gguf, key, equal, key_equal, tensor) -> list[_Tensor]:
-    """The version-2 checks: the layout keys agree, the row tables' sizes, the hash tensors' tables, and every bucket
-    inside its table (0 <= offset, prime >= 1, offset + prime <= rows), so every row id a policy computes is in it."""
-    g.get(key("row_format"), _VT.STRING)
-    g.get(key("hash_family"), _VT.STRING)
-    row_values = g.get(key("row_values"), _VT.UINT32)
-    row_bytes = g.get(key("row_bytes"), _VT.UINT32)
-    if row_values < 1 or row_bytes < 1:
-        g.fail(f"{key('row_values')} {row_values} and {key('row_bytes')} {row_bytes}: not both >= 1")
-    key_equal("block_bytes", _BLOCK_BYTES)
-    rows_per_block = _BLOCK_BYTES // row_bytes
-    key_equal("rows_per_block", rows_per_block)
-    if rows_per_block < 1:
-        g.fail(f"{key('row_bytes')} is {row_bytes}, more than a block")
-
-    num_embeddings = _engram_tables(g, key, equal, tensor, None, len(_V2_HASH), rows_per_block)
-    n = len(num_embeddings)
-    values = {}
-    for j, name in enumerate(_V2_HASH):
-        ne = g.tensors[n + j].shape.tolist()
-        tensor(n + j, name, _QT.I64, [ne[0] if ne else 0, n])
-        values[name] = np.asarray(g.tensors[n + j].data, dtype="<i8").reshape(n, -1)
-    primes, offsets = values["engram_primes.weight"], values["engram_offsets.weight"]
-    equal("engram_offsets.weight columns", offsets.shape[1], primes.shape[1])
-    for i in range(n):
-        for c in range(primes.shape[1]):
-            o, p = int(offsets[i, c]), int(primes[i, c])
-            if o < 0 or p < 1 or o + p > num_embeddings[i]:
-                g.fail(
-                    f"engram_offsets.weight[{i}][{c}] {o} and engram_primes.weight[{i}][{c}] {p}: not 0 <= offset, "
-                    f"1 <= prime, offset + prime <= {key('num_embeddings')}[{i}] {num_embeddings[i]}",
-                    "engram_offsets.weight",
-                )
-    return _engram_tensors(g, key, equal)
-
-
 # The Coded Pack (docs/formats.md § Quick check step 3, Coded Pack bullets).
 
 _PAGE = 1088
@@ -643,28 +599,13 @@ _CODED_ARRAYS = (
 )
 
 
-_FORM_OF_ROLE = {role: form for form, (_, role) in coded.FORMS.items()}
-_CODED_ROLES = tuple(_FORM_OF_ROLE)  # coded-pack, coded-pack-bfp8: the quick check's order
-
-
-def _open_coded(g: _Gguf, majors: tuple[int, int], form: str) -> list[_Tensor]:
-    """A Coded Pack whose role holds `form` pages: version 1 is mxfp4 without a form key; version 2 names its form,
-    which must be the role's, and its quant."""
+def _open_coded(g: _Gguf, majors: tuple[int, int]) -> list[_Tensor]:
+    """A version-1 MXFP4 Coded Pack."""
 
     def key(name: str) -> str:
         return f"{CODED_ARCH}.{name}"
 
-    infos, source_file_count, major = _open_header(g, CODED_ARCH, _CODED_ARRAYS, majors)
-    if major == 1:
-        if form != "mxfp4":
-            g.fail(f"version 1 holds mxfp4 pages, but its role holds {form}")
-    else:
-        found = g.get(key("form"), _VT.STRING)
-        if found not in coded.FORMS:
-            g.fail(f"{key('form')}: {found!r}, no form this reader knows ({', '.join(coded.FORMS)})")
-        if found != form:
-            g.fail(f"{key('form')}: {found}, but its role holds {form}")
-        g.get(key("quant"), _VT.STRING)
+    infos, source_file_count, _ = _open_header(g, CODED_ARCH, _CODED_ARRAYS, majors)
     n = len(infos)
     shapes = g.array(key("tensor.shape"), _VT.UINT32).tolist()
     source_files = g.array(key("tensor.source_file"), _VT.UINT16).tolist()
@@ -674,7 +615,7 @@ def _open_coded(g: _Gguf, majors: tuple[int, int], form: str) -> list[_Tensor]:
     for i, info in enumerate(infos):
         shape = tuple(shapes[2 * i : 2 * i + 2])
         try:
-            pages = coded.page_count(form, *shape)
+            pages = coded.page_count(*shape)
         except ValueError:
             pages = None
         ne = info.shape.tolist()
@@ -682,7 +623,7 @@ def _open_coded(g: _Gguf, majors: tuple[int, int], form: str) -> list[_Tensor]:
             want = f"I8 with ne [{_PAGE}, {pages}]" if pages is not None else "no whole pages"
             g.fail(
                 f"GGUF type {info.tensor_type.name} with ne {ne}, but {key('tensor.shape')} {_braces(shape)} gives "
-                f"{want} in {form}",
+                f"{want}",
                 info.name,
             )
         if source_files[i] >= source_file_count:
@@ -1030,7 +971,7 @@ class _State:
     manifest: dict
     entries: list[_Entry]
     tensors: dict[int, list[_Tensor]]  # entry index -> its tensors: the Packs', the Engram File's, the Host Pack's
-    packs: list[int]  # the Coded Packs' (MXFP4, BFP8_b) and the Host Pack's entries, the ones a Replica may hold
+    packs: list[int]  # the Coded Pack's and the Host Pack's entries, the ones a Replica may hold
 
 
 def _quick(dir, manifest, shape: ModelShape | None) -> _State:
@@ -1067,32 +1008,29 @@ def _quick(dir, manifest, shape: ModelShape | None) -> _State:
             tensors[i] = open_(g, f.majors)
             _check_version_major(g, arch, e)
     pack = one("device-pack")
-    # The Coded Pack, then the BFP8_b Coded Pack when listed (LOADER's order); each role's form is its own.
-    for role in _CODED_ROLES:
-        if (found := one(role)) is not None:
-            f, i = found
-            e = entries[i]
-            _check_header_checksum(dir, e)
-            g = opened[role] = _Gguf(dir, e.name)
-            tensors[i] = _open_coded(g, f.majors, _FORM_OF_ROLE[role])
-            _check_version_major(g, CODED_ARCH, e)
-            pack_sources = _sources(r, parsed, pack[1], pack[0].name)
-            _check_same_model(
-                g, opened["device-pack"], _sources(r, parsed, i, e.name), pack_sources, rules.config_keys, name
-            )
+    if (found := one("coded-pack")) is not None:
+        f, i = found
+        e = entries[i]
+        _check_header_checksum(dir, e)
+        g = opened["coded-pack"] = _Gguf(dir, e.name)
+        tensors[i] = _open_coded(g, f.majors)
+        _check_version_major(g, CODED_ARCH, e)
+        pack_sources = _sources(r, parsed, pack[1], pack[0].name)
+        _check_same_model(
+            g, opened["device-pack"], _sources(r, parsed, i, e.name), pack_sources, rules.config_keys, name
+        )
     shards = [entries[i] for _, i in listed.get("ista-shard", [])]
     ista = _open_ista(dir, [e.name for e in shards]) if shards else None
 
     _check_pack_shape(opened["device-pack"], tensors[pack[1]], shape)
-    for role in _CODED_ROLES:
-        if role in opened:
-            _check_coded_shape(opened[role], tensors[one(role)[1]], shape)
+    if "coded-pack" in opened:
+        _check_coded_shape(opened["coded-pack"], tensors[one("coded-pack")[1]], shape)
     if ista is not None:
         _check_ista_shape(ista, shape)
     if (found := one("usage-profile")) is not None:
         _check_profile(dir, entries[found[1]], shape)
     # The Host Pack last, as LOADER opens it: its checks need the shape and the shards' entries checked first.
-    packs = [found[1] for found in map(one, _CODED_ROLES) if found is not None]
+    packs = [found[1]] if (found := one("coded-pack")) is not None else []
     if (found := one("host-pack")) is not None:
         f, i = found
         e = entries[i]

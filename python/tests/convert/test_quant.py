@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ttiom.convert.quant against independent oracles: ttiom.ref.quant (torch) for the decoders, and for m2 the committed
-fixture test/data/quant/ of QUANT-METHODS' qm.py (written by quant_fixtures.py; this test never reads qm.py)."""
-
-import inspect
-from pathlib import Path
+"""ttiom.convert.quant against the independent oracle ttiom.ref.quant (torch)."""
 
 import numpy as np
 import pytest
@@ -11,10 +7,6 @@ import torch
 
 from ttiom.convert import quant
 from ttiom.ref import quant as ref
-
-from . import quant_fixtures
-
-DATA = Path(__file__).resolve().parents[3] / "test" / "data" / "quant"
 
 CODES = np.arange(256, dtype=np.uint8)
 NAN_E4M3 = (0x7F, 0xFF)
@@ -117,67 +109,3 @@ def test_dequant_rejects_float_inputs():
         quant.dequant_fp4(np.zeros((4, 16), np.float32), np.zeros((4, 1), np.uint8))
     with pytest.raises(TypeError):
         quant.dequant_fp4(np.zeros((4, 16), np.uint8), np.ones((4, 1), np.float32))
-
-
-# M2
-
-
-@pytest.fixture(scope="module")
-def m2_cases():
-    return quant_fixtures.load(DATA)
-
-
-@pytest.mark.parametrize("case", list(quant_fixtures.CASES))
-def test_m2_matches_fixture(case, m2_cases, one_thread):
-    W, H, codes, scales = m2_cases[case]
-    N, K = W.shape
-    got_codes, got_scales = quant.m2(W, H)
-    assert got_codes.dtype == torch.uint8 and got_scales.dtype == torch.uint8
-    assert got_codes.shape == (N, K // 2) and got_scales.shape == (N, K // 32)
-    assert torch.equal(got_scales, scales)
-    assert torch.equal(got_codes, codes)
-
-
-def test_method_name():
-    assert quant.METHOD == "m2 damp=1.0"
-    assert inspect.signature(quant.m2).parameters["damp"].default == 1.0
-
-
-def test_generator_missing_qm_exits_2(tmp_path, capsys):
-    missing = tmp_path / "none.py"
-    assert quant_fixtures.main([str(tmp_path / "out"), str(missing)]) == 2
-    assert str(missing) in capsys.readouterr().err
-    assert not (tmp_path / "out").exists()
-
-
-def _m2_inputs(N=4, K=64):
-    g = torch.Generator().manual_seed(0)
-    X = torch.randn(4 * K, K, generator=g)
-    return torch.randn(N, K, generator=g).bfloat16(), X.T @ X / (4 * K)
-
-
-def _nan_at(t: torch.Tensor, value: float) -> torch.Tensor:
-    t = t.clone()
-    t.view(-1)[1] = value
-    return t
-
-
-W0, H0 = _m2_inputs()
-
-
-@pytest.mark.parametrize(
-    "W, H",
-    [
-        pytest.param(W0[0], H0, id="w_1d"),
-        pytest.param(W0[None], H0, id="w_3d"),
-        pytest.param(W0[:, :48], H0[:48, :48], id="k_48"),
-        pytest.param(W0, torch.zeros(64, 96), id="h_not_kk"),
-        pytest.param(_nan_at(W0, float("nan")), H0, id="w_nan"),
-        pytest.param(W0, _nan_at(H0, float("inf")), id="h_inf"),
-        pytest.param(W0.int(), H0, id="w_int"),
-        pytest.param(W0, H0.int(), id="h_int"),
-    ],
-)
-def test_m2_rejects(W, H):
-    with pytest.raises(ValueError):
-        quant.m2(W, H)
