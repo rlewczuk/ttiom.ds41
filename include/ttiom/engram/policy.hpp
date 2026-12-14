@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's Engram hashing and stored row (docs/MODELS.md § 6.12; engram.py 160-184, ds4_engram.c 45-85): token ids
+// DeepSeek's Engram hashing and stored row (engram.py 160-184, ds4_engram.c 45-85): token ids
 // through the token map to compressed ids, then per n-gram size 2-4 and table (t0·m0 ⊕ … ⊕ tn·mn) mod prime + offset,
 // 8 heads each; stored rows are 256 E4M3fn values and 8 E8M0 scales (264 B).
 

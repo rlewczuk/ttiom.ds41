@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's Engram term (docs/MODELS.md § 6.12; docs/architecture.md § 3.5), a stage of its layer recipe: before
+// DeepSeek's Engram term (docs/architecture.md § 3.5), a stage of its layer recipe: before
 // blocks 1 and 14, the Engram hook's staged rows through `wkv`, a gate per (row, stream), streams += gate · value.
 
 #pragma once

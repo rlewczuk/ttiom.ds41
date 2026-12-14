@@ -209,7 +209,7 @@ TEST_SUITE("host") {
 
     TEST_CASE("shape rules: grouped mode takes a copied or a shared x") {
         using Has = doctest::Contains;
-        // Qwen's gate at S = 64: W [512, 2048], 512 pages a slot.
+        // Narrow gate at S = 64: W [512, 2048], 512 pages a slot.
         const Mxfp4Shape w{1, 64, 512, 272};
         const auto x = [](std::uint32_t n, std::uint32_t mg) { return Mxfp4Shape{1, n, mg, 2048}; };
         const auto out = [](std::uint32_t n, std::uint32_t mg) { return Mxfp4Shape{1, n, mg, 512}; };

@@ -137,7 +137,7 @@ def test_sources_load_gives_the_datasets_and_files(tmp_path, one_file):
         (lambda d: d["datasets"][0]["files"][0].update(sha256="abc"), "sha256"),
         (lambda d: d["datasets"][0].update(category="poetry"), "poetry"),
         (lambda d: d["categories"].update(code=11), "target"),
-        (lambda d: d.update(model="qwen4"), "model"),
+        (lambda d: d.update(model="other_model"), "model"),
         (lambda d: d.update(model="deepseek"), "model"),
         (lambda d: d.update(stoplist={"repo": "a/b"}), "stoplist"),
         (lambda d: d["categories"].update({"coding-session": 0}), "categories"),
@@ -686,7 +686,7 @@ def test_check_finds_a_broken_tiling_and_a_span_outside_its_document(fetched, to
 def test_check_refuses_a_non_none_model(fetched, tok):
     root, teacher = fetched
     cal_path = root / "calibration.json"
-    cal_path.write_text(json.dumps(json.loads(cal_path.read_text()) | {"model": "qwen4"}))
+    cal_path.write_text(json.dumps(json.loads(cal_path.read_text()) | {"model": "other_model"}))
     with pytest.raises(ValueError, match="model"):
         calibration.check(root, teacher, tok)
 

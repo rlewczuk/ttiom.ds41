@@ -223,7 +223,7 @@ def read_only_tree(path):
 
 @pytest.fixture
 def outside(tmp_path):
-    """A read-only directory outside the temp dirs (as the real refdata-qwen4 is); writable again at teardown so
+    """A read-only directory outside the temp dirs (as real refdata is); writable again at teardown so
     tmp_path's cleanup works."""
     outside = tmp_path / "outside"
     read_only_tree(outside)
@@ -265,8 +265,8 @@ def _install_clean_tmp(checkout: Path) -> None:
 @pytest.mark.parametrize(
     ("rel", "expected"),
     [
-        (".cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
-        (".cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
+        (".cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.ds41", "REMOTE-RUN-SCRIPTS--ttiom.ds41"),
+        (".cswtmp/ttiom/009-ISSUE/SUB/ttiom.ds41", "009-ISSUE--SUB--ttiom.ds41"),
     ],
 )
 def test_cleans_gitless_mirror_only_and_ignores_enclosing_git(tmp_path, rel, expected):
@@ -276,7 +276,7 @@ def test_cleans_gitless_mirror_only_and_ignores_enclosing_git(tmp_path, rel, exp
     tmp = tmp_path / "tmp"
     fast = tmp_path / "shm" / "ttiom-tests"
     for base in (tmp, fast):
-        for name in (expected, "OTHER--ttiom.qw4", "ttiom.qw4"):
+        for name in (expected, "OTHER--ttiom.ds41", "ttiom.ds41"):
             (base / name / "pytest-of-u").mkdir(parents=True)
     env_file = tmp_path / "machine.env"
     env_file.write_text(f"TTIOM_TMP_DIR={tmp}\nTTIOM_TEST_TMP_DIR={fast}\n")
@@ -286,16 +286,16 @@ def test_cleans_gitless_mirror_only_and_ignores_enclosing_git(tmp_path, rel, exp
         [str(mirror / "scripts" / "clean-tmp")], cwd=tmp_path, env=env, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr
-    assert sorted(p.name for p in tmp.iterdir()) == ["OTHER--ttiom.qw4", "ttiom.qw4"]
-    assert sorted(p.name for p in fast.iterdir()) == ["OTHER--ttiom.qw4", "ttiom.qw4"]
+    assert sorted(p.name for p in tmp.iterdir()) == ["OTHER--ttiom.ds41", "ttiom.ds41"]
+    assert sorted(p.name for p in fast.iterdir()) == ["OTHER--ttiom.ds41", "ttiom.ds41"]
 
 
 def test_cleans_csw_worktree_even_when_basename_matches_main_checkout(tmp_path):
-    main = tmp_path / "src" / "ttiom.qw4"
+    main = tmp_path / "src" / "ttiom.ds41"
     main.mkdir(parents=True)
     git("init", "-q", "-b", "main", cwd=main)
     git("commit", "-q", "--allow-empty", "-m", "start", cwd=main)
-    wt = tmp_path / ".cswd" / "work" / "REMOTE-RUN-SCRIPTS" / "ttiom.qw4"
+    wt = tmp_path / ".cswd" / "work" / "REMOTE-RUN-SCRIPTS" / "ttiom.ds41"
     git("worktree", "add", "-q", "--detach", str(wt), cwd=main)
     _install_clean_tmp(main)
     _install_clean_tmp(wt)
@@ -303,7 +303,7 @@ def test_cleans_csw_worktree_even_when_basename_matches_main_checkout(tmp_path):
     tmp = tmp_path / "tmp"
     fast = tmp_path / "shm" / "ttiom-tests"
     for base in (tmp, fast):
-        for name in ("REMOTE-RUN-SCRIPTS--ttiom.qw4", "OTHER--ttiom.qw4", "ttiom.qw4"):
+        for name in ("REMOTE-RUN-SCRIPTS--ttiom.ds41", "OTHER--ttiom.ds41", "ttiom.ds41"):
             (base / name).mkdir(parents=True)
     env_file = tmp_path / "machine.env"
     env_file.write_text(f"TTIOM_TMP_DIR={tmp}\nTTIOM_TEST_TMP_DIR={fast}\n")
@@ -314,5 +314,5 @@ def test_cleans_csw_worktree_even_when_basename_matches_main_checkout(tmp_path):
     assert main_res.returncode == 64
     result = subprocess.run([str(wt / "scripts" / "clean-tmp")], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert sorted(p.name for p in tmp.iterdir()) == ["OTHER--ttiom.qw4", "ttiom.qw4"]
-    assert sorted(p.name for p in fast.iterdir()) == ["OTHER--ttiom.qw4", "ttiom.qw4"]
+    assert sorted(p.name for p in tmp.iterdir()) == ["OTHER--ttiom.ds41", "ttiom.ds41"]
+    assert sorted(p.name for p in fast.iterdir()) == ["OTHER--ttiom.ds41", "ttiom.ds41"]

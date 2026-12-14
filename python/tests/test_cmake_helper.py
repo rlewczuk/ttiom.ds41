@@ -1702,11 +1702,11 @@ def test_a_cold_compile_in_a_device_child_has_a_compile_line_without_the_childs_
 @pytest.mark.parametrize(
     ("rel_parts", "expected"),
     [
-        ((".cswtmp", "ttiom", "REMOTE-RUN-SCRIPTS", "ttiom.qw4"), "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
-        ((".cswtmp", "ttiom", "007-QWEN4-35B", "SUB", "ttiom.qw4"), "007-QWEN4-35B--SUB--ttiom.qw4"),
-        ((".cswd", "work", "REMOTE-RUN-SCRIPTS", "ttiom.qw4"), "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
-        ((".cswd", "work", "007-QWEN4-35B", "SUB", "ttiom.qw4"), "007-QWEN4-35B--SUB--ttiom.qw4"),
-        (("src", "ttiom.qw4"), "ttiom.qw4"),
+        ((".cswtmp", "ttiom", "REMOTE-RUN-SCRIPTS", "ttiom.ds41"), "REMOTE-RUN-SCRIPTS--ttiom.ds41"),
+        ((".cswtmp", "ttiom", "009-ISSUE", "SUB", "ttiom.ds41"), "009-ISSUE--SUB--ttiom.ds41"),
+        ((".cswd", "work", "REMOTE-RUN-SCRIPTS", "ttiom.ds41"), "REMOTE-RUN-SCRIPTS--ttiom.ds41"),
+        ((".cswd", "work", "009-ISSUE", "SUB", "ttiom.ds41"), "009-ISSUE--SUB--ttiom.ds41"),
+        (("src", "ttiom.ds41"), "ttiom.ds41"),
         ((".cswtmp", "ttiom"), "ttiom"),
         ((".cswd", "work"), "work"),
     ],

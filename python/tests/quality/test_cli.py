@@ -65,7 +65,7 @@ def test_missing_file_exits_1(files, tmp_path, capsys):
 
 @pytest.mark.parametrize(
     "argv",
-    [[], ["compare"], ["compare", "t.tsv"], ["nonsense"], ["long-sample", "--help"], ["ids", "--model", "qwen4"]],
+    [[], ["compare"], ["compare", "t.tsv"], ["nonsense"], ["long-sample", "--help"], ["ids", "--model", "other_model"]],
 )
 def test_usage_errors_exit_2(argv, capsys):
     assert cli.main(argv) == 2

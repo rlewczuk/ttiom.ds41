@@ -93,7 +93,7 @@ FakeLogitLayout fake_logit_layout();
 // with fake.kv_logits also on its whole prefix (the row's digest). Its breakdown (perf.*): the fake.step_ms sleep is
 // device_a_ms, the row computation dispatch_ms, sample() sampling_ms; per step 1 write, per sample 1 readback, no
 // replays. Under perf.sync_segments each step's record splits the sleep evenly over its 81 segments. Its KV I/O
-// (006-CACHE/KV-IO spec § FakeBackend, docs/MODELS.md § 6.6) follows DeepSeek's FakeFormat1Policy:
+// (006-CACHE/KV-IO spec § FakeBackend) follows DeepSeek's FakeFormat1Policy:
 // every payload a run of 16-B FakeCells [d, splitmix64(d ⊕ tag)], d the Session's digest at
 // the cell's position; write_rows checks each row's form and restore their agreement (std::logic_error
 // "FakeBackend::write_rows: …" / "FakeBackend::restore: …"); the Model's reach rule (Model::reach_rule, no layer skip)

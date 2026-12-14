@@ -138,7 +138,7 @@ def test_a_teacher_set_the_model_lacks_names_its_sets(engine_bin, tmp_path, monk
     assert "--teacher-set long: deepseek-v4.1-flash has the Teacher sets set" in err, err
 
 
-# --- no Model literal in ttiom-eval (docs/MODELS.md § 6.14)
+# --- no Model literal in ttiom-eval
 
 EVAL = ROOT / "python" / "src" / "ttiom" / "eval"
 

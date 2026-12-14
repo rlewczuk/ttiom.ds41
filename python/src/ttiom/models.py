@@ -41,7 +41,7 @@ class ModelData:
     id: str  # MODELS' id: ttiom.<id>
     served_name: str  # ready.model
     encoder: Callable[[], ChatEncoder]  # builds a new encoder; no tokenizer, no checkpoint
-    # ttiom-eval's (docs/MODELS.md § 6.14)
+    # ttiom-eval's model fields
     ids: Path  # the Teacher set's ids file, in the checkout
     teacher_rows: Mapping[str, Path]  # Teacher set name -> its rows dir, relative to $TTIOM_DATA_DIR
     speed_prompts: Path  # the speed prompts' dir, in the checkout

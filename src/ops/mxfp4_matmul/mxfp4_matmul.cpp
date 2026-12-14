@@ -121,7 +121,7 @@ struct Mxfp4MatmulDeviceOperation {
             }
             const detail::Mxfp4Rect rect = detail::mxfp4_mcast_rect(coords, static_cast<std::uint32_t>(grid.y));
             // Every core of the grid (p.cores) as one range: CB, semaphore and kernel configs go out as one
-            // multicast, not one unicast a core (launch ≈ 48 → 6 µs on gdn_step). Runtime args stay per core.
+            // multicast, not one unicast a core (launch ≈ 48 → 6 µs). Runtime args stay per core.
             const CoreRangeSet all(CoreRange({0, 0}, {grid.x - 1, grid.y - 1}));
             const Cbs bytes = cb_bytes(p);
 

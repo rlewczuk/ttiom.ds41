@@ -36,8 +36,7 @@ from typing import Any
 import serverrun
 from serverrun import Report, Run
 
-# the first prompt for every content check; on Qwen presence 2 left REPETITION_PROMPT's greedy ids unchanged (every
-# token is present after the first copy, the margins stay above 2 nats), so presence needs free text
+# the first prompt for every content check; presence needs free text since repeated fixed sentences can stay greedy
 STORY_PROMPT = "Write a short paragraph about a cat who lives in a lighthouse."
 # the fallback for precondition, frequency and repeat when the story prompt fails precondition
 REPETITION_PROMPT = "Repeat the sentence 'The cat sat on the mat.' twenty times, one per line, and nothing else."

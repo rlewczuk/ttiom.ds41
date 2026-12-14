@@ -152,11 +152,11 @@ def test_without_the_fast_flag_no_session_is_swept(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
-        ("/home/u/.cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
-        ("/home/u/.cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
-        ("/home/u/proj/.cswd/work/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
-        ("/home/u/proj/.cswd/work/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
-        ("/home/u/proj/src/ttiom.qw4", "ttiom.qw4"),
+        ("/home/u/.cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.ds41", "REMOTE-RUN-SCRIPTS--ttiom.ds41"),
+        ("/home/u/.cswtmp/ttiom/009-ISSUE/SUB/ttiom.ds41", "009-ISSUE--SUB--ttiom.ds41"),
+        ("/home/u/proj/.cswd/work/REMOTE-RUN-SCRIPTS/ttiom.ds41", "REMOTE-RUN-SCRIPTS--ttiom.ds41"),
+        ("/home/u/proj/.cswd/work/009-ISSUE/SUB/ttiom.ds41", "009-ISSUE--SUB--ttiom.ds41"),
+        ("/home/u/proj/src/ttiom.ds41", "ttiom.ds41"),
         ("/home/u/.cswtmp/ttiom", "ttiom"),
         ("/home/u/.cswd/work", "work"),
     ],

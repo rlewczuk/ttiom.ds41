@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's layer recipe (docs/MODELS.md § 6.3): its hyperparameters, layer table, weights, stage choice and
+// DeepSeek's layer recipe: its hyperparameters, layer table, weights, stage choice and
 // Session state, under the shared LayerStack Runtime.
 
 #pragma once

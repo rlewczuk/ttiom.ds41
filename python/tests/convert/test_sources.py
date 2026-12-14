@@ -89,7 +89,7 @@ def test_checkpoint_rejects_bad_rows(checkpoint, name, rows):
 
 @pytest.fixture(scope="module")
 def stacked(tmp_path_factory):
-    """A one-shard checkpoint with a stacked 3-D BF16 tensor [E, 2I, K] and a 4-D one, as Qwen's experts store them."""
+    """A one-shard checkpoint with a stacked 3-D BF16 tensor [E, 2I, K] and a 4-D one."""
     from safetensors.torch import load_file, save_file
 
     d = tmp_path_factory.mktemp("stacked")

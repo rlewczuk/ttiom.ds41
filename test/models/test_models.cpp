@@ -26,7 +26,7 @@ namespace deepseek = ttiom::models::deepseek;
 
 }  // namespace
 
-// docs/MODELS.md § 6.1 item 3. Here, not in test_server: the server never links libttiom.
+// Model identity checks. Here, not in test_server: the server never links libttiom.
 TEST_CASE("DeepSeek: served name matches the chat format") {
     CHECK(deepseek::kServedName == ttiom::chat::served_model);
 }
@@ -239,10 +239,10 @@ TEST_CASE("DeepSeek: the Prompt Cache's files per host.form") {
     CHECK(deepseek::kv_files("iq2_xs") == std::vector<std::string>{"device-pack", "coded-pack", "engram", "host-pack"});
     CHECK(deepseek::kv_files("mxfp4") == std::vector<std::string>{"device-pack", "coded-pack", "engram"});
     try {
-        (void)deepseek::kv_files("bfp8_b");
+        (void)deepseek::kv_files("unknown_form");
         FAIL("no throw");
     } catch (const std::invalid_argument& e) {
-        CHECK(std::string(e.what()).find("bfp8_b") != std::string::npos);
+        CHECK(std::string(e.what()).find("unknown_form") != std::string::npos);
         CHECK(std::string(e.what()).find("deepseek") != std::string::npos);
     }
 }

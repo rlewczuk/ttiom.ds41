@@ -13,7 +13,7 @@ The byte-level formats of everything in a Model Directory, of the routing trace 
 | Format | Writers | Readers |
 |---|---|---|
 | Device Pack | CONVERT | LOADER, CONVERT (`verify`) |
-| Coded Pack | CONVERT; the BFP8_b Coded Pack: CONVERT (`coded-pack-bfp8`) | LOADER, CONVERT (`verify`) |
+| Coded Pack | CONVERT | LOADER, CONVERT (`verify`) |
 | Host Pack | CONVERT (`host-pack`) | LOADER, CONVERT (`verify`) |
 | Engram File | CONVERT | LOADER, CONVERT (`verify`) |
 | ISTA shards (copied unchanged) | CONVERT (byte copy) | LOADER, CONVERT (`verify`) |
@@ -31,12 +31,12 @@ Every Issue above is under `002-ENGINE/`, but the Host Pack's writer and reader 
 
 | Format | Magic | Version |
 |---|---|---|
-| Device Pack | GGUF, `general.architecture` = `ttiom-pack` | keys `ttiom-pack.version_major` = 2 or 3 (3 iff a tensor is `bfp8_b`, § Device Pack § Keys), `ttiom-pack.version_minor` = 0 (u32); readers know majors 2–3 |
-| Coded Pack | GGUF, `general.architecture` = `ttiom-coded` | keys `ttiom-coded.version_major` = 1 (DeepSeek) or 2 (Qwen, § Coded Pack § Version 2), `ttiom-coded.version_minor` = 0 (u32); readers know majors 1–2 |
+| Device Pack | GGUF, `general.architecture` = `ttiom-pack` | keys `ttiom-pack.version_major` = 2, `ttiom-pack.version_minor` = 0 (u32) |
+| Coded Pack | GGUF, `general.architecture` = `ttiom-coded` | keys `ttiom-coded.version_major` = 1, `ttiom-coded.version_minor` = 0 (u32) |
 | Host Pack | GGUF, `general.architecture` = `ttiom-host` | keys `ttiom-host.version_major` = 1, `ttiom-host.version_minor` = 0 (u32) |
 | Engram File | GGUF, `general.architecture` = `ttiom-engram` | keys `ttiom-engram.version_major` = 1, `ttiom-engram.version_minor` = 0 (u32) |
 | Usage Profile | bytes 0–7 = ASCII `TTIOM-UP` | u16 major at byte 8 = 1, u16 minor at byte 10 = 0 |
-| Manifest | `"format": "ttiom-manifest"` | `"version": [1, 3]` (§ Manifest; [1, 3] once it lists the BFP8_b Coded Pack, [1, 2] the Host Pack) |
+| Manifest | `"format": "ttiom-manifest"` | `"version": [1, 2]` (§ Manifest; [1, 2] once it lists the Host Pack) |
 | Prompt Cache object, Entry file | bytes 0–7 = ASCII `ttiompc1`, `ttiompe1` | u32 at byte 8 = 1 |
 | Routing trace | bytes 0–7 = ASCII `TTIOM-RT` | u16 major at byte 8 = 2, u16 minor at byte 10 = 1 (REF traces: 1.0, § Step record; 2.0 before the Host tick record, § Host tick record) |
 
@@ -92,7 +92,7 @@ One checksum serves every file, tensor and journal entry: **pieced XXH3-128**.
 
 ## Model Directory
 
-One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` (`TTIOM_MODEL_DIR`). Which files a Model's directory holds, in which order and at which major versions, comes from that Model's converter rules (`ModelRules.files`, `docs/MODELS.md` § 6.4); the engine opens it with the Model's file roles and shape (`ModelDir::open(dir, model.files())`), checking the roles that Model has and treating any other listed file as a plain entry (size and checksum). The table is DeepSeek's set (`ttiom.deepseek.convert.rules`); the ISTA shards and `host-pack.gguf` are DeepSeek's roles. A complete DeepSeek directory holds these files; `host-pack.gguf` is optional, and the IQ2_XS Host Form requires it (§ Manifest):
+One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` (`TTIOM_MODEL_DIR`). The converter rules (`ttiom.deepseek.convert.rules`) define the directory's files; the engine opens it with `ModelDir::open(dir, model.files())`, checking the required roles and treating any other listed file as a plain entry (size and checksum). A complete directory holds these files; `host-pack.gguf` is optional, and the IQ2_XS Host Form requires it (§ Manifest):
 
 | File | Role | Written by | In the manifest |
 |---|---|---|---|
@@ -116,9 +116,8 @@ One flat directory per model, default `/v/data1/models/ds-41-flash-1017-pack2/` 
 - **Reserved prefix `.ttiom-`.** Files whose names start with `.ttiom-` belong to tools: CONVERT's journal and temporaries, or a future tool's state. No format file will ever use the prefix. Both checks and the manifest ignore these files; the engine reads only `.ttiom-reader-calibration.json` (`docs/architecture.md` § 10.4) and ignores the rest. They are hidden from `ls`.
 - Any other file the manifest does not list is ignored too.
 - **Hyperparameters** come from the Device Pack: checkpoint files stored verbatim as string keys, which ones per Model (`ModelRules.config_keys`). DeepSeek: `config.json` and `inference/config.json` as `ttiom-pack.config.hf` and `ttiom-pack.config.inference`; the engine parses the second with nlohmann json, its field names those of `inference/model.py`'s `ModelArgs`. A Model reads only its own keys.
-- **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9). Qwen4's tokenizer (pre-tokenizer `qwen4`, written by `ttiom.convert.qwen4_tokenizer` from the checkpoint's `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`; carried in the Device Pack's header, § Device Pack § Qwen4-35B-A3B) has the keys `tokenizer.ggml.model` = `gpt2`, `pre` = `qwen4`, `tokens` (248,320: base ids 0–248,043 as GPT-2's byte-to-unicode form of their tiktoken bytes, the 276 specials as their raw text, unnamed slots `<|reserved_token_<id>|>`), `token_type` (1 base, 3 for `special: true` and reserved slots, 4 for `special: false`: the FIM, repo and file tokens), `bos_token_id` 248,044 (`<|endoftext|>`; nothing prepends it) and `eos_token_id` 248,046 (`<|im_end|>`), and no `merges`: a pair's rank is the id of its concatenation (tiktoken's rule).
+- **Tokenizer:** the metadata of ISTA shard 1 (`tokenizer.ggml.*`, pre-tokenizer `joyai-llm`; `plan.md` decision 9).
 - **The CPU-side embedding** is the Pack tensor `embed.weight`: bf16, row-major, `[129280, 5120]`, the last tensor of the Pack.
-- **Qwen4-35B-A3B's directory** (`ttiom.qwen4.convert.rules`, `TTIOM_QWEN4_MODEL_DIR`, default `/v/data1/models/qwen4-35b-a3b/`): `manifest.json`, `device-pack.gguf` (§ Device Pack § Qwen4-35B-A3B), `engram.gguf` (§ Engram File § Version 2), `usage-profile.shipped` (§ Usage Profile: 40 × 256, k 8), then `coded-pack.gguf` (§ Coded Pack § Version 2: MXFP4 pages by M2 from the expert statistics) and, optionally, `coded-pack-bfp8.gguf` (the same matrices as § BFP8_b page layout pages, `rtn bfp8`; added by `ttiom-convert coded-pack-bfp8`, § Manifest). Its hyperparameters are `config.json` alone, as `ttiom-pack.config.hf`; its tokenizer (the `qwen4` keys above) is in the Device Pack's header, written from the checkpoint's three tokenizer files.
 
 **Decision:** keep the embedding inside the Device Pack. *Why:* LOADER already returns it as a `PackTensor` (`ModelDir::embedding()`), it gets the Pack's per-tensor checksum and journal entry for free, and the engine opens the Pack at startup anyway. *Rejected:* a separate `embed.gguf`, one more GGUF to write, list and check, for nothing gained.
 
@@ -173,7 +172,7 @@ The header without the filler measures 149,457 B (written by gguf-py with the re
 | `general.architecture` | STRING | `ttiom-pack` |
 | `general.alignment` | UINT32 | 4096 |
 | `general.name` | STRING | `DeepSeek-V4.1-Flash-1017` |
-| `ttiom-pack.version_major` | UINT32 | 3 when any tensor is `bfp8_b`, else 2 (DeepSeek's Pack, Qwen's with `--dense-bf16`): readers know 2–3, and a 2 Pack holding code 2 is refused |
+| `ttiom-pack.version_major` | UINT32 | 2 |
 | `ttiom-pack.version_minor` | UINT32 | 0 |
 | `ttiom-pack.converter` | STRING | the converter's version, `ttiom-convert <version>+g<commit>` |
 | `ttiom-pack.config.hf` | STRING | the checkpoint's `config.json`, verbatim |
@@ -181,7 +180,7 @@ The header without the filler measures 149,457 B (written by gguf-py with the re
 | `ttiom-pack.expert.layers` | UINT32 | 40, the model's layers with Routed Experts (the Coded Pack's same-model check compares it) |
 | `ttiom-pack.expert.count` | UINT32 | 384, the model's Routed Experts per layer (compared the same way) |
 | `ttiom-pack.source.files` | ARRAY[STRING], 48 | the checkpoint shards `model-00001-of-00048.safetensors` … `model-00048-of-00048.safetensors`, in order |
-| `ttiom-pack.tensor.format` | ARRAY[UINT8], n | Tensix format: 0 = bf16, 1 = fp32, 2 = `bfp8_b` (major 3 only; tile layout only) |
+| `ttiom-pack.tensor.format` | ARRAY[UINT8], n | Tensix format: 0 = bf16, 1 = fp32 |
 | `ttiom-pack.tensor.orientation` | ARRAY[UINT8], n | 0 = `nk`, 1 = `kn` (§ Layout) |
 | `ttiom-pack.tensor.tile` | ARRAY[UINT8], 4n | tile height, tile width, face height, face width: `32, 32, 16, 16`, or `0, 0, 0, 0` for row-major |
 | `ttiom-pack.tensor.shape` | ARRAY[UINT32], 3n | logical stored shape `B, R, C` |
@@ -312,9 +311,6 @@ This is tt-metal's `TILED_NFACES` order: row-major tiles, row-major faces inside
 |---|---|---|
 | bf16 | 2048 | `t·2048 + 2m`, 2 bytes: bf16, the upper half of the fp32 |
 | fp32 | 4096 | `t·4096 + 4m`, 4 bytes: IEEE fp32 |
-| `bfp8_b` | 1088 | `t·1088 + 64 + m`, 1 byte: sign and magnitude; its face row's shared exponent at `t·1088 + 16f + fr` (§ Coded Pack § BFP8_b page layout: the same tile bytes, value, range and rounding) |
-
-In a `bfp8_b` tensor stored `kn` (every one so far) a face row runs along N: each shared exponent covers 16 consecutive outputs of one input row, the orientation `ttnn::linear` reads a BFLOAT8_B weight in. Its tiles follow the matrix's tile order as the other formats', 1,088 B each; a payload of n tiles takes `pad4096(1088·n)` bytes.
 
 - **Example**: element (40, 50) of `layers.L.attn.wq_a.weight` (bf16, `kn` [5120, 1280], Ct = 40).
   - t = 1·40 + 1 = 41, i = 8, j = 18, f = 1, fr = 8, fc = 2, m = 386.
@@ -353,87 +349,9 @@ Every tile tensor takes `pad4096(B · Rt · Ct · tb)` bytes of the file, with t
 
 The dense values themselves are 15,352,899,008 B, the ≈ 15.35 GB of `ARCH/research/arch-planning-facts.md` § 6. The 86,760,000 B more come from padding: the 1-D tensors' tile rows (33,184,320 B), `hc_*_fn`'s N padded from 24 to 32 (52,428,800 B), and Engram's `q_weight` and `k_weight` padded from 4 rows to 32 (1,146,880 B).
 
-### Qwen4-35B-A3B
-
-Qwen's Device Pack (`ttiom.qwen4.convert.rules`, `007-QWEN4-35B/QWEN-PACKS`) follows the sections above with these differences.
-
-- **Keys:** `general.name` `Qwen4-35B-A3B`; `version_major` 3 (2 with `--dense-bf16`); `config.hf` is the checkpoint's `config.json` and there is no `config.inference`; `expert.layers` 40 and `expert.count` 256; `source.files` the checkpoint's 33 shards; after the expert keys come the `tokenizer.ggml.*` keys of § Model Directory (pre-tokenizer `qwen4`). n = 811.
-- **Order and names:** layers 0–39, inside a layer in bytewise order of the stored names, then the tail `hyper_connection_mixer.*` (3), `lm_head.weight`, `embed.weight`. A stored name is the checkpoint's without `model.language_model.`; `embed_tokens.weight` is `embed.weight`, and each hyper-connection's `input_mix_weight_down` and `block_inject_weight` are one tensor, `down_inject.weight` (below). `tensor.source` lists every checkpoint tensor a Pack tensor holds.
-- **Formats** (`ttiom.qwen4.convert.rules.FORMATS`, `QUANT-FORMATS/findings.md` § Answer): `bfp8_b` for `qsa_q`, `qsa_k`, `qsa_v`, `indexer_qk`, `gdn_z`, the Shared Expert's three, `hc_mix_up`, Engram's `key_proj` and `value_proj`, and `lm_head`; bf16 for `qsa_o`, `gdn_qkv`, `gdn_out`, `hc_mix_down` (`down_inject` takes the finer of its two classes), the router, `shared_expert_gate`, `gdn_a`, `gdn_b`, the norms, `conv1d`, `A_log`, `dt_bias` and the embedding. `ttiom-convert build --dense-bf16` stores every `bfp8_b` tensor as bf16 instead (a version 2 Pack); a resume with the other setting is refused, since the setting is part of the plan.
-- Every checkpoint tensor is BF16; `bfp8_b` and bf16 payloads hold the checkpoint's values (bf16 exactly, `bfp8_b` by `ttiom.convert.rtn` `bfp8` along the stored N).
-
-| Checkpoint tensor (without `model.language_model.`) | Stored name | Class | Checkpoint dtype and shape | Layers | Format | Layout | Stored shape | Padded | Bytes each | GGUF I8 shape |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `layers.L.attn_hyper_connection.input_mix_weight_down.weight` + `layers.L.attn_hyper_connection.block_inject_weight.weight` | `layers.L.attn_hyper_connection.down_inject.weight` | hc_mix_down | BF16 [256, 8192] | 0–39 | bf16 | tile, kn | [8,192, 384] | [8,192, 384] | 6,291,456 | [3072, 2048] |
-| `layers.L.attn_hyper_connection.hc_norm.weight` | `layers.L.attn_hyper_connection.hc_norm.weight` | norm | BF16 [8192] | 0–39 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
-| `layers.L.attn_hyper_connection.input_mix_weight_up.weight` | `layers.L.attn_hyper_connection.input_mix_weight_up.weight` | hc_mix_up | BF16 [8192, 256] | 0–39 | `bfp8_b` | tile, kn | [256, 8,192] | [256, 8,192] | 2,228,224 | [2048, 1088] |
-| `layers.L.linear_attn.A_log` | `layers.L.linear_attn.A_log` | A_log | BF16 [32] | GDN: L mod 4 ≠ 3 | bf16 | tile, nk | [1, 32] | [32, 32] | 2,048 | [1, 2048] |
-| `layers.L.linear_attn.conv1d.weight` | `layers.L.linear_attn.conv1d.weight` | conv1d | BF16 [8192, 1, 4] | GDN: L mod 4 ≠ 3 | bf16 | tile, nk | [4, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
-| `layers.L.linear_attn.dt_bias` | `layers.L.linear_attn.dt_bias` | dt_bias | BF16 [32] | GDN: L mod 4 ≠ 3 | bf16 | tile, nk | [1, 32] | [32, 32] | 2,048 | [1, 2048] |
-| `layers.L.linear_attn.in_proj_a.weight` | `layers.L.linear_attn.in_proj_a.weight` | gdn_a | BF16 [32, 2048] | GDN: L mod 4 ≠ 3 | bf16 | tile, kn | [2,048, 32] | [2,048, 32] | 131,072 | [64, 2048] |
-| `layers.L.linear_attn.in_proj_b.weight` | `layers.L.linear_attn.in_proj_b.weight` | gdn_b | BF16 [32, 2048] | GDN: L mod 4 ≠ 3 | bf16 | tile, kn | [2,048, 32] | [2,048, 32] | 131,072 | [64, 2048] |
-| `layers.L.linear_attn.in_proj_qkv.weight` | `layers.L.linear_attn.in_proj_qkv.weight` | gdn_qkv | BF16 [8192, 2048] | GDN: L mod 4 ≠ 3 | bf16 | tile, kn | [2,048, 8,192] | [2,048, 8,192] | 33,554,432 | [16384, 2048] |
-| `layers.L.linear_attn.in_proj_z.weight` | `layers.L.linear_attn.in_proj_z.weight` | gdn_z | BF16 [4096, 2048] | GDN: L mod 4 ≠ 3 | `bfp8_b` | tile, kn | [2,048, 4,096] | [2,048, 4,096] | 8,912,896 | [8192, 1088] |
-| `layers.L.linear_attn.norm.weight` | `layers.L.linear_attn.norm.weight` | norm | BF16 [128] | GDN: L mod 4 ≠ 3 | bf16 | tile, nk | [1, 128] | [32, 128] | 8,192 | [4, 2048] |
-| `layers.L.linear_attn.out_proj.weight` | `layers.L.linear_attn.out_proj.weight` | gdn_out | BF16 [2048, 4096] | GDN: L mod 4 ≠ 3 | bf16 | tile, kn | [4,096, 2,048] | [4,096, 2,048] | 16,777,216 | [8192, 2048] |
-| `layers.L.mlp.gate.weight` | `layers.L.mlp.gate.weight` | router | BF16 [256, 2048] | 0–39 | bf16 | tile, kn | [2,048, 256] | [2,048, 256] | 1,048,576 | [512, 2048] |
-| `layers.L.mlp.shared_expert.down_proj.weight` | `layers.L.mlp.shared_expert.down_proj.weight` | shared_down | BF16 [2048, 512] | 0–39 | `bfp8_b` | tile, kn | [512, 2,048] | [512, 2,048] | 1,114,112 | [1024, 1088] |
-| `layers.L.mlp.shared_expert.gate_proj.weight` | `layers.L.mlp.shared_expert.gate_proj.weight` | shared_gate | BF16 [512, 2048] | 0–39 | `bfp8_b` | tile, kn | [2,048, 512] | [2,048, 512] | 1,114,112 | [1024, 1088] |
-| `layers.L.mlp.shared_expert.up_proj.weight` | `layers.L.mlp.shared_expert.up_proj.weight` | shared_up | BF16 [512, 2048] | 0–39 | `bfp8_b` | tile, kn | [2,048, 512] | [2,048, 512] | 1,114,112 | [1024, 1088] |
-| `layers.L.mlp.shared_expert_gate.weight` | `layers.L.mlp.shared_expert_gate.weight` | shared_expert_gate | BF16 [1, 2048] | 0–39 | bf16 | tile, kn | [2,048, 1] | [2,048, 32] | 131,072 | [64, 2048] |
-| `layers.L.mlp_hyper_connection.input_mix_weight_down.weight` + `layers.L.mlp_hyper_connection.block_inject_weight.weight` | `layers.L.mlp_hyper_connection.down_inject.weight` | hc_mix_down | BF16 [256, 8192] | 0–39 | bf16 | tile, kn | [8,192, 384] | [8,192, 384] | 6,291,456 | [3072, 2048] |
-| `layers.L.mlp_hyper_connection.hc_norm.weight` | `layers.L.mlp_hyper_connection.hc_norm.weight` | norm | BF16 [8192] | 0–39 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
-| `layers.L.mlp_hyper_connection.input_mix_weight_up.weight` | `layers.L.mlp_hyper_connection.input_mix_weight_up.weight` | hc_mix_up | BF16 [8192, 256] | 0–39 | `bfp8_b` | tile, kn | [256, 8,192] | [256, 8,192] | 2,228,224 | [2048, 1088] |
-| `layers.L.ple.conv1d.weight` | `layers.L.ple.conv1d.weight` | conv1d | BF16 [8192, 1, 4] | 1 | bf16 | tile, nk | [4, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
-| `layers.L.ple.key_proj.weight` | `layers.L.ple.key_proj.weight` | engram_key | BF16 [8192, 2048] | 1 | `bfp8_b` | tile, kn | [2,048, 8,192] | [2,048, 8,192] | 17,825,792 | [16384, 1088] |
-| `layers.L.ple.norm_conv.weight` | `layers.L.ple.norm_conv.weight` | norm | BF16 [8192] | 1 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
-| `layers.L.ple.norm_key.weight` | `layers.L.ple.norm_key.weight` | norm | BF16 [8192] | 1 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
-| `layers.L.ple.norm_query.weight` | `layers.L.ple.norm_query.weight` | norm | BF16 [8192] | 1 | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
-| `layers.L.ple.value_proj.weight` | `layers.L.ple.value_proj.weight` | engram_value | BF16 [2048, 2048] | 1 | `bfp8_b` | tile, kn | [2,048, 2,048] | [2,048, 2,048] | 4,456,448 | [4096, 1088] |
-| `layers.L.self_attn.indexer.index_qk_proj.weight` | `layers.L.self_attn.indexer.index_qk_proj.weight` | indexer_qk | BF16 [640, 2048] | QSA: L mod 4 = 3 | `bfp8_b` | tile, kn | [2,048, 640] | [2,048, 640] | 1,392,640 | [1280, 1088] |
-| `layers.L.self_attn.indexer.k_layernorm.weight` | `layers.L.self_attn.indexer.k_layernorm.weight` | norm | BF16 [128] | QSA: L mod 4 = 3 | bf16 | tile, nk | [1, 128] | [32, 128] | 8,192 | [4, 2048] |
-| `layers.L.self_attn.indexer.q_layernorm.weight` | `layers.L.self_attn.indexer.q_layernorm.weight` | norm | BF16 [128] | QSA: L mod 4 = 3 | bf16 | tile, nk | [1, 128] | [32, 128] | 8,192 | [4, 2048] |
-| `layers.L.self_attn.k_norm.weight` | `layers.L.self_attn.k_norm.weight` | norm | BF16 [256] | QSA: L mod 4 = 3 | bf16 | tile, nk | [1, 256] | [32, 256] | 16,384 | [8, 2048] |
-| `layers.L.self_attn.k_proj.weight` | `layers.L.self_attn.k_proj.weight` | qsa_k | BF16 [512, 2048] | QSA: L mod 4 = 3 | `bfp8_b` | tile, kn | [2,048, 512] | [2,048, 512] | 1,114,112 | [1024, 1088] |
-| `layers.L.self_attn.o_proj.weight` | `layers.L.self_attn.o_proj.weight` | qsa_o | BF16 [2048, 4096] | QSA: L mod 4 = 3 | bf16 | tile, kn | [4,096, 2,048] | [4,096, 2,048] | 16,777,216 | [8192, 2048] |
-| `layers.L.self_attn.q_norm.weight` | `layers.L.self_attn.q_norm.weight` | norm | BF16 [256] | QSA: L mod 4 = 3 | bf16 | tile, nk | [1, 256] | [32, 256] | 16,384 | [8, 2048] |
-| `layers.L.self_attn.q_proj.weight` | `layers.L.self_attn.q_proj.weight` | qsa_q | BF16 [8192, 2048] | QSA: L mod 4 = 3 | `bfp8_b` | tile, kn | [2,048, 8,192] | [2,048, 8,192] | 17,825,792 | [16384, 1088] |
-| `layers.L.self_attn.v_proj.weight` | `layers.L.self_attn.v_proj.weight` | qsa_v | BF16 [512, 2048] | QSA: L mod 4 = 3 | `bfp8_b` | tile, kn | [2,048, 512] | [2,048, 512] | 1,114,112 | [1024, 1088] |
-| `hyper_connection_mixer.hc_norm.weight` | `hyper_connection_mixer.hc_norm.weight` | norm | BF16 [8192] | — | bf16 | tile, nk | [1, 8,192] | [32, 8,192] | 524,288 | [256, 2048] |
-| `hyper_connection_mixer.input_mix_weight_down.weight` | `hyper_connection_mixer.input_mix_weight_down.weight` | hc_mix_down | BF16 [256, 8192] | — | bf16 | tile, kn | [8,192, 256] | [8,192, 256] | 4,194,304 | [2048, 2048] |
-| `hyper_connection_mixer.input_mix_weight_up.weight` | `hyper_connection_mixer.input_mix_weight_up.weight` | hc_mix_up | BF16 [8192, 256] | — | `bfp8_b` | tile, kn | [256, 8,192] | [256, 8,192] | 2,228,224 | [2048, 1088] |
-| `lm_head.weight` | `lm_head.weight` | lm_head | BF16 [248320, 2048] | — | `bfp8_b` | tile, kn | [2,048, 248,320] | [2,048, 248,320] | 540,344,320 | [496640, 1088] |
-| `embed_tokens.weight` | `embed.weight` | embed | BF16 [248320, 2048] | — | bf16 | row-major, nk | [248,320, 2,048] | [248,320, 2,048] | 1,017,118,720 | [248320, 4096] |
-
-`A_log` and `dt_bias` (2,048 B each) are the only payloads not a multiple of 4096: each is followed by 2,048 B of zero padding.
-
-**Stored transforms** (`ttiom.qwen4.convert.stored`, inverted by `ttiom.qwen4.convert.unpack`), applied to the checkpoint's values in HF layout before orientation and tiling:
-
-- **RoPE permutation.** HF rotates the first r = `head_dim` · `partial_rotary_factor` = 64 dims of a head as halves (`rotate_half`); the device's RoPE rotates adjacent pairs of the last r dims. With d the head width, new[j] = old[r + j] for j < d − r, new[d − r + 2i] = old[i] and new[d − r + 2i + 1] = old[i + r/2] for i < r/2. Applied per head to the output rows of `q_proj` (only the q half of each head's `[q ‖ gate]` 2d rows), `k_proj`, `index_qk_proj` (d = `indexer_head_dim`) and to `q_norm`, `k_norm`, the indexer's `q_layernorm` and `k_layernorm`. Scores q·k are unchanged; `v_proj`, `o_proj` and the gate half are not permuted.
-- **`down_inject`.** A hyper-connection's `input_mix_weight_down` [L, K] (L = 256) and `block_inject_weight` [S, K] (S = `hc_count` = 4) as one [L + 32·S, K] matrix: rows 0…L − 1 the down, row L + 32s inject row s, the rest zero. Stored `kn` [K, 384]: the inject's outputs land on tile-aligned columns 256, 288, 320, 352.
-- **`conv1d`.** `conv1d.weight` [C, 1, T] (T = 4 taps) as [T, C], one row per tap, `nk`.
-
-Checkpoint tensors not in the Pack:
-
-| Checkpoint tensors | Count | Where they go |
-|---|---|---|
-| `layers.L.mlp.experts.gate_up_proj`, `.down_proj` (L 0–39) | 80 | the Routed Experts (`QWEN-EXPERT-PACKS`); `ModelRules.coded_tensors` names them `layers.L.ffn.experts.E.w1`/`w3`/`w2.weight`, w1 and w3 the halves of `gate_up_proj[E]` |
-| `layers.1.ple.*` tables and constants | 131 | the Engram File (`QWEN-ENGRAM-FILE`) |
-| `mtp.*` | 31 | excluded: the Drafter |
-| `model.visual.*` | 333 | excluded: vision |
-
-Sizes:
-
-| Part | QUANT-FORMATS' mix (version 3) | `--dense-bf16` (version 2) |
-|---|---|---|
-| header, D | 16,777,216 (6,024,184 used) | 16,777,216 |
-| 810 dense device tensors | 3,660,218,368 | 4,859,035,648 |
-| `embed.weight` | 1,017,118,720 | 1,017,118,720 |
-| **Device Pack** | **4,694,114,304** | **5,892,931,584** |
-
 ## Coded Pack
 
-`coded-pack.gguf` is one GGUF v3 file holding the 15,360 Routed Experts in Coded Form, and nothing else. Each matrix is the checkpoint's FP4 codes (`.weight`, E2M1) and E8M0 scales (`.scale`), rearranged into 1,088-B pages that `ttiom::ops::mxfp4_matmul` decodes while it computes (`docs/architecture.md` § 5.4). This is DeepSeek's file, version 1; the subsections up to § Sizes describe it. Qwen's Coded Packs are version 2 (§ Version 2).
+`coded-pack.gguf` is one GGUF v3 file holding the 15,360 Routed Experts in Coded Form, and nothing else. Each matrix is the checkpoint's FP4 codes (`.weight`, E2M1) and E8M0 scales (`.scale`), rearranged into 1,088-B pages that `ttiom::ops::mxfp4_matmul` decodes while it computes (`docs/architecture.md` § 5.4).
 
 - Dense weights, the embedding and the hyperparameters come from the Device Pack.
 - Every Model Directory holds it: `build` writes it, and the engine needs it (`docs/architecture.md` § 5).
@@ -498,7 +416,7 @@ The filler takes the other ≈ 8.6 MB, ≈ 50 % headroom.
 - `general.name` is equal in both files;
 - `config.hf` and `config.inference` are byte-equal to the Device Pack's;
 - `expert.layers` and `expert.count` are equal to the Device Pack's;
-- every source the Coded Pack's manifest entry shares by name with the Device Pack's entry has the same size in both; a source only one of them lists is allowed (a Model's expert-only checkpoint shards, such as 9 of Qwen's 33: the Device Pack never reads them).
+- every source the Coded Pack's manifest entry shares by name with the Device Pack's entry has the same size in both; a source only one of them lists is allowed.
 
 *Why:* it catches a Coded Pack of another model (`general.name`, the byte-equal config keys, the expert counts), and another checkpoint revision or shard set whenever a shard both files read changed size, for the cost of a few header reads. Shards only one file reads are not compared. It does not catch a checkpoint of the same shapes and sizes with other values: neither file hashes the checkpoint (§ Manifest, Sources).
 
@@ -612,48 +530,6 @@ It is the last region, and the file ends at its end.
 | **Coded Pack** | **288,794,607,616** |
 
 The regions are exactly the checkpoint's bytes of the experts' `.weight` (5,898,240 B per matrix) and `.scale` (368,640 B per matrix).
-
-### Version 2
-
-Version 2.0 is Qwen's, for both of its Coded Packs; DeepSeek's stays version 1.0, byte for byte. Readers accept 1 and 2.
-
-- **Keys:** version 1's, with two STRING keys right after `ttiom-coded.converter`:
-  - `ttiom-coded.form`: `mxfp4` (§ Page layout) or `bfp8_b` (§ BFP8_b page layout). Version 1 is `mxfp4` and has no such key. A file's role fixes its form: `coded-pack` (`coded-pack.gguf`) holds `mxfp4`, `coded-pack-bfp8` (`coded-pack-bfp8.gguf`) `bfp8_b`; a reader refuses a missing or unknown form, or the other role's, naming the key and value.
-  - `ttiom-coded.quant`: how the pages were made, and from what. Qwen's `mxfp4`: `m2 damp=1.0 stats=<sha256 of the expert statistics' manifest.json>` (M2, `ttiom.convert.quant.m2`); `bfp8_b`: `rtn bfp8` (tt-metal's host packer rule).
-  - The config keys are the Device Pack's (`config.inference` present iff the Device Pack has it; Qwen: `config.hf` only); the same-model check compares those present.
-- **Pages:** 1,088 B in both forms; P per matrix N·K / 2048 for `mxfp4` (N a multiple of 32, K of 64) and N·K / 1024 for `bfp8_b` (N and K multiples of 32), each tensor `I8` with `ne` `[1088, P]`.
-- **Qwen's tensors:** the names and order of § Tensor order and names, for L = 0…39 and E = 0…255; `tensor.shape` `512, 2048` for gate and up, `2048, 512` for down; `tensor.source` the checkpoint tensor and slice: `model.language_model.layers.L.mlp.experts.gate_up_proj[E,0:512]` (gate), `[E,512:1024]` (up), `…down_proj[E]` (down). The pages are made from those bf16 values; the checkpoint has no codes of its own.
-- **Qwen's regions:** every matrix is a whole number of 4096-B blocks (`mxfp4`: P = 512, 557,056 B = 136 × 4096; `bfp8_b`: P = 1,024, 1,114,112 B = 272 × 4096), so no region has padding: expert E of layer L starts at off(L, E) = D + (256·L + E) · 1,671,168 (`mxfp4`) or · 3,342,336 (`bfp8_b`), its gate, up and down one after the other.
-
-| Qwen | `mxfp4`, `coded-pack.gguf` | `bfp8_b`, `coded-pack-bfp8.gguf` |
-|---|---|---|
-| header, D | 16,777,216 | 16,777,216 |
-| expert regions, 30,720 matrices | 17,112,760,320 = 10,240 × 1,671,168 | 34,225,520,640 = 10,240 × 3,342,336 |
-| **file** | **17,129,537,536** | **34,242,297,856** |
-
-Measured on Qwen's real directory (REAL-BUILD, 2026-12-07, other workers' load 8–20): `build` with `coded-pack.gguf` (M2 from `$TTIOM_DATA_DIR/expert-stats-qwen4`) 34:49 at 16 jobs, the Pack and Engram File included, 6.3 GB RSS in all, reading 337 GB and writing 43.6 GB; `coded-pack-bfp8` 6:17 at 8 jobs with the checkpoint warm, 2.9 GB RSS, writing 34.2 GB; the full check of all four files 1:07 (77.9 GB).
-
-**Decision:** the form is a file key of a new major version. *Why:* a second page layout is a new enumeration value a reader must understand (§ Magic and version); one key per file, since a file holds one form. *Rejected:* a minor version, which an older reader would accept and misread.
-
-### BFP8_b page layout
-
-The BFP8_b Coded Form of one expert matrix (the 8-bit run, `host.form` `bfp8_b`), read by `ttiom::ops::bfp8_slot_matmul`. It is the bytes tt-metal's host packer writes for W `[N, K]` as a BFLOAT8_B TILE tensor (`pack_as_bfp_tiles<Bfp8_b>`, `is_exp_a` false, `tt_metal/impl/data_format/blockfloat_common.cpp` L346–474), one tile per page. The file around the pages, `coded-pack-bfp8.gguf` (keys, tensor names and order, expert regions, sizes), is `007-QWEN4-35B/QWEN-EXPERT-PACKS`'.
-
-- **Orientation:** W `[N, K]` as HF stores it (`nk`): rows are the N outputs, so each shared exponent covers 16 consecutive K values of one output row. Qwen: gate and up `[512, 2048]` (the halves of `gate_up_proj[e]`), down `[2048, 512]`. *Rejected:* `kn`, whose exponents run along N.
-- **Grid:** N and K multiples of 32; Rt = N/32, Ct = K/32; tile (tr, tc) holds W[32tr + i, 32tc + j], i, j = 0…31; f, fr, fc and m = 256f + 16fr + fc as § Tile byte layout.
-- **Pages:** P = Rt·Ct = N·K/1024 pages of 1,088 B; page p = tr·Ct + tc is payload bytes [1088p, 1088(p + 1)), so an output tile row's K tiles are consecutive pages.
-
-| Bytes of the page | Content |
-|---|---|
-| 0–63 | the shared exponent e of face row (f, fr) at byte 16f + fr: the largest biased fp32 exponent of its 16 values W[32tr + 16⌊f/2⌋ + fr, 32tc + 16(f mod 2) + 0…15]; 0 for an all-zero row |
-| 64–1087 | element m at byte 64 + m: bit 7 the sign, bits 0–6 the magnitude q (no hidden bit) |
-
-- **Value:** (−1)^sign · q · 2^(e − 133). A zero magnitude has sign 0: byte 0x80 never appears (tt-metal's packer clears it; the device may read it as other than +0). As e is the row's largest exponent, a nonzero face row has a magnitude ≥ 64 (the packer always normalizes); the device reads rows of only smaller magnitudes exactly too.
-- **Range:** a face row with a nonzero magnitude has e in 7–254, so every value is a normal fp32 and exact in bf16 (≤ 7 significant bits). The writer stops on anything else, naming the tensor. `bfp8_slot_matmul`'s device test reads both ends and every exponent in 110–130 back bit for bit.
-- **Rounding** of bf16 weights to these bytes is the writer's codec (`ttiom.convert.rtn` `bfp8`: tt-metal's host packer rule), not part of the layout.
-- **Expert:** gate, up, down, in that order, P pages each: 3 · N·K · 1.0625 B. Qwen: P = 1,024, 1,114,112 B a matrix (272 × 4,096, no padding), **3,342,336 B an expert**.
-- **Slot tensors:** one per (layer, matrix), `[1, S_l, P, 272]` UINT32, ROW_MAJOR, DRAM interleaved, a page per row; slot s at pages s·P…, so a Promotion copies a matrix's bytes unchanged. *Why UINT32 over a BFLOAT8_B TILE `[1, S_l, N, K]`* (which would read correctly): the Expert Cache, Promotion and its 1,088-B staging unit stay form-free; only P differs.
-- **Example:** element (40, 50) of a Qwen gate matrix (Ct = 64): tile (1, 1) = page 65, i = 8, j = 18, f = 1, fr = 8, fc = 2, m = 386; its byte is page byte 450 (matrix byte 71,170), its exponent page byte 24 (matrix byte 70,744), shared with W[40, 48…63].
 
 ## Host Pack
 
@@ -859,7 +735,7 @@ The records hold exactly ISTA's expert bytes, 149,060,321,280 B (`research/consu
 
 - The model keys have the values and types of ISTA shard 1's `deepseek41.engram.layer_ids`, `deepseek41.engram.num_embeddings` and `deepseek41.engram_*` keys, and of the checkpoint's `inference/config.json`. CONVERT compares them one to one.
 - `row_bytes`, `rows_per_block` and `block_bytes` restate the row layout below. A v1 reader checks them and rejects other values.
-- `version_major` fixes the row format and the hash family. Version 1 is DeepSeek's policy and format: 2 tables of 24 columns (3 n-gram sizes × 8 heads), 4 multipliers per table, the token map and its compressed pad id, and `e4m3` rows of 256 values in 264 B. The engine reads the version through `EngramFile::version()`, and a Model's `engram::HashPolicy` names the versions it reads (DeepSeek's `HashPolicy::open`: version 1 with 264-B rows, else an error naming the file, its version and `deepseek`; `docs/MODELS.md` § 6.12).
+- `version_major` fixes the row format and the hash family. Version 1 is DeepSeek's policy and format: 2 tables of 24 columns (3 n-gram sizes × 8 heads), 4 multipliers per table, the token map and its compressed pad id, and `e4m3` rows of 256 values in 264 B. The engine reads the version through `EngramFile::version()`, and `engram::HashPolicy::open` requires version 1 with 264-B rows.
 - `pad_token_id` is the raw id, as in ISTA's `deepseek41.engram_pad_token_id` and `config.json`'s `engram_pad_id`. The hash pads with its compressed id, `token_map[pad_token_id]` (`inference/engram.py` L147), and LOADER's `EngramFile::pad_id()` returns that compressed id.
 
 **Decision:** store the raw pad id. *Why:* the key then has the same value and meaning as ISTA's and the config's, and the compressed id follows from the token map in the same file. *Rejected:* storing the compressed id, which would give the key a meaning that differs from ISTA's key of the same name.
@@ -925,40 +801,6 @@ The last block of layer 1's table holds 3 rows, that of layer 14's 2.
 
 Engram File = 65,536 + Σ_i ⌈rows_i / 15⌉ · 4096 + pad4096(129,280 · 4) + 3 · 4096 = 65,536 + 209,721,446,400 + 520,192 + 12,288 = **209,722,044,416 B**.
 
-### Version 2
-
-Qwen4-35B-A3B's `engram.gguf` (`ttiom.qwen4.convert.rules`, `007-QWEN4-35B/QWEN-ENGRAM-FILE`): the container above (GGUF v3, D = 65,536, alignment 4096, checksums, the header patched last), with one table of rows in a quantized row format and the hash constants as tensors. Its keys give the row layout, so the shared writer (`ttiom.convert.engram`), `verify`, LOADER's `EngramFile` and `RowReader` act on the file's version and keys, never on the Model. Version 1 is unchanged.
-
-| Key | Type | Value |
-|---|---|---|
-| `general.name` | STRING | `Qwen4-35B-A3B` |
-| `ttiom-engram.version_major`, `_minor` | UINT32 | 2, 0 |
-| `ttiom-engram.converter` | STRING | as in version 1 |
-| `ttiom-engram.layer_ids` | ARRAY[INT32] | [1]: table i serves layer `layer_ids[i]` (config `ple_layer_ids` [2], 1-based); its length is the table count |
-| `ttiom-engram.num_embeddings` | ARRAY[INT32] | [160003584] |
-| `ttiom-engram.hash_family` | STRING | `qwen4`: the policy the constants are for (its parameters are Qwen's `config.hf`) |
-| `ttiom-engram.row_values` | UINT32 | 128 (`ple_embed_dim` 2,048 / 16 heads) |
-| `ttiom-engram.row_format` | STRING | `q8_0` (QUANT-FORMATS `findings.md` § Engram rows; FAKE-QUANT's name in `ttiom.convert.rtn`) |
-| `ttiom-engram.row_bytes`, `.rows_per_block`, `.block_bytes` | UINT32 | 136, ⌊4096 / 136⌋ = 30, 4096 |
-| `ttiom-engram.source.files`, `.tensor.source`, `.tensor.source_file`, `.tensor.checksum`, `.header_pad` | | as in version 1; the row table's source joins its 128 shard names, its `source_file` is shard 0's file, and `source.files` lists the 12 files the shards and buffers are in |
-
-| # | Name | Type | GGUF `ne` | Source |
-|---|---|---|---|---|
-| 0 | `layers.1.engram.rows` | I8 | [4096, 5,333,453] | `model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight` … `shard_127` |
-| 1 | `engram_multipliers.weight` | I64 | [3, 1] | `…ple_embedding.layer_multipliers` |
-| 2 | `engram_primes.weight` | I64 | [16, 1] | `…ple_embedding.ngram_heads_vocab_sizes` |
-| 3 | `engram_offsets.weight` | I64 | [16, 1] | `…ple_embedding.ngram_heads_offsets` |
-
-- **Rows:** table row r is row r mod 1,250,028 of shard ⌊r / 1,250,028⌋, the shards in numeric order (HF's `Concatenate(dim=0)` of the 128 split parts), every row written, the padding rows past Σ primes included. Each is `ttiom.convert.rtn.q8_0` of its 128 bf16 values: 4 GGUF Q8_0 blocks, each an fp16 scale d = amax / 127 and 32 int8 round-half-away(x / d). A row decodes as int8 · d in fp32, then RNE to bf16 (`engram::dequantize_q8_0`, Qwen's `RowFormat`).
-- **Blocks:** version 1's rule with the keys' numbers: row r at D + T + ⌊r / 30⌋ · 4096 + (r mod 30) · 136; bytes 4,080 – 4,095 of every block and the slots after the last row are zero; one aligned 4 KiB read serves any row.
-- **Hash tensors:** one row per table in numpy order ((1, 3), (1, 16), (1, 16)), the checkpoint's buffers byte for byte. `offsets[h]` = Σ `primes[< h]`, so head h's rows are `offsets[h]` … `offsets[h]` + `primes[h]` − 1.
-- **Writer checks** (before the header; each names the tensor and both values): every shard BF16 of one shape [rows, 128], numbered 0 … n − 1 without a gap (`PlanError`); the buffers 1-D I64, as many offsets as primes; `offsets[h]` = Σ `primes[< h]`; `offsets[15]` + `primes[15]` ≤ rows; multipliers odd and positive (`EngramMismatch`).
-- **Reader checks** (LOADER's and `verify`'s quick check, version 2): the keys above present, `block_bytes` 4096, `rows_per_block` = ⌊4096 / `row_bytes`⌋, each table ⌈rows / `rows_per_block`⌉ · 4096 bytes, the hash tensors' second dimension the table count, and per table and column 0 ≤ offset, prime ≥ 1, offset + prime ≤ rows, so every row id a policy computes is in its table. LOADER does not interpret `row_format` or `hash_family`: `RowReader` refuses a file whose `row_format`, `row_values` or `row_bytes` differ from the Model's `RowFormat`, and Qwen's `HashPolicy` checks `hash_family`.
-
-**Example:** the last row, 160,003,583: block ⌊160,003,583 / 30⌋ = 5,333,452, slot 160,003,583 − 30 · 5,333,452 = 23; table offset 5,333,452 · 4096 + 23 · 136 = 21,845,819,392 + 3,128 = 21,845,822,520; file offset 65,536 + 21,845,822,520 = **21,845,888,056**, the row [21,845,888,056, 21,845,888,192) in the table's last block, which holds rows 160,003,560 – 160,003,583 in slots 0 – 23.
-
-**Sizes:** the table is ⌈160,003,584 / 30⌉ = 5,333,453 blocks, 21,845,823,488 B; the file 65,536 + 21,845,823,488 + 3 · 4096 = **21,845,901,312 B**. The real build (`python/tests/qwen4/convert/test_model.py`'s command) reads the 40.96 GB of shards and encodes the table as one build item.
-
 ## Usage Profile
 
 The shipped profile (`usage-profile.shipped`) and the engine's `usage-profile.learned` share one format: a 128-byte header, then one count per (layer, expert).
@@ -970,18 +812,18 @@ The shipped profile (`usage-profile.shipped`) and the engine's `usage-profile.le
 | 10 | u16 | version minor | 0 |
 | 12 | u32 | header_bytes: where the counts start | 128 |
 | 16 | u32 | layers | 40 |
-| 20 | u32 | experts per layer | DeepSeek 384, Qwen 256 |
+| 20 | u32 | experts per layer | 384 |
 | 24 | u32 | count type | 1 = u64 (the only value in v1) |
-| 28 | u32 | picks per token, k | DeepSeek 6, Qwen 8 |
+| 28 | u32 | picks per token, k | 6 |
 | 32 | u64 | tokens counted | |
 | 40 | char[56] | source, UTF-8, NUL-padded | e.g. the Calibration Set's name, `strata:data/dsv41/profile-2.25.bin`, or `learned` |
-| 96 | char[32] | model name, UTF-8, NUL-padded | `DeepSeek-V4.1-Flash-1017`, `Qwen4-35B-A3B` |
+| 96 | char[32] | model name, UTF-8, NUL-padded | `DeepSeek-V4.1-Flash-1017` |
 | 128 | u64[layers × experts] | counts, layer-major | |
 
 - The count of expert e in layer l is the u64 at `header_bytes + 8 · (l · experts + e)`.
-- The file size is exactly `header_bytes + 8 · layers · experts`: 123,008 B for DeepSeek's v1, 82,048 B for Qwen's.
-- Rows 0–39 are the Backbone layers. The layer count leaves room for the Drafter: rows 40 and up would be its layers. v1 files have 40 rows. A reader takes the layers and experts from the Model's `MoeShape` (`ModelFiles::shape`; Python's `usage_profile.check(path, layers, experts)`), uses rows 0 … layers − 1 and rejects files with fewer rows or other experts.
-- Sources: DeepSeek's from the golden routing traces of its Calibration Set (`data/usage-profile/`); Qwen's from the fp32 Teacher's router over Qwen's Calibration Set (`data/usage-profile-qwen4/`, source `ttiom-calibration-qwen4-1`; `docs/REFDATA.md` § Routing traces).
+- The file size is exactly `header_bytes + 8 · layers · experts`: 123,008 B.
+- Rows 0–39 are the Backbone layers. The layer count leaves room for the Drafter: rows 40 and up would be its layers. v1 files have 40 rows. A reader takes the layers and experts from `MoeShape` (`ModelFiles::shape`; Python's `usage_profile.check(path, layers, experts)`), uses rows 0 … layers − 1 and rejects files with fewer rows or other experts.
+- The shipped profile is built from the golden routing traces of the Calibration Set (`data/usage-profile/`; `docs/REFDATA.md` § Routing traces).
 - Layer 0 sums to k · tokens: every counted token adds k picks there. Every later layer sums to a multiple of k of at most k · tokens: a prompt under `prefill.layer_skip` counts no picks from the skip source's FFN on (layers S .. n_layers − 1) for the rows that skipped them (`docs/engine.md`), else each layer sums to k · tokens. PROFILE and CONVERT's `strata-profile` check this when they write; readers do not rely on it.
 - A newer minor version may enlarge the header; readers find the counts through `header_bytes`.
 - The engine replaces `usage-profile.learned` atomically: it writes `usage-profile.learned.tmp`, syncs it and renames it (POLICY § UsageProfile).
@@ -1018,7 +860,7 @@ The result is 123,008 B. Layer 0 starts with the counts 44,694, 21,957, 108,759 
 
 ## Manifest
 
-`manifest.json` lists every Model Directory file except itself, `usage-profile.learned` (and its `.tmp`) and the `.ttiom-` files. Its `model` names the Model the directory holds (DeepSeek's `DeepSeek-V4.1-Flash-1017`); the engine reads it first at startup, to choose the Model (`docs/MODELS.md` § 6.1), and an unknown name is `bad_config` on `model_dir`. Example; the checksums and the creation time are made-up values of the right form:
+`manifest.json` lists every Model Directory file except itself, `usage-profile.learned` (and its `.tmp`) and the `.ttiom-` files. Its `model` names the Model the directory holds (`DeepSeek-V4.1-Flash-1017`); the engine reads it first at startup, and an unknown name is `bad_config` on `model_dir`. Example; the checksums and the creation time are made-up values of the right form:
 
 ```json
 {
@@ -1093,7 +935,7 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 | `created` | UTC creation time, RFC 3339 |
 | `converter` | the converter version, as in the GGUF files' `<arch>.converter` |
 | `checksum.algorithm`, `checksum.piece_bytes` | `xxh3-128` pieced in 268,435,456-byte pieces (§ Checksum) |
-| `files[].name`, `files[].role` | the file name (§ Model Directory) and its role: `device-pack`, `coded-pack`, `coded-pack-bfp8` (Qwen's BFP8_b Coded Pack), `host-pack`, `engram`, `ista-shard` or `usage-profile` |
+| `files[].name`, `files[].role` | the file name (§ Model Directory) and its role: `device-pack`, `coded-pack`, `host-pack`, `engram`, `ista-shard` or `usage-profile` |
 | `files[].format`, `files[].version` | the file's format and its version: `ttiom-pack`, `ttiom-coded`, `ttiom-host`, `ttiom-engram` and `ttiom-usage-profile` with their [major, minor], or `gguf` with [3, 0] for the ISTA shards |
 | `files[].size` | the size in bytes |
 | `files[].checksum`, `files[].covers` | the checksum's hex form, over the whole file (`file`) or over bytes [0, `header_bytes`) (`header`) |
@@ -1102,7 +944,7 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 
 **What each checksum covers:**
 - **The Device Pack, the Coded Pack, the Host Pack and the Engram File:** the manifest's checksum covers the header, bytes [0, D). The header holds every tensor's payload checksum, so the manifest pins every payload through it.
-  - Nothing covers the zero padding between tensors. In DeepSeek's directory every Pack and Coded Pack tensor is a multiple of 4096 B and has none (Qwen's Pack pads its `A_log` and `dt_bias`, 2,048 B each); the Engram File's four hash tables leave 14,528 B of padding, and every Host Pack record 2,048 B.
+  - Nothing covers the zero padding between tensors. Every Pack and Coded Pack tensor is a multiple of 4096 B and has none; the Engram File's four hash tables leave 14,528 B of padding, and every Host Pack record 2,048 B.
 - **The ISTA shards and the shipped Usage Profile:** the whole file.
 - **Sources:** CONVERT computes the checksum of each ISTA shard it copies, and the copy must match it. It also hashes the committed profile it copies. It does not hash the checkpoint shards: they are read by tensor ranges, never whole, and hashing the 44 it reads would add a 501 GB read.
 
@@ -1133,33 +975,22 @@ The real manifest has 9 entries in `files` (the other three ISTA shards look lik
 
 **Decision:** a step of its own, outside `build`'s plan. *Why:* the existing directories keep their files and their plan; the step reads only the 4 shards and writes 149 GB. *Rejected:* the Host Pack in `build`'s plan, whose new plan hash would refuse every existing Model Directory until a 670 GB `--restart`; a full check of the whole directory when the Host Pack is added (a 670 GB read for files the step does not touch).
 
-**Decision:** the BFP8_b Coded Pack's entry makes the manifest [1, 3], a minor version, and the entry is optional, as the Host Pack's [1, 2]. *Why:* an older reader checks the unknown entry generically, and every existing directory keeps opening; only the 8-bit runs (`host.form` `bfp8_b`) read the file. *Rejected:* [2, 0]; writing it in every `build` (34 GB the MXFP4 runs never read).
-
-**Adding the BFP8_b Coded Pack.** `ttiom-convert coded-pack-bfp8 [--model-dir DIR] [--checkpoint-dir DIR]` adds `coded-pack-bfp8.gguf` (§ Coded Pack § Version 2, form `bfp8_b`) to a finished Model Directory without rewriting another file. It is a shared step: it runs for a Model whose files list the optional `coded-pack-bfp8` role (Qwen's), and refuses any other.
-1. It reads `manifest.json` and takes the Model from its `model`; the checkpoint's `config.json` `model_type` must be the same Model's, and the checkpoint must be the directory's: `general.name`, the config keys and `expert.layers`/`.count` of its plan equal the Device Pack's header, and each checkpoint shard it reads is listed, at its size, by the Device Pack's or the Coded Pack's entry's `sources`, and neither lists it at another size (§ Coded Pack, Keys: an expert-only shard is listed by the Coded Pack's alone). Then the quick check of the manifest without a `coded-pack-bfp8.gguf` entry.
-2. It writes `coded-pack-bfp8.gguf`: the header first, with zero checksums, then each matrix's pages at their planned offset, with its own journal `.ttiom-coded-pack-bfp8.journal`, so an interrupted run resumes; the checksums are patched in last.
-3. It reads the manifest again, appends the entry (`role` `coded-pack-bfp8`, `format` `ttiom-coded`, `version` [2, 0], header checksum, `sources` as the Coded Pack's), sets `version` to [1, 3] and writes `.ttiom-manifest.json.tmp`.
-4. It runs the full check of the new file and the quick check of the whole directory with that file in place of `manifest.json`.
-5. It syncs the file, renames it to `manifest.json` and syncs the directory.
-
-A listed file that passes the quick check is up to date; `--restart` removes the entry (atomically), then the file and its journal. `build` does not run it, and `build --restart` deletes the file and its journal. A failure at any step leaves the old `manifest.json` in place.
-
-**Adding or replacing the shipped Usage Profile.** `ttiom-convert usage-profile [--model-dir DIR] --profile FILE` puts FILE into a finished Model Directory as `usage-profile.shipped` without rebuilding anything (`build` cannot: its plan hash covers the copies). A shared step, Model-free: the Model comes from the manifest's `model`, and it runs for any Model whose files list the `usage-profile` role. It checks FILE as a Usage Profile of exactly the Model's layers and experts, with the Model's k (its rules' `profile_k`), before anything changes. It keeps the old profile aside as `usage-profile.shipped.old`, copies FILE in (through `usage-profile.shipped.tmp`), replaces the entry in place or appends it (as `build` writes a copy's: `covers` `file`, the whole-file checksum, `sources` FILE's name), writes `.ttiom-manifest.json.tmp`, runs the full check of the profile and the quick check of the directory against it, then renames it to `manifest.json` and deletes the old profile. A failure restores the old profile and leaves the old `manifest.json`, so the directory is as it was.
+**Adding or replacing the shipped Usage Profile.** `ttiom-convert usage-profile [--model-dir DIR] --profile FILE` puts FILE into a finished Model Directory as `usage-profile.shipped` without rebuilding anything (`build` cannot: its plan hash covers the copies). It checks FILE as a Usage Profile of 40 × 384 with k = 6 before anything changes. It keeps the old profile aside as `usage-profile.shipped.old`, copies FILE in (through `usage-profile.shipped.tmp`), replaces the entry in place or appends it (as `build` writes a copy's: `covers` `file`, the whole-file checksum, `sources` FILE's name), writes `.ttiom-manifest.json.tmp`, runs the full check of the profile and the quick check of the directory against it, then renames it to `manifest.json` and deletes the old profile. A failure restores the old profile and leaves the old `manifest.json`, so the directory is as it was.
 
 ### Quick check
 
-At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has (`docs/MODELS.md` § 6.4), and the numbers below are DeepSeek's shape, which the Model's `ModelFiles` gives. For DeepSeek it reads about 56 MB of headers (16 MiB each of them the Pack's, the Coded Pack's and the Host Pack's, 5.3 MB ISTA shard 1's), and no payload:
+At engine startup (`ModelDir::open`). It reads about 56 MB of headers (16 MiB each of them the Pack's, the Coded Pack's and the Host Pack's, 5.3 MB ISTA shard 1's), and no payload:
 
 1. `manifest.json` parses, `format` is `ttiom-manifest`, and its major version is 1.
 2. Every listed file exists as a regular file of the listed `size`.
-3. The Device Pack, the Engram File, the Coded Pack, then, when the manifest lists them, the BFP8_b Coded Pack (right after the Coded Pack, with its checks) and the Host Pack:
+3. The Device Pack, the Engram File, the Coded Pack, then, when the manifest lists it, the Host Pack:
    - hash bytes [0, D) and compare with the manifest;
    - parse the header: GGUF v3, the right `general.architecture` and a known major version (equal to the manifest's), `general.alignment` 4096, the data section at D, every tensor inside the file, every per-tensor array of the right length.
-   - Pack: every `tensor.format` is 0 or 1 in a major-2 Pack, 0, 1 or 2 in a major-3 one, and no `bfp8_b` tensor is row-major; `ttiom-pack.expert.layers` and `.count` are 40 and 384 (Qwen: 40 and 256); `embed.weight` is bf16 row-major with C = 5120 (Qwen: 2048).
+   - Pack: every `tensor.format` is 0 or 1; `ttiom-pack.expert.layers` and `.count` are 40 and 384; `embed.weight` is bf16 row-major with C = 5120.
    - Coded Pack:
-     - version 1 is `mxfp4`; version 2 has `ttiom-coded.form`, the role's form (`coded-pack`: `mxfp4`, `coded-pack-bfp8`: `bfp8_b`), and `ttiom-coded.quant` (§ Coded Pack § Version 2);
+     - version 1 (`mxfp4`);
      - tensors 0–46,079 are the expert matrices in the order and with the names of § Coded Pack, Tensor order and names;
-     - each tensor's I8 shape is `[P, 1088]` of its `tensor.shape` `[N, K]`: P = N·K / 2048 for `mxfp4`, N·K / 1024 for `bfp8_b`;
+     - each tensor's I8 shape is `[P, 1088]` of its `tensor.shape` `[N, K]`, P = N·K / 2048;
      - each (layer, matrix) has one shape over its 384 experts, and each matrix's `[N, K]` is `[2304, 5120]` (`[intermediate, hidden]`) for gate and up and `[5120, 2304]` (`[hidden, intermediate]`) for down;
      - `ttiom-coded.expert.layers` and `.count` equal the Pack's;
      - the same-model check of § Coded Pack, Keys passes.
@@ -1170,19 +1001,18 @@ At engine startup (`ModelDir::open`). Its steps apply to the roles the Model has
      - `block_count` equals `expert.layers`, `swiglu_clamp_exp` has `expert.layers` entries, `expert.layers` and `.count` equal the Pack's;
      - the same-model check of § Host Pack, Keys passes.
    - Engram File: the 6 tensors of § Tensors with their names, types and shapes; `row_bytes`, `rows_per_block` and `block_bytes` are 264, 15 and 4096; each table has ⌈rows / 15⌉ · 4096 bytes.
-   - Engram File version 2 (§ Version 2): its keys present; `block_bytes` 4096 and `rows_per_block` ⌊4096 / `row_bytes`⌋; the row tables then the 3 hash tensors with their names and types, each table ⌈rows / `rows_per_block`⌉ · 4096 bytes, each hash tensor one row per table; every bucket inside its table (0 ≤ offset, prime ≥ 1, offset + prime ≤ rows), read from the hash tensors (a few hundred bytes of payload).
 4. Each ISTA shard's GGUF header parses as GGUF v3.
    - Every shard: `split.count` (UINT16) = 4, `split.no` (UINT16) matching its name (0 for `-00001-of-00004` … 3 for `-00004-of-00004`), `split.tensors.count` (INT32) = 1,008.
    - Shard 1 only: `general.architecture` = `deepseek41`. Shards 2–4 have no `general.architecture` and no `deepseek41.*` key.
    - The tensor counts of the 4 shards sum to 1,008. The 120 stacked expert tensors exist, each with the `ne` of § Host Variants and one of the four types of its slice-formula table.
-5. The shipped Usage Profile's header is valid: magic, major version, the Model's layers and experts (DeepSeek's 40 × 384, Qwen's 40 × 256), count type 1, and the size matches.
+5. The shipped Usage Profile's header is valid: magic, major version, 40 × 384, count type 1, and the size matches.
 
 ### Full check
 
 `ttiom-convert verify` and LOADER's `ModelDir::verify_full` run it against `manifest.json`. CONVERT also runs it at the end of every build, against the manifest it is about to write: it writes `.ttiom-manifest.json.tmp`, runs the full check with that file in place of `manifest.json`, and renames it to `manifest.json` only if the check passes.
 
 1. The quick check.
-2. Every tensor of the Device Pack, the Engram File, the Coded Pack, the BFP8_b Coded Pack and the Host Pack: its pieced XXH3-128 equals its entry in the header's checksum array (for the Host Pack, each record's rec(L) bytes).
+2. Every tensor of the Device Pack, the Engram File, the Coded Pack and the Host Pack: its pieced XXH3-128 equals its entry in the header's checksum array (for the Host Pack, each record's rec(L) bytes).
 3. Every `covers: file` entry (the ISTA shards and the shipped profile): the file's pieced XXH3-128 equals the manifest's checksum.
 
 - The work is split into tasks of one tensor, or one 256 MiB piece of a larger tensor or file, run by `threads` workers with direct reads. Piece digests are combined by the pieced definition.
@@ -1274,10 +1104,10 @@ A routing trace records, per step and layer, what the Placement Policy observed,
 | 12 | u32 | header_bytes: where the records start | 128 |
 | 16 | u64 | start_unix_ns: wall-clock time at open, nanoseconds since the Unix epoch, UTC; 0 = not recorded | engine: the time; REF: 0 |
 | 24 | u16 | layers | 40 |
-| 26 | u16 | experts per layer | DeepSeek 384, Qwen 256 |
+| 26 | u16 | experts per layer | 384 |
 | 28 | u32 | reserved | 0 |
-| 32 | char[32] | model, UTF-8, NUL-padded | `DeepSeek-V4.1-Flash-1017`, `Qwen4-35B-A3B` |
-| 64 | char[64] | writer, UTF-8, NUL-padded | e.g. `ttiom 0.1.0 placement.policy=strata`, `ttiom.ref calibration`, `ttiom-golden trace`, `ttiom.ref teacher` (Qwen's Teacher) |
+| 32 | char[32] | model, UTF-8, NUL-padded | `DeepSeek-V4.1-Flash-1017` |
+| 64 | char[64] | writer, UTF-8, NUL-padded | e.g. `ttiom 0.1.0 placement.policy=strata`, `ttiom.ref calibration`, `ttiom-golden trace` |
 
 **Decision:** REF traces write `start_unix_ns` = 0. *Why:* a REF trace then depends only on its inputs, so a rerun, or a run restarted after a kill, gives a byte-identical file, as PROFILE's proposed restart criterion asks (`PROFILE/spec.md` open question 2). `t_ns` counts from the open, so it never needs the wall-clock time. *Rejected:* the wall-clock time in every header, which makes two runs over the same input differ in 8 bytes; and no time at all, which loses when an engine trace was taken.
 

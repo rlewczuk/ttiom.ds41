@@ -772,8 +772,8 @@ TEST_SUITE("device") {
 
 TEST_SUITE("device") {
     // Not a bound: the trace bytes and device time of the 32-row scan's slot-sum add ([1, 1, 32, dim] fp32, out += y)
-    // by core grid, at DeepSeek's and Qwen's dim (docs/architecture.md § 5.2, RUNTIME/MOE-TRACE-SIZE). Each grid
-    // captures 32 adds in one trace and replays it 20 times.
+    // by core grid, at DeepSeek's and a smaller 2,048 dim (docs/architecture.md § 5.2, RUNTIME/MOE-TRACE-SIZE). Each
+    // grid captures 32 adds in one trace and replays it 20 times.
     TEST_CASE("scan slot sum, printed: trace bytes and device time per add by core grid") {
         auto& d = device();
         const tt::tt_metal::CoreCoord grid = d.compute_with_storage_grid_size();
@@ -826,9 +826,9 @@ TEST_SUITE("device") {
         }
     }
 
-    // The bytes and device time (20 replays) of one traced 32-row enqueue() of a Qwen-like layer at 8 and 40 slots,
+    // The bytes and device time (20 replays) of one traced 32-row enqueue() of a wide layer at 8 and 40 slots,
     // and the bytes per slot (S + 1 slot-sum adds a layer), bounded: the slot sum on its small grid takes 5,888 B a
-    // slot (18,688 on the full grid, which overflowed the trace region with Qwen's 256 slots a layer;
+    // slot (18,688 on the full grid, which overflowed the trace region at 256 slots a layer;
     // RUNTIME/MOE-TRACE-SIZE). The time is printed, not bounded.
     TEST_CASE("scan slot sum: trace bytes per slot of a wide 32-row call at 8 and 40 slots") {
         auto& d = device();
@@ -1061,8 +1061,8 @@ void check_blocks(
 TEST_SUITE("device") {
     // The prefill combine's claim (007-QWEN4-35B/QWEN-PERF/FIXES/PREFILL-MOE-COMBINE): each row's picks are added in
     // ascending slot order from +0, as the 32-row path adds them, however the passes group them. Several passes at
-    // both shapes (DeepSeek's layer 0: 8 slots, ~72 rows a slot; Qwen-like: 16 slots, ~52 rows a slot), rows with k
-    // down to k − 3 picks, so every rank plane is used; then skewed Qwen-like routings with every piece size class
+    // both shapes (DeepSeek's layer 0: 8 slots, ~72 rows a slot; wide: 16 slots, ~52 rows a slot), rows with k
+    // down to k − 3 picks, so every rank plane is used; then skewed wide routings with every piece size class
     // (devexp::prefill_passes), with and without every row at k picks (the combine buffer's zero fill skipped).
     TEST_CASE("prefill: a 128-row call equals the 32-row path block by block, bit for bit") {
         SUBCASE("mini DeepSeek shape, k 6") {

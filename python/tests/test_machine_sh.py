@@ -91,8 +91,8 @@ def _git(cwd: Path, *args: str) -> None:
 @pytest.mark.parametrize(
     ("rel", "expected"),
     [
-        (".cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
-        (".cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
+        (".cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.ds41", "REMOTE-RUN-SCRIPTS--ttiom.ds41"),
+        (".cswtmp/ttiom/009-ISSUE/SUB/ttiom.ds41", "009-ISSUE--SUB--ttiom.ds41"),
     ],
 )
 def test_gitless_mirror_uses_per_mirror_tmpdir_and_ignores_enclosing_git(tmp_path, rel, expected):
@@ -112,11 +112,11 @@ def test_gitless_mirror_uses_per_mirror_tmpdir_and_ignores_enclosing_git(tmp_pat
 
 
 def test_local_csw_worktree_uses_per_worktree_tmpdir_and_finds_main(tmp_path):
-    main = tmp_path / "src" / "ttiom.qw4"
+    main = tmp_path / "src" / "ttiom.ds41"
     main.mkdir(parents=True)
     _git(main, "init", "-q", "-b", "main")
     _git(main, "commit", "-q", "--allow-empty", "-m", "start")
-    wt = tmp_path / ".cswd" / "work" / "007-QWEN4-35B" / "SUB" / "ttiom.qw4"
+    wt = tmp_path / ".cswd" / "work" / "009-ISSUE" / "SUB" / "ttiom.ds41"
     _git(main, "worktree", "add", "-q", "--detach", str(wt))
     _copy_machine_sh(main)
     _copy_machine_sh(wt)
@@ -129,7 +129,7 @@ def test_local_csw_worktree_uses_per_worktree_tmpdir_and_finds_main(tmp_path):
         root=main,
     )
     assert res_main.returncode == 0, res_main.stderr
-    assert res_main.stdout == f"{main}|{main}|1|{tmp_dir / 'ttiom.qw4'}"
+    assert res_main.stdout == f"{main}|{main}|1|{tmp_dir / 'ttiom.ds41'}"
 
     res_wt = source(
         tmp_path,
@@ -139,7 +139,7 @@ def test_local_csw_worktree_uses_per_worktree_tmpdir_and_finds_main(tmp_path):
         cwd=tmp_path,
     )
     assert res_wt.returncode == 0, res_wt.stderr
-    assert res_wt.stdout == f"{wt}|{main}|1|{tmp_dir / '007-QWEN4-35B--SUB--ttiom.qw4'}"
+    assert res_wt.stdout == f"{wt}|{main}|1|{tmp_dir / '009-ISSUE--SUB--ttiom.ds41'}"
 
 
 @pytest.mark.parametrize("inherited", [None, "/inherited/tmp"])

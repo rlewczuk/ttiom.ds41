@@ -471,7 +471,7 @@ def test_mini_engram_header(mini_plan, tmp_path):
         assert _header_without_filler(reader, "ttiom-engram", D_ENGRAM) == mini_plan.engram_header
 
 
-# QWEN-ENGRAM-FILE's pin of DeepSeek's version-1 Engram plan, taken on the code before version 2: a change of a v1
+# 007-QWEN4-35B/QWEN-ENGRAM-FILE pin of DeepSeek's version-1 Engram plan: a change of a v1
 # entry or key moves it. Restore the plan; never re-pin.
 V1_ENGRAM_PLAN = "f907bb7442e10eb5f57e6c94f7a14d72"
 

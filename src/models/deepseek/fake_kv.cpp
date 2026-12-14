@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's format 1 at the fake's 16-B rows (FakeBackend's KV I/O, docs/MODELS.md § 6.6).
+// DeepSeek's format 1 at the fake's 16-B rows (FakeBackend's KV I/O).
 
 #include <cstddef>
 #include <cstdint>

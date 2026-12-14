@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""DeepSeek-V4.1-Flash's ModelRules (docs/MODELS.md § 6.4): one rule row per row of docs/formats.md § Mapping from
+"""DeepSeek-V4.1-Flash's ModelRules: one rule row per row of docs/formats.md § Mapping from
 the checkpoint, its Model Directory's files, the Coded Pack's checkpoint FP4/E8M0 sources, the Engram sources, the
 ISTA and Usage Profile copies and the Host Pack step. RULES is the object the registry finds."""
 

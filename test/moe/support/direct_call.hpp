@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // MoeStep's hook phases called directly, without a LayerStack, at any MoeShape (002-ENGINE/MOE/DIRECT's form, shared
-// by moe_direct and qwen4_moe_mini): the calls' device tensors, one layer of one step, and the separate sums of the
+// by moe_direct): the calls' device tensors, one layer of one step, and the separate sums of the
 // MoeStep's Hot/Cold split (HotExpertFfn::run and the kit's Host Form kernel). Device tests only, on the thread that
 // opened device().
 

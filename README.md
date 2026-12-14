@@ -1,6 +1,6 @@
 # ttiom
 
-ttiom is an inference engine for two Mixture-of-Experts Models, DeepSeek-V4.1-Flash-1017 and Qwen4-35B-A3B, on a PC with one 32 GB Tenstorrent Blackhole card (p150a) and a Zen 5 CPU. It runs one Model at a time, the one its Model Directory holds, and serves one user at a time, or up to 32 concurrent requests.
+ttiom is an inference engine for DeepSeek-V4.1-Flash-1017 on a PC with one 32 GB Tenstorrent Blackhole card (p150a) and a Zen 5 CPU. It serves one user at a time, or up to 32 concurrent requests.
 
 A Model's Routed Experts don't fit on the card: an Expert Cache in device memory holds the Hot Experts, the CPU computes the rest from copies in RAM, and those that don't fit in RAM are read from the SSD on demand.
 
@@ -50,7 +50,7 @@ ttiom builds against the installed packages, never against a source tree; CMake 
    cmake --build --preset default --target ttiom ttiom-server
    ```
 
-2. Prepare the model files of DeepSeek or Qwen (§ Preparing the model files).
+2. Prepare the model files (§ Preparing the model files).
 3. Raise the locked-memory limit to the size of your RAM (`docs/SETUP.md` § Locked-memory limit). The engine locks its expert copies in RAM, and a distribution's default limit of a few MiB makes it fail at startup.
 4. Calibrate the SSD, once, on an idle machine (≈ 80 s per drive):
 
@@ -67,7 +67,7 @@ ttiom builds against the installed packages, never against a source tree; CMake 
      -d '{"model": "deepseek-v4.1-flash", "messages": [{"role": "user", "content": "Hello"}]}'
    ```
 
-   The `model` is the served name of the Model in `TTIOM_MODEL_DIR`: `deepseek-v4.1-flash` or `qwen4-35b-a3b` (`curl http://127.0.0.1:8080/v1/models` lists it). `docs/SERVER.md` § Clients has the opencode, omp and openai SDK configs for each.
+   The `model` is the served name `deepseek-v4.1-flash` (`curl http://127.0.0.1:8080/v1/models` lists it). `docs/SERVER.md` § Clients has the opencode, omp and openai SDK configs.
 
 The engine is ready in ≈ 17 s (longer when tt-metal compiles its kernels for the first time) and then loads the expert copies in the background, so it is slower at first.
 
@@ -75,9 +75,7 @@ Only one engine process may use the card. If other programs or people share it, 
 
 ## Preparing the model files
 
-Each Model has its own Model Directory, built by `ttiom-convert build` from the original checkpoint; the Model is the one the checkpoint's `config.json` names. The engine reads the directory given by `TTIOM_MODEL_DIR` (or `--model-dir`).
-
-### DeepSeek-V4.1-Flash-1017
+The Model Directory is built by `ttiom-convert build` from the original checkpoint. The engine reads the directory given by `TTIOM_MODEL_DIR` (or `--model-dir`).
 
 1. **Download** two Hugging Face repositories:
    - [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017), the original checkpoint (≈ 510 GB, everything);
@@ -103,25 +101,6 @@ Each Model has its own Model Directory, built by `ttiom-convert build` from the 
    - A directory made before the Host Pack existed gets it with `ttiom-convert host-pack`.
 
 The Model Directory holds the device weights, the expert packs for both Host Forms, the Engram tables, the tokenizer's source and a Usage Profile (`docs/formats.md`). The engine adds `usage-profile.learned`, the expert usage it learns from your requests.
-
-### Qwen4-35B-A3B
-
-1. **Download** the bf16 checkpoint [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (33 shards, ≈ 106 GB, with its tokenizer files `tiktoken.model`, `tokenizer_config.json` and `tokenization_qwen4.py`):
-
-   ```sh
-   hf download Qwen/Qwen4-35B-A3B --local-dir <qwen-checkpoint-dir>
-   ```
-
-2. **Expert statistics**, the input of the MXFP4 Coded Pack's quantizer (`docs/REFDATA.md` § Qwen Teacher, `expert-stats`): the full-precision model run on a CUDA GPU over a calibration sample, ≈ 1 h. Without a GPU, use statistics someone else made.
-3. **Convert** into the Model Directory: the Device Pack, the Engram File (its 41 GB n-gram table) and the MXFP4 Coded Pack, then optionally the BFP8_b Coded Pack (for `host.form=bfp8_b`, 34 GB):
-
-   ```sh
-   uv run --project python ttiom-convert build \
-     --checkpoint-dir <qwen-checkpoint-dir> --expert-stats-dir <stats-dir> --model-dir <qwen-model-dir>
-   uv run --project python ttiom-convert coded-pack-bfp8 --model-dir <qwen-model-dir> --checkpoint-dir <qwen-checkpoint-dir>
-   ```
-
-   The directory is ≈ 78 GB with both Coded Packs; the build took 35 min at 16 jobs here, reading 337 GB and writing 44 GB. Resuming and `--restart` work as for DeepSeek (`docs/formats.md` § Model Directory, § Manifest).
 
 ## Configuration
 
@@ -154,7 +133,7 @@ The engine keys to know:
 | `reader.replica_dirs` | `[]` | copies of the expert packs on other drives, read in parallel |
 | `reproducible` | `false` | greedy and repeatable: the same request gives the same tokens |
 
-The defaults marked "by hardware" depend on the CPU cores and the memory cap (`docs/engine.md` § Hardware defaults). The sizes above are DeepSeek's. Qwen's Host Forms are `mxfp4` (the default) and `bfp8_b`, and it has keys of its own, `qwen4.kv_format` and `qwen4.fp32` (`docs/engine.md` § Configuration keys); a key of one Model set under the other is a config error.
+The defaults marked "by hardware" depend on the CPU cores and the memory cap (`docs/engine.md` § Hardware defaults).
 
 ### Path options
 
@@ -162,10 +141,9 @@ Machine paths are environment variables, which the tools and scripts read:
 
 | Variable | Holds |
 |---|---|
-| `TTIOM_MODEL_DIR` | the Model Directory: DeepSeek's or Qwen's, which picks the Model |
+| `TTIOM_MODEL_DIR` | the Model Directory |
 | `TTIOM_CHECKPOINT_DIR` | the original checkpoint (the conversion only) |
 | `TTIOM_ISTA_DIR` | the ISTA IQ2_XS shards (the conversion only) |
-| `TTIOM_QWEN4_EXPERT_STATS_DIR` | Qwen4-35B-A3B's expert statistics, the input of its MXFP4 Coded Pack (the conversion only; `ttiom-convert build --expert-stats-dir`) |
 | `TTIOM_LOCK_DIR` | the lock files of `scripts/device-run` |
 | `TTIOM_DEVICE_RESET` | the device reset command of `scripts/device-run` |
 

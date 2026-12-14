@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's Prompt Cache layout, format 1 (docs/MODELS.md § 6.6, docs/architecture.md § 8.2.10): the compressed rows
+// DeepSeek's Prompt Cache layout, format 1 (docs/architecture.md § 8.2.10): the compressed rows
 // of each KV source, the window ring and the ratio-2 compressor state.
 
 #pragma once

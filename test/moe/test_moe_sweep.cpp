@@ -233,8 +233,8 @@ TEST_SUITE("sweep") {
     }
 
     TEST_CASE("MOE sweep: all_cold converts every chunk's x into the Cold job's input, every pick resident") {
-        // QWEN-RUNS/REPRO R1-1: every pick has an Expert Cache slot, but all_cold makes them all Cold, so the one
-        // Cold job a layer must read each chunk's rows of x, not what x held before.
+        // 007-QWEN4-35B/QWEN-RUNS/REPRO R1-1: every pick has an Expert Cache slot, but all_cold makes them all Cold, so
+        // the one Cold job a layer must read each chunk's rows of x, not what x held before.
         constexpr int kRows = (2 * kChunk) + 40;
         Rig r(4 * kChunk, {uniform(4)}, {.forced = uniform(4), .all_cold = true});
         r.world.slot = [](int, int e) { return e % 4; };

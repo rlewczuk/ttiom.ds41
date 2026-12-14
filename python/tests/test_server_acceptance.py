@@ -291,16 +291,16 @@ def _init_repo(repo: Path) -> str:
     ("path", "expected"),
     [
         (
-            "/home/u/.cswtmp/ttiom/SERVER-ACCEPTANCE-CHECKOUT-NAME/ttiom.qw4",
-            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.qw4",
+            "/home/u/.cswtmp/ttiom/SERVER-ACCEPTANCE-CHECKOUT-NAME/ttiom.ds41",
+            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.ds41",
         ),
-        ("/home/u/.cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.ds41", "007-QWEN4-35B--SUB--ttiom.ds41"),
+        ("/home/u/.cswtmp/ttiom/009-ISSUE/SUB/ttiom.ds41", "009-ISSUE--SUB--ttiom.ds41"),
         (
-            "/home/u/proj/.cswd/work/SERVER-ACCEPTANCE-CHECKOUT-NAME/ttiom.qw4",
-            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.qw4",
+            "/home/u/proj/.cswd/work/SERVER-ACCEPTANCE-CHECKOUT-NAME/ttiom.ds41",
+            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.ds41",
         ),
-        ("/home/u/proj/.cswd/work/007-QWEN4-35B/SUB/ttiom.ds41", "007-QWEN4-35B--SUB--ttiom.ds41"),
-        ("/home/u/proj/src/ttiom.qw4", "ttiom.qw4"),
+        ("/home/u/proj/.cswd/work/009-ISSUE/SUB/ttiom.ds41", "009-ISSUE--SUB--ttiom.ds41"),
+        ("/home/u/proj/src/ttiom.ds41", "ttiom.ds41"),
         ("/home/u/.cswtmp/ttiom", "ttiom"),
         ("/home/u/.cswd/work", "work"),
     ],
@@ -310,15 +310,15 @@ def test_checkout_name_flattens_csw_mirrors_and_worktrees(path, expected):
 
 
 def test_checkout_name_defaults_to_serverrun_repo(tmp_path, monkeypatch):
-    mirror = tmp_path / ".cswtmp" / "ttiom" / "007-QWEN4-35B" / "SUB" / "ttiom.qw4"
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "009-ISSUE" / "SUB" / "ttiom.ds41"
     mirror.mkdir(parents=True)
     monkeypatch.setattr(serverrun, "REPO", mirror)
-    assert serverrun.checkout_name() == "007-QWEN4-35B--SUB--ttiom.qw4"
+    assert serverrun.checkout_name() == "009-ISSUE--SUB--ttiom.ds41"
 
 
 def test_git_state_in_gitless_mirror_ignores_enclosing_git(tmp_path, monkeypatch):
     _init_repo(tmp_path)
-    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISSUE" / "ttiom.qw4"
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISSUE" / "ttiom.ds41"
     mirror.mkdir(parents=True)
     (mirror / "README.md").write_text("mirror\n")
     monkeypatch.setattr(serverrun, "REPO", mirror)
@@ -359,7 +359,7 @@ def test_git_state_on_live_repo():
 @pytest.mark.parametrize("fake", [False, True])
 def test_cache_e2e_run_main_fails_cleanly_in_gitless_mirror(tmp_path, monkeypatch, fake):
     _init_repo(tmp_path)
-    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.qw4"
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.ds41"
     mirror.mkdir(parents=True)
     monkeypatch.setattr(serverrun, "REPO", mirror)
     data_dir = tmp_path / "data"

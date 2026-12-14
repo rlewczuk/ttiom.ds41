@@ -7,7 +7,7 @@ ttiom runs large Mixture-of-Experts language models on a Tenstorrent Blackhole c
 ### Models
 
 **Model**:
-A language model the engine can run, today DeepSeek-V4.1-Flash or Qwen4-35B-A3B; one engine process runs exactly one, given by its Model Directory.
+DeepSeek-V4.1-Flash-1017, the language model `ttiom.ds41` runs from its Model Directory.
 _Avoid_: architecture, family (alone)
 
 ### Experts
@@ -101,14 +101,14 @@ The model's hashed n-gram lookup tables.
 _Avoid_: PLE, n-gram embedding
 
 **Drafter**:
-The Model's speculative-decoding module: DeepSeek's DSpark, Qwen's MTP layer.
+The Model's speculative-decoding module (DeepSeek's DSpark).
 
 **Host Variant**:
 A Routed Expert's copy that the CPU computes, in IQ2_XS or MXFP4; held in host RAM unless the expert is Offline.
 _Avoid_: CPU expert
 
 **Host Form**:
-The number format of every Host Variant in a run: IQ2_XS, MXFP4 or BFP8_b.
+The number format of every Host Variant in a run: IQ2_XS or MXFP4.
 
 **Device Variant**:
 A weight in the form the device stores, frozen in the Device Pack or the Coded Pack.
@@ -152,10 +152,6 @@ One part of a hook's per-layer work: a host phase runs between Traced Segments, 
 
 **KV Group**:
 A KV source layer together with the later layers that read its compressed KV; layers 0 and 1, which read none, form their own.
-
-**Recurrent State**:
-The fixed-size state that a Model's linear-attention layers carry from token to token; it cannot be cut back to an earlier position, only replaced by a saved copy.
-_Avoid_: KV, linear KV, SSM cache
 
 **Swap Tick**:
 The point after a step with a decode or score row, or after a Session's whole prompt, where the Placement Policy decides for both caches.

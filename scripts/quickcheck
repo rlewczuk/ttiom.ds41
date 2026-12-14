@@ -13,7 +13,7 @@
 # at load 1.5, io full avg60 41.5 at start (another job's reads), 850 MiB written; before it 448 s (host 192,
 # device 252) at load 0.9, io 0.4, beside the other Workers' jobs.
 # After its RoPE build speed-up, device-only on a quiet machine: 220.5 s and 236.8 s (load 3.3 and 6.6, io 2.6
-# and 1.1); qwen4_gr 12.4-12.8 s, was 16.1-16.7 s.
+# and 1.1).
 # Its final run: 389 s (build 18 s, host 145 s, device 221 s, no lock wait) at load 15.3 -> 2.8, io full avg60
 # 23.6 -> 4.1, 834.5 MiB written.
 #

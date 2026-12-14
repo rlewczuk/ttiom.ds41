@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 007-QWEN4-35B/SEAMS/MODEL-IDENTITY, suite model_identity_e2e: with model.id unset the server serves under the
-// engine's ready.model (docs/MODELS.md § 6.1 item 5), on build/ttiom --fake-backend and on the scripted fake; a
+// engine's ready.model, on build/ttiom --fake-backend and on the scripted fake; a
 // ready.model with no chat format, or another than the first ready's, ends the server (SEAMS/CHAT-FORMAT).
 
 #include <doctest/doctest.h>

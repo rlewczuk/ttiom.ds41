@@ -129,8 +129,7 @@ def test_opencode_long_prefill_attaches_the_file():
 
 
 def test_the_long_prefill_question_names_its_file():
-    # plan.md Decision 9: docs/architecture.md (139,611 Qwen tokens) is past Qwen's context; docs/formats.md is the
-    # default, and the question asks for its fifth `##` section, whatever the file
+    # docs/formats.md is the default, and the question asks for its fifth `##` section, whatever the file
     q = agent_task.prompt("long-prefill", "docs/formats.md")
     assert "docs/formats.md" in q and "fifth `##` section" in q
     assert agent_task.DEFAULT_PREFILL_FILE == "docs/formats.md"
@@ -208,16 +207,16 @@ def test_long_prefill_fails_on_a_short_prompt_or_a_retry(tmp_path):
     ("rel_parts", "expected"),
     [
         (
-            (".cswtmp", "ttiom", "SERVER-ACCEPTANCE-CHECKOUT-NAME", "ttiom.qw4"),
-            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.qw4",
+            (".cswtmp", "ttiom", "SERVER-ACCEPTANCE-CHECKOUT-NAME", "ttiom.ds41"),
+            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.ds41",
         ),
-        ((".cswtmp", "ttiom", "007-QWEN4-35B", "SUB", "ttiom.ds41"), "007-QWEN4-35B--SUB--ttiom.ds41"),
+        ((".cswtmp", "ttiom", "009-ISSUE", "SUB", "ttiom.ds41"), "009-ISSUE--SUB--ttiom.ds41"),
         (
-            (".cswd", "work", "SERVER-ACCEPTANCE-CHECKOUT-NAME", "ttiom.qw4"),
-            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.qw4",
+            (".cswd", "work", "SERVER-ACCEPTANCE-CHECKOUT-NAME", "ttiom.ds41"),
+            "SERVER-ACCEPTANCE-CHECKOUT-NAME--ttiom.ds41",
         ),
-        ((".cswd", "work", "007-QWEN4-35B", "SUB", "ttiom.ds41"), "007-QWEN4-35B--SUB--ttiom.ds41"),
-        (("src", "ttiom.qw4"), "ttiom.qw4"),
+        ((".cswd", "work", "009-ISSUE", "SUB", "ttiom.ds41"), "009-ISSUE--SUB--ttiom.ds41"),
+        (("src", "ttiom.ds41"), "ttiom.ds41"),
     ],
 )
 def test_scratch_root_flattens_csw_worktrees_and_mirrors(tmp_path, monkeypatch, rel_parts, expected):
@@ -229,18 +228,18 @@ def test_scratch_root_flattens_csw_worktrees_and_mirrors(tmp_path, monkeypatch, 
 
 
 def test_scratch_root_handles_unset_empty_and_tilde_tmp_dir(tmp_path, monkeypatch):
-    checkout = tmp_path / "src" / "ttiom.qw4"
+    checkout = tmp_path / "src" / "ttiom.ds41"
     checkout.mkdir(parents=True)
     monkeypatch.setattr(serverrun, "REPO", checkout)
     monkeypatch.delenv("TTIOM_TMP_DIR", raising=False)
-    assert agent_task.scratch_root() == Path("/tmp") / "ttiom.qw4" / "server-acceptance"
+    assert agent_task.scratch_root() == Path("/tmp") / "ttiom.ds41" / "server-acceptance"
 
     monkeypatch.setenv("TTIOM_TMP_DIR", "")
-    assert agent_task.scratch_root() == Path("/tmp") / "ttiom.qw4" / "server-acceptance"
+    assert agent_task.scratch_root() == Path("/tmp") / "ttiom.ds41" / "server-acceptance"
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("TTIOM_TMP_DIR", "~/tmp-root")
-    assert agent_task.scratch_root() == tmp_path / "home" / "tmp-root" / "ttiom.qw4" / "server-acceptance"
+    assert agent_task.scratch_root() == tmp_path / "home" / "tmp-root" / "ttiom.ds41" / "server-acceptance"
 
 
 def test_scratch_root_matches_paths_checkout_name_and_clean_tmp(tmp_path, monkeypatch):
@@ -262,7 +261,7 @@ def test_scratch_root_matches_paths_checkout_name_and_clean_tmp(tmp_path, monkey
     )
     assert agent_task.scratch_root().parent.name == sh_res.stdout
 
-    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISSUE" / "ttiom.qw4"
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISSUE" / "ttiom.ds41"
     (mirror / "scripts").mkdir(parents=True)
     clean_tmp = mirror / "scripts" / "clean-tmp"
     clean_tmp.write_bytes((ROOT / "scripts" / "clean-tmp").read_bytes())
@@ -297,7 +296,7 @@ def _init_git_repo(repo: Path) -> str:
 
 def test_make_clone_in_gitless_mirror_copies_tree_without_enclosing_git(tmp_path, monkeypatch):
     _init_git_repo(tmp_path)
-    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.qw4"
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.ds41"
     files = {
         "docs/formats.md": "formats\n",
         "src/engine/build_info.hpp": "// info\n",
@@ -359,7 +358,7 @@ def test_make_clone_in_gitless_mirror_copies_tree_without_enclosing_git(tmp_path
 
 
 def test_make_clone_in_gitless_mirror_refuses_explicit_sha(tmp_path, monkeypatch):
-    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.qw4"
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "ISS" / "ttiom.ds41"
     mirror.mkdir(parents=True)
     monkeypatch.setattr(serverrun, "REPO", mirror)
     dest = tmp_path / "clone"

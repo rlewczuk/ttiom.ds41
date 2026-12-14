@@ -193,9 +193,9 @@ struct HotExpertFfn::State {
     std::vector<LayerTables> layers;
     // The cores of the 32-row scan's slot-sum adds (S + 1 a layer, in every traced MoE segment): binary_ng puts its
     // kernels and runtime args on every core of its grid, so a traced add's bytes grow with the grid (18.9 KB on the
-    // p150a's 110 cores, 6.1 KB on 8 x 4), and Qwen's all-Hot layers (S = 256) outgrew the trace region. 8 x 4 is the
-    // smallest grid no slower than the full one at Qwen's and DeepSeek's dim (4.1 / 5.4 us at 2,048, 6.2 / 7.1 us at
-    // 5,120; docs/architecture.md § 5.2). The same SFPU add per element, so the same bits.
+    // p150a's 110 cores, 6.1 KB on 8 x 4), so high-slot layers can outgrow the trace region. 8 x 4 is the smallest
+    // grid no slower than the full one at DeepSeek's dim (6.2 / 7.1 us at 5,120; docs/architecture.md § 5.2). The same
+    // SFPU add per element, so the same bits.
     ttnn::CoreRangeSet sum_cores;
 
     // The prefill shape (R = max_rows > 32): buffers for ARCH's 2R grouped rows (x, gate, up and h bf16; y fp32, which
@@ -258,7 +258,7 @@ struct HotExpertFfn::State {
     }
 
     // A y buffer of rows rows also holds gate's fp32 copy from page 0 and up's from up32_page(rows), the first page a
-    // view can start at after gate's (DeepSeek's and Qwen's: right after it).
+    // view can start at after gate's (for DeepSeek: right after it).
     std::uint64_t up32_page(std::uint64_t rows) const {
         const std::uint64_t gate = rows / kTile * (inter / kTile);
         return (gate + banks - 1) / banks * banks;

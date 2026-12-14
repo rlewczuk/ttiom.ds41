@@ -125,7 +125,7 @@ def test_git_checkout_uses_git_ls_files_and_skips_untracked_and_deleted(tmp_path
 )
 def test_gitless_mirror_scans_and_prunes_even_with_enclosing_git(tmp_path, args, clang_flag, ruff_check, ruff_format):
     _git(tmp_path, "init", "-q")  # enclosing outer .git (like ~/.git) must never hijack the Mirror
-    mirror = tmp_path / ".cswtmp" / "ttiom" / "REMOTE-RUN-SCRIPTS" / "ttiom.qw4"
+    mirror = tmp_path / ".cswtmp" / "ttiom" / "REMOTE-RUN-SCRIPTS" / "ttiom.ds41"
     _populate_tree(mirror)
 
     res, calls = _run_check_style(tmp_path, mirror, *args)

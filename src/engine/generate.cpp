@@ -256,7 +256,7 @@ private:
         return std::find(r_.info.end_ids.begin(), r_.info.end_ids.end(), id) != r_.info.end_ids.end();
     }
 
-    // A penalized request's count map (docs/adr/007-qwen4-35b.md "Penalties count the request's generated tokens"):
+    // A penalized request's count map (penalties count the request's generated tokens):
     // every sampled id, end tokens included, never the prompt.
     void count(std::int32_t id) {
         if (penalties_.presence == 0 && penalties_.frequency == 0) {

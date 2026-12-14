@@ -94,7 +94,7 @@ class Checkpoint:
     def read(self, name: str, rows: range | None = None, *, at: tuple[int, ...] = ()) -> np.ndarray:
         """The stored bytes of `name`, uint8 [*shape[:-1], shape[-1] * itemsize] ([nbytes] for a 1-D tensor); with
         `rows` (a step-1 range over dimension 0 of a tensor of 2 or more dimensions), only those rows. `at` fixes the
-        leading indices first (tensor[at]: Qwen's stacked experts), leaving 2 or more dimensions for `rows`; one
+        leading indices first (tensor[at] for stacked experts), leaving 2 or more dimensions for `rows`; one
         contiguous read either way."""
         info = self.tensors[name]
         shape = (*info.shape[:-1], info.shape[-1] * ITEMSIZE[info.dtype]) if len(info.shape) > 1 else (info.nbytes,)

@@ -33,8 +33,8 @@ ttnn::Tensor from_vector(
     return ttnn::Tensor::from_vector(std::move(host), spec, &device);
 }
 
-// fn(begin, end) over [0, count) rows: on up to 8 threads for long tables (QSA's holder builds 131,072-row tables, ~0.3
-// s on one thread), else inline. Each row is written by one call, so the result does not depend on the split.
+// fn(begin, end) over [0, count) rows: on up to 8 threads for long tables (131,072-row tables take ~0.3 s on one
+// thread), else inline. Each row is written by one call, so the result does not depend on the split.
 void for_rows(std::int64_t count, const std::function<void(std::int64_t, std::int64_t)>& fn) {
     constexpr std::int64_t kMinRows = 4'096;  // per thread
     const auto hw = static_cast<std::int64_t>(std::max(1U, std::thread::hardware_concurrency()));

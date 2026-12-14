@@ -33,7 +33,7 @@ using dense::testing::trace_ids;
 using dense::testing::trace_stats;
 using dense::testing::warm_kv_io;
 
-// The recipe's Engram term at an Engram layer, for test Engram hooks (docs/MODELS.md § 6.3 item 2): wkv the real add
+// The recipe's Engram term at an Engram layer, for test Engram hooks: wkv the real add
 // on EngramHook::rows; delta streams += rows, rows a [1,1,R,4*5120] fp32 TILE delta; none nothing (rows is still
 // taken). delta and none load no wkv and allocate nothing.
 enum class EngramChoice : std::uint8_t { wkv, delta, none };

@@ -193,8 +193,8 @@ public:
     int64_t position(int session) const;  // the Session's next start_pos; std::invalid_argument as reset
     int64_t position() const;             // position(0)
 
-    // A Session's KV as raw host bytes in DeepSeek's Format1Policy layout (docs/MODELS.md § 6.6), between steps,
-    // through the recipe's SessionState (§ 6.5). Each throws std::invalid_argument for a session outside
+    // A Session's KV as raw host bytes in DeepSeek's Format1Policy layout, between steps,
+    // through the recipe's SessionState. Each throws std::invalid_argument for a session outside
     // [0, sessions), rows or R past context_length, or a buffer of another size, before any copy. The caller checks
     // reach (KvReach): which rows and points are exact. Rows [first, end) of the Session's KV; std::logic_error
     // while the state is stale (write_rows since the Session's last restore or reset).

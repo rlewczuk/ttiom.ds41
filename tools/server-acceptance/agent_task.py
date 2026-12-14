@@ -92,8 +92,7 @@ LONG_WRITE_PROMPT = (
     "split it into several calls, and leave out any line-number prefixes the read tool shows.\n"
     "3. Reply with the word done."
 )
-# plan.md Decision 9 (SERVING): docs/architecture.md grew past Qwen's 131,072-token context (139,611 tokens);
-# docs/formats.md is 52,497, inside 003-SERVER/ACCEPTANCE's 50k-70k
+# docs/formats.md is ~52k tokens, inside 003-SERVER/ACCEPTANCE's 50k-70k target range
 DEFAULT_PREFILL_FILE = "docs/formats.md"
 LONG_PREFILL_QUESTION = (
     "The whole text of {file} is in this message. Answer from that text only, without using any "
@@ -425,8 +424,7 @@ def check_long_prefill(log: Path, harness_exit: int | None, answer: Path | None,
     else:
         ex = max(reqs, key=lambda e: e.access.get("prompt_tokens") or 0)
         acc = ex.access
-        # plan.md Decision 9 (SERVING): no prefill_ms bound (Qwen's prefill of the largest prompt that fits is far
-        # under 300 s); prefill_ms is reported, and the keep-alive check shows the silent wait
+        # no prefill_ms bound; prefill_ms is reported, and the keep-alive check shows the silent wait
         report.check(
             "prefill-request",
             (acc.get("prompt_tokens") or 0) > 45000 and acc.get("status") == 200 and bool(acc.get("finish_reason")),

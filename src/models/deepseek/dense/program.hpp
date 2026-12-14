@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's layer program (docs/MODELS.md § 6.3): one shape's buffers, step tables and stages, and its segments.
+// DeepSeek's layer program: one shape's buffers, step tables and stages, and its segments.
 
 #pragma once
 

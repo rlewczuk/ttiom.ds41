@@ -299,7 +299,7 @@ private:
     std::vector<Line> out_, err_;
 };
 
-// The first field of `sha256sum path`: the repository has no C++ sha256 (the engine batch tests, Qwen's sweep test).
+// The first field of `sha256sum path`: the repository has no C++ sha256 (used by the engine batch tests).
 inline std::string sha256_of(const std::filesystem::path& path) {
     Subprocess s({"/usr/bin/sha256sum", path.string()});
     s.close_stdin();

@@ -90,7 +90,7 @@ def test_glue_families_split_binary_ng_and_name_the_zero_fill(run_dir):
 
 def test_k_comes_from_the_model_or_the_option(run_dir):
     assert mp.tables(run_dir, rows=64, k=8).chunks[0].valid_rows == 8 * 64 * 2
-    for bad in ("qwen4", "unknown"):
+    for bad in ("other_model", "unknown"):
         (run_dir / "config.json").write_text(json.dumps({"model": bad}))
         with pytest.raises(mp.MoePassesError):
             mp.tables(run_dir, rows=64)

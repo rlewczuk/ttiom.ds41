@@ -17,7 +17,7 @@ class Generation;
 // "ttiom" with the server's start time.
 namespace ttiom::server::models_api {
 
-// The served names (docs/MODELS.md § 6.1 item 5): model.id, or when it is unset ("") the last ready's model, then the
+// The served names: model.id, or when it is unset ("") the last ready's model, then the
 // aliases (one equal to that name is skipped). nullopt: model.id unset and no ready yet.
 std::optional<std::vector<std::string>> served_names(
     const std::string& model_id,

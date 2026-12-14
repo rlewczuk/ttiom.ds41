@@ -270,9 +270,9 @@ def test_env_tmp_dir_holds_openmpis_shared_memory_segments_unless_set(machine, i
 @pytest.mark.parametrize(
     ("rel", "expected"),
     [
-        (".cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
-        (".cswtmp/ttiom/007-QWEN4-35B/SUB/ttiom.qw4", "007-QWEN4-35B--SUB--ttiom.qw4"),
-        (".cswd/work/REMOTE-RUN-SCRIPTS/ttiom.qw4", "REMOTE-RUN-SCRIPTS--ttiom.qw4"),
+        (".cswtmp/ttiom/REMOTE-RUN-SCRIPTS/ttiom.ds41", "REMOTE-RUN-SCRIPTS--ttiom.ds41"),
+        (".cswtmp/ttiom/009-ISSUE/SUB/ttiom.ds41", "009-ISSUE--SUB--ttiom.ds41"),
+        (".cswd/work/REMOTE-RUN-SCRIPTS/ttiom.ds41", "REMOTE-RUN-SCRIPTS--ttiom.ds41"),
     ],
 )
 def test_env_tmp_dir_uses_per_mirror_or_worktree_checkout_name(machine, rel, expected):

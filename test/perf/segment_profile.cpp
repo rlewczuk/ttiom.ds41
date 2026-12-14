@@ -2,7 +2,7 @@
 
 // segment_profile (docs/PERF.md § Segment profiles): runs the Traced Segments of the Model Directory's 40-layer stack
 // (Config{} or the options' sessions and context; DeepSeek's 40-layer ModelStack with a zero MoE
-// hook, Qwen with every Routed Expert Hot), one Session decoding alone at a chosen slot and position, or prefilling
+// hook), one Session decoding alone at a chosen slot and position, or prefilling
 // eager chunks, under tt-metal's device profiler and writes a run directory for python -m ttiom.perf.segment_report.
 // It records what the profiler measures and does no timing analysis of its own.
 // Its own main: it strips the runner's options, sets the profiler's environment and runs itself again (tt-metal reads
@@ -465,7 +465,7 @@ struct Run {
 
 Run run_setup;
 
-// The runner's MoE hook over the target's (DeepSeek's zero hook, Qwen's MoeStep). It reads the profiler after every
+// The runner's MoE hook over the target's (DeepSeek's zero hook). It reads the profiler after every
 // second B_L that runs eagerly while `reading` (open's warm-ups and the prefill warm-up chunk; a fill chunk is drained
 // once after it instead), so their thousands of eager programs never fill the profiler's buffers; never inside a
 // capture, and never in a replay, which calls no hook. While recording a profiled prefill chunk it notes the next
@@ -646,7 +646,7 @@ json read_profiler(ttnn::MeshDevice& device, const std::filesystem::path& out, s
 
 // A --position-fill prefill fill in this process (--profiler off, the fill child, a target without a handover), not
 // recorded under the profiler. Each drained marker still costs tt-metal's processing and a Tracy zone (≈ 15 s and
-// ≈ 1.1 GB of capture per Qwen chunk), so a target that can hand its Session over runs the fill in a child. Under the
+// ≈ 1.1 GB of capture per chunk), so a target that can hand its Session over runs the fill in a child. Under the
 // profiler, while it lives, ttnn's op messages are off (no
 // TT_DNN_DEVICE_OP zones and no op-name map inserts, so the map stops growing) and the report is moved aside, so the
 // fill's drains append to a report of their own, removed at the end with the earlier report put back; the `rows`
@@ -747,7 +747,7 @@ TEST_CASE("segment_profile") {
     write_json(r.out / "config.json", config);
 
     // The Breakdown of the prefill chunks: the stack's only around a measured chunk; a target's MoE hook may time
-    // into it throughout (Qwen's MoeStep, as the engine's).
+    // into it throughout.
     ttiom::perf::Breakdown breakdown(ttiom::perf::Breakdown::Options{.layer_events = true, .layers = n_layers});
     dense::ZeroMoeHook zero_moe;
     ProfileMoe hook;

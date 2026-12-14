@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's Format1Policy (docs/MODELS.md § 6.6): format 1's sizes against the Epic's literals (006-CACHE/KV-IO spec
+// DeepSeek's Format1Policy: format 1's sizes against the Epic's literals (006-CACHE/KV-IO spec
 // § Byte layout) and against deepseek::kv_io, their independent owner on the device; the fake's cells.
 
 #include <doctest/doctest.h>

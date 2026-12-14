@@ -60,7 +60,7 @@ void EngramHook::upload_rows(const Step& step, int layer, int first_row, int row
 
 namespace detail {
 
-// The fewest staged rows read back as scores only (Shape::scores). Measured on Qwen (007-QWEN4-35B/QWEN-PERF/FIXES/
+// The fewest staged rows read back as scores only (Shape::scores). Measured in 007-QWEN4-35B/QWEN-PERF/FIXES/
 // ROUTE-OVERLAP runs-log.md): the whole staging read takes ≈ 0.74 µs a row (1.51 ms for 2,048 rows of 5,120 B), the
 // scores alone ≈ 0.15 µs; the device copy ≈ 22 µs plus its dispatch, what ≈ 40-100 rows of the difference save.
 constexpr int kScoresReadRows = 128;

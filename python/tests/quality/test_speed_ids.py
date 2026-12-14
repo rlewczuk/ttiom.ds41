@@ -143,7 +143,7 @@ def test_speed_ids_rewrites_the_committed_file(tokens, tmp_path):
     assert out.read_bytes() == speed_ids.pairs(by_id("deepseek").speed_prompts)[tokens][1].read_bytes()
 
 
-@pytest.mark.parametrize("bad", ["llama", "qwen4"])
+@pytest.mark.parametrize("bad", ["llama", "other_model"])
 def test_speed_ids_takes_a_model_id(bad, capsys):
     assert cli.main(["speed-ids", "--model", bad]) == 2
     assert "invalid choice" in capsys.readouterr().err

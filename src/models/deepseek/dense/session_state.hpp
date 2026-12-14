@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// DeepSeek's Session state (docs/MODELS.md § 6.5): every Session's KV state (docs/architecture.md § 8.2.2), its KV
+// DeepSeek's Session state: every Session's KV state (docs/architecture.md § 8.2.2), its KV
 // I/O, the chunk-ring copies at several Sessions (§ 8.2.1) and the stale TILE copy of the index keys.
 
 #pragma once

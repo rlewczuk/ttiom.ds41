@@ -33,8 +33,8 @@ struct Mxfp4Layout {
 constexpr std::size_t mxfp4_matrix_bytes(int n, int k) {
     return static_cast<std::size_t>(n) * static_cast<std::size_t>(k) * 17 / 32;
 }
-// A matrix's span in a record: its pages padded to the Coded Pack's 4 KiB alignment (the same bytes at DeepSeek's and
-// Qwen's dims; 4,096 for the mini Qwen's 2,176 B of 64 × 64).
+// A matrix's span in a record: its pages padded to the Coded Pack's 4 KiB alignment (the same bytes at DeepSeek's
+// dims; 4,096 for a small 64 × 64 test matrix of 2,176 B).
 constexpr std::size_t mxfp4_matrix_stride(int n, int k) { return (mxfp4_matrix_bytes(n, k) + 4095) / 4096 * 4096; }
 // A record: gate and up at their stride, then down's pages (the region ends there).
 constexpr std::size_t mxfp4_record_bytes(int dim, int inter) {

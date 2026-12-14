@@ -101,7 +101,7 @@ const RoleRow& row_of(FileRole role) {
     return *std::find_if(table.begin(), table.end(), [&](const RoleRow& r) { return r.role == role; });
 }
 
-// std::invalid_argument for a file set open cannot check (docs/MODELS.md § 6.4).
+// std::invalid_argument for a file set open cannot check.
 void check_model_files(const ModelFiles& files) {
     std::array<int, role_count> count{};
     for (const auto* list : {&files.required, &files.optional}) {

@@ -443,7 +443,7 @@ TEST_SUITE("config") {
         CHECK(e["source"]["host.form"] == "default");
         CHECK(with_sets({"host.form=mxfp4"}).get_string("host.form") == "mxfp4");
         CHECK(with_sets({"host.form=iq2_xs"}).get_string("host.form") == "iq2_xs");
-        check_names(set_error("host.form=bfp8_b"), "host.form");
+        check_names(set_error("host.form=unknown_form"), "host.form");
         TempDir dir;
         Config f(options());
         f.load_file(dir.write("c.json", R"({"host": {"form": "mxfp4"}})"));
@@ -592,15 +592,15 @@ TEST_SUITE("config") {
     TEST_CASE("bad_config names the key: unknown, wrong type, out of range") {
         TempDir dir;
         check_names(set_error("cache.nope=1"), "cache.nope");
-        // Retired by PROMOTION-READS (docs/architecture.md § 10.9) and QWEN4-MODEL.
+        // Retired by PROMOTION-READS (docs/architecture.md § 10.9).
         for (const auto& [retired, value] : std::vector<std::pair<const char*, const char*>>{
                  {"cache.io_threads", "1"},
                  {"cache.io_cpus", "1"},
                  {"cache.direct_io", "1"},
                  {"cache.staging_mib", "1"},
                  {"cache.staging_buffers", "1"},
-                 {"qwen4.kv_format", "bf16"},
-                 {"qwen4.fp32", "hc"}}) {
+                 {"unknown.kv_format", "bf16"},
+                 {"unknown.fp32", "hc"}}) {
             CAPTURE(retired);
             const ConfigError e = set_error((std::string(retired) + "=" + value).c_str());
             check_names(e, retired);
@@ -1109,7 +1109,7 @@ TEST_SUITE("config") {
         check_manifest_error("\"model\"");
         dir.write("manifest.json", R"({"model": 7})");
         check_manifest_error("\"model\"");
-        for (const char* unknown : {"Llama-9", "Qwen4-35B-A3B"}) {
+        for (const char* unknown : {"Llama-9", "Other-Model-35B"}) {
             CAPTURE(unknown);
             dir.write("manifest.json", json{{"model", unknown}}.dump());
             check_manifest_error(unknown);

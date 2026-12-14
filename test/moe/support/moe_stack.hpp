@@ -133,7 +133,7 @@ std::unique_ptr<MoeStepKit> kit_or_skip(const ModelDir& dir, const KitForm& form
 placement::CardPlacement forced_placement(const ttiom::moe::MoeShape& shape, const std::vector<std::vector<int>>& hot);
 
 // A uniform Usage Profile (every count 1) of layers × experts at k written to `path` (source "uniform", model
-// "synthetic"), loadable as placement::Config's profile.shipped; returns path. A few KiB at Qwen's 40 × 256.
+// "synthetic"), loadable as placement::Config's profile.shipped; returns path. A few KiB at 40 × 256.
 std::filesystem::path write_uniform_profile(const std::filesystem::path& path, int layers, int experts, int k);
 
 // Wait: load_initial_experts(true) ends the constructor; None: the caller loads.

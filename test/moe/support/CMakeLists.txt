@@ -2,7 +2,7 @@
 
 # MOE's test kit (002-ENGINE/MOE/DEVICE): a MoeStep from a Model Directory at the caller's MoeShape and Host Form kind,
 # DeepSeek's LayerStack opened on it, the uniform Usage Profile writer, and MoeStep's hook phases called directly at
-# any MoeShape (direct_call.hpp: moe_direct, qwen4_moe_mini), for moe_device, the model campaigns and Qwen's MoE tests.
+# any MoeShape (direct_call.hpp: moe_direct), for moe_device and the model campaigns.
 # Its headers include public headers only; src/dense/testing.hpp stays private.
 add_library(ttiom_moe_testkit STATIC
         direct_call.cpp

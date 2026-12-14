@@ -15,8 +15,8 @@ from .conftest import T
 
 def test_only_deepseek_is_registered():
     assert MODELS == ("deepseek",)
-    with pytest.raises(KeyError, match="'qwen4'"):
-        by_id("qwen4")
+    with pytest.raises(KeyError, match="'other_model'"):
+        by_id("other_model")
 
 
 def test_unknown_served_name_is_a_key_error():

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Sourced by scripts/quickcheck, scripts/fullcheck, scripts/golden and scripts/qwen4-teacher: finds the
+# Sourced by scripts/quickcheck, scripts/fullcheck and scripts/golden: finds the
 # checkout, loads the machine values and provides the build helpers, load1, io_full60 and tool_run. Locks
 # and resets are scripts/device-run's.
 # Sets: top (this checkout), main (the main checkout, or top outside git), checkout_name, _ttiom_in_git.
