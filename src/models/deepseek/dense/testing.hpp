@@ -52,6 +52,8 @@ struct OpenOptions {
 
 std::unique_ptr<dense::LayerStack> open(
     ttnn::MeshDevice&, const ModelDir&, const dense::Config&, dense::MoeHook&, dense::EngramHook*, const OpenOptions&);
+std::unique_ptr<dense::LayerStack> open(
+    ttnn::MeshDevice&, const GgufSet&, const dense::Config&, dense::MoeHook&, dense::EngramHook*, const OpenOptions&);
 dense::Buffers& buffers(dense::LayerStack&, int R);  // std::out_of_range for a shape the stack lacks
 const LayerTable& layer_table(const dense::LayerStack&);
 KvState& kv_state(dense::LayerStack&);                                               // every Session's

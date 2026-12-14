@@ -3,7 +3,7 @@
 // build/ttiom as a process against 002-ENGINE/ENGINE/PROCESS's Spec: the command line, exit codes, signals, EOF,
 // a closed stdout and the step watchdog, each through a subprocess (test/support/subprocess.hpp); then Watchdog and
 // TimedBackend in-process. Expected codes and orders come from the Spec's tables. Suite startup: the startup failures
-// before the device on $TTIOM_MODEL_DIR: a manifest without the Coded Pack (on a copy), a cap below the ledger.
+// before the device on $TTIOM_MODEL: a corrupted model (on a copy), a cap below the ledger.
 
 #include <doctest/doctest.h>
 

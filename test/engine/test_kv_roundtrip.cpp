@@ -101,7 +101,7 @@ struct NullNotices final : ttiom::engine::Notices {
     void memory_ledger(const nlohmann::json&) override {}
 };
 
-// The machine's topology and TTIOM_MODEL_DIR, as build/ttiom without a config file; exit 77 without the model. The cap
+// The machine's topology and TTIOM_MODEL, as build/ttiom without a config file; exit 77 without the model. The cap
 // is 128 GiB (the 16c-128 row), not "auto" (MemAvailable - 8 GiB): at "auto" the four-Session run held 165 GB RSS on
 // the 186 GB machine and was killed with another Worker's build (2026-11-28). At 64 GiB (3,360 Host Cache experts) the
 // Offline Experts' reads made the four-Session run exceed its 1,350 s timeout (2026-11-28, load 38 at start).

@@ -13,14 +13,13 @@
 #include "support/passage.hpp"
 #include "test_paths.hpp"
 #include "ttiom/loader/gguf.hpp"
-#include "ttiom/loader/ista.hpp"
 #include "ttiom/tokenizer.hpp"
 
 using namespace ttiom::test::engine;
 
 TEST_SUITE("passage") {
     TEST_CASE("passage.txt: UTF-8 with LF ends, 900-1,100 tokens; the cancel prompt is 8,192 ids from BOS") {
-        const ttiom::gguf::Reader shard(ttiom::test::require_path("TTIOM_ISTA_DIR") / ttiom::IstaGguf::shard_name(0));
+        const ttiom::gguf::Reader shard(ttiom::test::ista_shard0());
         const ttiom::Tokenizer tok(shard);
         const std::string text = passage_text(TTIOM_SOURCE_DIR);
         CHECK_FALSE(text.starts_with("\xEF\xBB\xBF"));

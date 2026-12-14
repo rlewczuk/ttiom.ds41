@@ -215,7 +215,7 @@ std::vector<std::uint64_t> table_5_1();
 
 // A sweep row's settings by key, each a JSON scalar (number, string or boolean): every key parse_config takes, by
 // its dotted name (placement.policy, placement.profile.read_only, ...), placement.strata's without the prefix, and
-// prefill.chunk_tokens, cache.reserve_mib, host.bytes, host.form, host.reserve_floor, io.drives, io.link_gbps,
+// prefill.chunk_tokens, cache.reserve_mib, host.bytes, host.reserve_floor, io.drives, io.link_gbps,
 // io.free_swaps and io.fill. A key it lacks has the engine's default (host.bytes: none, every Host Variant resident).
 using Settings = std::map<std::string, nlohmann::json>;
 

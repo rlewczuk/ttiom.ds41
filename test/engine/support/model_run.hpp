@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The model entries' harness (002-ENGINE/ENGINE/DEVICE; reused by MODEL and LONG-CONTEXT): one build/ttiom on the
-// real Model Directory through Subprocess, with the protocol rules every run must keep checked here.
+// real model through Subprocess, with the protocol rules every run must keep checked here.
 
 #pragma once
 
@@ -106,7 +106,7 @@ struct RunHooks {
     std::function<void(Subprocess&)> after_finals{};
 };
 
-// The warnings a model run may give: CACHE's two and reader_uncalibrated (a Model Directory never swept by
+// The warnings a model run may give: CACHE's two and reader_uncalibrated (a model never swept by
 // ttiom --calibrate-reader).
 inline bool allowed_warning(std::string_view code) {
     return code == "promotion_failed" || code == "reader_cpus_ignored" || code == "reader_uncalibrated";

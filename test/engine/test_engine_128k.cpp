@@ -70,7 +70,7 @@ TEST_CASE("128k") {
     CHECK(r.of("error").empty());
     CHECK(r.of("fatal").empty());
     for (const auto& w : r.of("warning")) {
-        const std::string code = w.value("code", "");  // an uncalibrated Model Directory
+        const std::string code = w.value("code", "");  // an uncalibrated model
         CHECK_MESSAGE(code == "reader_uncalibrated", w.dump());
     }
     const json f = r.final_of("k");

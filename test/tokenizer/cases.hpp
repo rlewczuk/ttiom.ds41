@@ -19,7 +19,6 @@
 
 #include "test_paths.hpp"
 #include "ttiom/loader/gguf.hpp"
-#include "ttiom/loader/ista.hpp"
 #include "ttiom/tokenizer.hpp"
 
 namespace ttiom::test::tokenizer {
@@ -109,7 +108,7 @@ struct IstaTokenizer {
 
 inline const IstaTokenizer& ista_tokenizer() {
     static const IstaTokenizer loaded = [] {
-        const ttiom::gguf::Reader shard(require_path("TTIOM_ISTA_DIR") / ttiom::IstaGguf::shard_name(0));
+        const ttiom::gguf::Reader shard(ista_shard0());
         const auto t0 = std::chrono::steady_clock::now();
         ttiom::Tokenizer tokenizer(shard);
         const std::chrono::duration<double> dt = std::chrono::steady_clock::now() - t0;

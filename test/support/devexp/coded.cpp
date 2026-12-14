@@ -6,11 +6,15 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
+
+#include "ttiom/loader/gguf_set.hpp"
 
 namespace ttiom::test::devexp {
 namespace {
@@ -187,6 +191,108 @@ std::map<int, Expert> decode_coded_experts(const CodedPack& pack, int layer, std
     }
     for (std::thread& t : threads) {
         t.join();
+    }
+    std::map<int, Expert> out;
+    for (std::size_t i = 0; i < experts.size(); ++i) {
+        out.emplace(experts[i], std::move(decoded[i]));
+    }
+    return out;
+}
+
+namespace {
+
+Matrix decode_mxfp4_slice(std::span<const std::byte> raw, int rows, int cols) {
+    if (rows <= 0 || cols <= 0 || cols % 32 != 0) {
+        throw std::invalid_argument(
+            "decode_mxfp4_slice: shape " + std::to_string(rows) + " x " + std::to_string(cols) +
+            " must have positive dims with cols multiple of 32");
+    }
+    const auto r = static_cast<std::size_t>(rows);
+    const auto k = static_cast<std::size_t>(cols);
+    const std::size_t blocks_per_row = k / 32;
+    const std::size_t expected_bytes = r * blocks_per_row * 17;
+    if (raw.size() != expected_bytes) {
+        throw std::invalid_argument(
+            "decode_mxfp4_slice: " + std::to_string(raw.size()) + " bytes, expected " + std::to_string(expected_bytes));
+    }
+    static constexpr std::array<float, 8> kE2M1 = {0.0F, 0.5F, 1.0F, 1.5F, 2.0F, 3.0F, 4.0F, 6.0F};
+    auto w = std::make_shared<std::vector<float>>(r * k);
+    for (std::size_t row = 0; row < r; ++row) {
+        float* dst_row = w->data() + row * k;
+        for (std::size_t b = 0; b < blocks_per_row; ++b) {
+            const std::byte* blk = raw.data() + (row * blocks_per_row + b) * 17;
+            const auto e = std::to_integer<std::uint8_t>(blk[0]);
+            float* dst = dst_row + b * 32;
+            if (e == 0) {
+                std::fill_n(dst, 32, 0.0F);
+                continue;
+            }
+            const float scale = std::ldexp(1.0F, static_cast<int>(e) - 127);
+            for (std::size_t j = 0; j < 16; ++j) {
+                const auto byte = std::to_integer<unsigned>(blk[1 + j]);
+                const unsigned lo = byte & 0x0FU;
+                const unsigned hi = (byte >> 4U) & 0x0FU;
+                float vlo = kE2M1[lo & 7U] * scale;
+                if ((lo & 8U) != 0 && vlo != 0.0F) {
+                    vlo = -vlo;
+                }
+                float vhi = kE2M1[hi & 7U] * scale;
+                if ((hi & 8U) != 0 && vhi != 0.0F) {
+                    vhi = -vhi;
+                }
+                dst[j] = vlo;
+                dst[16 + j] = vhi;
+            }
+        }
+    }
+    return Matrix{std::move(w), rows, cols};
+}
+
+}  // namespace
+
+std::map<int, Expert> decode_coded_experts(const ttiom::GgufSet& model, int layer, std::span<const int> experts) {
+    static constexpr std::array<ttiom::Matrix, 3> kMats = {ttiom::Matrix::gate, ttiom::Matrix::up, ttiom::Matrix::down};
+    for (const ttiom::Matrix m : kMats) {
+        if (model.expert_type(layer, m) != ttiom::gguf::Type::MXFP4) {
+            throw std::invalid_argument(
+                "decode_coded_experts: layer " + std::to_string(layer) + " expert tensor is not MXFP4");
+        }
+    }
+    const int dim = static_cast<int>(model.hidden_size());
+    const int inter = static_cast<int>(model.intermediate_size());
+
+    std::vector<Expert> decoded(experts.size());
+    std::atomic<std::size_t> next{0};
+    std::mutex err_mu;
+    std::exception_ptr err;
+    std::vector<std::thread> threads;
+    for (std::size_t t = 0; t < std::min<std::size_t>(16, experts.size()); ++t) {
+        threads.emplace_back([&] {
+            try {
+                io::AlignedBuffer buf;
+                for (std::size_t i = next++; i < experts.size(); i = next++) {
+                    for (int m = 0; m < 3; ++m) {
+                        const FileRange slice = model.expert_slice(layer, kMats[m], experts[i]);
+                        const auto raw = model.read(slice, buf);
+                        const int rows = (m < 2) ? inter : dim;
+                        const int cols = (m < 2) ? dim : inter;
+                        Matrix w = decode_mxfp4_slice(raw, rows, cols);
+                        (m == 0 ? decoded[i].gate : m == 1 ? decoded[i].up : decoded[i].down) = std::move(w);
+                    }
+                }
+            } catch (...) {
+                const std::scoped_lock lock(err_mu);
+                if (!err) {
+                    err = std::current_exception();
+                }
+            }
+        });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    if (err) {
+        std::rethrow_exception(err);
     }
     std::map<int, Expert> out;
     for (std::size_t i = 0; i < experts.size(); ++i) {

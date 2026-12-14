@@ -37,6 +37,18 @@ target_compile_definitions(test_ref_dump
 
 ttiom_add_test(NAME host_ref_dump COMMAND test_ref_dump LABEL host)
 
+add_executable(test_devexp_coded_gguf
+        support/devexp/test_coded_gguf.cpp
+)
+
+target_link_libraries(test_devexp_coded_gguf
+    PRIVATE
+        ttiom_test_main
+        ttiom_devexp_testkit
+)
+
+ttiom_add_test(NAME host_devexp_coded_gguf COMMAND test_devexp_coded_gguf LABEL host)
+
 add_subdirectory(dense)
 add_subdirectory(engram)
 

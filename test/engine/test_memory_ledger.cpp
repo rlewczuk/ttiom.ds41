@@ -87,7 +87,7 @@ std::uint64_t total(const MemoryLedger& l) {
 }
 
 constexpr std::uint64_t kMxfp4Slot = 18'800'640;    // docs/formats.md § Expert regions: 3 × 6,266,880 B
-constexpr std::uint64_t kMxfp4RowScratch = 37'968;  // docs/architecture.md § 10.8 (src/host/mxfp4_form.cpp)
+constexpr std::uint64_t kMxfp4RowScratch = 37'968;  // docs/architecture.md § 10.8 (src/host/gguf_host_form.cpp)
 
 // Column A under MXFP4 at `cap`: one class, every record Offline below ≈ 289 GB.
 LedgerInputs mxfp4_at(std::uint64_t cap) {

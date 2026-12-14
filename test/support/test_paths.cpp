@@ -17,4 +17,8 @@ std::filesystem::path require_path(std::string_view name) {
     return value;
 }
 
+std::filesystem::path ista_shard0() {
+    return require_path("TTIOM_ISTA_DIR") / "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-00001-of-00004.gguf";
+}
+
 }  // namespace ttiom::test

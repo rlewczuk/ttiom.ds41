@@ -17,7 +17,6 @@
 #include "test_paths.hpp"
 #include "ttiom/grammar/grammar.hpp"
 #include "ttiom/loader/gguf.hpp"
-#include "ttiom/loader/ista.hpp"
 #include "ttiom/tokenizer.hpp"
 
 using ttiom::grammar::compile;
@@ -42,7 +41,7 @@ struct Real {
 };
 
 Real load() {
-    const ttiom::gguf::Reader shard(ttiom::test::require_path("TTIOM_ISTA_DIR") / ttiom::IstaGguf::shard_name(0));
+    const ttiom::gguf::Reader shard(ttiom::test::ista_shard0());
     ttiom::Tokenizer tok(shard);
     std::vector<Token> tokens;
     tokens.reserve(tok.vocab_size());

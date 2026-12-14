@@ -70,7 +70,6 @@ target_compile_definitions(test_engine
         TTIOM_VERSION="${PROJECT_VERSION}"
         TTIOM_BIN="$<TARGET_FILE:ttiom>"
         TTIOM_TEST_TIMEOUT_FACTOR=${TTIOM_TEST_TIMEOUT_FACTOR}
-        TTIOM_LOADER_FIXTURES="${PROJECT_BINARY_DIR}/test/loader/fixtures"
         TTIOM_CONVERT_PORTABLE_DIR="${PROJECT_BINARY_DIR}/test/convert/portable"
 )
 add_dependencies(test_engine ttiom)
@@ -100,8 +99,6 @@ ttiom_add_test(NAME host_engine_render_check COMMAND test_engine --test-suite=re
 ttiom_add_test(NAME host_engine_cache_dump COMMAND test_engine --test-suite=cache_dump LABEL host)
 ttiom_add_test(NAME host_engine_device COMMAND test_engine --test-suite=device LABEL host)
 set_tests_properties(host_engine_device PROPERTIES FIXTURES_REQUIRED convert_portable_gguf)
-# The step host_form in both forms and its ledger inputs, on the mini Model Directory without the Host Pack.
-target_compile_definitions(test_engine PRIVATE TTIOM_CONVERT_MINI_DIR="${PROJECT_BINARY_DIR}/test/convert/mini")
 # 006-CACHE/KV-IO/KV-BACKEND: a Session's KV saved and restored through TimedBackend(DeviceBackend), as app/main.cpp
 # builds it (Reproducible Mode, context 16,384, the machine's config otherwise). The 5,000-id speed prompt's calls
 # [0, 2,048), [2,048, R), [R, 5,000), 16 greedy ids and a 16-id score window; read_rows + read_point after the call
@@ -209,10 +206,9 @@ ttiom_add_test(NAME host_engine_process COMMAND test_engine --test-suite=process
 set_tests_properties(host_engine_process PROPERTIES FIXTURES_REQUIRED convert_portable_gguf)
 # Alone under ctest -j: wall-clock bounds (exit within 2-3 s, cancel within 100-150 ms).
 set_tests_properties(host_engine_process host_engine_protocol host_engine_requests PROPERTIES RUN_SERIAL TRUE)
-# build/ttiom on symlinks to $TTIOM_MODEL_DIR's files without the Coded Pack: it reads only the real model's manifest and
-# fails at step model_dir, before the device; and on the real directory with memory.cap_mib=1024, which fails at step
-# memory, also before the device (no lock, ≈ 1 s). Host like host_engine_passkey. A suite of its own, because
-# host_engine_process runs without the model.
+# build/ttiom on a truncated copy of $TTIOM_MODEL: it fails at step model, before the device; and on the real model
+# with memory.cap_mib=1024, which fails at step memory, also before the device (no lock, ≈ 1 s). Host like
+# host_engine_passkey. A suite of its own, because host_engine_process runs without the model.
 ttiom_add_test(NAME host_engine_startup COMMAND test_engine --test-suite=startup LABEL host NEEDS TTIOM_MODEL)
 # The host memory ledger (docs/architecture.md § 10.8): pure, but read_memory_limits' one smoke case.
 ttiom_add_test(NAME host_engine_memory COMMAND test_engine --test-suite=memory LABEL host)
@@ -223,12 +219,11 @@ ttiom_add_test(NAME host_engine_batch COMMAND test_engine --test-suite=batch LAB
 ttiom_add_test(NAME host_engine_passkey COMMAND test_engine --test-suite=passkey LABEL host NEEDS TTIOM_ISTA_DIR)
 # engine_score's and engine_cancel's default check (MODEL): test/data/engine/passage.txt's token count.
 ttiom_add_test(NAME host_engine_passage COMMAND test_engine --test-suite=passage LABEL host NEEDS TTIOM_ISTA_DIR)
-# The engine reads only its own model_dir (ENGINE plan decision 4).
+# The engine reads only its own model (ENGINE plan decision 4).
 ttiom_add_test(NAME host_engine_grep COMMAND sh -c "! grep -rE 'TTIOM_(CHECKPOINT|ISTA)_DIR' app src include"
                WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} LABEL host)
 
-# The model entries (DEVICE): build/ttiom on the real Model Directory, one process at a time. Exits 77 without
-# $TTIOM_MODEL_DIR/manifest.json.
+# The model entries (DEVICE): build/ttiom on the real model, one process at a time. Exits 77 without $TTIOM_MODEL.
 add_executable(test_engine_model
         test_engine_model.cpp
         test_engine_128k.cpp
@@ -321,7 +316,7 @@ ttiom_add_test(NAME engine_cancel COMMAND test_engine_model --test-case=cancel
 # 2.6 MiB of tt-metal's logs, besides a cold compile's 102.1 MiB of temporaries and 70.0 MiB of its kernel cache.
 ttiom_add_test(NAME engine_sessions4 COMMAND test_engine_model --test-case=sessions4
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
-# MXFP4-KERNEL: host.form=mxfp4 at 16 GiB with the fill (≈ 11.6 GB, waited for), a 16-token prompt and 8 greedy
+# MXFP4-KERNEL: lossless MXFP4 (no host_model) at 16 GiB with the fill (≈ 11.6 GB, waited for), a 16-token prompt and 8 greedy
 # tokens; the memory_ledger's one class of 18,800,640 B slots and no ISTA shard in /proc/<pid>/maps.
 # Run: TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv
 #   scripts/device-run --device --ram --timeout 900 -- ctest --preset model -R '^engine_mxfp4$'
@@ -352,7 +347,7 @@ ttiom_add_test(NAME engine_penalties COMMAND test_engine_model --test-case=penal
 ttiom_add_test(NAME engine_skip COMMAND test_engine_model --test-case=skip
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # POLICY-IFACE: tier independence and Reproducible Mode for IQ2_XS (engine_tier_caps_mxfp4 is MXFP4's): three
-# build/ttiom runs in Reproducible Mode (IQ2_XS on the Model Directory alone, the fill waited for) at caps of 64 GB,
+# build/ttiom runs in Reproducible Mode (IQ2_XS on the model alone, the fill waited for) at caps of 64 GB,
 # 128 GB and the cap key's default, auto (here 171,798,691,840 B from RLIMIT_MEMLOCK); sessions 2 at context_length
 # 65536, so the generate prompt runs as part of a 32-row step, not a prefill chunk. The 64 GB one serves its score
 # request (passage.txt's first 256 positions) and generate request (24 prompt tokens, 64 greedy) twice. Its fast default
@@ -368,7 +363,7 @@ ttiom_add_test(NAME engine_skip COMMAND test_engine_model --test-case=skip
 # three traces 1.4-2.1 MiB each, plus 2.5 MiB of tt-metal's logs per process).
 ttiom_add_test(NAME engine_tier_caps COMMAND test_engine_model --test-case=tier_caps
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
-# POLICY-IFACE for MXFP4 (engine_tier_caps is IQ2_XS's): engine_tier_caps' cells and checks with host.form=mxfp4 over
+# POLICY-IFACE for MXFP4 (engine_tier_caps is IQ2_XS's): engine_tier_caps' cells and checks without host_model over
 # the three Replicas of TTIOM_REPLICA_DIRS (machine.env; the case fails when it is unset; on one 660p MXFP4 at 64 GB
 # would pass the device hold). MXFP4 at auto keeps some picks Offline, so each cell checks a floor on the Offline share
 # (64 GB >= 30 %, 128 GB >= 20 %, auto > 0), about half the shares measured.
@@ -418,8 +413,8 @@ ttiom_add_test(NAME engine_tiered_cap COMMAND test_engine_model --test-case=tier
 ttiom_add_test(NAME engine_prefill_stream COMMAND test_engine_model --test-case=prefill_stream
                LABEL model TIMEOUT 1350 LOCKS device ram NEEDS TTIOM_MODEL)
 # PREFILL-STREAM for IQ2_XS (engine_prefill_stream is MXFP4's): engine_prefill_stream's cells and checks with
-# host.form=iq2_xs; its Host Pack has two copies in TTIOM_REPLICA_DIRS' configuration (the Model Directory's and the
-# SN3000's), the Coded Pack three.
+# host_model (IQ2_XS); its overlay has two copies in TTIOM_REPLICA_DIRS' configuration (the primary and the
+# SN3000's), the main model three.
 # Run: export TTIOM_TEST_LOCK_WAIT=1800 TTIOM_DEVICE_WAIT=1800; set -a; . .cswd/machine.env; set +a;
 #   TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv scripts/device-run --device --ram --wait 1800 --timeout 1500 --
 #   ctest --preset model -R '^engine_prefill_stream_iq2_xs$'

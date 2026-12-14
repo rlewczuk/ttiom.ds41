@@ -17,7 +17,7 @@ ROOT = TESTS.parent.parent
 @pytest.fixture
 def inner(pytester, monkeypatch):
     # The inner session gets the shipped pytest.ini and conftest.py, and not the outer TTIOM_LOCKS_HELD or
-    # TTIOM_MODEL_DIR (an outer device-run or machine.env may set them), nor the outer per-case times and writes files.
+    # TTIOM_MODEL (an outer device-run or machine.env may set them), nor the outer per-case times and writes files.
     pytester.makeini((ROOT / "pytest.ini").read_text())
     pytester.makeconftest((TESTS / "conftest.py").read_text())
     for name in ("TTIOM_LOCKS_HELD", "TTIOM_MODEL", "TTIOM_TEST_TIMES", "TTIOM_TEST_WRITES", "TTIOM_TEST_NAME"):

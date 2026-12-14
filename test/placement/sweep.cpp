@@ -735,7 +735,6 @@ const std::vector<std::string> kSweepKeys = {
     "prefill.chunk_tokens",
     "cache.reserve_mib",
     "host.bytes",
-    "host.form",
     "host.reserve_floor",
     "io.drives",
     "io.link_gbps",
@@ -776,12 +775,6 @@ void check(const std::string& k, const nlohmann::json& v) {
         nlohmann::json placement = nlohmann::json::object();
         put(placement, k, v);
         (void)parse_config(placement);  // names the dotted key
-        return;
-    }
-    if (k == "host.form") {
-        if (!v.is_string() || (v != "iq2_xs" && v != "mxfp4")) {
-            throw std::invalid_argument("sweep: host.form is iq2_xs or mxfp4, not " + v.dump());
-        }
         return;
     }
     if (k == "io.drives") {

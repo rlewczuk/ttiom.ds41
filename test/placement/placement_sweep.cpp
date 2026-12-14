@@ -6,22 +6,23 @@
 // MOE route and reader (felt wait). Host only, no device. How to run and read it: docs/PERF.md § Placement sweep.
 //
 //   placement_sweep --trace [CAT:]T ... --slots N [--profile P] --summarize
-//   placement_sweep --trace [CAT:]T ... --slots N [--profile P] [--model-dir D] [--set K=V ...] [--grid G.json]
-//                   [--mode emulated|recorded] [--io LOADS_START,LATENCY,MS_PER_MIB] [--cold A,B] [--threads 8]
-//                   [--out F.tsv]
+//   placement_sweep --trace [CAT:]T ... --slots N [--profile P] [--model M] [--host-model H] [--set K=V ...]
+//                   [--grid G.json] [--mode emulated|recorded] [--io LOADS_START,LATENCY,MS_PER_MIB] [--cold A,B]
+//                   [--threads 8] [--out F.tsv]
 //
 // --trace may be repeated (same layers, experts and picks): one output row per configuration and category, "all"
 // (every trace pooled) first. --cold: the felt wait's Cold fit instead of each trace's own.
 // --slots: the run's ready.cache_slots; the Placement's per-layer counts and cache_bytes
 // follow from it (docs/architecture.md § 5.1's slot bytes, Strata's rule). --profile:
-// default $TTIOM_MODEL_DIR/usage-profile.shipped (speed runs read the shipped profile
+// default <model dir>/usage-profile.shipped (speed runs read the shipped profile
 // only). --set: the traced run's own overrides of the keys below, as ttiom-eval took them;
 // they are the base row (first) and what the grid's rows override. --io: the emulated queue;
 // without it, fitted to the trace's Results (fit_io). --grid: a JSON object of lists per key
 // (Cartesian product): every parse_config key (placement.policy, placement.strata.*, ...),
-// prefill.chunk_tokens, cache.reserve_mib, host.bytes, host.form, host.reserve_floor and io.drives, io.link_gbps,
+// prefill.chunk_tokens, cache.reserve_mib, host.bytes, host.reserve_floor and io.drives, io.link_gbps,
 // io.free_swaps, io.fill.
-// --model-dir (default $TTIOM_MODEL_DIR): its host-pack.gguf gives the IQ2_XS record sizes.
+// --model (default $TTIOM_MODEL) and --host-model (default $TTIOM_HOST_MODEL): GgufSet expert slice sizes give the
+// Host Form slot bytes (host_model if provided, else main model MXFP4).
 
 #include <algorithm>
 #include <array>
@@ -45,7 +46,7 @@
 #include <vector>
 
 #include "sweep.hpp"
-#include "ttiom/loader/gguf.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/placement/config.hpp"
 #include "ttiom/placement/usage_profile.hpp"
 
@@ -65,17 +66,16 @@ constexpr std::uint64_t kMxfp4Slot = 18'800'640;             // the MXFP4 Host F
 constexpr double kDefaultFloor = 18;                         // host.reserve_floor's default
 
 [[noreturn]] void usage(const std::string& why) {
-    std::cerr
-        << "placement_sweep: " << why
-        << "\nusage: placement_sweep --trace [CAT:]T ... --slots N [--profile P] (--summarize | [--set K=V ...]"
-           " [--grid G.json] [--mode emulated|recorded] [--io START,LATENCY,MS_PER_MIB] [--cold A,B] [--threads N]"
-           " [--out F.tsv])\n";
+    std::cerr << "placement_sweep: " << why
+              << "\nusage: placement_sweep --trace [CAT:]T ... --slots N [--profile P] [--model M] [--host-model H]"
+                 " (--summarize | [--set K=V ...] [--grid G.json] [--mode emulated|recorded]"
+                 " [--io START,LATENCY,MS_PER_MIB] [--cold A,B] [--threads N] [--out F.tsv])\n";
     std::exit(2);
 }
 
 struct Args {
     std::vector<sw::TraceArg> traces;
-    fs::path profile, model_dir, grid, out;
+    fs::path profile, model_path, host_model, grid, out;
     std::uint32_t slots = 0;
     sw::Settings base;  // --set
     bool summarize = false;
@@ -109,8 +109,10 @@ Args parse(int argc, char** argv) {
             a.traces.push_back(sw::parse_trace_arg(value()));
         } else if (k == "--profile") {
             a.profile = value();
-        } else if (k == "--model-dir") {
-            a.model_dir = value();
+        } else if (k == "--model") {
+            a.model_path = value();
+        } else if (k == "--host-model") {
+            a.host_model = value();
         } else if (k == "--grid") {
             a.grid = value();
         } else if (k == "--out") {
@@ -153,15 +155,20 @@ Args parse(int argc, char** argv) {
     if (a.traces.empty() || a.slots == 0) {
         usage("--trace and --slots are required");
     }
-    const char* dir = std::getenv("TTIOM_MODEL_DIR");  // NOLINT(concurrency-mt-unsafe): before any thread
-    if (a.model_dir.empty() && dir != nullptr) {
-        a.model_dir = dir;
+    const char* env_model = std::getenv("TTIOM_MODEL");  // NOLINT(concurrency-mt-unsafe): before any thread
+    if (a.model_path.empty() && env_model != nullptr && env_model[0] != '\0') {
+        a.model_path = env_model;
+    }
+    const char* env_host = std::getenv("TTIOM_HOST_MODEL");  // NOLINT(concurrency-mt-unsafe): before any thread
+    if (a.host_model.empty() && env_host != nullptr && env_host[0] != '\0') {
+        a.host_model = env_host;
     }
     if (a.profile.empty()) {
-        if (a.model_dir.empty()) {
-            usage("--profile, --model-dir or TTIOM_MODEL_DIR is required");
+        if (a.model_path.empty()) {
+            usage("--profile, --model or TTIOM_MODEL is required");
         }
-        a.profile = a.model_dir / "usage-profile.shipped";
+        const fs::path base_dir = fs::is_directory(a.model_path) ? a.model_path : a.model_path.parent_path();
+        a.profile = base_dir / "usage-profile.shipped";
     }
     return a;
 }
@@ -266,8 +273,9 @@ struct Setup {
     std::uint64_t cache_bytes = 0;  // the trace's Placement
     std::uint64_t raw_budget = 0;   // before MOE's sizing loop, at the trace's chunk and reserve
     double chunk = kDefaultChunk, reserve_mib = kDefaultReserve;  // the trace's (--set)
-    fs::path model_dir{};
-    std::vector<std::uint64_t> iq2_slot_bytes{};  // per (layer, expert), read once when a row needs them
+    fs::path model_path{}, host_model{};
+    std::vector<std::uint64_t> host_slot_bytes{};  // per (layer, expert), read once when a row needs them
+    bool copies_feed_promotions = true;
 };
 
 std::uint32_t total(const std::vector<std::uint16_t>& s) { return std::accumulate(s.begin(), s.end(), 0u); }
@@ -307,48 +315,61 @@ std::uint64_t budget_for(const Setup& s, double chunk, double reserve_mib) {
     return sw::settle(raw, kScanBytesPerSlot, s.slot_bytes, s.profile);
 }
 
-// The IQ2_XS Host Form's slot bytes per (layer, expert): the Host Pack's tensor infos, one per record in
-// layer-major order (docs/formats.md § Host Pack, Records), rounded up to 4 KiB.
-std::vector<std::uint64_t> host_pack_slot_bytes(const fs::path& model_dir, std::size_t records) {
-    if (model_dir.empty()) {
-        usage("host.form iq2_xs needs --model-dir or TTIOM_MODEL_DIR (its host-pack.gguf)");
-    }
-    const ttiom::gguf::Reader pack(model_dir / "host-pack.gguf");
-    const auto tensors = pack.tensors();
-    if (tensors.size() != records) {
+// Host Form slot bytes per (layer, expert) from a portable GGUF set (matching GgufHostForm):
+// (gate + up + down + 4095) / 4096 * 4096, plus whether copies feed promotions (lossless MXFP4 main model).
+std::pair<std::vector<std::uint64_t>, bool> gguf_slot_bytes(
+    const fs::path& path, std::uint16_t layers, std::uint16_t experts, bool is_lossless_main) {
+    const ttiom::GgufSet set(path);
+    if (set.layers() != static_cast<int>(layers) || set.experts() != static_cast<int>(experts)) {
         throw std::runtime_error(
-            (model_dir / "host-pack.gguf").string() + " has " + std::to_string(tensors.size()) + " records, not " +
-            std::to_string(records));
+            path.string() + " has " + std::to_string(set.layers()) + " x " + std::to_string(set.experts()) +
+            " experts, not " + std::to_string(layers) + " x " + std::to_string(experts));
     }
+    static constexpr std::array<ttiom::Matrix, 3> kMats = {ttiom::Matrix::gate, ttiom::Matrix::up, ttiom::Matrix::down};
     std::vector<std::uint64_t> out;
-    out.reserve(records);
-    for (const ttiom::gguf::TensorInfo& t : tensors) {
-        out.push_back((t.size + 4095) / 4096 * 4096);
+    out.reserve(std::size_t{layers} * experts);
+    bool all_mxfp4 = true;
+    for (int l = 0; l < static_cast<int>(layers); ++l) {
+        std::uint64_t payload = 0;
+        for (const ttiom::Matrix m : kMats) {
+            if (set.expert_type(l, m) != ttiom::gguf::Type::MXFP4) {
+                all_mxfp4 = false;
+            }
+            payload += set.expert_slice(l, m, 0).size;
+        }
+        const std::uint64_t slot = (payload + 4095) / 4096 * 4096;
+        out.insert(out.end(), experts, slot);
     }
-    return out;
+    return {std::move(out), is_lossless_main && all_mxfp4};
 }
 
-// A row's Host budget from host.bytes, host.form and host.reserve_floor; none without host.bytes.
+// A row's Host budget from host.bytes and host.reserve_floor; none without host.bytes.
 HostBudget host_of(Setup& s, const sw::Settings& keys) {
     const auto it = keys.find("host.bytes");
     if (it == keys.end()) {
         return {};
     }
-    const auto form = keys.find("host.form");
-    const bool mxfp4 = form != keys.end() && form->second == "mxfp4";
     const auto floor = keys.find("host.reserve_floor");
     const TraceHeader& th = s.traces[0].trace.header;
     const std::size_t records = std::size_t{th.layers} * th.experts;
-    if (!mxfp4 && s.iq2_slot_bytes.empty()) {
-        s.iq2_slot_bytes = host_pack_slot_bytes(s.model_dir, records);
+    if (s.host_slot_bytes.empty()) {
+        if (!s.host_model.empty()) {
+            std::tie(s.host_slot_bytes, s.copies_feed_promotions) =
+                gguf_slot_bytes(s.host_model, th.layers, th.experts, false);
+        } else if (!s.model_path.empty()) {
+            std::tie(s.host_slot_bytes, s.copies_feed_promotions) =
+                gguf_slot_bytes(s.model_path, th.layers, th.experts, true);
+        } else {
+            s.host_slot_bytes.assign(records, kMxfp4Slot);
+            s.copies_feed_promotions = true;
+        }
     }
-    const std::vector<std::uint64_t> mx(mxfp4 ? records : 0, kMxfp4Slot);
     HostBudget h = host_classes(
         it->second.get<std::uint64_t>(),
-        mxfp4 ? mx : s.iq2_slot_bytes,
+        s.host_slot_bytes,
         static_cast<std::uint32_t>(floor == keys.end() ? kDefaultFloor : floor->second.get<double>()),
         s.profile);
-    h.copies_feed_promotions = mxfp4;  // HostForm::slots_hold_coded_form()
+    h.copies_feed_promotions = s.copies_feed_promotions;  // HostForm::slots_hold_coded_form()
     return h;
 }
 
@@ -502,7 +523,8 @@ static int run(int argc, char** argv) {
                 "'s");
         }
     }
-    s.model_dir = args.model_dir;
+    s.model_path = args.model_path;
+    s.host_model = args.host_model;
     s.cache_bytes = sw::cache_bytes_for_total(args.slots, s.slot_bytes, s.profile);
     s.raw_budget = raw_budget_of(s, args.slots);
     if (const auto it = args.base.find("prefill.chunk_tokens"); it != args.base.end()) {

@@ -5,8 +5,8 @@ add_library(ttiom_placement_sweep STATIC sweep.cpp sweep.hpp host_emu.cpp host_e
 target_include_directories(ttiom_placement_sweep PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ttiom_placement_sweep PUBLIC ttiom_placement)
 
-# placement_sweep: a manual tool (host only, no device), not a test. It alone links libttiom, for the Host Pack's
-# record sizes (gguf::Reader); ttiom_placement_sweep and test_placement stay free of it.
+# placement_sweep: a manual tool (host only, no device), not a test. It alone links libttiom, for GgufSet expert slice
+# sizes; ttiom_placement_sweep and test_placement stay free of it.
 add_executable(placement_sweep placement_sweep.cpp)
 target_link_libraries(placement_sweep PRIVATE ttiom_placement_sweep libttiom)
 

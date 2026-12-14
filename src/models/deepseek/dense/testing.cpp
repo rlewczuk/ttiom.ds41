@@ -38,6 +38,19 @@ std::unique_ptr<dense::LayerStack> open(
     return dense::detail::open(device, model_dir, config, std::move(recipe), moe, engram, options.embedding);
 }
 
+std::unique_ptr<dense::LayerStack> open(
+    ttnn::MeshDevice& device,
+    const GgufSet& gguf,
+    const dense::Config& config,
+    dense::MoeHook& moe,
+    dense::EngramHook* engram,
+    const OpenOptions& options) {
+    const ModelArgs args = ModelArgs::from_gguf(gguf.metadata());
+    check_open(config, args);
+    auto recipe = std::make_unique<Recipe>(args, config, options);
+    return dense::detail::open(device, gguf, config, std::move(recipe), moe, engram, options.embedding);
+}
+
 dense::Buffers& buffers(dense::LayerStack& stack, int R) { return dense::detail::program(stack, R).buffers(); }
 
 const LayerTable& layer_table(const dense::LayerStack& stack) { return dense::detail::recipe(stack).layers(); }

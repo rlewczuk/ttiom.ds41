@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // engram_lookup_host (LOOKUP spec § Tests): the host half of Engram. Hashing against golden engram.hash with ISTA
-// shard 1's tables; row reads and Lookup on the loader's synthetic Engram File (TTIOM_LOADER_FIXTURES); the
-// dequantization against an ldexp decode.
+// shard 1's tables; row reads and Lookup on an in-process synthetic portable GGUF; the dequantization against an ldexp
+// decode.
 
 #include <doctest/doctest.h>
 #include <fcntl.h>
@@ -16,24 +16,27 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
-#include <nlohmann/json.hpp>
+#include <memory>
 #include <random>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 #include <tt-metalium/bfloat16.hpp>
 
+#include "gguf_writer.hpp"
 #include "golden.hpp"
 #include "selection.hpp"
 #include "test_paths.hpp"
@@ -43,7 +46,7 @@
 #include "models/deepseek/model.hpp"
 #include "ttiom/engram/engram.hpp"
 #include "ttiom/engram/lookup.hpp"
-#include "ttiom/loader/ista.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 
 using namespace ttiom::engram;
 using ttiom::dense::Mode;
@@ -65,26 +68,38 @@ double e4m3(unsigned c) {
     return s ? -v : v;
 }
 
-std::filesystem::path fixture(const std::filesystem::path& relative) {
-    return std::filesystem::path(TTIOM_LOADER_FIXTURES) / relative;
-}
+struct TempDir {
+    std::filesystem::path path;
 
-// The loader fixtures' record.json (as test/loader/loader_test.hpp reads it).
-const nlohmann::json& record() {
-    static const nlohmann::json parsed = [] {
-        std::ifstream f(fixture("record.json"));
-        if (!f) {
-            throw std::runtime_error(fixture("record.json").string() + ": cannot open; run the loader_fixtures test");
-        }
-        return nlohmann::json::parse(f);
-    }();
-    return parsed;
+    explicit TempDir(std::string_view tag) {
+        const char* fast = std::getenv("TTIOM_TEST_TMP_DIR");
+        const std::filesystem::path base =
+            (fast != nullptr && fast[0] != '\0') ? std::filesystem::path(fast) : std::filesystem::temp_directory_path();
+        static std::uint64_t seq = 0;
+        const std::string name =
+            "engram-lookup-" + std::to_string(::getpid()) + "-" + std::to_string(++seq) + "-" + std::string(tag);
+        path = base / name;
+        std::filesystem::create_directories(path);
+    }
+
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+template <class T>
+std::vector<std::byte> to_bytes(std::span<const T> values) {
+    std::vector<std::byte> out(values.size() * sizeof(T));
+    if (!out.empty()) {
+        std::memcpy(out.data(), values.data(), out.size());
+    }
+    return out;
 }
 
 // DeepSeek's policy over ISTA shard 1's tables.
 const HashPolicy& ista_policy() {
-    static const HashPolicy policy(ds::ista_hash_tables(
-        ttiom::gguf::Reader(ttiom::test::require_path("TTIOM_ISTA_DIR") / ttiom::IstaGguf::shard_name(0))));
+    static const HashPolicy policy(ds::ista_hash_tables(ttiom::gguf::Reader(ttiom::test::ista_shard0())));
     return policy;
 }
 
@@ -193,58 +208,129 @@ bool throws_naming(F&& f, const std::string& what) {
     return false;
 }
 
-// The synthetic Engram File, opened once.
-const ttiom::EngramFile& synthetic() {
-    static const auto file = ttiom::EngramFile::open(fixture("model/engram.gguf"));
-    return file;
+// In-process synthetic portable GGUF with two Engram tables (layers 1 and 14), created once per process.
+struct SyntheticFixture {
+    TempDir tmp{"synthetic"};
+    std::filesystem::path path;
+    std::array<std::int32_t, kTables> layers = {1, 14};
+    std::array<std::int32_t, kTables> num_embeddings = {256, 320};
+    std::uint32_t vocab = 300;
+    std::uint32_t pad_token_id = 2;
+    std::vector<std::int32_t> token_map;
+    std::vector<std::int64_t> primes;
+    std::vector<std::int64_t> offsets;
+    std::vector<std::int64_t> multipliers;
+    std::array<std::vector<std::byte>, kTables> tables;
+    std::unique_ptr<ttiom::GgufSet> set;
+
+    SyntheticFixture() {
+        token_map.resize(vocab);
+        for (std::uint32_t i = 0; i < vocab; ++i) {
+            token_map[i] = static_cast<std::int32_t>(i * 3 + 1);
+        }
+        primes.resize(std::size_t{kTables} * kColumns);
+        offsets.resize(std::size_t{kTables} * kColumns);
+        multipliers.resize(std::size_t{kTables} * kMultipliers);
+        for (int t = 0; t < kTables; ++t) {
+            const std::int64_t rows = num_embeddings[t];
+            for (int c = 0; c < kColumns; ++c) {
+                const std::int64_t p = std::max<std::int64_t>(2, rows / 2 - (c % 7));
+                const std::int64_t off = std::min<std::int64_t>(c % 11, rows - p);
+                primes[static_cast<std::size_t>(t) * kColumns + static_cast<std::size_t>(c)] = p;
+                offsets[static_cast<std::size_t>(t) * kColumns + static_cast<std::size_t>(c)] = off;
+            }
+            for (int m = 0; m < kMultipliers; ++m) {
+                multipliers[static_cast<std::size_t>(t) * kMultipliers + static_cast<std::size_t>(m)] =
+                    static_cast<std::int64_t>(1000003LL * (m + 1) + static_cast<std::int64_t>(t) * 97LL);
+            }
+            tables[t].resize(static_cast<std::size_t>(rows) * kRowBytes);
+            for (std::uint64_t r = 0; r < static_cast<std::uint64_t>(rows); ++r) {
+                std::byte* row = tables[t].data() + r * kRowBytes;
+                for (std::uint64_t c = 0; c < kRowBytes; ++c) {
+                    const std::uint64_t mix = r * 37U + c * 13U + static_cast<std::uint64_t>(layers[t]) * 7U + (r ^ c);
+                    row[c] = static_cast<std::byte>(mix & 0xFFU);
+                }
+            }
+        }
+
+        ttiom::test::GgufWriter w;
+        w.set_alignment(4096);
+        w.add_string("general.architecture", "deepseek41");
+        w.add_u32("deepseek41.block_count", 1);
+        w.add_u32("deepseek41.expert_count", 1);
+        w.add_u32("deepseek41.embedding_length", 32);
+        w.add_u32("deepseek41.expert_feed_forward_length", 32);
+        w.add_tensor("blk.0.ffn_gate_exps.weight", ttiom::gguf::Type::MXFP4, {32, 32, 1});
+        w.add_tensor("blk.0.ffn_up_exps.weight", ttiom::gguf::Type::MXFP4, {32, 32, 1});
+        w.add_tensor("blk.0.ffn_down_exps.weight", ttiom::gguf::Type::MXFP4, {32, 32, 1});
+        w.add_bool("deepseek41.engram.present", true);
+        w.add_i32_array("deepseek41.engram.layer_ids", layers);
+        w.add_i32_array("deepseek41.engram.num_embeddings", num_embeddings);
+        w.add_u32("deepseek41.engram_head_dim", 256);
+        w.add_u32("deepseek41.engram_n_heads", 8);
+        w.add_u32("deepseek41.engram_max_ngram_size", 4);
+        w.add_u32("deepseek41.engram_pad_token_id", pad_token_id);
+        w.add_tensor("engram_token_map.weight", ttiom::gguf::Type::I32, {vocab}, to_bytes<std::int32_t>(token_map));
+        w.add_tensor(
+            "engram_primes.weight", ttiom::gguf::Type::I64, {kColumns, kTables}, to_bytes<std::int64_t>(primes));
+        w.add_tensor(
+            "engram_offsets.weight", ttiom::gguf::Type::I64, {kColumns, kTables}, to_bytes<std::int64_t>(offsets));
+        w.add_tensor(
+            "engram_multipliers.weight",
+            ttiom::gguf::Type::I64,
+            {kMultipliers, kTables},
+            to_bytes<std::int64_t>(multipliers));
+        for (int t = 0; t < kTables; ++t) {
+            w.add_tensor(
+                "blk." + std::to_string(layers[t]) + ".engram_embed.weight",
+                ttiom::gguf::Type::I8,
+                {kRowBytes, static_cast<std::uint64_t>(num_embeddings[t])},
+                tables[t]);
+        }
+        path = tmp.path / "model.gguf";
+        w.write(path);
+        set = std::make_unique<ttiom::GgufSet>(path);
+    }
+
+    std::uint64_t rows(int layer) const {
+        for (int t = 0; t < kTables; ++t) {
+            if (layers[t] == layer) {
+                return static_cast<std::uint64_t>(num_embeddings[t]);
+            }
+        }
+        throw std::out_of_range("unknown synthetic layer");
+    }
+
+    const std::vector<std::byte>& table_bytes(int layer) const {
+        for (int t = 0; t < kTables; ++t) {
+            if (layers[t] == layer) {
+                return tables[t];
+            }
+        }
+        throw std::out_of_range("unknown synthetic layer");
+    }
+};
+
+const SyntheticFixture& synthetic_fixture() {
+    static const SyntheticFixture fx;
+    return fx;
 }
 
-// DeepSeek's policy of the synthetic Engram File.
+const ttiom::GgufSet& synthetic() { return *synthetic_fixture().set; }
+
+// DeepSeek's policy of the synthetic portable GGUF.
 const HashPolicy& synthetic_policy() {
     static const auto policy = HashPolicy::open(synthetic());
     return *policy;
 }
 
-std::vector<std::byte> slurp(const std::filesystem::path& path) {
-    std::ifstream f(path, std::ios::binary);
-    REQUIRE(f);
-    std::vector<char> chars((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    std::vector<std::byte> bytes(chars.size());
-    std::memcpy(bytes.data(), chars.data(), chars.size());
-    return bytes;
-}
-
-// A table's rows at a 264-B stride, by one plain pread per row at row_offset, after checking them against the
-// fixture's row oracle engram-rows/layer-{id}.bin.
-const std::vector<std::byte>& table_rows(int layer) {
-    static std::map<int, std::vector<std::byte>> tables;
-    auto it = tables.find(layer);
-    if (it == tables.end()) {
-        const auto& file = synthetic();
-        const auto rows = file.rows(layer);
-        std::vector<std::byte> read(rows * ttiom::engram_row_bytes);
-        const int fd = ::open(file.path().c_str(), O_RDONLY | O_CLOEXEC);
-        REQUIRE(fd >= 0);
-        for (std::uint64_t r = 0; r < rows; ++r) {
-            REQUIRE(
-                ::pread(
-                    fd,
-                    read.data() + r * ttiom::engram_row_bytes,
-                    ttiom::engram_row_bytes,
-                    static_cast<off_t>(file.row_offset(layer, r))) == static_cast<ssize_t>(ttiom::engram_row_bytes));
-        }
-        ::close(fd);
-        const auto oracle = slurp(fixture(record()["engram"]["rows"][std::to_string(layer)].get<std::string>()));
-        REQUIRE(oracle == read);
-        it = tables.emplace(layer, std::move(read)).first;
-    }
-    return it->second;
-}
+const std::vector<std::byte>& table_rows(int layer) { return synthetic_fixture().table_bytes(layer); }
 
 // n row ids of a layer, fixed-seed uniform over the table: with duplicates from n = 48 on.
 std::vector<std::uint32_t> random_ids(int layer, std::size_t n, unsigned seed) {
     std::mt19937 rng(seed);
-    std::uniform_int_distribution<std::uint32_t> pick(0, static_cast<std::uint32_t>(synthetic().rows(layer) - 1));
+    std::uniform_int_distribution<std::uint32_t> pick(
+        0, static_cast<std::uint32_t>(synthetic_fixture().rows(layer) - 1));
     std::vector<std::uint32_t> ids(n);
     for (auto& id : ids) {
         id = pick(rng);
@@ -257,7 +343,8 @@ std::size_t distinct(std::span<const std::uint32_t> ids) { return std::set(ids.b
 // n token ids below the synthetic file's vocabulary (300), fixed seed.
 std::vector<std::int32_t> random_tokens(std::size_t n, unsigned seed) {
     std::mt19937 rng(seed);
-    std::uniform_int_distribution<std::int32_t> pick(0, static_cast<std::int32_t>(synthetic().token_map().size() - 1));
+    std::uniform_int_distribution<std::int32_t> pick(
+        0, static_cast<std::int32_t>(synthetic_fixture().token_map.size() - 1));
     std::vector<std::int32_t> tokens(n);
     for (auto& t : tokens) {
         t = pick(rng);
@@ -275,14 +362,13 @@ std::vector<std::uint32_t> layer_ids(std::span<const std::uint32_t> ids, int t) 
     return out;
 }
 
-// The expected wait() output of a layer: dequantize_e4m3 of the plain-pread rows at the ids, [rows, kTokenValues].
+// The expected wait() output of a layer: dequantize_e4m3 of the synthetic table rows at the ids, [rows, kTokenValues].
 std::vector<bfloat16> expected_rows(int layer, std::span<const std::uint32_t> ids) {
     const auto& table = table_rows(layer);
     std::vector<bfloat16> out(ids.size() * kRowValues);
     for (std::size_t i = 0; i < ids.size(); ++i) {
         dequantize_e4m3(
-            std::span<const std::byte>(
-                table.data() + std::size_t{ids[i]} * ttiom::engram_row_bytes, ttiom::engram_row_bytes),
+            std::span<const std::byte>(table.data() + std::size_t{ids[i]} * kRowBytes, kRowBytes),
             std::span<bfloat16>(out.data() + i * kRowValues, kRowValues));
     }
     return out;
@@ -553,42 +639,38 @@ TEST_CASE("LOOKUP: a step of several sessions allocates nothing") {
     CHECK(row_ids(ids, 2) == row_ids(alone(chunk), 30));
 }
 
-TEST_CASE("LOOKUP: hash tables from the Engram File") {
-    const auto file = ttiom::EngramFile::open(fixture("model/engram.gguf"));
-    const auto tables = HashTables::from(file);
-    const auto& e = record()["engram"];
-    CHECK(tables.token_map == e["token_map"].get<std::vector<std::int32_t>>());
-    CHECK(tables.pad_id == file.pad_id());
+TEST_CASE("LOOKUP: hash tables from the GgufSet") {
+    const auto& fx = synthetic_fixture();
+    const auto tables = HashTables::from(synthetic());
+    CHECK(tables.token_map == fx.token_map);
+    CHECK(tables.pad_id == fx.token_map[fx.pad_token_id]);
     for (int t = 0; t < kTables; ++t) {
-        CHECK(tables.tables[t].layer == file.layers()[t]);
-        CHECK(tables.tables[t].rows == file.rows(file.layers()[t]));
-        CHECK(
-            std::vector(tables.tables[t].primes.begin(), tables.tables[t].primes.end()) ==
-            e["primes"][t].get<std::vector<std::int64_t>>());
-        CHECK(
-            std::vector(tables.tables[t].offsets.begin(), tables.tables[t].offsets.end()) ==
-            e["offsets"][t].get<std::vector<std::int64_t>>());
-        CHECK(
-            std::vector(tables.tables[t].multipliers.begin(), tables.tables[t].multipliers.end()) ==
-            e["multipliers"][t].get<std::vector<std::int64_t>>());
+        CHECK(tables.tables[t].layer == fx.layers[t]);
+        CHECK(tables.tables[t].rows == static_cast<std::uint64_t>(fx.num_embeddings[t]));
+        for (int c = 0; c < kColumns; ++c) {
+            CHECK(tables.tables[t].primes[c] == fx.primes[static_cast<std::size_t>(t) * kColumns + c]);
+            CHECK(tables.tables[t].offsets[c] == fx.offsets[static_cast<std::size_t>(t) * kColumns + c]);
+        }
+        for (int m = 0; m < kMultipliers; ++m) {
+            CHECK(tables.tables[t].multipliers[m] == fx.multipliers[static_cast<std::size_t>(t) * kMultipliers + m]);
+        }
     }
 }
 
 TEST_CASE("LOOKUP: reads rows on both paths") {
     RowReader reader(synthetic(), Config{});
-    for (const int layer : synthetic().layers()) {
+    for (const int layer : synthetic_fixture().layers) {
         const auto& rows = table_rows(layer);
         for (const std::size_t n : {std::size_t{1}, std::size_t{48}, std::size_t{98304}}) {
             const auto ids = random_ids(layer, n, 17 + static_cast<unsigned>(n));
             for (const Path path : {Path::Decode, Path::Batch}) {
                 INFO("layer " << layer << ", " << n << " ids, " << (path == Path::Decode ? "decode" : "batch"));
-                std::vector<std::byte> out(n * ttiom::engram_row_bytes);
+                std::vector<std::byte> out(n * kRowBytes);
                 CHECK(reader.read(layer, ids, path, out) == distinct(ids));
                 for (std::size_t i = 0; i < n; ++i) {
                     if (std::memcmp(
-                            out.data() + i * ttiom::engram_row_bytes,
-                            rows.data() + std::size_t{ids[i]} * ttiom::engram_row_bytes,
-                            ttiom::engram_row_bytes) != 0) {
+                            out.data() + i * kRowBytes, rows.data() + std::size_t{ids[i]} * kRowBytes, kRowBytes) !=
+                        0) {
                         FAIL("slot " << i << " (row " << ids[i] << ") differs");
                     }
                 }
@@ -599,10 +681,10 @@ TEST_CASE("LOOKUP: reads rows on both paths") {
 
 TEST_CASE("LOOKUP: reads refuse an id outside the table") {
     RowReader reader(synthetic(), Config{});
-    const std::vector<std::uint32_t> ids{0, static_cast<std::uint32_t>(synthetic().rows(14))};
-    std::vector<std::byte> out(ids.size() * ttiom::engram_row_bytes);
+    const std::vector<std::uint32_t> ids{0, static_cast<std::uint32_t>(synthetic_fixture().rows(14))};
+    std::vector<std::byte> out(ids.size() * kRowBytes);
     CHECK_THROWS_AS(reader.read(14, ids, Path::Batch, out), std::out_of_range);
-    CHECK(reader.read(14, std::span(ids).first(1), Path::Batch, std::span(out).first(ttiom::engram_row_bytes)) == 1);
+    CHECK(reader.read(14, std::span(ids).first(1), Path::Batch, std::span(out).first(kRowBytes)) == 1);
 }
 
 TEST_CASE("LOOKUP: rows by mode") {
@@ -634,7 +716,7 @@ TEST_CASE("LOOKUP: rows by mode") {
         }
         std::size_t unique = 0;
         for (int t = 0; t < kTables; ++t) {
-            const int layer = file.layers()[t];
+            const int layer = synthetic_fixture().layers[t];
             const auto layer_row_ids = layer_ids(ids, t);
             const auto rows = lookup.wait(layer);
             CHECK(rows.size() == step.tokens.size() * kTokenValues);
@@ -658,7 +740,7 @@ TEST_CASE("LOOKUP: one step of a sweep's rows equals its chunks as consecutive s
     sweep.begin(Step{Mode::Prefill, all, 0, ttiom::dense::Logits::None});
     std::array<std::vector<bfloat16>, kTables> whole;
     for (int t = 0; t < kTables; ++t) {
-        const auto rows = sweep.wait(file.layers()[t]);
+        const auto rows = sweep.wait(synthetic_fixture().layers[t]);
         REQUIRE(rows.size() == kRows * kTokenValues);
         whole[t].assign(rows.begin(), rows.end());
     }
@@ -669,7 +751,7 @@ TEST_CASE("LOOKUP: one step of a sweep's rows equals its chunks as consecutive s
         chunks.begin(
             Step{Mode::Prefill, all.subspan(first, n), static_cast<std::int64_t>(first), ttiom::dense::Logits::None});
         for (int t = 0; t < kTables; ++t) {
-            const auto rows = chunks.wait(file.layers()[t]);
+            const auto rows = chunks.wait(synthetic_fixture().layers[t]);
             CHECK(same_bits(rows, std::span<const bfloat16>(whole[t]).subspan(first * kTokenValues, n * kTokenValues)));
         }
     }
@@ -704,8 +786,8 @@ TEST_CASE("LOOKUP: rows of mixed sessions equal each session alone") {
                     std::span(tokens[s]).subspan(next, rows),
                     static_cast<std::int64_t>(next),
                     ttiom::dense::Logits::None});
-                const auto l1 = lookup.wait(file.layers()[0]);
-                const auto l14 = lookup.wait(file.layers()[1]);
+                const auto l1 = lookup.wait(synthetic_fixture().layers[0]);
+                const auto l14 = lookup.wait(synthetic_fixture().layers[1]);
                 for (std::size_t r = 0; r < rows; ++r) {
                     const auto a = l1.subspan(r * kTokenValues, kTokenValues);
                     const auto b = l14.subspan(r * kTokenValues, kTokenValues);
@@ -727,8 +809,8 @@ TEST_CASE("LOOKUP: rows of mixed sessions equal each session alone") {
         }
         INFO("step of " << rows.tokens.size() << " rows");
         lookup.begin(rows.step());
-        const auto l1 = lookup.wait(file.layers()[0]);
-        const auto l14 = lookup.wait(file.layers()[1]);
+        const auto l1 = lookup.wait(synthetic_fixture().layers[0]);
+        const auto l14 = lookup.wait(synthetic_fixture().layers[1]);
         REQUIRE(l1.size() == rows.tokens.size() * kTokenValues);
         REQUIRE(l14.size() == l1.size());
         for (std::size_t r = 0; r < rows.tokens.size(); ++r) {
@@ -841,29 +923,25 @@ TEST_CASE("LOOKUP: both layers issued at begin") {
 }
 
 TEST_CASE("LOOKUP: truncated file") {
-    const auto copy = std::filesystem::temp_directory_path() / ("ttiom-engram-lookup-" + std::to_string(::getpid()));
-    std::filesystem::copy_file(fixture("model/engram.gguf"), copy, std::filesystem::copy_options::overwrite_existing);
+    TempDir tmp("truncate");
+    const auto copy = tmp.path / "model.gguf";
+    std::filesystem::copy_file(synthetic_fixture().path, copy, std::filesystem::copy_options::overwrite_existing);
     std::filesystem::permissions(copy, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
     const auto original = std::filesystem::file_size(copy);
-    struct Remove {
-        std::filesystem::path path;
-        ~Remove() {
-            std::error_code ignored;
-            std::filesystem::remove(path, ignored);
-        }
-    } remove{copy};
     {
-        const auto file = ttiom::EngramFile::open(copy);  // checks the size, so truncate after
+        const ttiom::GgufSet file(copy);  // checks the size, so truncate after
         const auto policy = HashPolicy::open(file);
         Lookup lookup(file, *policy, Config{});
         Hasher hasher(*policy);
         const auto tokens = random_tokens(64, 13);
         const Step step{Mode::Prefill, tokens, 0, ttiom::dense::Logits::None};
         const auto ids = hasher.hash(step);
-        // Cut layer 14's table at the start of the block of its highest id in the step: its last blocks.
+        // Cut layer 14's table at the start of its highest id in the step.
         const auto l14 = layer_ids(ids, 1);
         const std::uint32_t top = *std::max_element(l14.begin(), l14.end());
-        const auto cut = file.row_offset(14, top - top % ttiom::engram_rows_per_block);
+        const auto found = file.find("blk.14.engram_embed.weight");
+        REQUIRE(found.has_value());
+        const auto cut = found->info->offset + std::uint64_t{top} * kRowBytes;
         REQUIRE(original - cut <= 1 << 20);
         std::filesystem::resize_file(copy, cut);
         lookup.begin(step);
@@ -873,18 +951,17 @@ TEST_CASE("LOOKUP: truncated file") {
         } catch (const std::runtime_error& e) {
             const std::string what = e.what();
             INFO(what);
-            CHECK(what.find(copy.string()) != std::string::npos);
+            CHECK(what.find(copy.filename().string()) != std::string::npos);
             CHECK(what.find("layer 14") != std::string::npos);
-            // The row named is one of the step's layer 14 ids in the cut blocks.
+            // The row named is one of the step's layer 14 ids at or above the cut.
             const std::string key = "layer 14 row ";
             const auto at = what.find(key);
             REQUIRE(at != std::string::npos);
             const auto row = std::stoul(what.substr(at + key.size()));
-            CHECK(row >= top - top % ttiom::engram_rows_per_block);
+            CHECK(row >= top);
             CHECK(std::find(l14.begin(), l14.end(), row) != l14.end());
         }
-        std::filesystem::copy_file(
-            fixture("model/engram.gguf"), copy, std::filesystem::copy_options::overwrite_existing);
+        std::filesystem::copy_file(synthetic_fixture().path, copy, std::filesystem::copy_options::overwrite_existing);
         REQUIRE(std::filesystem::file_size(copy) == original);
         lookup.begin(step);  // start_pos 0 again
         CHECK(same_bits(lookup.wait(1), expected_rows(1, layer_ids(ids, 0))));
@@ -921,7 +998,7 @@ TEST_CASE("LOOKUP: reader threads pinned") {
 }
 
 TEST_CASE("LOOKUP: dequantize") {
-    std::array<std::byte, ttiom::engram_row_bytes> row{};
+    std::array<std::byte, kRowBytes> row{};
     std::array<bfloat16, kRowValues> out{};
     for (unsigned e = 107; e <= 147; ++e) {
         for (int block = 0; block < 8; ++block) {
@@ -967,16 +1044,16 @@ TEST_CASE("POLICY: DeepSeek's policy and row constants") {
     CHECK(kRowValues == 256);
     CHECK(kRowBytes == 264);
     CHECK(policy.vocab() == static_cast<std::int32_t>(policy.tables().token_map.size()));
-    CHECK(synthetic_policy().vocab() == static_cast<std::int32_t>(synthetic().token_map().size()));
+    CHECK(synthetic_policy().vocab() == static_cast<std::int32_t>(synthetic_fixture().token_map.size()));
 }
 
 TEST_CASE("POLICY: dequantize_e4m3 of a 132-B row equals the 264-B row's first 128 values") {
-    const int layer = synthetic().layers()[0];
+    const int layer = synthetic_fixture().layers[0];
     const auto& table = table_rows(layer);
-    const std::size_t rows = std::min<std::size_t>(synthetic().rows(layer), 64);
+    const std::size_t rows = std::min<std::size_t>(synthetic_fixture().rows(layer), 64);
     for (std::size_t r = 0; r < rows; ++r) {
         INFO("row " << r);
-        const std::span<const std::byte> row(table.data() + r * ttiom::engram_row_bytes, ttiom::engram_row_bytes);
+        const std::span<const std::byte> row(table.data() + r * kRowBytes, kRowBytes);
         std::vector<bfloat16> whole(256);
         dequantize_e4m3(row, whole);
         std::vector<std::byte> half(row.begin(), row.begin() + 128);    // values 0 .. 127

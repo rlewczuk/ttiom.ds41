@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// build/ttiom on the real Model Directory (002-ENGINE/ENGINE/DEVICE and MODEL acceptance.md, Model items): opt-in
+// build/ttiom on the real model (002-ENGINE/ENGINE/DEVICE and MODEL acceptance.md, Model items): opt-in
 // model entries, one build/ttiom at a time, run under scripts/device-run --device --ram.
 
 #include <doctest/doctest.h>
@@ -225,7 +225,7 @@ TEST_CASE("startup") {
     CHECK(f.at("finish_reason") != "error");
     CHECK(close_order(r) == std::vector<std::string>{"layer_stack", "moe", "engram", "reader", "device"});
     // Step reader (docs/architecture.md § 10.4): one diag before memory_ledger (the ledger's floor takes the reader's
-    // lanes) and the device's first output; this machine's Model Directory holds both packs and engram.gguf on one
+    // lanes) and the device's first output; this machine's model holds all shards (including Engram) on one
     // 660p, so one pool of depth 2 - 1.
     std::size_t reader_at = r.err.size(), device_at = r.err.size();
     for (std::size_t i = 0; i < r.err.size(); ++i) {
@@ -800,7 +800,7 @@ std::vector<std::string> mapped_shards(pid_t pid) {
 
 }  // namespace
 
-// MXFP4-KERNEL: host.form=mxfp4 at 16 GiB with the fill, no Host Pack read: the ledger's one class of 18,800,640 B
+// MXFP4-KERNEL: lossless MXFP4 (no host_model) at 16 GiB with the fill: the ledger's one class of 18,800,640 B
 // slots and no ISTA shard mapped after ready and after the request.
 // Run (test/engine/CMakeLists.txt has its time and bytes): TTIOM_TEST_WRITES=$PWD/build/engine-model-writes.tsv \
 //   scripts/device-run --device --ram --timeout 900 -- ctest --preset model -R '^engine_mxfp4$'
@@ -1059,7 +1059,7 @@ TEST_CASE("skip") {
 }
 
 // POLICY-IFACE: tier independence and Reproducible Mode, for each Host Form: tier_caps (engine_tier_caps) with IQ2_XS
-// on the Model Directory alone, tier_caps_mxfp4 (engine_tier_caps_mxfp4) with MXFP4 over the Replicas of
+// on the model alone, tier_caps_mxfp4 (engine_tier_caps_mxfp4) with MXFP4 over the Replicas of
 // $TTIOM_REPLICA_DIRS (a failure without them; on one 660p MXFP4 at 64 GB would pass the device hold). One build/ttiom
 // per cap (64 GB, 128 GB and the cap key's default, auto, which resolves from RLIMIT_MEMLOCK on this machine), each in
 // Reproducible Mode with the fill waited for; the 64 GB one serves the requests twice. At sessions 2 the generate
@@ -1388,8 +1388,8 @@ TEST_CASE("tiered_cap") {
 // PREFILL-STREAM, for each Host Form: prefill_stream (engine_prefill_stream) with MXFP4, prefill_stream_iq2_xs
 // (engine_prefill_stream_iq2_xs) with IQ2_XS. One 2,048-token prompt (one chunk step at the default
 // prefill.chunk_tokens) and 64 greedy tokens in Reproducible Mode at a 64 GB cap, the fill waited for, once on the
-// Model Directory alone and once with the Replicas of $TTIOM_REPLICA_DIRS (a failure without them; for IQ2_XS two Host
-// Pack copies, the Model Directory's and the SN3000's, besides the Coded Pack's three): the same ids; the chunk step's
+// model alone and once with the Replicas of $TTIOM_REPLICA_DIRS (a failure without them; for IQ2_XS two host-model
+// copies, the primary and the SN3000's, besides the main model's three): the same ids; the chunk step's
 // demand bytes within 1.02 × the distinct Offline bytes it streamed; the Host Cache's resident set (the debug
 // host_residents diag at each step's begin) the same at the first decode step as at the chunk step.
 // Run: see the entries' registrations (test/engine/CMakeLists.txt).

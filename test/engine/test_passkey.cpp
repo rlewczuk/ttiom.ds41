@@ -15,7 +15,6 @@
 #include "support/passkey.hpp"
 #include "test_paths.hpp"
 #include "ttiom/loader/gguf.hpp"
-#include "ttiom/loader/ista.hpp"
 #include "ttiom/tokenizer.hpp"
 
 using ttiom::test::engine::passkey_prompt;
@@ -23,7 +22,7 @@ using ttiom::test::engine::PasskeyPrompt;
 
 TEST_SUITE("passkey") {
     TEST_CASE("passkey_prompt: size, BOS, the passkey line before token 256, the question last, deterministic") {
-        const ttiom::gguf::Reader shard(ttiom::test::require_path("TTIOM_ISTA_DIR") / ttiom::IstaGguf::shard_name(0));
+        const ttiom::gguf::Reader shard(ttiom::test::ista_shard0());
         const ttiom::Tokenizer tok(shard);
         const PasskeyPrompt p = passkey_prompt(tok);
         CHECK(p.tokens.size() >= 130'000);

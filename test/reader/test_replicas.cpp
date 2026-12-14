@@ -2,8 +2,8 @@
 
 // reader::Replicas and its copy check (005-SSD-STREAMING/HOST-TIER/REPLICAS/COPIES acceptance "Any Replica layout",
 // "Check failures"). Suite reader: the detail check over synthetic files of ≈ 1 MiB. Suite replicas: Replicas::open on
-// the mini Model Directory (ctest fixture convert_mini_dir) with Replicas of symlinks on fake disks (disk_of), and a
-// Reader over its files().
+// the portable GGUF outputs (ctest fixture convert_portable_gguf) with Replicas of symlinks on fake disks (disk_of),
+// and a Reader over its files().
 
 #include <doctest/doctest.h>
 #include <fcntl.h>
@@ -20,6 +20,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -28,13 +29,11 @@
 #include <vector>
 
 #include "gguf_writer.hpp"
-#include "mini_model_dir.hpp"
 #include "reader/replica_check.hpp"
 #include "reader_test.hpp"
 #include "ttiom/loader/checksum.hpp"
 #include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/loader/io.hpp"
-#include "ttiom/loader/model_dir.hpp"
 #include "ttiom/reader/reader.hpp"
 #include "ttiom/reader/replicas.hpp"
 
@@ -63,7 +62,7 @@ bool starts(const std::string& s, const std::string& prefix) { return s.rfind(pr
 // A file of 1 MiB + 64 KiB of a byte pattern and its entry: the checksum covers the first MiB.
 struct Synthetic {
     TempDir tmp;
-    fs::path file = tmp.path / "coded-pack.gguf";
+    fs::path file = tmp.path / "model-00001-of-00002.gguf";
     std::vector<std::byte> bytes;
     detail::CopyEntry entry;
     Synthetic() : bytes(MiB + 64 * KiB) {
@@ -72,7 +71,7 @@ struct Synthetic {
         }
         write();
         entry = {
-            .name = "coded-pack.gguf",
+            .name = "model-00001-of-00002.gguf",
             .size = bytes.size(),
             .checksum = ttiom::checksum(std::span(bytes).first(MiB)),
             .header_bytes = MiB};
@@ -239,26 +238,37 @@ TEST_SUITE("reader") {
 
 namespace {
 
-const fs::path mini_dir{TTIOM_CONVERT_MINI_DIR};
-constexpr std::array<const char*, 2> kPack = {"coded-pack.gguf", "host-pack.gguf"};
+const fs::path portable_dir{TTIOM_CONVERT_PORTABLE_DIR};
 
-// Replica directories under TMPDIR of symlinks to the mini Model Directory's packs; disk_of maps a file's directory to
-// its fake disk (the Model Directory's: fake0n1).
+nlohmann::json read_expected() {
+    std::ifstream f(portable_dir / "expected.json");
+    REQUIRE(f.good());
+    return nlohmann::json::parse(f);
+}
+
+// Replica directories under TMPDIR of symlinks to GgufSet shards; disk_of maps a file's directory to its fake disk
+// (the primary model's: fake0n1).
 struct Layout {
     TempDir tmp;
-    fs::path model;
     std::map<fs::path, std::string> disk{};
     std::vector<fs::path> dirs{};
 
-    explicit Layout(fs::path model_dir = mini_dir / "model") : model(std::move(model_dir)) {}
-    // A Replica directory <tmp>/<name> on `on`, with links to the packs listed (0 coded, 1 host).
-    fs::path add(const std::string& name, const std::string& on, std::initializer_list<int> packs) {
+    // A Replica directory <tmp>/<name> on `on`, with symlinks to the given source shard paths.
+    fs::path add(const std::string& name, const std::string& on, std::initializer_list<fs::path> sources) {
         const fs::path d = tmp.path / name;
         fs::create_directories(d);
-        for (const int p : packs) {
-            fs::create_symlink(
-                fs::absolute(mini_dir / "model" / kPack[static_cast<std::size_t>(p)]),
-                d / kPack[static_cast<std::size_t>(p)]);
+        for (const fs::path& src : sources) {
+            fs::create_symlink(fs::absolute(src), d / src.filename());
+        }
+        disk[d] = on;
+        dirs.push_back(d);
+        return d;
+    }
+    fs::path add(const std::string& name, const std::string& on, std::span<const fs::path> sources) {
+        const fs::path d = tmp.path / name;
+        fs::create_directories(d);
+        for (const fs::path& src : sources) {
+            fs::create_symlink(fs::absolute(src), d / src.filename());
         }
         disk[d] = on;
         dirs.push_back(d);
@@ -270,8 +280,8 @@ struct Layout {
             return it == m.end() ? std::string("fake0n1") : it->second;
         };
     }
-    Replicas open(const ttiom::ModelDir& dir) const {
-        return Replicas::open(dir, dir.coded_pack(), dirs, tmp.path / "sys", disk_of());
+    Replicas open(const ttiom::GgufSet& main, const ttiom::GgufSet* host) const {
+        return Replicas::open(main, host, dirs, tmp.path / "sys", disk_of());
     }
 };
 
@@ -283,24 +293,50 @@ std::vector<fs::path> paths(std::span<const Copy> copies) {
     return out;
 }
 
-// A Reader over the Replicas' files, round robin: a prefetch of the first 8 MiB of each pack in 1 MiB parts, every part
-// read through the hook, which records its copy's path. Each pack's bytes must equal the Model Directory's, every used
-// copy must serve a part, and lanes(pack) is Σ depth over the drives holding a used copy.
-void read_through(const Replicas& reps, const fs::path& model) {
+// A Reader over the Replicas' files, round robin: a prefetch of min(8 MiB, file_size & ~4095) of every shard in 4 KiB-
+// aligned parts, every part read through the hook, which records its copy's path. Each shard's bytes must equal its
+// primary file, every used copy must serve a part, and lanes(pack) is Σ depth over the drives holding a used copy.
+void read_through(const Replicas& reps, const ttiom::GgufSet& main, const ttiom::GgufSet* host) {
+    struct Target {
+        Pack pack;
+        std::uint32_t shard;
+        fs::path primary;
+        std::uint64_t read_size;
+        std::vector<fs::path> used;
+        ttiom::io::AlignedBuffer got;
+    };
+    const ReaderFiles rf = reps.files();
+    std::vector<Target> targets;
+    std::uint64_t min_read = 8 * MiB;
+    const auto add_set = [&](Pack p, const ttiom::GgufSet& set, const std::vector<std::vector<fs::path>>& shards) {
+        REQUIRE(shards.size() == set.shard_count());
+        for (std::uint32_t s = 0; s < set.shard_count(); ++s) {
+            const fs::path& primary = set.shard_paths()[s];
+            const std::uint64_t fsize = fs::file_size(primary);
+            const std::uint64_t rsize = std::min<std::uint64_t>(8 * MiB, fsize & ~std::uint64_t{4095});
+            REQUIRE(rsize >= 16 * KiB);
+            min_read = std::min(min_read, rsize);
+            targets.push_back({p, s, primary, rsize, shards[s], ttiom::io::AlignedBuffer(rsize)});
+        }
+    };
+    add_set(Pack::coded, main, rf.coded_shards);
+    if (host != nullptr) {
+        add_set(Pack::host, *host, rf.host_shards);
+    }
+
     std::mutex mu;
-    std::array<std::set<fs::path>, 2> served;
-    ReaderFiles f = reps.files();
+    std::map<std::pair<Pack, std::uint32_t>, std::set<fs::path>> served;
+    ReaderFiles f = rf;
     f.part_io = [&](const PartRead& p) {
         {
             const std::lock_guard lk(mu);
-            served[static_cast<std::size_t>(p.pack)].insert(p.file.path());
+            served[{p.pack, p.shard}].insert(p.file.path());
         }
         p.file.read(p.offset, p.dst);
     };
     ReaderConfig c;
-    c.part_bytes = 1 * MiB;
+    c.part_bytes = std::max<std::uint64_t>(4 * KiB, (min_read / 8) & ~std::uint64_t{4095});
     c.round_robin = true;  // every holder gets a part whatever the measured rates (the choice: test_choice.cpp)
-    std::array<ttiom::io::AlignedBuffer, 2> got{ttiom::io::AlignedBuffer(8 * MiB), ttiom::io::AlignedBuffer(8 * MiB)};
     {
         Reader r(f, c);
         for (const Pack p : {Pack::coded, Pack::host}) {
@@ -316,14 +352,11 @@ void read_through(const Replicas& reps, const fs::path& model) {
         }
         std::mutex dm;
         std::condition_variable cv;
-        int done = 0;
-        for (const Pack p : {Pack::coded, Pack::host}) {
-            if (reps.copies(p).empty()) {
-                continue;
-            }
+        std::size_t done = 0;
+        for (Target& t : targets) {
             (void)r.submit(
-                {.range = {static_cast<std::uint32_t>(p), 0, 8 * MiB},
-                 .dst = got[static_cast<std::size_t>(p)].span(),
+                {.range = {file_id(t.pack, t.shard), 0, t.read_size},
+                 .dst = t.got.span(),
                  .priority = Priority::prefetch,
                  .cls = ByteClass::prefetch,
                  .done = [&](const ReadResult& res) {
@@ -334,85 +367,120 @@ void read_through(const Replicas& reps, const fs::path& model) {
                  }});
         }
         std::unique_lock lk(dm);
-        const int want =
-            static_cast<int>(!reps.copies(Pack::coded).empty()) + static_cast<int>(!reps.copies(Pack::host).empty());
-        REQUIRE(cv.wait_for(lk, std::chrono::seconds(10), [&] { return done == want; }));
+        REQUIRE(cv.wait_for(lk, std::chrono::seconds(10), [&] { return done == targets.size(); }));
     }
-    for (const Pack p : {Pack::coded, Pack::host}) {
-        CAPTURE(static_cast<int>(p));
-        const auto copies = reps.copies(p);
-        if (copies.empty()) {
-            continue;
-        }
-        const std::vector<fs::path> used = paths(copies);
-        CHECK(served[static_cast<std::size_t>(p)] == std::set<fs::path>(used.begin(), used.end()));
-        ttiom::io::AlignedBuffer want(8 * MiB);
-        ttiom::io::DirectReader(model / kPack[static_cast<std::size_t>(p)]).read(0, want.span());
-        CHECK(std::equal(want.span().begin(), want.span().end(), got[static_cast<std::size_t>(p)].span().begin()));
+    for (const Target& t : targets) {
+        CAPTURE(static_cast<int>(t.pack));
+        CAPTURE(t.shard);
+        CHECK(served[{t.pack, t.shard}] == std::set<fs::path>(t.used.begin(), t.used.end()));
+        ttiom::io::AlignedBuffer want(t.read_size);
+        ttiom::io::DirectReader(t.primary).read(0, want.span());
+        CHECK(std::equal(want.span().begin(), want.span().end(), t.got.span().begin()));
     }
 }
 
 }  // namespace
 
 TEST_SUITE("replicas") {
-    TEST_CASE("replicas: every layout lists the used copies, the Model Directory's first, and serves reads from each") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", ttiom::test::mini::files(mini_dir));
-        REQUIRE(dir.has_host_pack());
-        const fs::path model = dir.coded_pack().reader(0).path().parent_path();
-        const auto in_model = [&](int p) { return model / kPack[static_cast<std::size_t>(p)]; };
-        Layout l(model);
-        std::vector<fs::path> coded{in_model(0)}, host{in_model(1)};
+    TEST_CASE("replicas: single-file and overlay layouts list used copies, primary first, and serve reads from each") {
+        const fs::path main_path = portable_dir / "single.gguf";
+        Layout l;
+        const fs::path host_dir = l.tmp.path / "primary_host";
+        fs::create_directories(host_dir);
+        const fs::path host_path = host_dir / "host-overlay.gguf";
+        fs::create_symlink(fs::absolute(main_path), host_path);
+
+        const ttiom::GgufSet main_set(main_path);
+        const ttiom::GgufSet host_set(host_path);
+
+        std::vector<fs::path> coded{main_path}, host{host_path};
         SUBCASE("no Replica") {}
-        SUBCASE("the Coded Pack only") { coded.push_back(l.add("r1", "fake1n1", {0}) / kPack[0]); }
-        SUBCASE("the Host Pack only") { host.push_back(l.add("r1", "fake1n1", {1}) / kPack[1]); }
+        SUBCASE("main model only") { coded.push_back(l.add("r1", "fake1n1", {main_path}) / main_path.filename()); }
+        SUBCASE("host overlay only") { host.push_back(l.add("r1", "fake1n1", {host_path}) / host_path.filename()); }
         SUBCASE("both") {
-            const fs::path d = l.add("r1", "fake1n1", {0, 1});
-            coded.push_back(d / kPack[0]);
-            host.push_back(d / kPack[1]);
+            const fs::path d = l.add("r1", "fake1n1", {main_path, host_path});
+            coded.push_back(d / main_path.filename());
+            host.push_back(d / host_path.filename());
         }
-        SUBCASE("mixed: the Coded Pack, then both") {
-            coded.push_back(l.add("r1", "fake1n1", {0}) / kPack[0]);
-            const fs::path d = l.add("r2", "fake2n1", {0, 1});
-            coded.push_back(d / kPack[0]);
-            host.push_back(d / kPack[1]);
+        SUBCASE("mixed: main model, then both") {
+            coded.push_back(l.add("r1", "fake1n1", {main_path}) / main_path.filename());
+            const fs::path d = l.add("r2", "fake2n1", {main_path, host_path});
+            coded.push_back(d / main_path.filename());
+            host.push_back(d / host_path.filename());
         }
-        SUBCASE("a directory on the Model Directory's disk: checked, not used") {
-            (void)l.add("same", "fake0n1", {0, 1});
+        SUBCASE("a directory on the primary model's disk: checked, not used") {
+            (void)l.add("same", "fake0n1", {main_path, host_path});
         }
-        const Replicas reps = l.open(dir);
+        const Replicas reps = l.open(main_set, &host_set);
         CHECK(paths(reps.copies(Pack::coded)) == coded);
         CHECK(paths(reps.copies(Pack::host)) == host);
         CHECK(reps.copies(Pack::coded)[0].disk == "fake0n1");
         const ReaderFiles f = reps.files();
-        CHECK(f.coded == coded);
-        CHECK(f.host == host);
-        CHECK(f.engram == dir.engram().path());
-        read_through(reps, model);
+        REQUIRE(f.coded_shards.size() == 1);
+        CHECK(f.coded_shards[0] == coded);
+        REQUIRE(f.host_shards.size() == 1);
+        CHECK(f.host_shards[0] == host);
+        CHECK(f.engram_shards == std::vector<fs::path>{main_path});
+        read_through(reps, main_set, &host_set);
     }
 
-    TEST_CASE("replicas: a host-pack.gguf in a Replica is ignored while the manifest lists none") {
-        const ttiom::test::mini::NoHostPackDir nohost(mini_dir, "reader-replicas");
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(nohost.dir, ttiom::test::mini::files(mini_dir));
-        REQUIRE_FALSE(dir.has_host_pack());
-        Layout l(nohost.dir);
-        const fs::path d = l.add("r1", "fake1n1", {0, 1});
-        const Replicas reps = l.open(dir);
+    TEST_CASE("replicas: multi-shard layout replicates per shard and serves reads from each copy") {
+        const nlohmann::json exp = read_expected();
+        const ttiom::GgufSet multi(portable_dir / exp["multi_last_shard"].get<std::string>());
+        REQUIRE(multi.shard_count() > 1);
+
+        Layout l;
+        const auto shards = multi.shard_paths();
+        const fs::path r1 = l.add("r1", "fake1n1", {shards[0]});
+        const fs::path r2 = l.add("r2", "fake2n1", shards);
+        (void)l.add("same", "fake0n1", {shards[0]});  // deduplicated on fake0n1
+
+        const Replicas reps = l.open(multi, nullptr);
+        const ReaderFiles f = reps.files();
+        REQUIRE(f.coded_shards.size() == multi.shard_count());
         CHECK(
-            paths(reps.copies(Pack::coded)) == std::vector<fs::path>{dir.coded_pack().reader(0).path(), d / kPack[0]});
+            f.coded_shards[0] ==
+            std::vector<fs::path>{shards[0], r1 / shards[0].filename(), r2 / shards[0].filename()});
+        for (std::uint32_t s = 1; s < multi.shard_count(); ++s) {
+            CHECK(f.coded_shards[s] == std::vector<fs::path>{shards[s], r2 / shards[s].filename()});
+        }
+        CHECK(f.host_shards.empty());
+        CHECK_FALSE(f.engram_shards.empty());
+        read_through(reps, multi, nullptr);
+    }
+
+    TEST_CASE("replicas: an unreferenced file in a Replica is ignored when host overlay is absent") {
+        const fs::path main_path = portable_dir / "single.gguf";
+        const ttiom::GgufSet main_set(main_path);
+
+        Layout l;
+        const fs::path extra = l.tmp.path / "host-overlay.gguf";
+        fs::create_symlink(fs::absolute(main_path), extra);
+        const fs::path d = l.add("r1", "fake1n1", {main_path, extra});
+        const Replicas reps = l.open(main_set, nullptr);
+        CHECK(paths(reps.copies(Pack::coded)) == std::vector<fs::path>{main_path, d / main_path.filename()});
         CHECK(reps.copies(Pack::host).empty());
-        CHECK(reps.files().host.empty());
-        // Only the Host Pack in a Replica: it holds no pack the manifest lists.
-        Layout only_host(nohost.dir);
-        const fs::path h = only_host.add("r1", "fake1n1", {1});
+        CHECK(reps.files().host_shards.empty());
+
+        // Only the unreferenced file in a Replica: it holds no shard of the model.
+        Layout only_extra;
+        const fs::path h = only_extra.add("r1", "fake1n1", {extra});
         CHECK(thrown([&] {
-                  (void)only_host.open(dir);
-              }) == "replica " + h.string() + ": holds no pack the manifest lists (coded-pack.gguf)");
+                  (void)only_extra.open(main_set, nullptr);
+              }) == "replica " + h.string() + ": holds no shard of the model (single.gguf)");
     }
 
     TEST_CASE("replicas: a check failure names the file or directory; the first in list order throws") {
-        const ttiom::ModelDir dir = ttiom::ModelDir::open(mini_dir / "model", ttiom::test::mini::files(mini_dir));
-        const fs::path model = dir.coded_pack().reader(0).path().parent_path();
-        Layout l(model);
+        const fs::path main_path = portable_dir / "single.gguf";
+        Layout l;
+        const fs::path host_dir = l.tmp.path / "primary_host";
+        fs::create_directories(host_dir);
+        const fs::path host_path = host_dir / "host-overlay.gguf";
+        fs::create_symlink(fs::absolute(main_path), host_path);
+
+        const ttiom::GgufSet main_set(main_path);
+        const ttiom::GgufSet host_set(host_path);
+
         // A symlink to a sparse file of another size.
         const auto wrong_size = [&](const fs::path& d) {
             const fs::path other = l.tmp.path / ("other-" + d.filename().string() + ".bin");
@@ -420,34 +488,50 @@ TEST_SUITE("replicas") {
             REQUIRE(fd >= 0);
             REQUIRE(::ftruncate(fd, 4 * MiB) == 0);
             ::close(fd);
-            fs::remove(d / kPack[0]);
-            fs::create_symlink(other, d / kPack[0]);
+            fs::remove(d / main_path.filename());
+            fs::create_symlink(other, d / main_path.filename());
         };
         SUBCASE("a wrong-size copy") {
-            const fs::path d = l.add("r1", "fake1n1", {0, 1});
+            const fs::path d = l.add("r1", "fake1n1", {main_path, host_path});
             wrong_size(d);
-            const std::string what = thrown([&] { (void)l.open(dir); });
-            CHECK(starts(what, "replica " + (d / kPack[0]).string() + ": size 4194304 B, manifest "));
+            const std::string what = thrown([&] { (void)l.open(main_set, &host_set); });
+            CHECK(starts(what, "replica " + (d / main_path.filename()).string() + ": size 4194304 B, primary "));
         }
-        SUBCASE("a wrong-size copy on the Model Directory's disk") {
-            const fs::path d = l.add("same", "fake0n1", {0});
+        SUBCASE("a wrong-size copy on the primary model's disk") {
+            const fs::path d = l.add("same", "fake0n1", {main_path});
             wrong_size(d);
-            CHECK(starts(thrown([&] { (void)l.open(dir); }), "replica " + (d / kPack[0]).string() + ": size "));
+            CHECK(starts(
+                thrown([&] { (void)l.open(main_set, &host_set); }),
+                "replica " + (d / main_path.filename()).string() + ": size "));
         }
         SUBCASE("a missing directory, listed before a bad one") {
             const fs::path missing = l.tmp.path / "missing";
             l.dirs.push_back(missing);
-            wrong_size(l.add("r1", "fake1n1", {0}));
+            wrong_size(l.add("r1", "fake1n1", {main_path}));
             CHECK(thrown([&] {
-                      (void)l.open(dir);
+                      (void)l.open(main_set, &host_set);
                   }) == "replica " + missing.string() + ": cannot open the directory: No such file or directory");
         }
-        SUBCASE("a directory holding no listed pack") {
-            const fs::path d = l.add("r1", "fake1n1", {});
+        SUBCASE("a directory holding no listed shard") {
+            const fs::path d = l.add("r1", "fake1n1", std::initializer_list<fs::path>{});
             std::ofstream(d / "notes.txt") << "x";
-            CHECK(
-                thrown([&] { (void)l.open(dir); }) ==
-                "replica " + d.string() + ": holds no pack the manifest lists (coded-pack.gguf, host-pack.gguf)");
+            CHECK(thrown([&] {
+                      (void)l.open(main_set, &host_set);
+                  }) == "replica " + d.string() + ": holds no shard of the model (single.gguf, host-overlay.gguf)");
+        }
+        SUBCASE("a corrupted GGUF header") {
+            const fs::path d = l.tmp.path / "bad_hdr";
+            fs::create_directories(d);
+            const fs::path bad_file = d / main_path.filename();
+            const int fd = ::open(bad_file.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+            REQUIRE(fd >= 0);
+            REQUIRE(::pwrite(fd, "XXXX", 4, 0) == 4);
+            REQUIRE(::ftruncate(fd, static_cast<off_t>(fs::file_size(main_path))) == 0);
+            ::close(fd);
+            l.disk[d] = "fake1n1";
+            l.dirs.push_back(d);
+            const std::string what = thrown([&] { (void)l.open(main_set, &host_set); });
+            CHECK(what.find("invalid GGUF header") != std::string::npos);
         }
     }
 }

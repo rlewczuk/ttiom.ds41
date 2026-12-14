@@ -28,7 +28,6 @@
 #include "ttiom/engine/hardware_defaults.hpp"
 #include "ttiom/engine/codec.hpp"
 #include "ttiom/engram/policy.hpp"
-#include "ttiom/loader/model_dir.hpp"
 #include "support/strict.hpp"
 #include "ttiom/engine/config.hpp"
 #include "ttiom/engine/device_backend.hpp"

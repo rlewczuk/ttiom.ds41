@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The batch model entries (002-ENGINE/BATCH/TESTS spec § The four checks): the 32 committed prompts at
-// sessions=32 × context_length 4096 (docs/architecture.md § 8.2's TESTS row) on the real Model Directory, through the
+// sessions=32 × context_length 4096 (docs/architecture.md § 8.2's TESTS row) on the real model, through the
 // bodies of support/batch_run.hpp, whose fast default check is host_engine_batch.
 
 #include <doctest/doctest.h>
@@ -67,7 +67,7 @@ TEST_CASE("batch_repro") {
 }
 
 // batch_repro_capped (005-SSD-STREAMING/BATCH-STREAM): batch_repro under a 64 GB cap, IQ2_XS, the fill waited for
-// (Reproducible Mode), 32 Sessions on the Model Directory's drive alone, with the prompts and tokens cut to fit the
+// (Reproducible Mode), 32 Sessions on the model's drive alone, with the prompts and tokens cut to fit the
 // 22.5-min device-job rule per engine: every prompt cut to 16 ids (two short-prompt parts per 32-row step) but two
 // cut to 100 ids (streamed chunks), 16 tokens each. Run A concurrent with a routing trace, run B one at a time at
 // 64 GB, run C one at a time at the default cap (every Host Variant resident, so no Offline pick): the ids of all
