@@ -12,7 +12,7 @@
 #include <tt-metalium/bfloat16.hpp>
 
 #include "ttiom/engram/engram.hpp"
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "ttiom/engram/policy.hpp"
 #include "ttiom/engram/lookup.hpp"
 
 namespace ttiom::test::engram {
@@ -30,8 +30,7 @@ public:
     }
     std::span<const bfloat16> wait(int layer) override {
         const std::span<const bfloat16> got = inner_.wait(layer);
-        const std::size_t n =
-            rows_ * ttiom::models::deepseek::engram::kColumns * ttiom::models::deepseek::engram::kRowValues;
+        const std::size_t n = rows_ * static_cast<std::size_t>(ttiom::engram::kTokenValues);
         if (got.size() != n) {
             throw std::logic_error(
                 "ReadsOnlySource: layer " + std::to_string(layer) + " gave " + std::to_string(got.size()) +

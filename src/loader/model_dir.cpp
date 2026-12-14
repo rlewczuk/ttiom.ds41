@@ -86,7 +86,7 @@ const std::vector<RoleRow>& role_table() {
         }
         return std::vector<RoleRow>{
             {FileRole::device_pack, {"device-pack.gguf"}, "device-pack", "ttiom-pack", 2, pack_d},
-            {FileRole::engram, {"engram.gguf"}, "engram", "ttiom-engram", 2, engram_data_offset, 1},
+            {FileRole::engram, {"engram.gguf"}, "engram", "ttiom-engram", 1, engram_data_offset},
             {FileRole::ista_shards, shards, "ista-shard", "gguf", 3, 0},
             {FileRole::usage_profile, {std::string(profile_name)}, "usage-profile", "ttiom-usage-profile", 1, 0},
             {FileRole::coded_pack, {"coded-pack.gguf"}, "coded-pack", "ttiom-coded", 1, pack_d},

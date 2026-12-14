@@ -12,7 +12,7 @@
 
 #include <tt-metalium/bfloat16.hpp>
 
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "ttiom/engram/policy.hpp"
 #include "ttiom/engram/engram.hpp"
 
 namespace ttiom::test::engram {
@@ -37,8 +37,7 @@ public:
     }
 
 private:
-    static constexpr std::size_t kRowWidth =
-        std::size_t{ttiom::models::deepseek::engram::kColumns} * ttiom::models::deepseek::engram::kRowValues;
+    static constexpr std::size_t kRowWidth = static_cast<std::size_t>(ttiom::engram::kTokenValues);
     std::map<int, std::vector<bfloat16>> row_;
     std::size_t rows_ = 0;
     std::vector<bfloat16> out_;

@@ -9,7 +9,7 @@
 #include <string>
 #include <utility>
 
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "ttiom/engram/policy.hpp"
 
 namespace ttiom::test::engram {
 
@@ -34,8 +34,7 @@ std::span<const bfloat16> GoldenSource::wait(int layer) {
     }
     // engram.rows is BF16 [n, 24, 256], widened exactly: its upper 16 bits are the bf16.
     const auto golden = golden_->rows(layer, "engram.rows", start_, rows_);
-    if (golden.row_size() !=
-        std::size_t{ttiom::models::deepseek::engram::kColumns} * ttiom::models::deepseek::engram::kRowValues) {
+    if (golden.row_size() != static_cast<std::size_t>(ttiom::engram::kTokenValues)) {
         throw std::runtime_error(golden_->set() + " L" + std::to_string(layer) + ": engram.rows is not [n, 24, 256]");
     }
     std::vector<bfloat16> out(golden.data.size());

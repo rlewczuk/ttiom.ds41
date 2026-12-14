@@ -36,7 +36,7 @@ public:
     // and outlives the stage.
     EngramStage(RowSource&, int width);
     // Over its own Lookup of the file and policy (borrowed: both must outlive the stage), at the width
-    // columns() · row_format().values(); ENGINE's constructor.
+    // kTokenValues (6144); ENGINE's constructor.
     EngramStage(const EngramFile&, const HashPolicy&, const Config&);
     ~EngramStage() override;
     EngramStage(const EngramStage&) = delete;

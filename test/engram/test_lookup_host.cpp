@@ -39,7 +39,7 @@
 #include "test_paths.hpp"
 #include "../host/alloc_hook.hpp"
 #include "engram/testing_lookup.hpp"
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "models/deepseek/engram/ista_tables.hpp"
 #include "models/deepseek/model.hpp"
 #include "ttiom/engine/model.hpp"
 #include "ttiom/engram/engram.hpp"
@@ -55,10 +55,7 @@ namespace ds = ttiom::models::deepseek::engram;
 namespace {
 
 // DeepSeek's sizes: its policy is the one under these cases.
-constexpr int kTables = ds::kEngramLayers;
-constexpr int kColumns = ds::kColumns;
-constexpr int kRowValues = ds::kRowValues;
-constexpr int kTokenValues = kColumns * kRowValues;  // 6144 per token and layer
+constexpr int kTables = kEngramLayers;
 
 std::uint16_t bits(bfloat16 v) { return std::bit_cast<std::uint16_t>(v); }
 
@@ -86,8 +83,8 @@ const nlohmann::json& record() {
 }
 
 // DeepSeek's policy over ISTA shard 1's tables.
-const ds::HashPolicy& ista_policy() {
-    static const ds::HashPolicy policy(ds::HashTables::from(
+const HashPolicy& ista_policy() {
+    static const HashPolicy policy(ds::ista_hash_tables(
         ttiom::gguf::Reader(ttiom::test::require_path("TTIOM_ISTA_DIR") / ttiom::IstaGguf::shard_name(0))));
     return policy;
 }
@@ -204,8 +201,8 @@ const ttiom::EngramFile& synthetic() {
 }
 
 // DeepSeek's policy of the synthetic Engram File.
-const ds::HashPolicy& synthetic_policy() {
-    static const auto policy = ds::HashPolicy::open(synthetic());
+const HashPolicy& synthetic_policy() {
+    static const auto policy = HashPolicy::open(synthetic());
     return *policy;
 }
 
@@ -279,13 +276,12 @@ std::vector<std::uint32_t> layer_ids(std::span<const std::uint32_t> ids, int t) 
     return out;
 }
 
-// The expected wait() output of a layer: DeepSeek's RowFormat::dequantize of the plain-pread rows at the ids, [rows,
-// kTokenValues].
+// The expected wait() output of a layer: dequantize_e4m3 of the plain-pread rows at the ids, [rows, kTokenValues].
 std::vector<bfloat16> expected_rows(int layer, std::span<const std::uint32_t> ids) {
     const auto& table = table_rows(layer);
     std::vector<bfloat16> out(ids.size() * kRowValues);
     for (std::size_t i = 0; i < ids.size(); ++i) {
-        ds::RowFormat{}.dequantize(
+        dequantize_e4m3(
             std::span<const std::byte>(
                 table.data() + std::size_t{ids[i]} * ttiom::engram_row_bytes, ttiom::engram_row_bytes),
             std::span<bfloat16>(out.data() + i * kRowValues, kRowValues));
@@ -560,7 +556,7 @@ TEST_CASE("LOOKUP: a step of several sessions allocates nothing") {
 
 TEST_CASE("LOOKUP: hash tables from the Engram File") {
     const auto file = ttiom::EngramFile::open(fixture("model/engram.gguf"));
-    const auto tables = ds::HashTables::from(file);
+    const auto tables = HashTables::from(file);
     const auto& e = record()["engram"];
     CHECK(tables.token_map == e["token_map"].get<std::vector<std::int32_t>>());
     CHECK(tables.pad_id == file.pad_id());
@@ -580,7 +576,7 @@ TEST_CASE("LOOKUP: hash tables from the Engram File") {
 }
 
 TEST_CASE("LOOKUP: reads rows on both paths") {
-    RowReader reader(synthetic(), synthetic_policy().row_format(), Config{});
+    RowReader reader(synthetic(), Config{});
     for (const int layer : synthetic().layers()) {
         const auto& rows = table_rows(layer);
         for (const std::size_t n : {std::size_t{1}, std::size_t{48}, std::size_t{98304}}) {
@@ -603,7 +599,7 @@ TEST_CASE("LOOKUP: reads rows on both paths") {
 }
 
 TEST_CASE("LOOKUP: reads refuse an id outside the table") {
-    RowReader reader(synthetic(), synthetic_policy().row_format(), Config{});
+    RowReader reader(synthetic(), Config{});
     const std::vector<std::uint32_t> ids{0, static_cast<std::uint32_t>(synthetic().rows(14))};
     std::vector<std::byte> out(ids.size() * ttiom::engram_row_bytes);
     CHECK_THROWS_AS(reader.read(14, ids, Path::Batch, out), std::out_of_range);
@@ -859,7 +855,7 @@ TEST_CASE("LOOKUP: truncated file") {
     } remove{copy};
     {
         const auto file = ttiom::EngramFile::open(copy);  // checks the size, so truncate after
-        const auto policy = ds::HashPolicy::open(file);
+        const auto policy = HashPolicy::open(file);
         Lookup lookup(file, *policy, Config{});
         Hasher hasher(*policy);
         const auto tokens = random_tokens(64, 13);
@@ -938,7 +934,7 @@ TEST_CASE("LOOKUP: dequantize") {
                 for (int b = 0; b < 8; ++b) {
                     row[kRowValues + b] = std::byte(static_cast<unsigned char>(b == block ? e : 127));
                 }
-                ds::RowFormat{}.dequantize(row, out);
+                dequantize_e4m3(row, out);
                 for (int i = block * 32; i < block * 32 + 32; ++i) {
                     const unsigned code = first + i % 32;
                     if ((code & 0x7F) == 0x7F) {
@@ -959,26 +955,23 @@ TEST_CASE("LOOKUP: dequantize") {
     for (int b = 0; b < 8; ++b) {
         row[kRowValues + b] = std::byte(b % 2 ? 0xFF : 0x00);
     }
-    ds::RowFormat{}.dequantize(row, out);
+    dequantize_e4m3(row, out);
     CHECK(bits(out[0]) == fp32_to_bf16_bits_round_to_nearest_even(std::ldexp(1.0f, -127)));
     CHECK(std::isnan(static_cast<float>(out[32])));
 }
 
-TEST_CASE("POLICY: DeepSeek's policy and row format values") {
-    const ds::HashPolicy& policy = ista_policy();
+TEST_CASE("POLICY: DeepSeek's policy and row constants") {
+    const HashPolicy& policy = ista_policy();
     CHECK(policy.history() == 3);
     CHECK(policy.layers() == 2);
     CHECK(policy.columns() == 24);
+    CHECK(kRowValues == 256);
+    CHECK(kRowBytes == 264);
     CHECK(policy.vocab() == static_cast<std::int32_t>(policy.tables().token_map.size()));
-    const RowFormat& format = policy.row_format();
-    CHECK(format.name() == "e4m3");
-    CHECK(format.values() == 256);
-    CHECK(format.bytes() == 264);
     CHECK(synthetic_policy().vocab() == static_cast<std::int32_t>(synthetic().token_map().size()));
 }
 
-TEST_CASE("POLICY: dequantize_e4m3 of a 132-B row equals DeepSeek's decode of the 264-B row's first 128 values") {
-    const RowFormat& format = synthetic_policy().row_format();
+TEST_CASE("POLICY: dequantize_e4m3 of a 132-B row equals the 264-B row's first 128 values") {
     const int layer = synthetic().layers()[0];
     const auto& table = table_rows(layer);
     const std::size_t rows = std::min<std::size_t>(synthetic().rows(layer), 64);
@@ -986,7 +979,7 @@ TEST_CASE("POLICY: dequantize_e4m3 of a 132-B row equals DeepSeek's decode of th
         INFO("row " << r);
         const std::span<const std::byte> row(table.data() + r * ttiom::engram_row_bytes, ttiom::engram_row_bytes);
         std::vector<bfloat16> whole(256);
-        format.dequantize(row, whole);
+        dequantize_e4m3(row, whole);
         std::vector<std::byte> half(row.begin(), row.begin() + 128);    // values 0 .. 127
         half.insert(half.end(), row.begin() + 256, row.begin() + 260);  // their 4 scales
         std::vector<bfloat16> out(128);
@@ -995,30 +988,10 @@ TEST_CASE("POLICY: dequantize_e4m3 of a 132-B row equals DeepSeek's decode of th
     }
     std::vector<bfloat16> out(128);
     CHECK_THROWS_AS(dequantize_e4m3(std::vector<std::byte>(131), out), std::invalid_argument);
-    CHECK_THROWS_AS(format.dequantize(std::vector<std::byte>(132), out), std::invalid_argument);
 }
 
-TEST_CASE("POLICY: the history check refuses a policy of another history than the description's") {
-    struct Stub final : HashPolicy {
-        int history() const override { return 2; }
-        int layers() const override { return 2; }
-        int columns() const override { return 24; }
-        std::int32_t vocab() const override { return 1; }
-        void rows(int, std::span<const std::int32_t>, std::int32_t, std::span<std::uint32_t>) const override {}
-        const RowFormat& row_format() const override { return format; }
-        ds::RowFormat format;
-    } stub;
+TEST_CASE("POLICY: check_engram_policy accepts the policy and refuses null") {
     const auto& model = ttiom::models::deepseek::model();
-    try {
-        ttiom::engine::check_engram_policy(model, &stub);
-        FAIL("a history of 2 passed");
-    } catch (const std::invalid_argument& e) {
-        const std::string what = e.what();
-        INFO(what);
-        CHECK(what.find("deepseek") != std::string::npos);
-        CHECK(what.find('2') != std::string::npos);
-        CHECK(what.find('3') != std::string::npos);
-    }
     CHECK_THROWS_AS(ttiom::engine::check_engram_policy(model, nullptr), std::invalid_argument);
     CHECK_NOTHROW(ttiom::engine::check_engram_policy(model, &ista_policy()));
 }
@@ -1026,7 +999,7 @@ TEST_CASE("POLICY: the history check refuses a policy of another history than th
 TEST_CASE("POLICY: a policy's rows and Hasher::hash agree for every token of a golden step") {
     const auto g = golden::Golden::open(golden_sets().front());
     const std::span<const std::int32_t> tokens = g.tokens();
-    const ds::HashPolicy& policy = ista_policy();
+    const HashPolicy& policy = ista_policy();
     Hasher hasher(policy);
     const auto ids = hasher.hash(Step{Mode::Prefill, tokens, 0, ttiom::dense::Logits::None});
     std::vector<std::uint32_t> got(kColumns);

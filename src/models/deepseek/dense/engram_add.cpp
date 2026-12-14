@@ -25,7 +25,7 @@
 
 #include "models/deepseek/dense/hc.hpp"
 #include "dense/tensor_helpers.hpp"
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "ttiom/engram/policy.hpp"
 #include "ttiom/ops/rounding.hpp"
 #include "models/deepseek/dense/dram_sharded_table.hpp"
 
@@ -37,7 +37,7 @@ constexpr std::uint32_t kStreams = 4;  // hc_mult
 constexpr std::uint32_t kDim = 5120;
 constexpr std::uint32_t kKvWidth = (kStreams + 1) * kDim;
 // The staged rows' width, wkv's K: every row id's values of a token and layer.
-constexpr auto kRowsWidth = static_cast<std::uint32_t>(engram::kColumns * engram::kRowValues);
+constexpr auto kRowsWidth = static_cast<std::uint32_t>(ttiom::engram::kTokenValues);
 constexpr float kClamp = 1e-6f;  // model.py's clamp_value
 // Pages (tiles) of one 32-row tile row: a stream's 5120 columns, the streams' 4 · 5120, kv's 5 · 5120.
 constexpr std::uint64_t kStreamPages = kDim / 32;

@@ -265,62 +265,43 @@ TEST_SUITE("host") {
             "general.architecture");
     }
 
-    TEST_CASE("engram: version 1's per-file values are DeepSeek's layout") {
+    TEST_CASE("engram: version 1's layout constants and hash sizes match DeepSeek") {
         const EngramFile file = open_synthetic();
-        CHECK(file.row_format() == "e4m3");
-        CHECK(file.row_values() == 256);
-        CHECK(file.row_bytes() == 264);
-        CHECK(file.rows_per_block() == 15);
-        CHECK(file.hash_family().empty());
+        CHECK(ttiom::engram_row_bytes == 264);
+        CHECK(ttiom::engram_rows_per_block == 15);
         CHECK(file.primes(1).size() == 24);
         CHECK(file.multipliers(14).size() == 4);
         std::array<std::byte, 263> short_row{};
         CHECK_THROWS_AS(file.read_row(1, 0, short_row), std::invalid_argument);
     }
 
-    TEST_CASE("engram: version 2 gives its keys' layout, its hash rows and its rows at the formula's offsets") {
-        const json& v2 = record()["engram_v2"];
-        const EngramFile file = EngramFile::open(fixture(v2["file"].get<std::string>()));
-        const int layer = v2["layer"].get<int>();
-        CHECK(file.version() == 2);
-        CHECK(file.row_format() == "q8_0");
-        CHECK(file.row_values() == 128);
-        CHECK(file.row_bytes() == 136);
-        CHECK(file.rows_per_block() == 30);
-        CHECK(file.hash_family() == "qwen4");
-        CHECK(std::vector<int>(file.layers().begin(), file.layers().end()) == std::vector<int>{layer});
-        CHECK(file.token_map().empty());
-        CHECK(file.pad_id() == 0);
-        using Values = std::vector<std::int64_t>;
-        const auto values = [](std::span<const std::int64_t> s) { return Values(s.begin(), s.end()); };
-        CHECK(values(file.primes(layer)) == v2["primes"].get<Values>());
-        CHECK(values(file.offsets(layer)) == v2["offsets"].get<Values>());
-        CHECK(values(file.multipliers(layer)) == v2["multipliers"].get<Values>());
-        CHECK(file.primes(layer).size() == 16);
-        CHECK(file.multipliers(layer).size() == 3);
-
-        const auto rows = read_file(fixture(v2["rows_file"].get<std::string>()));
-        const std::uint64_t n = rows.size() / 136;
-        REQUIRE(file.rows(layer) == n);
-        const std::uint64_t table = v2["tensors"][0]["offset"].get<std::uint64_t>();
-        for (const std::uint64_t r : {std::uint64_t{0}, std::uint64_t{29}, std::uint64_t{30}, n - 1}) {
-            CAPTURE(r);
-            CHECK(file.row_offset(layer, r) == table + r / 30 * 4096 + r % 30 * 136);
-            std::vector<std::byte> got(136);
-            file.read_row(layer, r, got);
-            CHECK(std::memcmp(got.data(), rows.data() + r * 136, 136) == 0);
+    TEST_CASE("engram: version_major 2 throws LoadError naming ttiom-engram.version_major and not 1") {
+        const auto copy = ttiom::test::loader::scratch_dir() / "engram-v2.gguf";
+        std::filesystem::copy_file(
+            fixture(engram()["file"].get<std::string>()), copy, std::filesystem::copy_options::overwrite_existing);
+        std::filesystem::permissions(copy, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+        // ttiom-engram.version_major's UINT32 value follows the key and its u32 type.
+        const std::string key = "ttiom-engram.version_major";
+        std::string header(4096, '\0');
+        {
+            std::ifstream f(copy, std::ios::binary);
+            REQUIRE(f.read(header.data(), static_cast<std::streamsize>(header.size())));
         }
-        std::vector<std::byte> wrong(264);
-        CHECK_THROWS_AS(file.read_row(layer, 0, wrong), std::invalid_argument);
-        CHECK_THROWS_AS(file.row_offset(layer, n), std::out_of_range);
-    }
-
-    TEST_CASE("engram: each faulty version 2 file throws LoadError naming the file and its broken rule") {
-        const json& bad = record()["engram_v2"]["bad"];
-        CHECK(bad.size() == 4);
-        for (const auto& [name, word] : bad.items()) {
-            check_open_fails(fixture(name), word.get<std::string>());
+        const auto at = header.find(key);
+        REQUIRE(at != std::string::npos);
+        const auto value_offset = static_cast<std::streamoff>(at + key.size() + 4);
+        {
+            std::fstream f(copy, std::ios::binary | std::ios::in | std::ios::out);
+            f.seekg(value_offset);
+            char cur = 0;
+            REQUIRE(f.read(&cur, 1));
+            REQUIRE(cur == 1);
+            const char v2 = 2;
+            f.seekp(value_offset);
+            REQUIRE(f.write(&v2, 1));
         }
+        check_open_fails(copy, "ttiom-engram.version_major");
+        check_open_fails(copy, "not 1");
     }
 
     TEST_CASE("engram: a missing file throws LoadError naming the path") {

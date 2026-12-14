@@ -23,7 +23,7 @@
 #include "models/deepseek/dense/testing.hpp"
 #include "device_fixture.hpp"
 #include "models/deepseek/dense/engram_testing.hpp"
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "ttiom/engram/policy.hpp"
 #include "test_paths.hpp"
 #include "ttiom/engine/model.hpp"
 #include "ttiom/loader/model_dir.hpp"
@@ -88,8 +88,7 @@ struct Opened {
     StampMoeHook stamp{moe};
     GoldenSource golden_rows;
     SwitchSource source{golden_rows};
-    ttiom::engram::EngramStage stage{
-        source, ttiom::models::deepseek::engram::kColumns* ttiom::models::deepseek::engram::kRowValues};
+    ttiom::engram::EngramStage stage{source, ttiom::engram::kTokenValues};
     Golden s2 = Golden::open("s2");
     Golden c1 = Golden::open("c1");
     std::shared_ptr<ttiom::test::dense::AllocationLog> log_alloc;

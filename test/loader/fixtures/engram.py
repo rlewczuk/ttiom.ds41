@@ -2,9 +2,7 @@
 """The synthetic Engram File (docs/formats.md § Engram File) for EngramFile, its row oracle and faulty copies.
 
 Writes OUT/model/engram.gguf, OUT/engram-rows/layer-{id}.bin (each table's rows at a 264-B stride) and
-OUT/engram-bad/*.gguf (one broken rule each), and sets record["engram"]. Version 2 (QWEN-ENGRAM-FILE spec § Version
-2): OUT/engram-v2/engram.gguf, its rows at a 136-B stride in OUT/engram-v2/rows.bin and its faulty copies in
-OUT/engram-v2/bad/, record["engram_v2"].
+OUT/engram-bad/*.gguf (one broken rule each), and sets record["engram"].
 """
 
 import argparse
@@ -189,7 +187,6 @@ def write(args: argparse.Namespace, record: dict) -> None:
         common.write_fixed_d(bad_path, ARCH, D, *_build(data, change), CHECKSUM_KEY, out=out)
         bad[bad_path.relative_to(out).as_posix()] = word
 
-    write_v2(out, record)
     record["engram"] = described | {
         "kv": kv_records,
         "token_map": data["token_map"],
@@ -197,92 +194,5 @@ def write(args: argparse.Namespace, record: dict) -> None:
         "offsets": data["offsets"],
         "multipliers": data["multipliers"],
         "rows": rows,
-        "bad": bad,
-    }
-
-
-# Version 2: one table of q8_0 rows (128 values, 136 B, 30 a block), the hash tensors of one row each.
-V2_LAYER, V2_ROWS, V2_ROW_VALUES, V2_ROW_BYTES = 1, 97, 128, 136  # 97 rows: the last block holds 7 of 30
-V2_RPB = BLOCK_BYTES // V2_ROW_BYTES
-V2_COLUMNS, V2_MULTIPLIERS = 16, 3
-V2_HASH = ["engram_multipliers.weight", "engram_primes.weight", "engram_offsets.weight"]
-V2_BAD = {
-    "rows-per-block.gguf": ("rows_per_block", "rows_per_block"),
-    "short-table.gguf": ("short_table", f"layers.{V2_LAYER}.engram.rows"),
-    "no-row-format.gguf": ("no_row_format", "row_format"),
-    "bucket.gguf": ("bucket", "engram_offsets.weight"),
-}
-
-
-def _v2_data(rng: np.random.Generator) -> dict:
-    primes = [int(x) for x in rng.choice([2, 3, 5], V2_COLUMNS)]  # Σ <= 80 < 97: padding rows follow
-    return {
-        "rows": rng.integers(0, 256, (V2_ROWS, V2_ROW_BYTES), dtype=np.uint8),
-        "multipliers": [int(x) | 1 for x in rng.integers(1, 2**62, V2_MULTIPLIERS)],
-        "primes": primes,
-        "offsets": [int(x) for x in np.concatenate([[0], np.cumsum(primes)[:-1]])],
-    }
-
-
-def _v2_build(data: dict, change: str | None) -> tuple[list, list]:
-    blocks = -(-V2_ROWS // V2_RPB) - (change == "short_table")
-    slots = np.zeros((blocks + 1) * V2_RPB * V2_ROW_BYTES, dtype=np.uint8)
-    slots[: V2_ROWS * V2_ROW_BYTES] = data["rows"].reshape(-1)
-    table = np.zeros((blocks + 1, BLOCK_BYTES), dtype=np.uint8)
-    table[:, : V2_RPB * V2_ROW_BYTES] = slots.reshape(blocks + 1, -1)
-    offsets = list(data["offsets"])
-    if change == "bucket":
-        offsets[-1] = V2_ROWS - data["primes"][-1] + 1  # its bucket ends past the table
-    kvs = [
-        ("general.name", V.STRING, "Qwen4-35B-A3B"),
-        (f"{ARCH}.version_major", V.UINT32, 2),
-        (f"{ARCH}.version_minor", V.UINT32, 0),
-        (f"{ARCH}.converter", V.STRING, "ttiom-convert 0.0.0+gsynthetic"),
-        (f"{ARCH}.layer_ids", V.ARRAY, [V2_LAYER], V.INT32),
-        (f"{ARCH}.num_embeddings", V.ARRAY, [V2_ROWS], V.INT32),
-        (f"{ARCH}.hash_family", V.STRING, "qwen4"),
-        (f"{ARCH}.row_values", V.UINT32, V2_ROW_VALUES),
-        *([] if change == "no_row_format" else [(f"{ARCH}.row_format", V.STRING, "q8_0")]),
-        (f"{ARCH}.row_bytes", V.UINT32, V2_ROW_BYTES),
-        (f"{ARCH}.rows_per_block", V.UINT32, V2_RPB + (change == "rows_per_block")),
-        (f"{ARCH}.block_bytes", V.UINT32, BLOCK_BYTES),
-        (f"{ARCH}.source.files", V.ARRAY, ["model-00011-of-00033.safetensors"], V.STRING),
-        (f"{ARCH}.tensor.source", V.ARRAY, ["shards", *V2_HASH], V.STRING),
-        (f"{ARCH}.tensor.source_file", V.ARRAY, [0, 0, 0, 0], V.UINT16),
-        (CHECKSUM_KEY, V.ARRAY, [0] * 8, V.UINT64),
-    ]
-    tensors = [
-        (f"layers.{V2_LAYER}.engram.rows", T.I8, [BLOCK_BYTES, blocks], table[:blocks].tobytes()),
-        (V2_HASH[0], T.I64, [V2_MULTIPLIERS, 1], np.array(data["multipliers"], dtype="<i8").tobytes()),
-        (V2_HASH[1], T.I64, [V2_COLUMNS, 1], np.array(data["primes"], dtype="<i8").tobytes()),
-        (V2_HASH[2], T.I64, [V2_COLUMNS, 1], np.array(offsets, dtype="<i8").tobytes()),
-    ]
-    return kvs, tensors
-
-
-def write_v2(out: Path, record: dict) -> None:
-    root = out / "engram-v2"
-    (root / "bad").mkdir(parents=True, exist_ok=True)
-    data = _v2_data(np.random.default_rng(0xE6A4))
-    path = root / "engram.gguf"
-    described = common.write_fixed_d(path, ARCH, D, *_v2_build(data, None), CHECKSUM_KEY, out=out)
-    # independently of the C++ reader: each row at D + ⌊r / 30⌋ · 4096 + (r mod 30) · 136, the rest zero
-    file = np.fromfile(path, dtype=np.uint8)
-    blocks = file[D : D + described["tensors"][0]["size"]].reshape(-1, BLOCK_BYTES)
-    slots = blocks[:, : V2_RPB * V2_ROW_BYTES].reshape(-1, V2_ROW_BYTES)
-    if not np.array_equal(slots[:V2_ROWS], data["rows"]) or slots[V2_ROWS:].any() or blocks[:, 4080:].any():
-        _fail(path, "the v2 rows are not at the formula's offsets, or the padding is not zero")
-    (root / "rows.bin").write_bytes(data["rows"].tobytes())
-    bad = {}
-    for name, (change, word) in V2_BAD.items():
-        bad_path = root / "bad" / name
-        common.write_fixed_d(bad_path, ARCH, D, *_v2_build(data, change), CHECKSUM_KEY, out=out)
-        bad[bad_path.relative_to(out).as_posix()] = word
-    record["engram_v2"] = described | {
-        "layer": V2_LAYER,
-        "rows_file": (root / "rows.bin").relative_to(out).as_posix(),
-        "multipliers": data["multipliers"],
-        "primes": data["primes"],
-        "offsets": data["offsets"],
         "bad": bad,
     }

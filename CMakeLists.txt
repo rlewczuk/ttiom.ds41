@@ -83,6 +83,7 @@ add_library(libttiom STATIC
         src/engram/dequant.cpp
         src/engram/hasher.cpp
         src/engram/lookup.cpp
+        src/engram/policy.cpp
         src/engram/row_reader.cpp
         src/engram/stage.cpp
         src/engram/stage.hpp

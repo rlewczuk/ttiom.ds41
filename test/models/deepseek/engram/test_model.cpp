@@ -28,7 +28,7 @@
 #include "device_fixture.hpp"
 #include "golden.hpp"
 #include "models/deepseek/dense/engram_testing.hpp"
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "ttiom/engram/policy.hpp"
 #include "padding_hooks.hpp"
 #include "ref_hooks.hpp"
 #include "selection.hpp"
@@ -46,11 +46,9 @@ using ttiom::dense::Logits;
 using ttiom::dense::Mode;
 using ttiom::dense::Step;
 using ttiom::test::engram::StampMoeHook;
-namespace ds = ttiom::models::deepseek::engram;
-
 namespace {
 
-constexpr int kTokenValues = ds::kColumns * ds::kRowValues;  // 6144 per token and layer
+constexpr int kTokenValues = engram::kTokenValues;  // 6144 per token and layer
 
 // $TTIOM_MODEL_DIR, opened once, or exit 77 (ctest's skip) while it holds no manifest.json.
 const ttiom::ModelDir& model_dir() {
@@ -70,7 +68,7 @@ struct Rig {
     Rig() :
         s2(dense::Golden::open("s2")),
         c1(dense::Golden::open("c1")),
-        policy(ds::HashPolicy::open(model_dir().engram())),
+        policy(engram::HashPolicy::open(model_dir().engram())),
         stage(model_dir().engram(), *policy, engram::Config{}),
         stack(ttiom::models::deepseek::testing::open(
             dense::device(),
@@ -98,7 +96,7 @@ struct Rig {
     dense::PaddingEngramHook spare_engram{log, ref_engram};  // never in the stack: Blocks needs one
     dense::Golden s2, c1;
     std::vector<int> layers = dense::stack_layers();
-    std::unique_ptr<ds::HashPolicy> policy;  // before stage, which borrows it
+    std::unique_ptr<engram::HashPolicy> policy;  // before stage, which borrows it
     engram::EngramStage stage;
     std::unique_ptr<ttiom::dense::LayerStack> stack;
     dense::Blocks blocks;
@@ -142,7 +140,7 @@ TEST_SUITE("engram_model") {
     // sequence: Prefill chunks of 2,048, then one Decode step per decode position (both reader pools).
     TEST_CASE("ENGRAM model: rows") {
         const dense::Timed t("ENGRAM model: rows");
-        const auto policy = ds::HashPolicy::open(model_dir().engram());
+        const auto policy = engram::HashPolicy::open(model_dir().engram());
         engram::Lookup lookup(model_dir().engram(), *policy, engram::Config{});
         std::vector<std::string> sets;
         for (const auto& entry : std::filesystem::directory_iterator(dense::refdata_dir() / "model" / "real")) {

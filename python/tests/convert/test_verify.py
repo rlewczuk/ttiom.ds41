@@ -382,29 +382,6 @@ def test_quick_check_names_the_engram_file_and_the_rule_of_each_of_loaders_broke
     raises(lambda: quick_check(copy, shape=shape), ENGRAM, bad[f"engram-bad/{name}"])
 
 
-def _qwen4_copy(out: Path, record: dict, dst: Path) -> tuple[Path, ModelShape]:
-    """The mini Qwen directory: its manifest copied, the other files symbolic links."""
-    src = out / record["qwen4"]["dir"]
-    dst.mkdir()
-    for path in src.iterdir():
-        if path.name == "manifest.json":
-            shutil.copyfile(path, dst / path.name)
-        else:
-            (dst / path.name).symlink_to(path)
-    return dst, ModelShape(**record["qwen4"]["shape"], ista_tensors=0)
-
-
-def test_quick_check_opens_the_synthetic_version_2_engram_file_and_names_each_broken_rule(out, record, tmp_path):
-    dir, shape = _qwen4_copy(out, record, tmp_path / "qwen4")
-    v2 = record["engram_v2"]
-    use_instead(dir, ENGRAM, out / v2["file"])
-    quick_check(dir, shape=shape)
-    assert len(v2["bad"]) == 4
-    for name, word in v2["bad"].items():
-        use_instead(dir, ENGRAM, out / name)
-        raises(lambda: quick_check(dir, shape=shape), ENGRAM, word)
-
-
 # quick_check: the ISTA shards.
 
 

@@ -14,7 +14,7 @@
 #include "models/deepseek/dense/kv_io.hpp"
 #include "models/deepseek/dense/model_args.hpp"
 #include "models/deepseek/dense/recipe.hpp"
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "ttiom/engram/policy.hpp"
 #include "models/deepseek/kv_policy.hpp"
 #include "models/deepseek/kv_reach.hpp"
 #include "ttiom/engine/config.hpp"
@@ -173,7 +173,7 @@ std::unique_ptr<dense::LayerRecipe> Model::open_recipe(const ModelDir& dir, cons
 }
 
 std::unique_ptr<ttiom::engram::HashPolicy> Model::engram_policy(const ModelDir& dir) const {
-    return engram::HashPolicy::open(dir.engram());
+    return ttiom::engram::HashPolicy::open(dir.engram());
 }
 
 std::unique_ptr<engine::KvPolicy> Model::kv_policy(const engine::Config&) const {

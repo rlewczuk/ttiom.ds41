@@ -71,10 +71,8 @@ target_sources(libttiom
         deepseek/kv_reach.hpp
         deepseek/model.cpp
         deepseek/model.hpp
-        deepseek/engram/hash_policy.cpp
-        deepseek/engram/hash_policy.hpp
-        deepseek/engram/row_format.cpp
-        deepseek/engram/row_format.hpp
+        deepseek/engram/ista_tables.cpp
+        deepseek/engram/ista_tables.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/kv_policy.hpp
         ${PROJECT_SOURCE_DIR}/include/ttiom/engine/model.hpp
 )

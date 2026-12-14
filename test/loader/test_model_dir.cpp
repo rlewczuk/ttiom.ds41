@@ -565,7 +565,8 @@ TEST_SUITE("host") {
         for (const auto& [name, major, known] :
              {std::tuple{pack_name, 1, "2"},
               std::tuple{pack_name, 4, "2"},
-              std::tuple{engram_name, 3, "1–2"},
+              std::tuple{engram_name, 2, "1"},
+              std::tuple{engram_name, 3, "1"},
               std::tuple{coded_name, 2, "1"},
               std::tuple{profile_name, 2, "1"}}) {
             CAPTURE(name);

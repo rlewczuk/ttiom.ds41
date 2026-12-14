@@ -58,7 +58,7 @@ EngramStage::EngramStage(const EngramFile& file, const HashPolicy& policy, const
     source_(*owned_),
     lookup_(&static_cast<detail::LookupSource&>(*owned_).lookup()),
     state_(std::make_unique<detail::State>()) {
-    state_->width = static_cast<std::uint32_t>(policy.columns() * policy.row_format().values());
+    state_->width = static_cast<std::uint32_t>(kTokenValues);
     state_->breakdown = config.breakdown;
 }
 

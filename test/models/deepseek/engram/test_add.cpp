@@ -41,7 +41,7 @@
 #include "engram/testing_lookup.hpp"
 #include "fixture.hpp"
 #include "models/deepseek/dense/engram_testing.hpp"
-#include "models/deepseek/engram/hash_policy.hpp"
+#include "ttiom/engram/policy.hpp"
 #include "reads_only_source.hpp"
 #include "repeat_source.hpp"
 #include "replay_check.hpp"
@@ -403,7 +403,7 @@ TEST_SUITE("engram") {
     TEST_CASE("ENGRAM: reads issued before block 0") {
         const auto file =
             ttiom::EngramFile::open(std::filesystem::path(TTIOM_LOADER_FIXTURES) / "model" / "engram.gguf");
-        const auto policy = ttiom::models::deepseek::engram::HashPolicy::open(file);
+        const auto policy = ttiom::engram::HashPolicy::open(file);
         ttiom::engram::detail::LookupSource lookup(file, *policy, ttiom::engram::Config{});
         ReadsOnlySource reads(lookup);
         EngramCase c;  // after the sources: its destructor sets the golden rows back while they are alive

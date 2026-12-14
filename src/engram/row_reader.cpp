@@ -77,17 +77,13 @@ struct Pool {
 
 struct RowReader::State {
     const EngramFile& file;
-    const RowFormat& format;
-    const std::size_t row_bytes;  // format.bytes()
-    const std::size_t values;     // format.values()
     int fd = -1;
     Pool pools[2];  // Path::Decode, Path::Batch
     std::array<Job, kSlots> jobs;
 
-    State(const EngramFile& f, const RowFormat& r) :
-        file(f), format(r), row_bytes(r.bytes()), values(static_cast<std::size_t>(r.values())) {}
+    explicit State(const EngramFile& f) : file(f) {}
 
-    // `row`: the running thread's buffer of row_bytes.
+    // `row`: the running thread's buffer of engram_row_bytes.
     void run(const Task& task, std::span<std::byte> row) noexcept;
     void worker(Pool& pool, std::size_t index, const cpu_set_t* pin) noexcept;
     void stop_all() noexcept;
@@ -105,7 +101,7 @@ void RowReader::State::run(const Task& task, std::span<std::byte> row) noexcept 
                 ::posix_fadvise(
                     fd,
                     static_cast<off_t>(file.row_offset(job.layer, id)),
-                    static_cast<off_t>(row_bytes),
+                    static_cast<off_t>(engram_row_bytes),
                     POSIX_FADV_WILLNEED);
             }
         }
@@ -134,15 +130,15 @@ void RowReader::State::run(const Task& task, std::span<std::byte> row) noexcept 
             if (auto* raw = std::get_if<std::span<std::byte>>(&job.sink)) {
                 for (; i < task.end && (job.pairs[i] >> 32) == id; ++i) {
                     const std::size_t slot = job.pairs[i] & 0xFFFFFFFFu;
-                    std::copy(row.begin(), row.end(), raw->subspan(slot * row_bytes).begin());
+                    std::copy(row.begin(), row.end(), raw->subspan(slot * engram_row_bytes).begin());
                 }
             } else {
                 auto& rows = std::get<std::span<bfloat16>>(job.sink);
-                const auto first = rows.subspan(first_slot * values, values);
-                format.dequantize(row, first);
+                const auto first = rows.subspan(first_slot * kRowValues, kRowValues);
+                dequantize_e4m3(row, first);
                 for (++i; i < task.end && (job.pairs[i] >> 32) == id; ++i) {
                     const std::size_t slot = job.pairs[i] & 0xFFFFFFFFu;
-                    std::copy(first.begin(), first.end(), rows.subspan(slot * values).begin());
+                    std::copy(first.begin(), first.end(), rows.subspan(slot * kRowValues).begin());
                 }
             }
         }
@@ -175,7 +171,7 @@ void RowReader::State::worker(Pool& pool, std::size_t index, const cpu_set_t* pi
         ++pool.started;
     }
     pool.cv.notify_all();
-    std::vector<std::byte> row(row_bytes);  // this thread's row buffer: no allocation per task
+    std::vector<std::byte> row(engram_row_bytes);  // this thread's row buffer: no allocation per task
     for (;;) {
         Task task{};
         {
@@ -210,15 +206,10 @@ void RowReader::State::stop_all() noexcept {
     }
 }
 
-RowReader::RowReader(const EngramFile& file, const RowFormat& format, const Config& config) :
-    state_(std::make_unique<State>(file, format)) {
-    if (file.row_format() != format.name() || file.row_values() != static_cast<std::uint32_t>(format.values()) ||
-        file.row_bytes() != format.bytes()) {
+RowReader::RowReader(const EngramFile& file, const Config& config) : state_(std::make_unique<State>(file)) {
+    if (file.version() != 1) {
         throw std::invalid_argument(
-            "RowReader: " + file.path().string() + " has rows " + std::string(file.row_format()) + " of " +
-            std::to_string(file.row_values()) + " values in " + std::to_string(file.row_bytes()) +
-            " B; the Model's RowFormat reads " + std::string(format.name()) + " of " + std::to_string(format.values()) +
-            " values in " + std::to_string(format.bytes()) + " B");
+            "RowReader: " + file.path().string() + " is version " + std::to_string(file.version()) + ", expected 1");
     }
     if (config.decode_readers < 1 || config.batch_readers < 1) {
         throw std::invalid_argument("RowReader: decode_readers and batch_readers must be at least 1");
@@ -263,7 +254,8 @@ std::size_t RowReader::issue(int slot, int layer, std::span<const std::uint32_t>
     if (slot < 0 || slot >= kSlots) {
         throw std::out_of_range("RowReader::issue: slot " + std::to_string(slot));
     }
-    const std::size_t per_id = std::holds_alternative<std::span<std::byte>>(sink) ? state_->row_bytes : state_->values;
+    const std::size_t per_id =
+        std::holds_alternative<std::span<std::byte>>(sink) ? engram_row_bytes : static_cast<std::size_t>(kRowValues);
     const std::size_t sink_size = std::visit([](auto s) { return s.size(); }, sink);
     if (sink_size != ids.size() * per_id) {
         throw std::invalid_argument("RowReader::issue: the sink does not hold one row per id");
