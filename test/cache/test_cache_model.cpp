@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The Expert Cache on the real Coded Pack ($TTIOM_MODEL_DIR): the initial placement of the
+// The Expert Cache on the real portable MXFP4 GGUF ($TTIOM_MODEL): the initial placement of the
 // "auto" budget, and the Promotion throughput alone, end to end and beside a decode-like CQ0
-// loop (002-ENGINE/CACHE acceptance, model items). Each case exits 77 while the Model
-// Directory has no manifest.json.
+// loop (002-ENGINE/CACHE acceptance, model items). Each case exits 77 when $TTIOM_MODEL is
+// missing or unreadable as a GgufSet.
 
 #include <doctest/doctest.h>
 
@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -34,12 +35,13 @@
 #include <ttnn/operations/trace.hpp>
 #include <ttnn/tensor/tensor_ops.hpp>
 
+#include "cache/expert_table.hpp"
+#include "cache/mxfp4_coded.hpp"
 #include "device_fixture.hpp"
 #include "placement_test.hpp"
 #include "test_paths.hpp"
 #include "ttiom/cache/expert_cache.hpp"
-#include "ttiom/loader/coded_pack.hpp"
-#include "ttiom/loader/device_pack.hpp"
+#include "ttiom/loader/gguf_set.hpp"
 #include "ttiom/placement/strata_policy.hpp"
 #include "ttiom/placement/usage_profile.hpp"
 #include "ttiom/reader/reader.hpp"
@@ -55,23 +57,25 @@ namespace {
 constexpr int kLayers = 40;
 
 const std::filesystem::path& model_path() {
-    static const std::filesystem::path path = [] {
-        const auto p = ttiom::test::require_path("TTIOM_MODEL_DIR");
-        if (!std::filesystem::exists(p / "manifest.json")) {
-            std::cerr << "skipped: no " << (p / "manifest.json").string()
-                      << "; the Model Directory is built by 002-ENGINE/CONVERT\n";
-            std::exit(77);
-        }
-        return p;
-    }();
+    static const std::filesystem::path path = ttiom::test::require_path("TTIOM_MODEL");
     return path;
 }
 
-// The real Coded Pack, opened against the Device Pack, which is only its base.
-const CodedPack& coded_pack() {
-    static const DevicePack base = DevicePack::open(model_path() / "device-pack.gguf");
-    static const CodedPack pack = CodedPack::open(model_path() / "coded-pack.gguf", base);
-    return pack;
+const GgufSet& gguf_set() {
+    static const GgufSet set = [] {
+        try {
+            return GgufSet(model_path());
+        } catch (const std::exception& e) {
+            std::cerr << "skipped: " << model_path().string() << ": " << e.what() << "\n";
+            std::exit(77);
+        }
+    }();
+    return set;
+}
+
+const cache::detail::ExpertTable& expert_table() {
+    static const auto table = cache::detail::make_table(gguf_set());
+    return table;
 }
 
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -95,13 +99,13 @@ ExpertCacheConfig model_config() {
     return config;
 }
 
-// CACHE's default ExpertReader over a Reader of the real Coded Pack, as ENGINE builds it.
+// CACHE's default ExpertReader over a Reader of the real GgufSet, as ENGINE builds it.
 struct ModelReader {
     reader::Reader reader;
     std::unique_ptr<cache::ExpertReader> expert;
 
     ModelReader() :
-        reader(reader::ReaderFiles{.coded = {model_path() / "coded-pack.gguf"}}, reader::ReaderConfig{.cpus = {1}}),
+        reader(gguf_set(), nullptr, reader::ReaderConfig{.cpus = {1}}),
         expert(cache::make_reader_expert_reader(reader)) {}
     operator cache::ExpertReader&() { return *expert; }
 };
@@ -119,13 +123,12 @@ placement::Promotion nth(std::uint32_t i, int base) {
     return {i + 1, static_cast<std::uint16_t>(i % kLayers), static_cast<placement::Expert>(base + i / kLayers), -1};
 }
 
-// Leaves the staging buffer's bytes as they are: the pipeline then times its writes alone.
+// Initializes each distinct staging buffer once with valid E8M0 scale bytes (127) and does no I/O:
+// the pipeline then times conversion + device writes alone.
 class StagingOnly final : public cache::ExpertReader {
 public:
-    cache::Ticket submit(std::uint64_t, std::span<std::byte> dst) override {
-        sizes_[next_] = dst.size();
-        return next_++;
-    }
+    cache::Ticket submit(std::uint64_t, std::span<std::byte> dst) override { return record(dst); }
+    cache::Ticket submit(FileRange, std::span<std::byte> dst) override { return record(dst); }
     cache::PartRead wait(cache::Ticket t) override {
         const auto n = sizes_.at(t);
         sizes_.erase(t);
@@ -134,6 +137,17 @@ public:
     void cancel(cache::Ticket) override {}
 
 private:
+    cache::Ticket record(std::span<std::byte> dst) {
+        auto& filled = filled_[dst.data()];
+        if (dst.size() > filled) {
+            std::fill(dst.begin() + static_cast<std::ptrdiff_t>(filled), dst.end(), std::byte{127});
+            filled = dst.size();
+        }
+        sizes_[next_] = dst.size();
+        return next_++;
+    }
+
+    std::map<std::byte*, std::size_t> filled_;
     std::map<cache::Ticket, std::uint64_t> sizes_;
     cache::Ticket next_ = 1;
 };
@@ -190,14 +204,18 @@ TEST_SUITE("model") {
         const ttnn::Tensor others = device_tensor(
             ttnn::DataType::BFLOAT16, ttnn::Layout::TILE, ttnn::Shape({1, 1, 18'240'815'104 / 2048 * 32, 32}));
         const ExpertCacheConfig config = model_config();
-        const placement::CardBudget budgets = ExpertCache::budgets(device(), coded_pack(), config);
+        const placement::CardBudget budgets = ExpertCache::budgets(device(), gguf_set(), config);
         MESSAGE("auto budget " << budgets.cache_bytes << " B (ARCH § 4.2: 15,174,552,576 B)");
         CHECK(budgets.cache_bytes >= 15'174'552'576ull * 99 / 100);
         CHECK(budgets.cache_bytes <= 15'174'552'576ull * 101 / 100);
+        const auto shipped = model_path().parent_path() / "usage-profile.shipped";
         const auto profile = placement::UsageProfile::load(
-            {.shipped = model_path() / "usage-profile.shipped",
+            {.shipped = std::filesystem::exists(shipped) ? shipped : std::filesystem::path{},
              .learned = ttiom::test::placement::scratch_dir() / "unused.learned",
-             .shipped_only = true});
+             .shipped_only = true,
+             .layers = static_cast<std::uint16_t>(gguf_set().layers()),
+             .experts = static_cast<std::uint16_t>(gguf_set().experts()),
+             .k = 6});
         placement::StrataPolicy policy;
         const placement::CardPlacement placement =
             policy.initial(ttiom::test::placement::one_card(budgets.cache_bytes, budgets.slot_bytes), profile)
@@ -209,7 +227,7 @@ TEST_SUITE("model") {
         MESSAGE(slots << " slots, " << placement.loads.size() << " loads");
 
         ModelReader model_reader;
-        ExpertCache cache(device(), coded_pack(), placement, config, model_reader);
+        ExpertCache cache(device(), gguf_set(), placement, config, model_reader);
         std::optional<InitialLoadReport> report;
         std::mutex mu;
         const auto start = Clock::now();
@@ -240,13 +258,15 @@ TEST_SUITE("model") {
         int verified = 0;
         auto& cq0 = device().mesh_command_queue(0);
         io::AlignedBuffer back;
+        io::AlignedBuffer raw_buf;
+        std::vector<std::byte> expected;
         for (std::size_t i = 0; i < placement.loads.size(); i += 5) {
             const placement::Promotion& p = placement.loads[i];
             const int slot = cache.slot(p.layer, p.expert);
             REQUIRE(slot >= 0);
             const SlotTensors& t = cache.slots(p.layer);
             for (int m = 0; m < 3; ++m) {
-                const CodedMatrix& matrix = coded_pack().expert(p.layer, p.expert).matrices[m];
+                const auto& matrix = expert_table().expert(p.layer, p.expert).matrices[m];
                 back.resize(matrix.bytes.size);
                 ttnn::copy_to_host(
                     cq0,
@@ -256,8 +276,12 @@ TEST_SUITE("model") {
                     back.data(),
                     tt::tt_metal::BufferRegion(slot * matrix.bytes.size, matrix.bytes.size),
                     true);
+                const auto raw = gguf_set().read(matrix.bytes, raw_buf);
+                expected.resize(raw.size());
+                const auto err = cache::detail::mxfp4_strips_to_coded_scalar(raw, expected, matrix.cols);
+                REQUIRE(!err.has_value());
                 INFO(matrix.name << " in slot " << slot);
-                CHECK(coded_pack().verify(matrix, back.span()));
+                CHECK(std::equal(back.span().begin(), back.span().end(), expected.begin(), expected.end()));
             }
             ++verified;
         }
@@ -273,17 +297,19 @@ TEST_SUITE("model") {
         // matrix in parts of part_bytes rounded down to whole pages and alignment units.
         Phase ssd;
         {
-            const io::DirectReader reader(model_path() / "coded-pack.gguf", true);
-            REQUIRE(reader.direct());
-            const std::size_t unit = std::lcm<std::size_t>(CodedPack::page_bytes, io::AlignedBuffer::alignment);
+            const auto& table = expert_table();
+            const std::size_t unit =
+                std::lcm<std::size_t>(cache::detail::kCodedPageBytes, io::AlignedBuffer::alignment);
             const std::size_t chunk = std::max<std::size_t>(unit, config.part_bytes / unit * unit);
             io::AlignedBuffer buf(chunk);
             const auto start = Clock::now();
             for (int i = 0; i < 200; ++i) {
-                for (const CodedMatrix& t : coded_pack().expert(i % kLayers, i / kLayers).matrices) {
-                    for (std::uint64_t off = 0; off < t.bytes.size; off += chunk) {
-                        const auto n = std::min<std::uint64_t>(chunk, t.bytes.size - off);
-                        REQUIRE(reader.read_into(t.bytes.offset + off, n, buf).size() == n);
+                for (const auto& m : table.expert(i % kLayers, i / kLayers).matrices) {
+                    const io::DirectReader& reader = gguf_set().reader(m.bytes.file);
+                    REQUIRE(reader.direct());
+                    for (std::uint64_t off = 0; off < m.bytes.size; off += chunk) {
+                        const auto n = std::min<std::uint64_t>(chunk, m.bytes.size - off);
+                        REQUIRE(reader.read_into(m.bytes.offset + off, n, buf).size() == n);
                         ssd.bytes += n;
                     }
                 }
@@ -296,7 +322,7 @@ TEST_SUITE("model") {
         Phase writes;
         {
             StagingOnly staging;
-            ExpertCache cache(device(), coded_pack(), five_per_layer(), config, staging);
+            ExpertCache cache(device(), gguf_set(), five_per_layer(), config, staging);
             writes = promote_all(cache, 5);
         }
 
@@ -306,7 +332,7 @@ TEST_SUITE("model") {
         ExpertCacheStats e2e_stats;
         {
             ModelReader model_reader;
-            ExpertCache cache(device(), coded_pack(), five_per_layer(), config, model_reader);
+            ExpertCache cache(device(), gguf_set(), five_per_layer(), config, model_reader);
             e2e = promote_all(cache, 10, &latency);
             e2e_stats = cache.stats();
         }
@@ -453,7 +479,7 @@ TEST_SUITE("model") {
         int steps_with_cache = 0;
         {
             ModelReader model_reader;
-            ExpertCache cache(device(), coded_pack(), five_per_layer(), config, model_reader);
+            ExpertCache cache(device(), gguf_set(), five_per_layer(), config, model_reader);
             std::vector<placement::Promotion> all;
             all.reserve(200);
             for (std::uint32_t i = 0; i < 200; ++i) {

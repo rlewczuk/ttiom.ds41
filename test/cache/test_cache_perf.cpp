@@ -42,7 +42,7 @@ TEST_SUITE("perf") {
         FakeWriter writer;
         FakeReader reader;
         reader.delay = 500ms;  // per part, 3 parts per Promotion
-        ExpertCache cache(coded_pack(), make_placement({5, 5, 5, 5}), host_config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({5, 5, 5, 5}), host_config(), writer, reader);
         std::vector<Promotion> waiting;
         waiting.reserve(9);
         for (int i = 0; i < 9; ++i) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The Expert Cache on the device, over the synthetic Coded Pack: page placement byte for
+// The Expert Cache on the device, over the synthetic portable MXFP4 GGUF: page placement byte for
 // byte, allocation, the budget of 0 and the initial load (002-ENGINE/CACHE acceptance).
 
 #include <doctest/doctest.h>
@@ -63,7 +63,7 @@ std::pair<std::uint64_t, std::uint64_t> allocated() {
 std::vector<std::byte> read_slot(const ExpertCache& cache, int layer, int matrix, int slot) {
     const SlotTensors& t = cache.slots(layer);
     const ttnn::Tensor& tensor = matrix == 0 ? t.gate : matrix == 1 ? t.up : t.down;
-    const std::size_t bytes = coded_record(layer, 0, matrix)["size"].get<std::size_t>();
+    const std::size_t bytes = expert_table().expert(layer, 0).matrices[matrix].bytes.size;
     std::vector<std::byte> out(bytes);
     ttnn::copy_to_host(
         device().mesh_command_queue(0), tensor, out.data(), tt::tt_metal::BufferRegion(slot * bytes, bytes), true);
@@ -203,7 +203,7 @@ TEST_SUITE("device") {
         // slots through a real Reader (RealReader) are "the initial load…", "with cache.budget_mib = 0…" and "slot
         // tensors are UINT32…"; this case, "fence: …" and "repeat child: …" keep this FakeReader for speed.
         FakeReader reader;
-        ExpertCache cache(device(), coded_pack(), placement, device_config(), reader);
+        ExpertCache cache(device(), gguf_set(), placement, device_config(), reader);
         const auto constructed = allocated();
         CHECK(constructed.first > before.first);
         CHECK(constructed.second == before.second);
@@ -221,7 +221,7 @@ TEST_SUITE("device") {
         }
         const auto placement = make_placement({7, 7, 7, 7}, loads);
         RealReader real;
-        ExpertCache cache(device(), coded_pack(), placement, device_config(), real);
+        ExpertCache cache(device(), gguf_set(), placement, device_config(), real);
         std::mutex mu;
         std::vector<InitialLoadReport> reports;
         const auto start = Clock::now();
@@ -274,10 +274,10 @@ TEST_SUITE("device") {
     TEST_CASE("with cache.budget_mib = 0 there are no slots: every expert is Cold and nothing is allocated") {
         ExpertCacheConfig config = device_config();
         config.budget_mib = 0;
-        placement::CardBudget budgets = ExpertCache::budgets(device(), coded_pack(), config);
+        placement::CardBudget budgets = ExpertCache::budgets(device(), gguf_set(), config);
         CHECK(budgets.cache_bytes == 0);
         REQUIRE(budgets.slot_bytes.size() == kLayers);
-        CHECK(budgets.slot_bytes == ExpertCache::slot_bytes(coded_pack()));
+        CHECK(budgets.slot_bytes == ExpertCache::slot_bytes(gguf_set()));
         // The policy's shape is 40 Backbone layers; the fixture's 4 repeat.
         while (budgets.slot_bytes.size() < ttiom::test::placement::kDims.layers) {
             const std::uint64_t bytes = budgets.slot_bytes[budgets.slot_bytes.size() % kLayers];
@@ -303,7 +303,7 @@ TEST_SUITE("device") {
 
         const auto before = allocated();
         RealReader real;
-        ExpertCache cache(device(), coded_pack(), p, config, real);
+        ExpertCache cache(device(), gguf_set(), p, config, real);
         CHECK(allocated() == before);
         int calls = 0;
         cache.start_initial_load([&](const InitialLoadReport& r) {
@@ -325,7 +325,7 @@ TEST_SUITE("device") {
 
     TEST_CASE("under \"auto\" the budget is the free DRAM minus cache.reserve_mib") {
         const ExpertCacheConfig config = device_config();
-        const placement::CardBudget budgets = ExpertCache::budgets(device(), coded_pack(), config);
+        const placement::CardBudget budgets = ExpertCache::budgets(device(), gguf_set(), config);
         // ARCH § 4.1 (E4): 8 banks of 4,272,341,376 B after open, less the default trace region
         const std::uint64_t usable =
             (8 * std::uint64_t{4'272'341'376}) - ttiom::dense::DeviceConfig{}.trace_region_bytes;
@@ -345,9 +345,9 @@ TEST_SUITE("device") {
     TEST_CASE("fence: a device op enqueued before the commit that evicts an expert reads its original pages") {
         constexpr int layer = 3;
         constexpr int needed = 50, most = 200;
-        const std::size_t gate_bytes = coded_record(layer, 0, 0)["size"].get<std::size_t>();
+        const std::size_t gate_bytes = expert_table().expert(layer, 0).matrices[0].bytes.size;
         FakeReader reader;
-        ExpertCache cache(device(), coded_pack(), make_placement({0, 0, 0, 1}, {{layer, 0}}), device_config(), reader);
+        ExpertCache cache(device(), gguf_set(), make_placement({0, 0, 0, 1}, {{layer, 0}}), device_config(), reader);
         cache.start_initial_load();
         cache.wait_initial_load();
         REQUIRE(cache.commit().size() == 1);
@@ -439,7 +439,7 @@ TEST_SUITE("device") {
         // Layer 0: three slots loaded in order; slot s of each matrix is BufferRegion(s * bytes, bytes).
         const auto placement = make_placement({3, 1, 0, 2}, {{0, 7}, {0, 3}, {0, 30}, {1, 4}});
         RealReader real;
-        ExpertCache cache(device(), coded_pack(), placement, device_config(), real);
+        ExpertCache cache(device(), gguf_set(), placement, device_config(), real);
         cache.start_initial_load();
         cache.wait_initial_load();
         REQUIRE(cache.commit().size() == 4);
@@ -453,14 +453,15 @@ TEST_SUITE("device") {
             for (int m = 0; m < 3; ++m) {
                 CAPTURE(m);
                 const ttnn::Tensor& tensor = m == 0 ? t.gate : m == 1 ? t.up : t.down;
-                const auto pages = coded_record(l, 0, m)["pages"].get<std::uint32_t>();
+                const auto pages = expert_table().kinds[l][m].pages;
                 CHECK(tensor.logical_shape() == ttnn::Shape({1, t.count, pages, 272}));
                 CHECK(tensor.dtype() == ttnn::DataType::UINT32);
                 CHECK(tensor.layout() == ttnn::Layout::ROW_MAJOR);
                 CHECK(tensor.memory_config().is_dram());
                 CHECK(tensor.memory_config().memory_layout() == tt::tt_metal::TensorMemoryLayout::INTERLEAVED);
-                CHECK(tensor.buffer()->page_size() == CodedPack::page_bytes);
-                CHECK(tensor.buffer()->size() == std::uint64_t{t.count} * pages * CodedPack::page_bytes);
+                CHECK(tensor.buffer()->page_size() == ttiom::cache::detail::kCodedPageBytes);
+                CHECK(
+                    tensor.buffer()->size() == std::uint64_t{t.count} * pages * ttiom::cache::detail::kCodedPageBytes);
             }
         }
         const int experts[3] = {7, 3, 30};
@@ -514,7 +515,7 @@ TEST_SUITE("repeat-child") {
         ExpertCacheConfig config = device_config();
         // From memory, as in the 500-change case (5.0 s with /v/data2 saturated; 002-ENGINE/TESTS-SLOW-UNDER-DATA2-IO).
         FakeReader reader;
-        ExpertCache cache(device(), coded_pack(), repeat_placement(), config, reader);
+        ExpertCache cache(device(), gguf_set(), repeat_placement(), config, reader);
         cache.start_initial_load();
         cache.wait_initial_load();
         cache.freeze();

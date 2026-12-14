@@ -2,8 +2,8 @@
 
 // Promotion parts through the reader (005-SSD-STREAMING/HOST-TIER/PROMOTION-READS spec § Interfaces, § Pipeline):
 // the default ExpertReader over a real Reader, the part sizes and byte classes, CACHE's one thread, the ring of
-// staging buffers, a cancel between parts and the checksum across parts. Expected values come from the fixtures'
-// record.json (matrix offsets and sizes) and from the files' bytes.
+// staging buffers, a cancel between parts and out-of-range MXFP4 scale detection across parts. Expected values come
+// from the fixture GGUFs' ExpertTable and raw/converted bytes.
 
 #include <doctest/doctest.h>
 
@@ -56,8 +56,8 @@ struct MatrixRange {
 };
 
 MatrixRange matrix_range(int layer, int expert, int matrix, bool wide = false) {
-    const auto& t = coded_record(layer, expert, matrix, wide ? wide_record() : record());
-    return {t["offset"].get<std::uint64_t>(), t["size"].get<std::uint64_t>()};
+    const FileRange& r = (wide ? wide_expert_table() : expert_table()).expert(layer, expert).matrices[matrix].bytes;
+    return {r.offset, r.size};
 }
 
 std::uint64_t payload(int layer, int expert, bool wide) {
@@ -81,7 +81,7 @@ TEST_SUITE("host") {
         const ttiom::cache::PartRead read = reader.wait(first);
         CHECK(read.bytes == gate.size);
         CHECK(read.read_ms >= 0);
-        CHECK(std::vector<std::byte>(a.span().begin(), a.span().end()) == coded_bytes(0, 0, 0));
+        CHECK(std::vector<std::byte>(a.span().begin(), a.span().end()) == raw_matrix_bytes(0, 0, 0));
         CHECK(real.promotion_bytes() == gate.size);
         CHECK(real.other_bytes() == 0);
 
@@ -119,16 +119,16 @@ TEST_SUITE("host") {
         };
         for (const Shape& shape : shapes) {
             CAPTURE(shape.name);
-            const auto file = shape.wide ? wide_fixture(kCodedPackFile) : fixture(kCodedPackFile);
+            const auto file = shape.wide ? wide_fixture(kModelFile) : fixture(kModelFile);
             RealReader real(0, file);
             FakeWriter writer;
             auto config = host_config();
             config.part_bytes = shape.part_bytes;
-            const CodedPack& pack = shape.wide ? wide_coded_pack() : coded_pack();
+            const GgufSet& set = shape.wide ? wide_gguf_set() : gguf_set();
             const std::vector<std::pair<int, int>> experts{{0, 1}, {1, 2}, {2, 3}};
             {
                 ExpertCache cache(
-                    pack, make_placement(std::vector<std::uint16_t>(pack.layers(), 2)), config, writer, real);
+                    set, make_placement(std::vector<std::uint16_t>(set.layers(), 2)), config, writer, real);
                 std::vector<placement::Promotion> promotions;
                 promotions.reserve(experts.size());
                 for (std::size_t i = 0; i < experts.size(); ++i) {
@@ -206,7 +206,7 @@ TEST_SUITE("host") {
         real.hook.hold(matrix_range(0, 0, 0).offset);
         const std::set<pid_t> before = thread_ids();
         {
-            ExpertCache cache(coded_pack(), make_placement({8, 8, 8, 8}), host_config(), writer, real);
+            ExpertCache cache(gguf_set(), make_placement({8, 8, 8, 8}), host_config(), writer, real);
             const std::set<pid_t> cache_thread = added_threads(before);
             CHECK(cache_thread.size() == 1);
             std::vector<placement::Promotion> promotions;
@@ -236,7 +236,7 @@ TEST_SUITE("host") {
         FakeWriter writer;
         FakeReader reader;
         reader.hold();
-        ExpertCache cache(coded_pack(), make_placement({0, 0, 2, 2}), host_config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({0, 0, 2, 2}), host_config(), writer, reader);
         // Held in 1's first submit until both are queued (else the thread can wait in 1's held read first).
         reader.hold_submits();
         cache.apply(promote({promotion(1, 2, 3), promotion(2, 3, 4)}));  // 3 parts each, one per matrix
@@ -304,7 +304,7 @@ TEST_SUITE("host") {
                 throw std::runtime_error("before_write: held for over 30 s");
             }
         };
-        ExpertCache cache(coded_pack(), make_placement({0, 2, 0, 0}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({0, 2, 0, 0}), host_config(), writer, real);
         cache.apply(promote({promotion(1, 1, 2)}));
         {
             std::unique_lock lock(mu);
@@ -334,14 +334,14 @@ TEST_SUITE("host") {
         CHECK(cache.slot(1, 5) == 0);
     }
 
-    TEST_CASE("cache.verify_checksums hashes each matrix across its parts") {
+    TEST_CASE("out-of-range MXFP4 scale is caught across parts while verify_checksums passes intact MXFP4") {
         std::vector<std::pair<std::string, std::string>> warnings;
         auto config = host_config();  // 69,632-byte parts: 4 per wide matrix
         config.verify_checksums = true;
         config.warn = [&](std::string_view code, std::string_view message) { warnings.emplace_back(code, message); };
-        RealReader real(0, wide_fixture(kCodedPackFile));
+        RealReader real(0, wide_fixture(kModelFile));
         FakeWriter writer;
-        ExpertCache cache(wide_coded_pack(), make_placement({2, 2, 2}), config, writer, real);
+        ExpertCache cache(wide_gguf_set(), make_placement({2, 2, 2}), config, writer, real);
         cache.apply(promote({promotion(1, 0, 1), promotion(2, 1, 2)}));
         auto results = commit_until(cache, 2);
         REQUIRE(results.size() == 2);
@@ -353,7 +353,7 @@ TEST_SUITE("host") {
         CHECK(warnings.empty());
 
         const MatrixRange up = matrix_range(2, 3, 1, true);
-        real.hook.fault(Fault::flip, FileRange{0, up.offset + 2 * kUnit, kUnit});  // the matrix's third part
+        real.hook.fault(Fault::bad_scale, FileRange{0, up.offset + 2 * kUnit, kUnit});  // the matrix's third part
         cache.apply(promote({promotion(3, 2, 3)}));
         results = commit_until(cache, 1);
         REQUIRE(results.size() == 1);
@@ -361,9 +361,10 @@ TEST_SUITE("host") {
         CHECK(cache.slot(2, 3) == -1);
         REQUIRE(warnings.size() == 1);
         CHECK(warnings[0].first == "promotion_failed");
-        CHECK(warnings[0].second.find("checksum mismatch in") != std::string::npos);
-        // The bad matrix's parts were not written past the ones before its last.
-        CHECK(writer.slot_bytes(2, 1, 0).size() <= 3 * kUnit);
+        CHECK(warnings[0].second.find("out-of-range MXFP4 scale") != std::string::npos);
+        CHECK(warnings[0].second.find("ffn_up_exps.weight") != std::string::npos);
+        // The bad third part failed conversion before being written.
+        CHECK(writer.slot_bytes(2, 1, 0).size() <= 2 * kUnit);
     }
 
     TEST_CASE("ReaderExpertReader reads multi-shard GgufSet slices across shards 0, 1, 2") {

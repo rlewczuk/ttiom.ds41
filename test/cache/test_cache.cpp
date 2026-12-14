@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The Expert Cache through its host constructor: a FakeWriter instead of the device, and
-// the synthetic Coded Pack's file read through a real Reader or served by a FakeReader
+// the synthetic portable MXFP4 GGUF read through a real Reader or served by a FakeReader
 // (002-ENGINE/CACHE spec § Slots and residency, § Promotion pipeline;
 // 005-SSD-STREAMING/HOST-TIER/PROMOTION-READS spec § Pipeline).
 
@@ -38,7 +38,7 @@ TEST_SUITE("host") {
     TEST_CASE("an expert becomes Hot only at the commit after its Promotion finished") {
         FakeWriter writer;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({2, 2, 2, 2}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({2, 2, 2, 2}), host_config(), writer, real);
         cache.apply(promote({promotion(7, 1, 3)}));
         REQUIRE(writer.wait_ready(7));
         CHECK(cache.slot(1, 3) == -1);
@@ -58,7 +58,7 @@ TEST_SUITE("host") {
         const auto placement =
             make_placement({4, 3, 1, 0}, {{1, 20}, {0, 5}, {1, 2}, {0, 31}, {2, 7}, {0, 1}, {1, 11}});
         RealReader real;
-        ExpertCache cache(coded_pack(), placement, host_config(), writer, real);
+        ExpertCache cache(gguf_set(), placement, host_config(), writer, real);
         cache.start_initial_load();
         cache.wait_initial_load();
         CHECK(cache.slot(0, 5) == 0);
@@ -76,7 +76,7 @@ TEST_SUITE("host") {
     TEST_CASE("a Promotion with replaces takes the spare, and the outgoing expert's slot becomes the spare") {
         FakeWriter writer;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({3, 0, 0, 0}, {{0, 5}, {0, 6}}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({3, 0, 0, 0}, {{0, 5}, {0, 6}}), host_config(), writer, real);
         cache.start_initial_load();
         cache.wait_initial_load();
         REQUIRE(cache.commit().size() == 2);
@@ -104,7 +104,7 @@ TEST_SUITE("host") {
         Warnings warnings;
         FakeWriter writer;
         FakeReader reader;
-        ExpertCache cache(coded_pack(), make_placement({2, 1, 0, 0}, {{0, 5}}), warnings.config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({2, 1, 0, 0}, {{0, 5}}), warnings.config(), writer, reader);
         cache.start_initial_load();
         cache.wait_initial_load();
         REQUIRE(cache.commit().size() == 1);
@@ -143,7 +143,7 @@ TEST_SUITE("host") {
     TEST_CASE("cancel: a queued Promotion is dropped, one in flight stops, a finished one is done") {
         FakeWriter writer;
         FakeReader reader;
-        ExpertCache cache(coded_pack(), make_placement({3, 2, 0, 0}), host_config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({3, 2, 0, 0}), host_config(), writer, reader);
 
         SUBCASE("finished") {
             cache.apply(promote({promotion(1, 0, 4)}));
@@ -193,7 +193,7 @@ TEST_SUITE("host") {
     TEST_CASE("a cancel of an unknown or already reported id is ignored") {
         FakeWriter writer;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({2, 0, 0, 0}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({2, 0, 0, 0}), host_config(), writer, real);
         cache.apply(promote({promotion(1, 0, 4)}));
         REQUIRE(commit_until(cache, 1).size() == 1);
         cache.apply({{}, {}, {}, {1, 99}});
@@ -204,7 +204,7 @@ TEST_SUITE("host") {
     TEST_CASE("a standalone Eviction applies at the next commit; one of a Cold expert is ignored") {
         FakeWriter writer;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({2, 0, 0, 0}, {{0, 3}}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({2, 0, 0, 0}, {{0, 3}}), host_config(), writer, real);
         cache.start_initial_load();
         cache.wait_initial_load();
         cache.commit();
@@ -219,7 +219,7 @@ TEST_SUITE("host") {
     TEST_CASE("freeze cancels everything queued or in flight, and no slot changes afterwards") {
         FakeWriter writer;
         FakeReader reader;
-        ExpertCache cache(coded_pack(), make_placement({3, 3, 0, 0}, {{0, 1}}), host_config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({3, 3, 0, 0}, {{0, 1}}), host_config(), writer, reader);
         cache.start_initial_load();
         cache.wait_initial_load();
         cache.commit();
@@ -268,10 +268,10 @@ TEST_SUITE("host") {
             reader = &fake;
             cause = "short read";
         }
-        SUBCASE("checksum mismatch") {
+        SUBCASE("out-of-range MXFP4 scale") {
             config.verify_checksums = true;
-            real.hook.fault(Fault::flip, 2, 8);
-            cause = "checksum mismatch";
+            real.hook.fault(Fault::bad_scale, 2, 8);
+            cause = "out-of-range MXFP4 scale";
         }
         SUBCASE("write error") {
             writer.before_write = [](int layer, int) {
@@ -281,7 +281,7 @@ TEST_SUITE("host") {
             };
             cause = "injected write error";
         }
-        ExpertCache cache(coded_pack(), make_placement({0, 0, 1, 0}), config, writer, *reader);
+        ExpertCache cache(gguf_set(), make_placement({0, 0, 1, 0}), config, writer, *reader);
         cache.apply(promote({promotion(1, 2, 8)}));
         auto results = commit_until(cache, 1);
         REQUIRE(results.size() == 1);
@@ -312,7 +312,7 @@ TEST_SUITE("host") {
         writer.write_sleep = 1ms;
         FakeReader reader;
         reader.delay = 3ms;
-        ExpertCache cache(coded_pack(), make_placement({0, 3, 0, 0}), host_config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({0, 3, 0, 0}), host_config(), writer, reader);
         reader.hold();
         // Held in 1's first submit until all 3 are queued (else the thread can wait in 1's held read first).
         reader.hold_submits();
@@ -356,7 +356,7 @@ TEST_SUITE("host") {
     TEST_CASE("each Promotion fences its slot before its first write, and is ready after its last") {
         FakeWriter writer;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({2, 0, 0, 0}, {{0, 1}}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({2, 0, 0, 0}, {{0, 1}}), host_config(), writer, real);
         cache.start_initial_load();
         cache.wait_initial_load();
         cache.commit();
@@ -400,11 +400,7 @@ TEST_SUITE("host") {
         std::vector<InitialLoadReport> reports;
         std::vector<std::thread::id> threads;
         ExpertCache cache(
-            coded_pack(),
-            make_placement({2, 2, 0, 0}, {{0, 1}, {1, 4}, {0, 2}, {1, 5}}),
-            host_config(),
-            writer,
-            reader);
+            gguf_set(), make_placement({2, 2, 0, 0}, {{0, 1}, {1, 4}, {0, 2}, {1, 5}}), host_config(), writer, reader);
         const auto start = Clock::now();
         cache.start_initial_load([&](const InitialLoadReport& r) {
             std::this_thread::sleep_for(20ms);  // wait_initial_load() waits for done to return
@@ -430,7 +426,7 @@ TEST_SUITE("host") {
     TEST_CASE("with no loads, done runs at once with 0 experts") {
         FakeWriter writer;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({0, 0, 0, 0}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({0, 0, 0, 0}), host_config(), writer, real);
         int calls = 0;
         cache.start_initial_load([&](const InitialLoadReport& r) {
             ++calls;
@@ -454,7 +450,7 @@ TEST_SUITE("host") {
         FakeReader reader;
         reader.delay = 10ms;
         {
-            ExpertCache cache(coded_pack(), make_placement({3, 3, 3, 3}), host_config(), writer, reader);
+            ExpertCache cache(gguf_set(), make_placement({3, 3, 3, 3}), host_config(), writer, reader);
             cache.apply(promote({promotion(1, 0, 0), promotion(2, 1, 0), promotion(3, 2, 0), promotion(4, 3, 0)}));
             REQUIRE(writer.wait_ready(1));    // ready, never committed
             REQUIRE(reader.wait_submits(4));  // 1 read its 3 parts; 2 is in flight
@@ -476,7 +472,7 @@ TEST_SUITE("host") {
     TEST_CASE("a Promotion finished but not committed at freeze() is cancelled and never becomes Hot") {
         FakeWriter writer;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({2, 0, 0, 0}, {{0, 3}}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({2, 0, 0, 0}, {{0, 3}}), host_config(), writer, real);
         cache.start_initial_load();
         cache.wait_initial_load();
         REQUIRE(cache.commit().size() == 1);
@@ -503,7 +499,7 @@ TEST_SUITE("host") {
         FakeReader reader;
         const auto placement = make_placement({2, 0, 0, 0}, {{0, 3}, {0, 4}});
         std::vector<InitialLoadReport> reports;
-        ExpertCache cache(coded_pack(), placement, host_config(), writer, reader);
+        ExpertCache cache(gguf_set(), placement, host_config(), writer, reader);
         SUBCASE("cancel") {
             cache.apply({{}, {}, {}, {2}});
             auto results = cache.commit();
@@ -542,7 +538,7 @@ TEST_SUITE("host") {
         std::vector<InitialLoadReport> reports;
         {
             ExpertCache cache(
-                coded_pack(),
+                gguf_set(),
                 make_placement({3, 3, 0, 0}, {{0, 1}, {0, 2}, {0, 3}, {1, 4}, {1, 5}, {1, 6}}),
                 host_config(),
                 writer,
@@ -575,7 +571,7 @@ TEST_SUITE("host") {
         std::vector<std::thread::id> threads;
         {
             ExpertCache cache(
-                coded_pack(),
+                gguf_set(),
                 make_placement({3, 3, 0, 0}, {{0, 1}, {0, 2}, {0, 3}, {1, 4}, {1, 5}, {1, 6}}),
                 host_config(),
                 writer,
@@ -596,7 +592,7 @@ TEST_SUITE("host") {
     TEST_CASE("apply() refuses Decisions with a bad range or a repeated id before it changes anything") {
         FakeWriter writer;
         FakeReader reader;
-        ExpertCache cache(coded_pack(), make_placement({2, 2, 0, 0}), host_config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({2, 2, 0, 0}), host_config(), writer, reader);
         reader.hold();
         CHECK_THROWS_AS(cache.apply(promote({promotion(1, 0, 1), promotion(2, kLayers, 0)})), std::invalid_argument);
         CHECK_THROWS_AS(cache.apply({{promotion(1, 0, 1)}, {Eviction{0, kExperts}}, {}, {}}), std::invalid_argument);
@@ -621,7 +617,7 @@ TEST_SUITE("host") {
         auto config = warnings.config();
         config.cpus = {100'000};  // past CPU_SETSIZE: no allowed CPU
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({1, 0, 0, 0}), config, writer, real);
+        ExpertCache cache(gguf_set(), make_placement({1, 0, 0, 0}), config, writer, real);
         cache.apply(promote({promotion(1, 0, 0)}));
         REQUIRE(writer.wait_ready(1));                // the thread has started
         const auto results = commit_until(cache, 1);  // ready() comes just before the Result
@@ -636,7 +632,7 @@ TEST_SUITE("host") {
     TEST_CASE("wait_initial_load refuses to wait while writes are paused") {
         FakeWriter writer;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({1, 0, 0, 0}, {{0, 0}}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({1, 0, 0, 0}, {{0, 0}}), host_config(), writer, real);
         CHECK_THROWS_AS(cache.wait_initial_load(), std::logic_error);
         cache.start_initial_load();
         cache.pause_writes();
@@ -650,7 +646,7 @@ TEST_SUITE("host") {
         FakeWriter writer;
         writer.write_sleep = 5ms;
         RealReader real;
-        ExpertCache cache(coded_pack(), make_placement({8, 8, 8, 8}), host_config(), writer, real);
+        ExpertCache cache(gguf_set(), make_placement({8, 8, 8, 8}), host_config(), writer, real);
         std::vector<Promotion> promotions;
         promotions.reserve(16);
         for (int i = 0; i < 16; ++i) {
@@ -692,15 +688,11 @@ TEST_SUITE("host") {
         CHECK(waited > 0);
     }
 
-    TEST_CASE("slot_bytes is the sum of the Coded Pack's three matrix sizes in every layer") {
-        const auto bytes = ExpertCache::slot_bytes(coded_pack());
+    TEST_CASE("slot_bytes is the sum of the GgufSet's three matrix sizes in every layer") {
+        const auto bytes = ExpertCache::slot_bytes(gguf_set());
         REQUIRE(bytes.size() == kLayers);
         for (int l = 0; l < kLayers; ++l) {
-            std::uint64_t want = 0;
-            for (int m = 0; m < 3; ++m) {
-                want += coded_record(l, 0, m)["size"].get<std::uint64_t>();
-            }
-            CHECK(bytes[l] == want);
+            CHECK(bytes[l] == expert_payload(l, 0));
         }
     }
 
@@ -737,7 +729,7 @@ TEST_SUITE("host") {
         FakeWriter writer;
         const auto placement = make_placement({4, 3, 2, 2}, {{1, 20}, {0, 5}, {1, 2}, {0, 31}, {0, 1}});
         RealReader real;
-        ExpertCache cache(coded_pack(), placement, host_config(), writer, real);
+        ExpertCache cache(gguf_set(), placement, host_config(), writer, real);
         cache.start_initial_load();
         cache.wait_initial_load();
         CHECK(cache.commit().size() == 5);
@@ -760,13 +752,13 @@ TEST_SUITE("host") {
             std::uint64_t payload = 0;
             for (int m = 0; m < 3; ++m) {
                 CHECK(writer.slot_bytes(layer, m, cache.slot(layer, expert)) == coded_bytes(layer, expert, m));
-                payload += coded_record(layer, expert, m)["size"].get<std::uint64_t>();
+                payload += expert_table().expert(layer, expert).matrices[m].bytes.size;
             }
             if (layer == 2) {
                 CHECK(find(results, 10)->bytes == payload);
             }
         }
-        const std::size_t page = CodedPack::page_bytes;
+        const std::size_t page = ttiom::cache::detail::kCodedPageBytes;
         const std::size_t most = (16u << 10) / page * page;  // write_kib rounded down to pages
         for (const Call& c : writer.calls(Call::write)) {
             CHECK(c.size <= most);

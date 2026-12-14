@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -56,17 +55,6 @@ void check_pair(const std::vector<Uploads::Seen>& log) {
     CHECK_FALSE(log[1].on);
 }
 
-// The expert's Coded Pack region, read whole from the fixture file.
-std::vector<std::byte> region_bytes(int layer, int expert) {
-    const FileRange region = coded_pack().expert(layer, expert).bytes;
-    std::vector<std::byte> bytes(region.size);
-    std::ifstream f(fixture(kCodedPackFile), std::ios::binary);
-    f.seekg(static_cast<std::streamoff>(region.offset));
-    f.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    REQUIRE(f.good());
-    return bytes;
-}
-
 // Blocks the write calls numbered `at` (from 1) until go(); entered() waits until one is blocked.
 struct WriteHold {
     std::mutex mu;
@@ -105,8 +93,8 @@ TEST_SUITE("host") {
         FakeWriter writer;
         FakeReader reader;
         Uploads uploads{writer};
-        ExpertCache cache(coded_pack(), make_placement({2, 2, 2, 2}), uploads.config(), writer, reader);
-        const auto copy = region_bytes(0, 2);
+        ExpertCache cache(gguf_set(), make_placement({2, 2, 2, 2}), uploads.config(), writer, reader);
+        const auto copy = expert_copy_bytes(0, 2);
         SUBCASE("read") { cache.apply(promote({promotion(1, 0, 2)})); }
         SUBCASE("copy") { cache.apply(promote({promotion(1, 0, 2)}), std::vector<HostCopy>{{1, copy}}); }
         const auto results = commit_until(cache, 1);
@@ -125,7 +113,7 @@ TEST_SUITE("host") {
         FakeWriter writer;
         FakeReader reader;
         Uploads uploads{writer};
-        ExpertCache cache(coded_pack(), make_placement({1, 0, 0, 0}, {{0, 3}}), uploads.config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({1, 0, 0, 0}, {{0, 3}}), uploads.config(), writer, reader);
         cache.start_initial_load();
         cache.wait_initial_load();
         const auto log = uploads.log();
@@ -156,7 +144,7 @@ TEST_SUITE("host") {
         SUBCASE("ready throws") {
             writer.before_ready = [](std::uint32_t) { throw std::runtime_error("injected ready error"); };
         }
-        ExpertCache cache(coded_pack(), make_placement({2, 2, 2, 2}), uploads.config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({2, 2, 2, 2}), uploads.config(), writer, reader);
         cache.apply(promote({promotion(1, 0, 2)}));
         if (hold) {
             REQUIRE(hold->entered());
@@ -174,7 +162,7 @@ TEST_SUITE("host") {
         FakeWriter writer;
         FakeReader reader;
         Uploads uploads{writer};
-        ExpertCache cache(coded_pack(), make_placement({2, 2, 2, 2}), uploads.config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({2, 2, 2, 2}), uploads.config(), writer, reader);
         SUBCASE("failed read") {
             reader.fault(Fault::error, 0, 2);
             cache.apply(promote({promotion(1, 0, 2)}));
@@ -202,8 +190,8 @@ TEST_SUITE("host") {
         FakeWriter writer;
         FakeReader reader;
         Uploads uploads{writer};
-        ExpertCache cache(coded_pack(), make_placement({3, 3, 3, 3}), uploads.config(), writer, reader);
-        const auto copy = region_bytes(1, 4);
+        ExpertCache cache(gguf_set(), make_placement({3, 3, 3, 3}), uploads.config(), writer, reader);
+        const auto copy = expert_copy_bytes(1, 4);
         reader.hold_submits();  // all queued before CACHE's thread takes the second
         cache.apply(promote({promotion(1, 0, 2)}));
         REQUIRE(reader.wait_held_submit());
@@ -228,7 +216,7 @@ TEST_SUITE("host") {
         Uploads uploads{writer};
         WriteHold hold(writer, 2);
         std::optional<ExpertCache> cache;
-        cache.emplace(coded_pack(), make_placement({2, 2, 2, 2}), uploads.config(), writer, reader);
+        cache.emplace(gguf_set(), make_placement({2, 2, 2, 2}), uploads.config(), writer, reader);
         cache->apply(promote({promotion(1, 0, 2)}));
         REQUIRE(hold.entered());
         std::thread destroy([&] { cache.reset(); });
@@ -244,7 +232,7 @@ TEST_SUITE("host") {
     TEST_CASE("upload: an empty callback changes nothing") {
         FakeWriter writer;
         FakeReader reader;
-        ExpertCache cache(coded_pack(), make_placement({2, 2, 2, 2}), host_config(), writer, reader);
+        ExpertCache cache(gguf_set(), make_placement({2, 2, 2, 2}), host_config(), writer, reader);
         cache.apply(promote({promotion(1, 0, 2)}));
         const auto results = commit_until(cache, 1);
         REQUIRE(results.size() == 1);
