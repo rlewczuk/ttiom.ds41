@@ -1966,3 +1966,77 @@ A-B-B-A against main, A = a5611990, 2 rounds:
 - DeepSeek, `ttiom-eval abba --kind speed --cores 16 --cap-gib 160 --set host.form=mxfp4 --set placement.profile.read_only=true`:
   - decode gain −0.0017, noise 0.0170; prefill +0.0000, noise 0.0120.
   - Hot share 6.7 %, so the Cold Experts dominate the step.
+
+## Portable GGUF conversion, microbenchmarks, and E2E (`011-PORTABLE-GGUF/E2E-BENCH`)
+
+2026-12-14/15, `ttiom.ds41` `6f82aca7` (lossless MXFP4 E2E and `hostexp_bench --form mxfp4`, containing `FIX-STACKED-SLICE-READ-QD` `191a18c8` and `FIX-MXFP4-KERNEL-8C` `6f82aca7`) and `99780ef5` (conversion, bitwise verification, startup timing, `cache_mxfp4_bench`, non-MXFP4 `hostexp_bench`, ISTA overlay, and `reader.replica_dirs`), `RelWithDebInfo` (`default` preset), `tt-metal` `e2c005851b`, on `beha` (Ryzen 9 9950X, 186 GiB RAM, one Blackhole p150a, `/v/data1` Intel 660p `nvme0n1`).
+
+- **`nvme0n1` stacked-slice calibration** (`6f82aca7`, 2026-12-15, `6,266,880 B` slices): `depth=1` `1.024 GB/s` (p50 `6.10 ms`, p99 `8.42 ms`), `depth=2` `1.144 GB/s` (p50 `10.68 ms`, p99 `16.83 ms`) → chosen `base=2`, `depth=4` `1.250 GB/s` (p50 `20.12 ms`, p99 `31.84 ms`), `depth=8` `1.230 GB/s`, `depth=16` `1.147 GB/s`; Engram drive cap keeps `depth=1` by default.
+
+### Conversion and startup
+
+- **Full conversion** (`99780ef5`, `ttiom-convert build --jobs 8`, default 128 GiB shard cap, from `/v/data2/models/DeepSeek-V4.1-Flash-1017` to `/v/data1/models/ds-41-flash-1017-gguf/deepseek-v41-flash-00001-of-00004.gguf`): **3,010 s** (50.2 min), **4 shards**, **1,010 tensors**, **508,220,555,264 B** (473.3 GiB). `ttiom-convert verify` passed.
+  - Shard 1 (`128 GiB`): 938 tensors, 74 metadata fields (`54` `deepseek41.*`, `10` `tokenizer.ggml.*`), standard llama.cpp names (`token_embd.weight`, `blk.L.attn_kv.weight`, `blk.L.ffn_{gate,up,down}_exps.weight`).
+  - Shard 2 (`128 GiB`): 57 tensors (stacked MXFP4 MoE experts).
+  - Shard 3 (`124 GiB`): 14 tensors, including `blk.1.engram_embed.weight` (`[264, 384006168]`, I8, `101,377,628,352 B`) whole in one shard.
+  - Shard 4 (`95 GiB`): 1 tensor, `blk.14.engram_embed.weight` (`[264, 384016682]`, I8, `101,380,404,048 B`) whole in one shard.
+  - Standalone Usage Profile installed beside the shards via `ttiom-convert usage-profile` (`40×384`, `k=6`, `1,787,338` tokens).
+- **Single-file GGUF** (`99780ef5`, `--split-max-size 0`, tiny checkpoint fixture): `1,019,904 B`, 126 tensors, `ttiom-convert verify` passed, loaded and generated tokens cleanly in `build/ttiom --fake-backend`.
+- **Bitwise MXFP4 verification** (`99780ef5`): 36/36 sampled expert matrices (`layers 0, 19, 39`; `experts 0, 48, 192, 336`; `w1/w3/w2`) bitwise identical between safetensors (`-0` normalized to `+0`) and GGUF `block_mxfp4`; `test_cache --test-case="*mxfp4_coded*"` (5/5 cases, 129,323 assertions) and `test_hostexp --test-suite=mxfp4_model` (1/1, 437 assertions, FFN row worst rel L2 `0.00000`) passed.
+- **Startup dense tilization + CQ0 upload** (`99780ef5`, `20261215-002135-repro`, cold start): device open `0.63 s`; dense weight load, tilization, and CQ0 upload (`15,559,950,336 B` = `14,839.1 MiB`) **21.3 s** (`t = 0.63 → 21.95 s`); dense warm-up (`kv_io 14 ms`, `chunk R=2048 1,416 ms`, `121` traces `33.4 MiB`) completes at `t = 23.90 s` (`ready.startup_ms` **25.2 s** live); initial device cache load of 766 experts with on-the-fly `block_mxfp4` → Coded Form conversion **11.65 s** (`failed 0`); Host Cache fill of 8,792 MXFP4 experts (`165.3 GB`) **152.0 s** (`ready.startup_ms` **174.2 s** in Reproducible Mode).
+
+### Promotion AVX-512 SIMD (`cache_mxfp4_bench`)
+
+`99780ef5`, `scripts/device-run --device --ram --timeout 600 -- build/test/cache/cache_mxfp4_bench` (18,800,640 B per expert):
+
+| implementation | ms/expert | input GB/s | speedup | verification |
+|:--|--:|--:|--:|:--|
+| scalar | 7.011 | 2.68 | 1.00× | baseline |
+| avx512 | **1.416** | **13.28** | **4.95×** | bitwise identical (18,800,640 B) |
+
+### Host kernels across all 5 quant families (`hostexp_bench`)
+
+14 workers pinned to CPUs `2-15` (L3 0+1, 6+8), `dim=5120`, `inter=2304`, `k=6`, `384` experts, quiet machine (MXFP4 at `6f82aca7` after `FIX-MXFP4-KERNEL-8C`; all other rows at `99780ef5`, `load1 3.29 → 9.43`, `io full avg60 4.09 → 1.08`; ISTA `load1 6.75 → 12.12`, `io full avg60 0.75 → 6.06`). DRAM stream ceiling on CPUs `2-15`: **44.6–44.9 GB/s**. MXFP4 and ISTA (`IQ2_XS`) ran on real model shards via `O_DIRECT`; K-quants, remaining I-quants, and legacy quants ran `--synthetic --seconds 0.5`.
+
+| family | form | source | record B | decode ms (rows/s, GB/s) | G=8 spread ms (GB/s) | G=32 spread ms (GB/s) | chunk 2048 ms (rows/s, GB/s) |
+|:--|:--|:--|--:|:--|:--|:--|:--|
+| MXFP4 | `mxfp4` (`6f82aca7`) | real GGUF | 18,800,640 | 2.441 (410, 46.2) | 19.340 (43.7) | 64.111 (43.7) | 314.0 (6,522, 23.0) |
+| ISTA | `iq2_xs` (mixed) | real upstream | ~10.4 MB avg | 1.231 (812, 52.1) | 11.371 (44.2) | 35.897 (44.4) | 388.8 (5,267, 9.0) |
+| K-quant | `q2_k` | synthetic | 11,612,160 | 1.587 (630, 43.9) | 11.879 (44.7) | 40.200 (44.8) | 577.4 (3,547, 7.7) |
+| K-quant | `q3_k` | synthetic | 15,206,400 | 2.079 (481, 43.9) | 15.522 (44.8) | 52.517 (44.9) | 930.6 (2,201, 6.3) |
+| K-quant | `q4_k` | synthetic | 19,906,560 | 2.661 (376, 44.9) | 20.268 (44.9) | 68.636 (45.0) | 670.5 (3,054, 11.4) |
+| K-quant | `q5_k` | synthetic | 24,330,240 | 3.254 (307, 44.9) | 24.792 (44.9) | 83.932 (44.9) | 1,044.1 (1,962, 8.9) |
+| K-quant | `q6_k` | synthetic | 29,030,400 | 3.876 (258, 44.9) | 29.543 (45.0) | 99.944 (45.0) | 682.0 (3,003, 16.3) |
+| I-quant | `iq1_s` | synthetic | 6,912,000 | 1.011 (989, 41.0) | 7.928 (39.9) | 30.516 (35.1) | 1,819.5 (1,126, 1.5) |
+| I-quant | `iq1_m` | synthetic | 7,741,440 | 1.138 (878, 40.8) | 8.991 (39.4) | 35.022 (34.3) | 2,119.4 (966, 1.4) |
+| I-quant | `iq3_s` | synthetic | 15,206,400 | 2.061 (485, 44.3) | 15.735 (44.2) | 53.782 (43.8) | 2,277.1 (899, 2.6) |
+| I-quant | `iq4_xs` | synthetic | 18,800,640 | 2.780 (360, 40.6) | 19.176 (44.9) | 64.956 (44.9) | 906.5 (2,259, 8.0) |
+| I-quant | `iq4_nl` | synthetic | 19,906,560 | 2.688 (372, 44.4) | 20.400 (44.6) | 68.989 (44.7) | 1,123.7 (1,823, 6.8) |
+| Legacy | `q4_0` | synthetic | 19,906,560 | 2.694 (371, 44.3) | 20.473 (44.5) | 69.130 (44.6) | 1,022.8 (2,002, 7.5) |
+| Legacy | `q4_1` | synthetic | 22,118,400 | 2.990 (334, 44.4) | 22.681 (44.6) | 76.687 (44.7) | 1,122.0 (1,825, 7.6) |
+| Legacy | `q5_0` | synthetic | 24,330,240 | 3.276 (305, 44.6) | 24.928 (44.7) | 84.290 (44.7) | 1,186.8 (1,726, 7.9) |
+| Legacy | `q5_1` | synthetic | 26,542,080 | 3.612 (277, 44.1) | 27.169 (44.7) | 91.765 (44.8) | 1,358.7 (1,507, 7.5) |
+| Legacy | `q8_0` | synthetic | 37,601,280 | 5.046 (198, 44.7) | 38.394 (44.8) | 129.899 (44.9) | 877.8 (2,333, 16.4) |
+
+- Every quant family saturates the DRAM stream ceiling (~44–45 GB/s) on decode and multi-session spread (`G=8`, `G=32`); `iq1_s`/`iq1_m` are slightly compute-bound on `G=32` (34–35 GB/s) and chunk prefill.
+- `FIX-MXFP4-KERNEL-8C` (`6f82aca7`) improved `mxfp4` `chunk 2048` by `+11.8 %` (`351.0 → 314.0 ms`) and `decode` from `2.501 → 2.441 ms` (`46.2 GB/s`).
+
+### End-to-end portable GGUF runs
+
+All runs on `beha` with `placement.profile.shipped_only=true`, quiet machine (`load1 < 16` at every start and end; 16-core `batch-speed` `16.04 ≤ 17`). Summary table in `docs/BENCHMARKS.md` § Portable GGUF (`011-PORTABLE-GGUF`).
+
+- **Lossless MXFP4 (`--host-model ""`, `6f82aca7`, 2026-12-15)**:
+  - `speed --cold --runs 3` (8c / 128 GiB, `20261215-085541-speed`, load `7.44 → 7.00`, io `3.75 → 7.41`): decode **2.38 tok/s**, prefill **67.5 tok/s**, Hot/Host/Offline `7.1 / 85.4 / 7.5 %`, `decode_ssd_demand_bytes_per_token 339.1 MB`, `cold_ms 413.6 ms/step`, `decode_stall_ms_per_step 327.7 ms`, Cold FFN CPU compute (`cold_ms − stall_ms`) **85.8 ms/step**, device `56.3 ms/step`, peak RSS `123.9 GiB` (96.8 %), `ledger_ratio 1.006`, `cap_honoured true`.
+  - `speed --cold --runs 1` with `reader.engram_drive_depth=3` (8c / 128 GiB diagnostic, `20261215-094225-speed`, load `1.58 → 8.27`, io `4.28 → 10.46`): decode **2.43 tok/s** (+2.1 %), prefill **75.7 tok/s** (+12.1 %), Hot/Host/Offline `6.9 / 85.7 / 7.3 %`, `cold_ms 396.7 ms/step`, `decode_stall_ms_per_step 313.2 ms`, Cold FFN CPU compute **83.5 ms/step**, `engram_ms 0.92 ms/step` (vs `0.15 ms/step` at default `depth=1`).
+  - `speed --cold --runs 3` (8c / 160 GiB, `20261215-101532-speed`, load `0.61 → 7.85`, io `3.82 → 13.07`): decode **3.21 tok/s**, prefill **79.0 tok/s**, Hot/Host/Offline `7.9 / 87.6 / 4.6 %`, `decode_ssd_demand_bytes_per_token 205.3 MB`, `cold_ms 286.7 ms/step`, `decode_stall_ms_per_step 199.3 ms`, Cold FFN CPU compute (`cold_ms − stall_ms`) **87.4 ms/step** (`1.035×` of `84.4 ms/step` baseline, ≤ `1.05×`), device `56.2 ms/step`, peak RSS `155.8 GiB` (97.4 %), `ledger_ratio 1.005`, `cap_honoured true`.
+  - `repro` (8c / 160 GiB, `20261215-112839-repro`, load `1.62 → 8.15`): 3 runs, 256 tokens, **identical**; peak RSS `156.7 GiB` (98.0 % of cap), `ledger_ratio 1.005`, `cap_honoured true`.
+  - `quality` (8c / 160 GiB, `20261215-120130-quality`, load `5.37 → 8.85`): **KL 0.02483**, top-1 `94.11 %`, conf. top-1 `99.67 %`, PPL `3.152`, NLL `1.1479`, skipped `0.00 %` (within ±0.002 of `0.0234–0.0248` baseline, ≤ `0.026`).
+  - `batch-speed --sessions 1` (16c / 160 GiB, `20261215-122203-batch-speed`, load `6.31 → 16.04`): aggregate **3.75 tok/s**, per-session **4.32 tok/s**, decode p50 `231.4 ms`, `decode_stall_ms_per_step 130.7 ms`, TTFT p50 **29.2 s**, Hot/Host/Offline `17.8 / 79.2 / 3.0 %`, peak RSS `155.7 GiB` (97.3 %), `ledger_ratio 1.005`, `cap_honoured true`.
+  - **Breakdown of single-drive 660p lossless MXFP4 vs retired Coded Pack:** `FIX-MXFP4-KERNEL-8C` (`6f82aca7`) recovered Cold FFN CPU compute (`83.5–87.4 ms/step` vs `84.4 ms/step` baseline, down from `93.0 ms/step` at `99780ef5`), while routing, hit rates, SSD demand bytes (`205.3` vs `202.5 MB/tok`), and device time (`56.2` vs `56.3 ms/step`) match baseline. The remaining ~14–20 % single-drive decode gap (`3.21` vs `3.73 tok/s` at 160 GiB; `2.38` vs `2.91 tok/s` at 128 GiB) is entirely the physical Intel 660p QLC SSD stall penalty of reading 3 separate `6.27 MB` slices (~2.4 GB apart in standard 3D stacked GGUF tensors) instead of 1 contiguous `18.8 MB` record (`+50.2 ms/step` stall at 160 GiB, `+88.0 ms/step` at 128 GiB). Multi-drive `reader.replica_dirs` recovers throughput by striping demand reads across drives (below).
+- **Unmodified upstream ISTA overlay (`99780ef5`, `--host-model DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-00001-of-00004.gguf`)**:
+  - `repro` (8c / 160 GiB, `20261215-025016-repro`): 3 runs, 256 tokens, **identical**.
+  - `quality` (8c / 160 GiB, `20261215-025825-quality`): **KL 0.08060** (+0.0002 vs `0.0804` baseline), top-1 `89.33 %`, conf. top-1 `98.27 %`, PPL `3.303`, NLL `1.1950`.
+  - `speed --cold --runs 3` (8c / 160 GiB, `20261215-030418-speed`, load `4.53 → 6.67`, io `3.80 → 10.78`): decode **10.15 tok/s** (1.028× baseline `9.87`), prefill **81.6 tok/s** (0.978× baseline `83.4`), Hot/Host/Offline `37.8 / 62.2 / 0.0 %`, stall `0.00 ms/step`, peak RSS `141.5 GiB` (88.4 %), `ledger_ratio 1.004`.
+  - `batch_bench` (`ctest --preset model -R '^batch_bench$'`, 16c / 160 GiB, `20261215-032148-batch-speed`, load `5.19 → 15.77`, 2,161.5 s): 1 / 8 / 32 sessions aggregate **10.95 / 23.66 / 33.53 tok/s** (baseline `10.4 / 24.2 / 34.0`), TTFT p50 **4.0 / 25.4 / 93.1 s** (baseline `4.9 / 30.9 / 138.5 s`).
+  - **Second upstream GGUF smoke test** (`DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00001-of-00004.gguf` as `--host-model`, `memory.cap_mib=163840`, `moe.host_fill=false`): started cleanly (`cache_slots 709`, `startup_ms 36.2 s`) and generated 8 greedy tokens (`promotions 500`, `nvme0n1` + `nvme2n1` active).
+- **Replicas (`reader.replica_dirs`)** (`99780ef5`, `20261215-040749-speed`, 8c / 128 GiB, lossless MXFP4, shard 1 replicated to `/v/data2` `nvme2n1`, 1 run): `reader` diag reported both `nvme0n1` and `nvme2n1`; `nvme2n1` served `45.6 GB` (`20.7 %`) of demand bytes (`nvme0n1` `175.1 GB`); decode rose `2.52 → 2.80 tok/s` (+11.1 %), prefill `66.2 → 71.2 tok/s` (+7.6 %).
