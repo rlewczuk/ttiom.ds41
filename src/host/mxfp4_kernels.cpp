@@ -333,13 +333,56 @@ alignas(16) constexpr std::uint8_t raw_lut_lo_bytes[16] = {
 alignas(16) constexpr std::uint8_t raw_lut_hi_bytes[16] = {
     0, 0x3F, 0x3F, 0x3F, 0x40, 0x40, 0x40, 0x40, 0x80, 0xBF, 0xBF, 0xBF, 0xC0, 0xC0, 0xC0, 0xC0};
 
-inline __m512i raw_fold(__m512i w, __m512i off, __mmask32 nz_e) {
-    const __mmask32 nz_w = _mm512_test_epi16_mask(w, _mm512_set1_epi16(0x7FFF));
-    return _mm512_maskz_add_epi16(static_cast<__mmask32>(nz_w & nz_e), w, off);
+alignas(64) constexpr std::uint16_t raw_perm_a_idx[32] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                                                          2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3};
+alignas(64) constexpr std::uint16_t raw_perm_b_idx[32] = {4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5,
+                                                          6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7};
+
+inline __m512i raw_fold(__m512i w, __m512i off, __mmask32 nz_e, __m512i mask_7fff) {
+    const __mmask32 nz = _mm512_mask_test_epi16_mask(nz_e, w, mask_7fff);
+    return _mm512_maskz_add_epi16(nz, w, off);
 }
 
-// Computes 4 weight rows (p0..p3, nc active in [1, 4]) against NR activation rows in one __m512 accumulator per row.
-// Every (row, weight_row) executes the exact same vdpbf16ps and reduction sequence regardless of NR or thread count.
+inline __m512i load_bcast(const std::uint16_t* ar) {
+    return _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar)));
+}
+
+inline __m512i load4x128(
+    const std::uint8_t* b0, const std::uint8_t* b1, const std::uint8_t* b2, const std::uint8_t* b3) {
+    const __m128i q0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b0 + 1));
+    const __m128i q1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b1 + 1));
+    const __m128i q2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b2 + 1));
+    const __m128i q3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b3 + 1));
+    const __m256i v01 = _mm256_inserti128_si256(_mm256_castsi128_si256(q0), q1, 1);
+    const __m256i v23 = _mm256_inserti128_si256(_mm256_castsi128_si256(q2), q3, 1);
+    return _mm512_inserti64x4(_mm512_castsi256_si512(v01), v23, 1);
+}
+
+struct RawWords {
+    __m512i w0, w1, w2, w3;
+};
+
+// block_mxfp4 nibble split: low nibble = K 0..15, high nibble = K 16..31.
+inline RawWords raw_decode4(
+    __m512i v, __m512i off, __mmask32 nz_e, __m512i m4, __m512i lut_lo, __m512i lut_hi, __m512i mask_7fff) {
+    const __m512i lo = _mm512_and_si512(v, m4);
+    const __m512i hi = _mm512_and_si512(_mm512_srli_epi16(v, 4), m4);
+    const __m512i lo_b0 = _mm512_shuffle_epi8(lut_lo, lo);
+    const __m512i lo_b1 = _mm512_shuffle_epi8(lut_hi, lo);
+    const __m512i hi_b0 = _mm512_shuffle_epi8(lut_lo, hi);
+    const __m512i hi_b1 = _mm512_shuffle_epi8(lut_hi, hi);
+    return {
+        raw_fold(_mm512_unpacklo_epi8(lo_b0, lo_b1), off, nz_e, mask_7fff),
+        raw_fold(_mm512_unpackhi_epi8(lo_b0, lo_b1), off, nz_e, mask_7fff),
+        raw_fold(_mm512_unpacklo_epi8(hi_b0, hi_b1), off, nz_e, mask_7fff),
+        raw_fold(_mm512_unpackhi_epi8(hi_b0, hi_b1), off, nz_e, mask_7fff),
+    };
+}
+
+// Computes 4 weight rows (p0..p3, nc active in [1, 4]) against NR activation rows (NR = 1..8) using 2-way K-unrolling
+// (2 independent __m512 accumulators acc0[r], acc1[r] per row) to saturate Zen 5's dual BF16 pipes at low NR while
+// keeping 4 memory streams for 14-core DRAM efficiency. Every (row, weight_row) executes the exact same even/odd
+// vdpbf16ps, acc0 + acc1, and horizontal reduction sequence regardless of NR or thread count.
 template <int NR>
 void raw_dot4(
     const std::uint8_t* p0,
@@ -353,86 +396,126 @@ void raw_dot4(
     float* const* y,
     bool accumulate) {
     constexpr int block_bytes = 17;
-    constexpr int prefetch_blocks = 8;
+    constexpr int prefetch_blocks = 16;
     const __m512i m4 = _mm512_set1_epi8(0x0F);
     const __m512i lut_lo = lut(raw_lut_lo_bytes);
     const __m512i lut_hi = lut(raw_lut_hi_bytes);
+    const __m512i mask_7fff = _mm512_set1_epi16(0x7FFF);
+    const __m512i c127 = _mm512_set1_epi16(127);
+    const __m512i perm_a = _mm512_load_si512(raw_perm_a_idx);
+    const __m512i perm_b = _mm512_load_si512(raw_perm_b_idx);
 
-    __m512 acc[NR];
+    __m512 acc0[NR], acc1[NR];
     const std::uint16_t* a[NR];
 #pragma GCC unroll 8
     for (int r = 0; r < NR; ++r) {
-        acc[r] = _mm512_setzero_ps();
+        acc0[r] = _mm512_setzero_ps();
+        acc1[r] = _mm512_setzero_ps();
         a[r] = static_cast<const std::uint16_t*>(x[r]);
     }
 
-    for (int b = 0; b < nb; ++b) {
+    int b = 0;
+    for (; b + 1 < nb; b += 2) {
         const std::ptrdiff_t boff = static_cast<std::ptrdiff_t>(b) * block_bytes;
         if (b + prefetch_blocks < nb) {
             const std::ptrdiff_t poff = static_cast<std::ptrdiff_t>(b + prefetch_blocks) * block_bytes;
-            _mm_prefetch(reinterpret_cast<const char*>(p0 + poff), _MM_HINT_T0);
-            _mm_prefetch(reinterpret_cast<const char*>(p1 + poff), _MM_HINT_T0);
-            _mm_prefetch(reinterpret_cast<const char*>(p2 + poff), _MM_HINT_T0);
-            _mm_prefetch(reinterpret_cast<const char*>(p3 + poff), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(p0 + poff), _MM_HINT_T1);
+            _mm_prefetch(reinterpret_cast<const char*>(p1 + poff), _MM_HINT_T1);
+            _mm_prefetch(reinterpret_cast<const char*>(p2 + poff), _MM_HINT_T1);
+            _mm_prefetch(reinterpret_cast<const char*>(p3 + poff), _MM_HINT_T1);
         }
         const std::uint8_t* b0 = p0 + boff;
         const std::uint8_t* b1 = p1 + boff;
         const std::uint8_t* b2 = p2 + boff;
         const std::uint8_t* b3 = p3 + boff;
 
-        const std::uint8_t e0 = b0[0], e1 = b1[0], e2 = b2[0], e3 = b3[0];
-        const auto pair_of = [](std::uint8_t e) -> std::int32_t {
-            const auto o = static_cast<std::uint16_t>(e != 0 ? (static_cast<int>(e) - 127) << 7 : 0);
-            return static_cast<std::int32_t>((static_cast<std::uint32_t>(o) << 16U) | o);
-        };
-        const std::int32_t o0 = pair_of(e0), o1 = pair_of(e1), o2 = pair_of(e2), o3 = pair_of(e3);
-        const __m512i off = _mm512_set_epi32(o3, o3, o3, o3, o2, o2, o2, o2, o1, o1, o1, o1, o0, o0, o0, o0);
-        const auto nz_e = static_cast<__mmask32>(
-            (e0 != 0 ? 0x000000FFU : 0U) | (e1 != 0 ? 0x0000FF00U : 0U) | (e2 != 0 ? 0x00FF0000U : 0U) |
-            (e3 != 0 ? 0xFF000000U : 0U));
+        const std::uint32_t ea_lo = static_cast<std::uint32_t>(b0[0]) | (static_cast<std::uint32_t>(b1[0]) << 8U);
+        const std::uint32_t ea_hi = static_cast<std::uint32_t>(b2[0]) | (static_cast<std::uint32_t>(b3[0]) << 8U);
+        const std::uint32_t eb_lo =
+            static_cast<std::uint32_t>(b0[block_bytes]) | (static_cast<std::uint32_t>(b1[block_bytes]) << 8U);
+        const std::uint32_t eb_hi =
+            static_cast<std::uint32_t>(b2[block_bytes]) | (static_cast<std::uint32_t>(b3[block_bytes]) << 8U);
+        const std::uint64_t e64 = static_cast<std::uint64_t>(ea_lo | (ea_hi << 16U)) |
+                                  (static_cast<std::uint64_t>(eb_lo | (eb_hi << 16U)) << 32U);
+        const __m512i e =
+            _mm512_cvtepu8_epi16(_mm256_castsi128_si256(_mm_cvtsi64_si128(static_cast<std::int64_t>(e64))));
+        const __m512i ea = _mm512_permutexvar_epi16(perm_a, e);
+        const __m512i eb = _mm512_permutexvar_epi16(perm_b, e);
+        const __mmask32 nz_ea = _mm512_test_epi16_mask(ea, ea);
+        const __mmask32 nz_eb = _mm512_test_epi16_mask(eb, eb);
+        const __m512i off_a = _mm512_slli_epi16(_mm512_sub_epi16(ea, c127), 7);
+        const __m512i off_b = _mm512_slli_epi16(_mm512_sub_epi16(eb, c127), 7);
 
-        const __m128i q0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b0 + 1));
-        const __m128i q1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b1 + 1));
-        const __m128i q2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b2 + 1));
-        const __m128i q3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b3 + 1));
-        const __m512i v =
-            _mm512_inserti32x4(_mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512(q0), q1, 1), q2, 2), q3, 3);
-
-        // block_mxfp4 nibble split: low nibble = K 0..15, high nibble = K 16..31.
-        const __m512i lo = _mm512_and_si512(v, m4);
-        const __m512i hi = _mm512_and_si512(_mm512_srli_epi16(v, 4), m4);
-
-        const __m512i lo_b0 = _mm512_shuffle_epi8(lut_lo, lo);
-        const __m512i lo_b1 = _mm512_shuffle_epi8(lut_hi, lo);
-        const __m512i w0_7 = raw_fold(_mm512_unpacklo_epi8(lo_b0, lo_b1), off, nz_e);
-        const __m512i w8_15 = raw_fold(_mm512_unpackhi_epi8(lo_b0, lo_b1), off, nz_e);
-
-        const __m512i hi_b0 = _mm512_shuffle_epi8(lut_lo, hi);
-        const __m512i hi_b1 = _mm512_shuffle_epi8(lut_hi, hi);
-        const __m512i w16_23 = raw_fold(_mm512_unpacklo_epi8(hi_b0, hi_b1), off, nz_e);
-        const __m512i w24_31 = raw_fold(_mm512_unpackhi_epi8(hi_b0, hi_b1), off, nz_e);
-
+        {
+            const RawWords wa = raw_decode4(load4x128(b0, b1, b2, b3), off_a, nz_ea, m4, lut_lo, lut_hi, mask_7fff);
 #pragma GCC unroll 8
-        for (int r = 0; r < NR; ++r) {
-            const std::uint16_t* ar = a[r] + std::ptrdiff_t{32} * b;
-            const __m512i x0 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar)));
-            const __m512i x1 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar + 8)));
-            const __m512i x2 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar + 16)));
-            const __m512i x3 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ar + 24)));
-            __m512& A = acc[r];
-            A = _mm512_dpbf16_ps(A, (__m512bh)w0_7, (__m512bh)x0);
-            A = _mm512_dpbf16_ps(A, (__m512bh)w8_15, (__m512bh)x1);
-            A = _mm512_dpbf16_ps(A, (__m512bh)w16_23, (__m512bh)x2);
-            A = _mm512_dpbf16_ps(A, (__m512bh)w24_31, (__m512bh)x3);
+            for (int r = 0; r < NR; ++r) {
+                const std::uint16_t* ar = a[r] + std::ptrdiff_t{32} * b;
+                __m512& A = acc0[r];
+                A = _mm512_dpbf16_ps(A, (__m512bh)wa.w0, (__m512bh)load_bcast(ar));
+                A = _mm512_dpbf16_ps(A, (__m512bh)wa.w1, (__m512bh)load_bcast(ar + 8));
+                A = _mm512_dpbf16_ps(A, (__m512bh)wa.w2, (__m512bh)load_bcast(ar + 16));
+                A = _mm512_dpbf16_ps(A, (__m512bh)wa.w3, (__m512bh)load_bcast(ar + 24));
+            }
+        }
+        {
+            const RawWords wb = raw_decode4(
+                load4x128(b0 + block_bytes, b1 + block_bytes, b2 + block_bytes, b3 + block_bytes),
+                off_b,
+                nz_eb,
+                m4,
+                lut_lo,
+                lut_hi,
+                mask_7fff);
+#pragma GCC unroll 8
+            for (int r = 0; r < NR; ++r) {
+                const std::uint16_t* ar = a[r] + std::ptrdiff_t{32} * (b + 1);
+                __m512& B = acc1[r];
+                B = _mm512_dpbf16_ps(B, (__m512bh)wb.w0, (__m512bh)load_bcast(ar));
+                B = _mm512_dpbf16_ps(B, (__m512bh)wb.w1, (__m512bh)load_bcast(ar + 8));
+                B = _mm512_dpbf16_ps(B, (__m512bh)wb.w2, (__m512bh)load_bcast(ar + 16));
+                B = _mm512_dpbf16_ps(B, (__m512bh)wb.w3, (__m512bh)load_bcast(ar + 24));
+            }
         }
     }
 
+    if (b < nb) {
+        const std::ptrdiff_t boff = static_cast<std::ptrdiff_t>(b) * block_bytes;
+        const std::uint8_t* b0 = p0 + boff;
+        const std::uint8_t* b1 = p1 + boff;
+        const std::uint8_t* b2 = p2 + boff;
+        const std::uint8_t* b3 = p3 + boff;
+
+        const std::uint32_t e32 = static_cast<std::uint32_t>(b0[0]) | (static_cast<std::uint32_t>(b1[0]) << 8U) |
+                                  (static_cast<std::uint32_t>(b2[0]) << 16U) |
+                                  (static_cast<std::uint32_t>(b3[0]) << 24U);
+        const __m512i e =
+            _mm512_cvtepu8_epi16(_mm256_castsi128_si256(_mm_cvtsi32_si128(static_cast<std::int32_t>(e32))));
+        const __m512i ea = _mm512_permutexvar_epi16(perm_a, e);
+        const __mmask32 nz_ea = _mm512_test_epi16_mask(ea, ea);
+        const __m512i off_a = _mm512_slli_epi16(_mm512_sub_epi16(ea, c127), 7);
+
+        const RawWords wa = raw_decode4(load4x128(b0, b1, b2, b3), off_a, nz_ea, m4, lut_lo, lut_hi, mask_7fff);
+#pragma GCC unroll 8
+        for (int r = 0; r < NR; ++r) {
+            const std::uint16_t* ar = a[r] + std::ptrdiff_t{32} * b;
+            __m512& A = acc0[r];
+            A = _mm512_dpbf16_ps(A, (__m512bh)wa.w0, (__m512bh)load_bcast(ar));
+            A = _mm512_dpbf16_ps(A, (__m512bh)wa.w1, (__m512bh)load_bcast(ar + 8));
+            A = _mm512_dpbf16_ps(A, (__m512bh)wa.w2, (__m512bh)load_bcast(ar + 16));
+            A = _mm512_dpbf16_ps(A, (__m512bh)wa.w3, (__m512bh)load_bcast(ar + 24));
+        }
+    }
+
+    alignas(64) float va[NR][16];
+#pragma GCC unroll 8
     for (int r = 0; r < NR; ++r) {
-        alignas(64) float va[16];
-        _mm512_store_ps(va, acc[r]);
+        _mm512_store_ps(va[r], _mm512_add_ps(acc0[r], acc1[r]));
+    }
+    for (int r = 0; r < NR; ++r) {
         float* o = y[r] + col_off;
         for (int l = 0; l < nc; ++l) {
-            const float sum = (va[4 * l] + va[4 * l + 1]) + (va[4 * l + 2] + va[4 * l + 3]);
+            const float sum = (va[r][4 * l] + va[r][4 * l + 1]) + (va[r][4 * l + 2] + va[r][4 * l + 3]);
             if (accumulate) {
                 o[l] += sum;
             } else {

@@ -270,7 +270,125 @@ TEST_SUITE("block_mxfp4") {
         }
     }
 
-    TEST_CASE("bit-for-bit identical across batch sizes (1 vs 16) and thread counts (1 vs 16)") {
+    TEST_CASE("all nc tail widths 1..8 with accumulate false/true match FP32 reference") {
+        constexpr int k = 128;
+        constexpr int max_n = 24;
+        constexpr int n_rows = 3;
+        const std::size_t row_bytes = static_cast<std::size_t>(k / 32) * kBlockBytes;
+        const auto w = make_random_mxfp4(max_n, k, 13);
+        const auto x_f32 = make_random_x(n_rows, k, 0.1, 17);
+
+        const std::size_t ab = act_bytes(ActFormat::bf16_act_quant, k);
+        std::vector<std::byte> x_q(static_cast<std::size_t>(n_rows) * ab);
+        std::vector<float> x_act(static_cast<std::size_t>(n_rows) * k);
+        std::vector<const void*> xp(n_rows);
+        for (int r = 0; r < n_rows; ++r) {
+            quantize_act_row(
+                ActFormat::bf16_act_quant,
+                x_f32.data() + static_cast<std::size_t>(r) * k,
+                k,
+                x_q.data() + static_cast<std::size_t>(r) * ab);
+            detail::mxfp4::act_values(
+                x_q.data() + static_cast<std::size_t>(r) * ab, k, x_act.data() + static_cast<std::size_t>(r) * k);
+            xp[static_cast<std::size_t>(r)] = x_q.data() + static_cast<std::size_t>(r) * ab;
+        }
+
+        const QuantKernel& kern = QuantRegistry::instance().require(gguf::Type::MXFP4);
+        constexpr int c0 = 3;
+        for (int tail = 1; tail <= 8; ++tail) {
+            // Exercise both pure-tail (cols = tail) and multi-iteration + tail (cols = 8 + tail).
+            for (int base_cols : {0, 8}) {
+                const int cols = base_cols + tail;
+                const int c1 = c0 + cols;
+                // Sentinel padding around each row to catch out-of-bounds writes past nc.
+                constexpr float sentinel = -1234.5F;
+                const int stride = cols + 2;
+                std::vector<float> y_store(static_cast<std::size_t>(n_rows) * stride, sentinel);
+                std::vector<float> y_acc(static_cast<std::size_t>(n_rows) * stride, sentinel);
+                std::vector<float*> yp_store(n_rows), yp_acc(n_rows);
+                for (int r = 0; r < n_rows; ++r) {
+                    yp_store[static_cast<std::size_t>(r)] = y_store.data() + static_cast<std::size_t>(r) * stride + 1;
+                    yp_acc[static_cast<std::size_t>(r)] = y_acc.data() + static_cast<std::size_t>(r) * stride + 1;
+                    for (int c = 0; c < cols; ++c) {
+                        yp_acc[static_cast<std::size_t>(r)][c] = 2.25F;
+                    }
+                }
+
+                kern.matmul_rows({w.data(), row_bytes, k, c0, c1, n_rows, xp.data(), yp_store.data(), false, nullptr});
+                kern.matmul_rows({w.data(), row_bytes, k, c0, c1, n_rows, xp.data(), yp_acc.data(), true, nullptr});
+
+                std::vector<float> got, ref;
+                for (int r = 0; r < n_rows; ++r) {
+                    CHECK(y_store[static_cast<std::size_t>(r) * stride] == sentinel);
+                    CHECK(y_store[static_cast<std::size_t>(r) * stride + cols + 1] == sentinel);
+                    CHECK(y_acc[static_cast<std::size_t>(r) * stride] == sentinel);
+                    CHECK(y_acc[static_cast<std::size_t>(r) * stride + cols + 1] == sentinel);
+                    for (int c = 0; c < cols; ++c) {
+                        const float v = yp_store[static_cast<std::size_t>(r)][c];
+                        CHECK(yp_acc[static_cast<std::size_t>(r)][c] == doctest::Approx(v + 2.25F).epsilon(1e-6));
+                        got.push_back(v);
+                        ref.push_back(ref_block_mxfp4_dot(
+                            w.data() + static_cast<std::size_t>(c0 + c) * row_bytes,
+                            k,
+                            x_act.data() + static_cast<std::size_t>(r) * k));
+                    }
+                }
+                CHECK(rel_l2(got, ref) <= 1e-3);
+            }
+        }
+    }
+
+    TEST_CASE("e=0 zero-scale mask works independently across all 8 lanes") {
+        constexpr int n = 8;
+        constexpr int k = 64;  // 2 blocks per row
+        const std::size_t row_bytes = static_cast<std::size_t>(k / 32) * kBlockBytes;
+
+        std::array<float, k> x_f32{};
+        for (int j = 0; j < k; ++j) {
+            x_f32[static_cast<std::size_t>(j)] = (j % 2 == 0) ? 1.0F : 0.5F;
+        }
+        std::vector<std::byte> x_q(act_bytes(ActFormat::bf16_act_quant, k));
+        quantize_act_row(ActFormat::bf16_act_quant, x_f32.data(), k, x_q.data());
+        std::array<float, k> x_act{};
+        detail::mxfp4::act_values(x_q.data(), k, x_act.data());
+        const void* xp[1] = {x_q.data()};
+
+        const QuantKernel& kern = QuantRegistry::instance().require(gguf::Type::MXFP4);
+
+        // Test single-lane zero, single-lane nonzero, alternating, low-4, high-4, and all-zero patterns.
+        std::vector<std::uint8_t> masks = {0x00, 0xFF, 0x55, 0xAA, 0x0F, 0xF0};
+        for (int lane = 0; lane < 8; ++lane) {
+            masks.push_back(static_cast<std::uint8_t>(1U << lane));
+            masks.push_back(static_cast<std::uint8_t>(~(1U << lane) & 0xFFU));
+        }
+
+        for (std::uint8_t mask : masks) {
+            std::vector<std::byte> w(static_cast<std::size_t>(n) * row_bytes);
+            for (int c = 0; c < n; ++c) {
+                for (int b = 0; b < 2; ++b) {
+                    auto* blk = reinterpret_cast<std::uint8_t*>(
+                        w.data() + static_cast<std::size_t>(c) * row_bytes + static_cast<std::size_t>(b) * kBlockBytes);
+                    // Block 0 uses mask; block 1 uses inverted mask so zero/non-zero mix across K too.
+                    const bool active = ((b == 0 ? mask : static_cast<std::uint8_t>(~mask)) & (1U << c)) != 0;
+                    blk[0] = active ? static_cast<std::uint8_t>(125 + ((c + b) % 5)) : 0;
+                    for (int j = 0; j < 16; ++j) {
+                        blk[1 + j] = static_cast<std::uint8_t>(((c + j + 1) & 0x0F) | (((7 - c + j) & 0x0F) << 4U));
+                    }
+                }
+            }
+
+            std::vector<float> y(n, -99.0F);
+            float* yp[1] = {y.data()};
+            kern.matmul_rows({w.data(), row_bytes, k, 0, n, 1, xp, yp, false, nullptr});
+            for (int c = 0; c < n; ++c) {
+                const float expected =
+                    ref_block_mxfp4_dot(w.data() + static_cast<std::size_t>(c) * row_bytes, k, x_act.data());
+                CHECK(y[static_cast<std::size_t>(c)] == doctest::Approx(expected).epsilon(1e-5));
+            }
+        }
+    }
+
+    TEST_CASE("bit-for-bit identical across batch sizes (1, 2, 7, 8, 9, 16) and thread counts (1, 8, 16)") {
         constexpr int n = 256;
         constexpr int k = 512;
         constexpr int n_rows = 16;
@@ -291,24 +409,26 @@ TEST_SUITE("block_mxfp4") {
 
         const QuantKernel& kern = QuantRegistry::instance().require(gguf::Type::MXFP4);
 
-        // Batch of 16 rows
-        std::vector<float> y_batched(static_cast<std::size_t>(n_rows) * n, 0.0F);
-        std::vector<float*> yp(n_rows);
-        for (int r = 0; r < n_rows; ++r) {
-            yp[static_cast<std::size_t>(r)] = y_batched.data() + static_cast<std::size_t>(r) * n;
-        }
-        kern.matmul_rows({w.data(), row_bytes, k, 0, n, n_rows, xp.data(), yp.data(), false, nullptr});
-
-        // 1 row at a time
+        // 1 row at a time (reference bit pattern)
         std::vector<float> y_single(static_cast<std::size_t>(n_rows) * n, 0.0F);
         for (int r = 0; r < n_rows; ++r) {
             const void* x1[1] = {xp[static_cast<std::size_t>(r)]};
             float* y1[1] = {y_single.data() + static_cast<std::size_t>(r) * n};
             kern.matmul_rows({w.data(), row_bytes, k, 0, n, 1, x1, y1, false, nullptr});
         }
-        CHECK(std::memcmp(y_batched.data(), y_single.data(), y_batched.size() * sizeof(float)) == 0);
 
-        // 1 thread vs 16 threads splitting output columns into 32-col blocks
+        // Batch sizes NR = 2, 7, 8, 9, 16 must match NR = 1 bit-for-bit
+        for (int nr : {2, 7, 8, 9, 16}) {
+            std::vector<float> y_nr(static_cast<std::size_t>(nr) * n, 0.0F);
+            std::vector<float*> yp(static_cast<std::size_t>(nr));
+            for (int r = 0; r < nr; ++r) {
+                yp[static_cast<std::size_t>(r)] = y_nr.data() + static_cast<std::size_t>(r) * n;
+            }
+            kern.matmul_rows({w.data(), row_bytes, k, 0, n, nr, xp.data(), yp.data(), false, nullptr});
+            CHECK(std::memcmp(y_nr.data(), y_single.data(), y_nr.size() * sizeof(float)) == 0);
+        }
+
+        // 1 thread vs 8 threads vs 16 threads splitting output columns into 32-col blocks
         auto run_threaded = [&](std::size_t threads) {
             ThreadPool pool(th::pool_options(threads));
             std::vector<float> out(static_cast<std::size_t>(n_rows) * n, 0.0F);
@@ -323,9 +443,70 @@ TEST_SUITE("block_mxfp4") {
             return out;
         };
         const auto y_1t = run_threaded(1);
+        const auto y_8t = run_threaded(8);
         const auto y_16t = run_threaded(16);
+        CHECK(std::memcmp(y_1t.data(), y_8t.data(), y_1t.size() * sizeof(float)) == 0);
         CHECK(std::memcmp(y_1t.data(), y_16t.data(), y_1t.size() * sizeof(float)) == 0);
-        CHECK(std::memcmp(y_1t.data(), y_batched.data(), y_1t.size() * sizeof(float)) == 0);
+        CHECK(std::memcmp(y_1t.data(), y_single.data(), y_1t.size() * sizeof(float)) == 0);
+    }
+
+    TEST_CASE("odd nb (K = 96, nb = 3) matches FP32 reference, handles e=0 tail, and is NR-invariant") {
+        constexpr int n = 13;  // non-multiple of 4
+        constexpr int k = 96;  // nb = 3 (1 unrolled pair + 1 odd trailing block)
+        constexpr int n_rows = 9;
+        const std::size_t row_bytes = static_cast<std::size_t>(k / 32) * kBlockBytes;
+        auto w = make_random_mxfp4(n, k, 2026);
+        // Zero out e=0 in the odd trailing block for selected rows to exercise the tail mask path.
+        for (int c : {0, 3, 5, 12}) {
+            auto* tail_blk =
+                reinterpret_cast<std::uint8_t*>(w.data() + static_cast<std::size_t>(c) * row_bytes + 2 * kBlockBytes);
+            tail_blk[0] = 0;
+        }
+
+        const auto x_f32 = make_random_x(n_rows, k, 0.08, 2027);
+        const std::size_t ab = act_bytes(ActFormat::bf16_act_quant, k);
+        std::vector<std::byte> x_q(static_cast<std::size_t>(n_rows) * ab);
+        std::vector<float> x_act(static_cast<std::size_t>(n_rows) * k);
+        std::vector<const void*> xp(n_rows);
+        for (int r = 0; r < n_rows; ++r) {
+            quantize_act_row(
+                ActFormat::bf16_act_quant,
+                x_f32.data() + static_cast<std::size_t>(r) * k,
+                k,
+                x_q.data() + static_cast<std::size_t>(r) * ab);
+            detail::mxfp4::act_values(
+                x_q.data() + static_cast<std::size_t>(r) * ab, k, x_act.data() + static_cast<std::size_t>(r) * k);
+            xp[static_cast<std::size_t>(r)] = x_q.data() + static_cast<std::size_t>(r) * ab;
+        }
+
+        const QuantKernel& kern = QuantRegistry::instance().require(gguf::Type::MXFP4);
+        std::vector<float> y_single(static_cast<std::size_t>(n_rows) * n, 0.0F);
+        for (int r = 0; r < n_rows; ++r) {
+            const void* x1[1] = {xp[static_cast<std::size_t>(r)]};
+            float* y1[1] = {y_single.data() + static_cast<std::size_t>(r) * n};
+            kern.matmul_rows({w.data(), row_bytes, k, 0, n, 1, x1, y1, false, nullptr});
+        }
+
+        std::vector<float> ref_fp32(static_cast<std::size_t>(n_rows) * n);
+        for (int r = 0; r < n_rows; ++r) {
+            for (int c = 0; c < n; ++c) {
+                ref_fp32[static_cast<std::size_t>(r) * n + static_cast<std::size_t>(c)] = ref_block_mxfp4_dot(
+                    w.data() + static_cast<std::size_t>(c) * row_bytes,
+                    k,
+                    x_act.data() + static_cast<std::size_t>(r) * k);
+            }
+        }
+        CHECK(rel_l2(y_single, ref_fp32) <= 1e-3);
+
+        for (int nr : {2, 4, 8, 9}) {
+            std::vector<float> y_nr(static_cast<std::size_t>(nr) * n, 0.0F);
+            std::vector<float*> yp(static_cast<std::size_t>(nr));
+            for (int r = 0; r < nr; ++r) {
+                yp[static_cast<std::size_t>(r)] = y_nr.data() + static_cast<std::size_t>(r) * n;
+            }
+            kern.matmul_rows({w.data(), row_bytes, k, 0, n, nr, xp.data(), yp.data(), false, nullptr});
+            CHECK(std::memcmp(y_nr.data(), y_single.data(), y_nr.size() * sizeof(float)) == 0);
+        }
     }
 }
 
