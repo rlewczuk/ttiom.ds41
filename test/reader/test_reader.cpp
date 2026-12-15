@@ -545,7 +545,7 @@ ttiom::reader::calibration::Entry calibrated(const std::string& serial, int dept
         .disk = "nvme7n1",  // informative only: matching is by model and serial
         .depth = depth,
         .rate_bps = rate,
-        .latency = {{9'125'888, 8}, {11'337'728, 9}, {18'800'640, 14}},
+        .latency = {{3'043'328, 4}, {3'780'608, 5}, {6'266'880, 7}},
         .points = {},
         .seconds = 5,
         .time = "2026-11-20T12:00:00Z",
@@ -886,8 +886,8 @@ TEST_SUITE("reader") {
             CHECK(r.drives()[0].depth == 3);  // the Engram drive: 4 - 1
             CHECK(r.drives()[0].rate_bps == 1.5e9);
             CHECK(r.snapshot().drive_rate_bps[0] == 1.5e9);  // seeded, before any read
-            CHECK(r.record_latency_ms(0, 18'800'640) == 14);
-            CHECK(r.record_latency_ms(0, 15'069'184) == doctest::Approx(11.5).epsilon(1e-9));
+            CHECK(r.record_latency_ms(0, 6'266'880) == 7);
+            CHECK(r.record_latency_ms(0, 5'023'744) == doctest::Approx(6.0).epsilon(1e-9));
         }
         f.engram.clear();
         CHECK(Reader(f, c).drives()[0].depth == 4);
@@ -923,7 +923,7 @@ TEST_SUITE("reader") {
             CHECK(r.drives()[0].depth == 2);
             CHECK(r.drives()[0].rate_bps == 0);
             CHECK(r.snapshot().drive_rate_bps[0] == 0);
-            CHECK(r.record_latency_ms(0, 18'800'640) == 0);
+            CHECK(r.record_latency_ms(0, 6'266'880) == 0);
         }
         REQUIRE(w.got.size() == 1);
         CHECK(w.got[0].first == "reader_uncalibrated");

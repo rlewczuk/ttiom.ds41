@@ -22,10 +22,11 @@
 
 namespace ttiom::reader::calibration {
 
-// One MXFP4 record, the smallest and the largest IQ2_XS Host Pack slot (decision 9). kChoiceBytes chooses the depth.
-inline constexpr std::array<std::uint64_t, 3> kSizes = {18'800'640, 9'125'888, 11'337'728};
+// One MXFP4 stacked-tensor slice, the smallest ISTA IQ2_XXS slice, and an IQ2_S slice (all 4 KiB-aligned).
+// kChoiceBytes chooses the depth.
+inline constexpr std::array<std::uint64_t, 3> kSizes = {6'266'880, 3'043'328, 3'780'608};
 inline constexpr std::array<int, 5> kDepths = {1, 2, 4, 8, 16};
-inline constexpr std::uint64_t kChoiceBytes = 18'800'640;
+inline constexpr std::uint64_t kChoiceBytes = 6'266'880;
 
 struct Point {
     std::uint64_t bytes = 0;

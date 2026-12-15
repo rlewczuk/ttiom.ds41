@@ -29,7 +29,7 @@ using ttiom::test::reader::TempDir;
 namespace {
 
 // The sweeps' window S per point. A sweep keeps only reads that end inside S, and a point with none throws. The first
-// read of each thread touches its fresh 18,800,640 B buffer: 11-14 ms at depth 8 and 29-46 ms at depth 16 in the
+// read of each thread touches its fresh 6,266,880 B buffer: 11-14 ms at depth 8 and 29-46 ms at depth 16 in the
 // default build, 77-83 ms and 134-166 ms under TSan (2026-11-21, load 15), ~6x and so beyond
 // TTIOM_TEST_TIMEOUT_FACTOR's 3. A sanitizer build (factor > 1) gets 2 x 0.05 s x the factor: 0.3 s under TSan, ≥ 1.8x
 // its worst first read. That is the first try only: a thread descheduled for ~40 ms on a loaded machine still misses
@@ -66,7 +66,7 @@ auto with_window(F&& f) {
     }
 }
 
-// One 18,800,640 B row of ssd-throughput.md § Results: GB/s at depths 1, 2, 4, 8, 16.
+// One 6,266,880 B row of ssd-throughput.md § Results: GB/s at depths 1, 2, 4, 8, 16.
 std::vector<Point> row(const std::vector<double>& gbps) {
     std::vector<Point> out;
     out.reserve(gbps.size());
@@ -104,8 +104,8 @@ Entry entry(const std::string& serial, int depth) {
         .disk = "nvme0n1",
         .depth = depth,
         .rate_bps = 1.31e9,
-        .latency = {{9'125'888, 8}, {18'800'640, 14}},
-        .points = {{.bytes = 18'800'640, .depth = 1, .rate_bps = 1.31e9, .p50_ms = 14, .p99_ms = 18}},
+        .latency = {{3'043'328, 4}, {6'266'880, 7}},
+        .points = {{.bytes = 6'266'880, .depth = 1, .rate_bps = 1.31e9, .p50_ms = 7, .p99_ms = 10}},
         .seconds = 5,
         .time = "2026-11-20T12:00:00Z",
         .ttiom = "ttiom 0.1.0 (abc, tt-metal def)"};
@@ -148,24 +148,24 @@ TEST_SUITE("reader") {
         CHECK(tie.depth == 4);
     }
 
-    TEST_CASE("calibration: latencies are the shallowest depth's p50 per size; the depth uses 18,800,640 B") {
+    TEST_CASE("calibration: latencies are the shallowest depth's p50 per size; the depth uses 6,266,880 B") {
         std::vector<Point> points = row({1.31, 1.34, 1.32, 1.28, 1.21});
-        points[0].p50_ms = 14;
-        points.push_back({.bytes = 9'125'888, .depth = 1, .rate_bps = 9e8, .p50_ms = 8, .p99_ms = 9});
+        points[0].p50_ms = 7;
+        points.push_back({.bytes = 3'043'328, .depth = 1, .rate_bps = 9e8, .p50_ms = 4, .p99_ms = 5});
         points.push_back(
-            {.bytes = 9'125'888, .depth = 2, .rate_bps = 9e9, .p50_ms = 3, .p99_ms = 4});  // not the key size
-        points.push_back({.bytes = 11'337'728, .depth = 1, .rate_bps = 1e9, .p50_ms = 9, .p99_ms = 10});
+            {.bytes = 3'043'328, .depth = 2, .rate_bps = 9e9, .p50_ms = 2, .p99_ms = 3});  // not the key size
+        points.push_back({.bytes = 3'780'608, .depth = 1, .rate_bps = 1e9, .p50_ms = 5, .p99_ms = 6});
         const Choice ch = choose(points);
         CHECK(ch.depth == 1);
         REQUIRE(ch.latency.size() == 3);
-        CHECK(ch.latency[0].bytes == 9'125'888);
-        CHECK(ch.latency[0].p50_ms == 8);
-        CHECK(ch.latency[1].bytes == 11'337'728);
-        CHECK(ch.latency[1].p50_ms == 9);
-        CHECK(ch.latency[2].bytes == 18'800'640);
-        CHECK(ch.latency[2].p50_ms == 14);
+        CHECK(ch.latency[0].bytes == 3'043'328);
+        CHECK(ch.latency[0].p50_ms == 4);
+        CHECK(ch.latency[1].bytes == 3'780'608);
+        CHECK(ch.latency[1].p50_ms == 5);
+        CHECK(ch.latency[2].bytes == 6'266'880);
+        CHECK(ch.latency[2].p50_ms == 7);
 
-        // Without 18,800,640 B points (a file smaller than one record): the largest swept size chooses.
+        // Without 6,266,880 B points (a file smaller than one slice): the largest swept size chooses.
         const std::vector<Point> small = {
             {.bytes = 65536, .depth = 1, .rate_bps = 1e9, .p50_ms = 1, .p99_ms = 1},
             {.bytes = 65536, .depth = 2, .rate_bps = 3e9, .p50_ms = 1, .p99_ms = 1},
@@ -175,16 +175,16 @@ TEST_SUITE("reader") {
     }
 
     TEST_CASE("calibration: interpolation exact at the points, linear between, extrapolated past the ends") {
-        const std::vector<Latency> table = {{9'125'888, 8}, {11'337'728, 9}, {18'800'640, 14}};
-        CHECK(interpolate(table, 9'125'888) == 8);
-        CHECK(interpolate(table, 11'337'728) == 9);
-        CHECK(interpolate(table, 18'800'640) == 14);
-        CHECK(interpolate(table, 15'069'184) == doctest::Approx(11.5).epsilon(1e-9));
+        const std::vector<Latency> table = {{3'043'328, 4}, {3'780'608, 5}, {6'266'880, 7}};
+        CHECK(interpolate(table, 3'043'328) == 4);
+        CHECK(interpolate(table, 3'780'608) == 5);
+        CHECK(interpolate(table, 6'266'880) == 7);
+        CHECK(interpolate(table, 5'023'744) == doctest::Approx(6.0).epsilon(1e-9));
         // Past the ends: the outer segments' lines.
-        const double low_slope = 1.0 / (11'337'728.0 - 9'125'888.0);
-        CHECK(interpolate(table, 8'000'000) == doctest::Approx(8 - low_slope * (9'125'888.0 - 8e6)).epsilon(1e-9));
-        const double high_slope = 5.0 / (18'800'640.0 - 11'337'728.0);
-        CHECK(interpolate(table, 20'000'000) == doctest::Approx(14 + high_slope * (2e7 - 18'800'640.0)).epsilon(1e-9));
+        const double low_slope = 1.0 / (3'780'608.0 - 3'043'328.0);
+        CHECK(interpolate(table, 2'000'000) == doctest::Approx(4 - low_slope * (3'043'328.0 - 2e6)).epsilon(1e-9));
+        const double high_slope = 2.0 / (6'266'880.0 - 3'780'608.0);
+        CHECK(interpolate(table, 8'000'000) == doctest::Approx(7 + high_slope * (8e6 - 6'266'880.0)).epsilon(1e-9));
         CHECK(interpolate(std::vector<Latency>{{1000, 3}}, 5000) == 3);
         CHECK(interpolate({}, 5000) == 0);
     }
@@ -275,7 +275,7 @@ TEST_SUITE("reader") {
              {"model", "serial", "disk", "depth", "rate_bps", "latency_ms", "points", "seconds", "time", "ttiom"}) {
             CHECK_MESSAGE(d.contains(key), key);
         }
-        CHECK(d.at("latency_ms")[1] == nlohmann::json{{"bytes", 18'800'640}, {"p50", 14.0}});
+        CHECK(d.at("latency_ms")[1] == nlohmann::json{{"bytes", 6'266'880}, {"p50", 7.0}});
         for (const char* key : {"bytes", "depth", "rate_bps", "p50_ms", "p99_ms"}) {
             CHECK_MESSAGE(d.at("points")[0].contains(key), key);
         }
@@ -287,7 +287,7 @@ TEST_SUITE("reader") {
         CHECK(es[0].serial == "A");
         CHECK(es[0].depth == 2);
         CHECK(es[0].latency.size() == 2);
-        CHECK(es[0].latency[1].p50_ms == 14);
+        CHECK(es[0].latency[1].p50_ms == 7);
         CHECK(es[0].points.size() == 1);
         CHECK(es[0].time == "2026-11-20T12:00:00Z");
         CHECK(es[1].serial == "B");
@@ -330,14 +330,14 @@ TEST_SUITE("reader") {
     }
 
     // Sparse copies (0 bytes written) at S = kSweepSeconds (0.05 s in the default build, doubled on a missed point): 15
-    // points of the 20 MiB copy, ≈ 0.8 s and a few KB of JSON a try.
+    // points of the 8 MiB copy, ≈ 0.8 s and a few KB of JSON a try.
     TEST_CASE("calibration: run sweeps a drive's largest copy, writes single calibration file, skips an unkeyed disk") {
         TempDir tmp;
         const fs::path cal_file = tmp.path / "cache/reader-calibration.json";
         ReaderFiles f;
-        // The smaller copy comes first and is smaller than 18,800,640 B: a sweep over it would have 10 points.
-        const fs::path small = sparse_copy(tmp.path, "a", 12 * MiB);
-        const fs::path large = sparse_copy(tmp.path, "b", 20 * MiB);
+        // The smaller copy comes first and is smaller than 6,266,880 B: a sweep over it would have 10 points.
+        const fs::path small = sparse_copy(tmp.path, "a", 4 * MiB);
+        const fs::path large = sparse_copy(tmp.path, "b", 8 * MiB);
         f.coded_shards = {{small}};
         f.host_shards = {{large}};
         f.sysfs = tmp.path / "sys";
@@ -438,7 +438,7 @@ TEST_SUITE("reader") {
         } catch (const std::runtime_error& e) {
             const std::string what = e.what();
             CHECK_MESSAGE(what.find("nvme9n1") != std::string::npos, what);
-            CHECK_MESSAGE(what.find("9125888 B at depth 1") != std::string::npos, what);
+            CHECK_MESSAGE(what.find("6266880 B at depth 1") != std::string::npos, what);
         }
         CHECK_FALSE(fs::exists(cal_file));
     }
